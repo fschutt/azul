@@ -1,0 +1,67 @@
+{
+  "_source_hash": "5342be376ef02769",
+  "_source": "[op/smoke] drive the remove_timer debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "remove_timer_accepted_mounted_label_5342be37",
+  "description": "Drive the remove_timer debug op against a mounted DOM after registering a timer, and assert the op is accepted, nothing panics and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 263,
+      "interval_ms": 50,
+      "node_id": 3,
+      "text": "fired"
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 263
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#label"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tick"
+    },
+    {
+      "op": "get_state"
+    }
+  ]
+}

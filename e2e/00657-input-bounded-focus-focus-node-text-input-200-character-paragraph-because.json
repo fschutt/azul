@@ -1,0 +1,106 @@
+{
+  "_source_hash": "5088b1884709df23",
+  "_source": "[input/bounded] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it, assert the work is EXACTLY what the event requires — no event-processing pass at all, because this op never enters one — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "text_input_bounded_work_contenteditable_multiline_5088b188",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines, focus it, deliver a 200 character text_input, and assert no event-processing pass, zero DOM regens, at least one layout pass and the depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <p>Line 01 of the text</p>",
+        "    <p>Line 02 of the text</p>",
+        "    <p>Line 03 of the text</p>",
+        "    <p>Line 04 of the text</p>",
+        "    <p>Line 05 of the text</p>",
+        "    <p>Line 06 of the text</p>",
+        "    <p>Line 07 of the text</p>",
+        "    <p>Line 08 of the text</p>",
+        "    <p>Line 09 of the text</p>",
+        "    <p>Line 10 of the text</p>",
+        "    <p>Line 11 of the text</p>",
+        "    <p>Line 12 of the text</p>",
+        "    <p>Line 13 of the text</p>",
+        "    <p>Line 14 of the text</p>",
+        "    <p>Line 15 of the text</p>",
+        "    <p>Line 16 of the text</p>",
+        "    <p>Line 17 of the text</p>",
+        "    <p>Line 18 of the text</p>",
+        "    <p>Line 19 of the text</p>",
+        "    <p>Line 20 of the text</p>",
+        "    <p>Line 21 of the text</p>",
+        "    <p>Line 22 of the text</p>",
+        "    <p>Line 23 of the text</p>",
+        "    <p>Line 24 of the text</p>",
+        "    <p>Line 25 of the text</p>",
+        "    <p>Line 26 of the text</p>",
+        "    <p>Line 27 of the text</p>",
+        "    <p>Line 28 of the text</p>",
+        "    <p>Line 29 of the text</p>",
+        "    <p>Line 30 of the text</p>",
+        "    <p>Line 31 of the text</p>",
+        "    <p>Line 32 of the text</p>",
+        "    <p>Line 33 of the text</p>",
+        "    <p>Line 34 of the text</p>",
+        "    <p>Line 35 of the text</p>",
+        "    <p>Line 36 of the text</p>",
+        "    <p>Line 37 of the text</p>",
+        "    <p>Line 38 of the text</p>",
+        "    <p>Line 39 of the text</p>",
+        "    <p>Line 40 of the text</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "p { margin: 0; height: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "text_input",
+      "text": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ]
+}

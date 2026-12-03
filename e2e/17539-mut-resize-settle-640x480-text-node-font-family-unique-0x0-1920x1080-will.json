@@ -1,0 +1,125 @@
+{
+  "_source_hash": "44355029a6e143fc",
+  "_source": "[mut/resize/settle] window starts at 640x480 with a text node whose font-family is unique to it and is resized to 0x0; HOSTILE VALUE: the window size `1920x1080` is replaced by 0x0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_zero_size_settles_text_window_44355029",
+  "description": "A 640x480 window with a text node in a unique font family is resized to 0x0 (a hostile value the engine may refuse or clamp); afterwards the window must still render, report finite body bounds, settle, hold manager invariants and accept a mouse move. [known failure 2026-12-03, E?: snapshot_frame: snapshot_frame: screenshot failed: Invalid viewport dimensions]",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\">Hello resize</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; height: 100px; background: white; }",
+        "#label { font-family: UniqueResizeFamilyZ, \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 0,
+      "height": 0,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

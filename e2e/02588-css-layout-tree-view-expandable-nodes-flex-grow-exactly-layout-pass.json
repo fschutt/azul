@@ -1,0 +1,64 @@
+{
+  "_source_hash": "c39c7b2eda67ed52",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_tree_view_c39c7b2e",
+  "description": "Mount a tree view with expandable nodes, change one node's flex-grow from 0 to 1 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: NO FRAME was rendered since the last reset — every upper bound is vacuously satisfied when no work happened at all: expected fra]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div id=\"n1\" class=\"node\">",
+        "    <div class=\"label\">Root</div>",
+        "    <div class=\"children\">",
+        "      <div class=\"leaf\">Child A</div>",
+        "      <div class=\"leaf\">Child B</div>",
+        "    </div>",
+        "  </div>",
+        "  <div id=\"n2\" class=\"node\">",
+        "    <div class=\"label\">Folder</div>",
+        "    <div class=\"children\">",
+        "      <div class=\"leaf\">Child C</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { width: 100px; height: 200px; flex-grow: 0; flex-shrink: 0; background: lightblue; }",
+        "#n2 { background: lightgreen; }",
+        ".label { height: 24px; background: steelblue; }",
+        ".leaf { height: 20px; margin-left: 12px; background: khaki; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,81 @@
+{
+  "_source_hash": "d2d46138c7f4a7c3",
+  "_source": "[input/damage] mount a single grey button with a :hover rule and deliver a touch_start / touch_move / touch_end sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "touch_sequence_hover_damage_sound_tight_button_d2d46138",
+  "description": "Mount a single grey button with a :hover rule, deliver touch_start/touch_move/touch_end to it, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a full redraw) against the snapshot taken before the event. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"btn\" class=\"button\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        ".button { margin: 20px; width: 100px; height: 40px; background: #808080; }",
+        ".button:hover { background: #ff0000; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 70,
+      "y": 40
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 72,
+      "y": 42
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,94 @@
+{
+  "_source_hash": "cbe344f9f2d8ee99",
+  "_source": "[contract/extend-selection] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 10}, wait_frame, call move_cursor_up {\"target\": \"#ed\", \"extend_selection\": true}, wait_frame, then assert get_node_selection_ranges on #ed returns exactly ONE range whose start (the anchor, ranges are not sorted) has offset 10 and whose end (the focus) is where inspect_move_cursor_up (called before the move) said the caret would go, node_has_selection is true unless the caret could not move, and get_selection_state agrees with both",
+  "name": "extend_selection_up_zwj_emoji_contenteditable_cbe344f9",
+  "description": "Caret at byte 10 inside a ZWJ family emoji in a contenteditable div; move_cursor_up with extend_selection yields one range anchored at 10 whose focus matches inspect_move_cursor_up, and node_has_selection and get_selection_state agree. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' has the wrong length: expected len 1, got Some(0) ([])]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">a👨‍👩‍👧b</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_up",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "move_cursor_up",
+      "target": "#ed",
+      "extend_selection": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 10
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 10
+    },
+    {
+      "op": "node_has_selection",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    }
+  ],
+  "expect": "fail"
+}

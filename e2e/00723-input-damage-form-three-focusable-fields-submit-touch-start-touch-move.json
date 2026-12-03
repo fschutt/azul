@@ -1,0 +1,83 @@
+{
+  "_source_hash": "0ec51eeba0921f20",
+  "_source": "[input/damage] mount a form with three focusable fields and a submit button and deliver a touch_start / touch_move / touch_end sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "touch_sequence_repaint_sound_tight_form_0ec51eeb",
+  "description": "Mount a form with three focusable fields and a submit button, deliver touch_start/touch_move/touch_end, and assert the repaint is sound and tight against the pre-event snapshot, matches the full-repaint oracle, and is a bounded patch rather than a full-window redraw. [known failure 2026-12-03, E?: assert_damage_incremental: assert_damage_incremental: paint damage is empty — nothing was repainted: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\"></div>",
+        "  <div class=\"submit\" id=\"submit\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { position: absolute; left: 0px; top: 0px; width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 30px; margin: 10px 0px 0px 10px; background: #dddddd; border: 2px solid #888888; }",
+        ".field:hover { background: #ffeeaa; }",
+        ".field:active { background: #ffcc66; }",
+        ".field:focus { background: #aaddff; border: 2px solid #0044cc; }",
+        ".submit { width: 80px; height: 30px; margin: 10px 0px 0px 10px; background: #2266dd; }",
+        ".submit:hover { background: #4488ff; }",
+        ".submit:active { background: #113388; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 50,
+      "y": 25
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 60,
+      "y": 27
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "1facee81fdbe8db0",
   "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its color from #000000 to #ff0000 via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
   "name": "css_color_override_pixel_identity_form_1facee81",
-  "description": "Mount a form with three focusable fields and a submit button, change its color from #000000 to #ff0000 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Mount a form with three focusable fields and a submit button, change its color from #000000 to #ff0000 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,56 @@
+{
+  "_source_hash": "3f76b906b0787325",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_form_row_3f76b906",
+  "description": "Mount a form with three focusable fields and a submit button, change a field's flex-grow from 0 to 1 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" />",
+        "  <input id=\"f2\" type=\"text\" />",
+        "  <input id=\"f3\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Go</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: row; width: 400px; height: 40px; background: white; }",
+        "#f1 { width: 60px; height: 30px; flex-grow: 0; background: blue; }",
+        "#f2 { width: 60px; height: 30px; flex-grow: 0; background: green; }",
+        "#f3 { width: 60px; height: 30px; flex-grow: 0; background: yellow; }",
+        "#submit { width: 60px; height: 30px; flex-grow: 0; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#f1",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

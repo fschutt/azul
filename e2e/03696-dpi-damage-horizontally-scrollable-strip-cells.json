@@ -1,0 +1,151 @@
+{
+  "_source_hash": "e868af74678799ae",
+  "_source": "[dpi/damage] mount a horizontally scrollable strip of 40 cells and change the DPI scale from 1.0 to 1.5 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_scroll_strip_e868af74",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change DPI from 1.0 to 1.5, assert at least one layout pass and one DOM regeneration, FULL damage, then settle to zero damage. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell\" id=\"c0\">0</div>",
+        "<div class=\"cell\" id=\"c1\">1</div>",
+        "<div class=\"cell\" id=\"c2\">2</div>",
+        "<div class=\"cell\" id=\"c3\">3</div>",
+        "<div class=\"cell\" id=\"c4\">4</div>",
+        "<div class=\"cell\" id=\"c5\">5</div>",
+        "<div class=\"cell\" id=\"c6\">6</div>",
+        "<div class=\"cell\" id=\"c7\">7</div>",
+        "<div class=\"cell\" id=\"c8\">8</div>",
+        "<div class=\"cell\" id=\"c9\">9</div>",
+        "<div class=\"cell\" id=\"c10\">10</div>",
+        "<div class=\"cell\" id=\"c11\">11</div>",
+        "<div class=\"cell\" id=\"c12\">12</div>",
+        "<div class=\"cell\" id=\"c13\">13</div>",
+        "<div class=\"cell\" id=\"c14\">14</div>",
+        "<div class=\"cell\" id=\"c15\">15</div>",
+        "<div class=\"cell\" id=\"c16\">16</div>",
+        "<div class=\"cell\" id=\"c17\">17</div>",
+        "<div class=\"cell\" id=\"c18\">18</div>",
+        "<div class=\"cell\" id=\"c19\">19</div>",
+        "<div class=\"cell\" id=\"c20\">20</div>",
+        "<div class=\"cell\" id=\"c21\">21</div>",
+        "<div class=\"cell\" id=\"c22\">22</div>",
+        "<div class=\"cell\" id=\"c23\">23</div>",
+        "<div class=\"cell\" id=\"c24\">24</div>",
+        "<div class=\"cell\" id=\"c25\">25</div>",
+        "<div class=\"cell\" id=\"c26\">26</div>",
+        "<div class=\"cell\" id=\"c27\">27</div>",
+        "<div class=\"cell\" id=\"c28\">28</div>",
+        "<div class=\"cell\" id=\"c29\">29</div>",
+        "<div class=\"cell\" id=\"c30\">30</div>",
+        "<div class=\"cell\" id=\"c31\">31</div>",
+        "<div class=\"cell\" id=\"c32\">32</div>",
+        "<div class=\"cell\" id=\"c33\">33</div>",
+        "<div class=\"cell\" id=\"c34\">34</div>",
+        "<div class=\"cell\" id=\"c35\">35</div>",
+        "<div class=\"cell\" id=\"c36\">36</div>",
+        "<div class=\"cell\" id=\"c37\">37</div>",
+        "<div class=\"cell\" id=\"c38\">38</div>",
+        "<div class=\"cell\" id=\"c39\">39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: scroll; overflow-y: hidden; background: white; }",
+        ".cell { width: 60px; height: 80px; flex-shrink: 0; background: blue; border: 1px solid red; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

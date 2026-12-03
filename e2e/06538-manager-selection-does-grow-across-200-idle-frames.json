@@ -2,7 +2,7 @@
   "_source_hash": "c8f0c23419787daa",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it does not grow across 200 idle frames",
   "name": "selection_stable_200_idle_frames_text_run_c8f0c234",
-  "description": "Select a run of text (double-click a word), then assert the selection manager does not grow or change across 200 idle frames. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: frames is 200, which is not a whole number from 1 to 120]",
+  "description": "Select a run of text (double-click a word), then assert the selection manager does not grow or change across 200 idle frames. [known failure 2026-12-03, E?: assert_idle_frames: assert_idle_frames: frames is 200, which is not a whole number from 1 to 120]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

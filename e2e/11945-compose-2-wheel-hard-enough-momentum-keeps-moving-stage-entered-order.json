@@ -1,0 +1,99 @@
+{
+  "_source_hash": "1b36c32a3cbb8676",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "focus_select_all_wheel_momentum_reaches_fixpoint_scroll_container_1b36c32a",
+  "description": "Click into a text node to focus it, select the whole paragraph with ctrl+a, then wheel-scroll the container hard enough for momentum, and assert focus_set, selection_grew, scroll_started and scroll_animating are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 3 of the expected stage(s) were never entered: expected focus_set -> selection_grew -> scroll_started -> scroll_animating, got mis]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <p id=\"para\" contenteditable=\"true\">Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur Excepteur sint occaecat cupidatat non proident sunt in culpa qui officia deserunt mollit anim id est laborum Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat</p>",
+        "    <div id=\"spacer\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 150px; overflow: auto; background: #eeeeee; }",
+        "#para { margin: 0; width: 280px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#spacer { width: 100px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "selection_grew",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

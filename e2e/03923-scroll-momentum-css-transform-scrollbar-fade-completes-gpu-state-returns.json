@@ -2,7 +2,7 @@
   "_source_hash": "35a0eaba9752ccba",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a scroll container inside a CSS transform, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "wheel_momentum_scrollbar_fade_idle_transformed_scroller_35a0eaba",
-  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever ]",
+  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03, E?: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever drove one.]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

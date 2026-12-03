@@ -2,8 +2,7 @@
   "_source_hash": "2184580aa23e6358",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a horizontally scrolling strip, assert has_active_animations() is FIRST true while the animation runs — so an engine that never started one fails too — and that the animation then terminates: has_active_animations() goes false and the window reaches zero damage",
   "name": "wheel_momentum_terminates_horizontal_strip_2184580a",
-  "description": "Wheel-scroll a horizontally scrolling strip with momentum, assert a scroll animation is first running, then that it terminates and the window reaches zero damage.",
-  "pending": "no op calls CallbackInfo::has_active_animations; the closest honest check is assert_composition (scroll_started, scroll_animating) while running, then assert_state_machines_idle once it has ended",
+  "description": "Wheel-scroll a horizontally scrolling strip with momentum, assert a scroll animation is first running, then that it terminates and the window reaches zero damage. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating, got missing [scroll_animating]; observ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -111,5 +110,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

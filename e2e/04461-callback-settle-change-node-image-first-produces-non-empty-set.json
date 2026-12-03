@@ -1,0 +1,77 @@
+{
+  "_source_hash": "ce1d6d4fb7f38c5e",
+  "_source": "[callback/settle] call CallbackInfo::change_node_image from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
+  "name": "change_node_image_damage_settles_img_box_ce1d6d4f",
+  "description": "Swap an image via the closest available op (CallbackInfo::change_node_image has no op), assert it first damages and repaints, returns to zero paint damage within 5 frames, and stays at zero damage for 3 more frames.",
+  "pending": "no op calls CallbackInfo::change_node_image; set_node_image is the nearest timeline op and is not issued from a click callback",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".pic { width: 80px; height: 80px; background-color: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 80,
+      "height": 80,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

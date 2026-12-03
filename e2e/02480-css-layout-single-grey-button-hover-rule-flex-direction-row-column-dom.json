@@ -1,0 +1,58 @@
+{
+  "_source_hash": "3f5fe95d2f9449ed",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_flex_direction_one_layout_pass_hover_button_3f5fe95d",
+  "description": "Mount a single grey button with a :hover rule, change its flex-direction from row to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\" class=\"btn\">",
+        "    <div id=\"a\" class=\"kid ka\"></div>",
+        "    <div id=\"b\" class=\"kid kb\"></div>",
+        "  </button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".btn { display: flex; flex-direction: row; background: grey; border-style: none; padding: 0px; width: 200px; height: 150px; }",
+        ".btn:hover { background: darkgrey; }",
+        ".kid { width: 40px; height: 30px; flex-shrink: 0; }",
+        ".ka { background: red; }",
+        ".kb { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

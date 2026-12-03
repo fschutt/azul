@@ -1,0 +1,102 @@
+{
+  "_source_hash": "fa2bba36c991792b",
+  "_source": "[input/settle] mount a table with 20 rows and 5 columns and deliver a vertical wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_scroll_settles_within_5_frames_table_20x5_fa2bba36",
+  "description": "Mount a 20-row, 5-column table in a scroller and wheel-scroll it vertically. The input must produce non-empty damage, the window must be back to zero paint damage within 5 frames of the change, and it must stay at zero damage for 3 more frames. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 5 frame(s) since the counter reset, got 4103]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<table id=\"tbl\">",
+        "<tr><td>r0c0</td><td>r0c1</td><td>r0c2</td><td>r0c3</td><td>r0c4</td></tr>",
+        "<tr><td>r1c0</td><td>r1c1</td><td>r1c2</td><td>r1c3</td><td>r1c4</td></tr>",
+        "<tr><td>r2c0</td><td>r2c1</td><td>r2c2</td><td>r2c3</td><td>r2c4</td></tr>",
+        "<tr><td>r3c0</td><td>r3c1</td><td>r3c2</td><td>r3c3</td><td>r3c4</td></tr>",
+        "<tr><td>r4c0</td><td>r4c1</td><td>r4c2</td><td>r4c3</td><td>r4c4</td></tr>",
+        "<tr><td>r5c0</td><td>r5c1</td><td>r5c2</td><td>r5c3</td><td>r5c4</td></tr>",
+        "<tr><td>r6c0</td><td>r6c1</td><td>r6c2</td><td>r6c3</td><td>r6c4</td></tr>",
+        "<tr><td>r7c0</td><td>r7c1</td><td>r7c2</td><td>r7c3</td><td>r7c4</td></tr>",
+        "<tr><td>r8c0</td><td>r8c1</td><td>r8c2</td><td>r8c3</td><td>r8c4</td></tr>",
+        "<tr><td>r9c0</td><td>r9c1</td><td>r9c2</td><td>r9c3</td><td>r9c4</td></tr>",
+        "<tr><td>r10c0</td><td>r10c1</td><td>r10c2</td><td>r10c3</td><td>r10c4</td></tr>",
+        "<tr><td>r11c0</td><td>r11c1</td><td>r11c2</td><td>r11c3</td><td>r11c4</td></tr>",
+        "<tr><td>r12c0</td><td>r12c1</td><td>r12c2</td><td>r12c3</td><td>r12c4</td></tr>",
+        "<tr><td>r13c0</td><td>r13c1</td><td>r13c2</td><td>r13c3</td><td>r13c4</td></tr>",
+        "<tr><td>r14c0</td><td>r14c1</td><td>r14c2</td><td>r14c3</td><td>r14c4</td></tr>",
+        "<tr><td>r15c0</td><td>r15c1</td><td>r15c2</td><td>r15c3</td><td>r15c4</td></tr>",
+        "<tr><td>r16c0</td><td>r16c1</td><td>r16c2</td><td>r16c3</td><td>r16c4</td></tr>",
+        "<tr><td>r17c0</td><td>r17c1</td><td>r17c2</td><td>r17c3</td><td>r17c4</td></tr>",
+        "<tr><td>r18c0</td><td>r18c1</td><td>r18c2</td><td>r18c3</td><td>r18c4</td></tr>",
+        "<tr><td>r19c0</td><td>r19c1</td><td>r19c2</td><td>r19c3</td><td>r19c4</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#tbl { width: 380px; }",
+        "td { height: 30px; width: 70px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #dde; border: 1px solid #889; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

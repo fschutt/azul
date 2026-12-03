@@ -2,7 +2,7 @@
   "_source_hash": "55f0f8dc0ac7b78c",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a scroll container inside a CSS transform, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
   "name": "wheel_momentum_transformed_scroller_damage_strip_55f0f8dc",
-  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform; the exposed strip is the only region painted, present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform; the exposed strip is the only region painted, present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

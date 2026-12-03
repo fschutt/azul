@@ -1,0 +1,135 @@
+{
+  "_source_hash": "8e89d49e2d749c0f",
+  "_source": "[mut/resize/roundtrip] window starts at 500x600 with a tree view with expandable nodes, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 16384x16384; HOSTILE VALUE: the window size `500x600` is replaced by 16384x16384; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_roundtrip_tree_view_8e89d49e",
+  "description": "Start at 500x600 with an expandable tree view, snapshot, grow to 800x900, settle, then resize to the hostile 16384x16384 (may be refused or clamped) and assert the window still renders, answers sane body rect numbers, settles, keeps manager invariants and takes a follow-up mouse_move.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <span class=\"label\" id=\"l1\">Root</span>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\"><span class=\"label\">Child A</span>",
+        "        <div class=\"children\"><div class=\"node\" id=\"n4\"><span class=\"label\">Leaf A1</span></div></div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n3\"><span class=\"label\">Child B</span>",
+        "        <div class=\"children\"><div class=\"node\" id=\"n5\"><span class=\"label\">Leaf B1</span></div></div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { font-family: \"Azul Mock Mono\"; font-size: 14px; padding: 8px; background: #eeeeee; }",
+        ".node { padding-left: 12px; background: #dde6ff; margin-bottom: 2px; }",
+        ".children { padding-left: 12px; background: #ffe6dd; }",
+        ".label { color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 16384,
+      "height": 16384,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

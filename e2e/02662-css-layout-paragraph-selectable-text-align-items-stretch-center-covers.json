@@ -1,0 +1,68 @@
+{
+  "_source_hash": "3c98bc2fb4bd5c24",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_center_repaint_sound_selectable_paragraph_3c98bc2f",
+  "description": "Mount a paragraph of selectable text in a flex row, change align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <p id=\"para\">Selectable paragraph text that sits inside a flex item</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#row { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 200px; background: #dddddd; }",
+        "#para { width: 200px; margin: 0; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; user-select: text; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

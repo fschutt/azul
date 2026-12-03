@@ -2,7 +2,7 @@
   "_source_hash": "6b9d4c59bd2f2f9a",
   "_source": "[manager/gpu_state] exercise the gpu_state manager by scrolling so the scrollbar fades in and out, then assert it does not latch a permanently-dirty flag",
   "name": "scrollbar_fade_no_latched_dirty_scroll_container_6b9d4c59",
-  "description": "Exercise the gpu_state manager by scrolling a container so its scrollbar fades in and out, then assert nothing latches a permanently-dirty flag. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 102.7]",
+  "description": "Exercise the gpu_state manager by scrolling a container so its scrollbar fades in and out, then assert nothing latches a permanently-dirty flag. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 102.7]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

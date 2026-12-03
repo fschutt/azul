@@ -1,0 +1,163 @@
+{
+  "_source_hash": "7cf4a374c1016f4c",
+  "_source": "[css/structural] mount a container of 40 rows with a custom scrollbar that fades out and change its position from static to absolute via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "position_static_to_absolute_manager_keys_live_scroll_fade_40_rows_7cf4a374",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, change its position from static to absolute via set_node_css_override, and assert every manager key still points at a live node. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"r12\">Row 12</div>",
+        "    <div class=\"row\" id=\"r13\">Row 13</div>",
+        "    <div class=\"row\" id=\"r14\">Row 14</div>",
+        "    <div class=\"row\" id=\"r15\">Row 15</div>",
+        "    <div class=\"row\" id=\"r16\">Row 16</div>",
+        "    <div class=\"row\" id=\"r17\">Row 17</div>",
+        "    <div class=\"row\" id=\"r18\">Row 18</div>",
+        "    <div class=\"row\" id=\"r19\">Row 19</div>",
+        "    <div class=\"row\" id=\"r20\">Row 20</div>",
+        "    <div class=\"row\" id=\"r21\">Row 21</div>",
+        "    <div class=\"row\" id=\"r22\">Row 22</div>",
+        "    <div class=\"row\" id=\"r23\">Row 23</div>",
+        "    <div class=\"row\" id=\"r24\">Row 24</div>",
+        "    <div class=\"row\" id=\"r25\">Row 25</div>",
+        "    <div class=\"row\" id=\"r26\">Row 26</div>",
+        "    <div class=\"row\" id=\"r27\">Row 27</div>",
+        "    <div class=\"row\" id=\"r28\">Row 28</div>",
+        "    <div class=\"row\" id=\"r29\">Row 29</div>",
+        "    <div class=\"row\" id=\"r30\">Row 30</div>",
+        "    <div class=\"row\" id=\"r31\">Row 31</div>",
+        "    <div class=\"row\" id=\"r32\">Row 32</div>",
+        "    <div class=\"row\" id=\"r33\">Row 33</div>",
+        "    <div class=\"row\" id=\"r34\">Row 34</div>",
+        "    <div class=\"row\" id=\"r35\">Row 35</div>",
+        "    <div class=\"row\" id=\"r36\">Row 36</div>",
+        "    <div class=\"row\" id=\"r37\">Row 37</div>",
+        "    <div class=\"row\" id=\"r38\">Row 38</div>",
+        "    <div class=\"row\" id=\"r39\">Row 39</div>",
+        "  </div>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { position: static; width: 200px; height: 150px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; scrollbar-color: #333333 #cccccc; }",
+        ".row { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; background: #dde6ff; }",
+        "#after { width: 100px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120,
+      "tolerance": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 40
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list"
+    }
+  ],
+  "expect": "fail"
+}

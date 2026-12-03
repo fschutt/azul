@@ -2,7 +2,7 @@
   "_source_hash": "e02f6b097766ef7e",
   "_source": "[manager/text_input] exercise the text_input manager by typing into a text input, then assert it keeps exactly one entry per live node, never two",
   "name": "text_input_one_entry_per_live_node_two_editors_e02f6b09",
-  "description": "Type into a text input (two editable nodes, revisiting the first) and assert the text_input manager keeps exactly one entry per live node, never two. [known failure 2026-12-03: text_input: No focused node - text input requires focus on contenteditable]",
+  "description": "Type into a text input (two editable nodes, revisiting the first) and assert the text_input manager keeps exactly one entry per live node, never two. [known failure 2026-12-03, E?: text_input: No focused node - text input requires focus on contenteditable]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

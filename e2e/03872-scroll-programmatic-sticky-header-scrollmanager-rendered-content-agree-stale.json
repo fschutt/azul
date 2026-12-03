@@ -2,7 +2,7 @@
   "_source_hash": "85593f3d33167cfe",
   "_source": "[scroll/programmatic] perform a programmatic scroll_node_to on a scroll container with a sticky header, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scroll_node_to_sticky_header_sound_damage_list_85593f3d",
-  "description": "Programmatic scroll_node_to on a scroll container with a sticky header: the ScrollManager offset matches the request and the rendered content agrees, with no stale row left at the old offset. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: exp]",
+  "description": "Programmatic scroll_node_to on a scroll container with a sticky header: the ScrollManager offset matches the request and the rendered content agrees, with no stale row left at the old offset. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

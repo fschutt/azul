@@ -1,0 +1,87 @@
+{
+  "_source_hash": "b1fcf24fd9fac209",
+  "_source": "[input/liveness] mount a contenteditable single-line input and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "text_input_liveness_contenteditable_single_line_b1fcf24f",
+  "description": "Mount a single-line contenteditable input, focus it, deliver a 200 character text_input, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" class=\"field\" contenteditable=\"true\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".field { width: 300px; height: 24px; margin: 20px; background: #ddeeff; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; overflow: hidden; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#input"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "The quick brown fox jumps over the lazy dog while the five boxing wizards jump quickly, and pack my box with five dozen liquor jugs. Sphinx of black quartz, judge my vow; how vexingly quick daft zebras jump!!"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

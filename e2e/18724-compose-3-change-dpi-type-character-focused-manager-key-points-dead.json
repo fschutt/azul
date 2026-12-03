@@ -1,0 +1,107 @@
+{
+  "_source_hash": "947705def44ff4b6",
+  "_source": "[compose/3] in one timeline, change the DPI, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then type a character into the focused node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "dpi_click_select_all_type_no_dead_manager_keys_editable_paragraph_947705de",
+  "description": "Change the DPI, click into an editable paragraph to focus it, select all with ctrl+a, type a character, and assert at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">Hello azul world</p>",
+        "  <div id=\"other\">neighbour</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 40px; background: #eeeeee; }",
+        "#other { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

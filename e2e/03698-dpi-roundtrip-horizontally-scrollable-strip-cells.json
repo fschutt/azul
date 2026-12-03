@@ -1,0 +1,122 @@
+{
+  "_source_hash": "5ae1ad76f520a7c9",
+  "_source": "[dpi/roundtrip] mount a horizontally scrollable strip of 40 cells, snapshot the frame, change the DPI scale from 1.0 to 2.0 via dpi_changed, let it settle, then change it back to 1.0 and assert the frame is pixel-identical to that first snapshot — the doubled scale changes the SCREENSHOT DIMENSIONS, so a one-way DPI change auto-passes every pixel assertion in the harness and only the round trip is a real comparison",
+  "name": "dpi_roundtrip_pixel_identical_scroll_strip_5ae1ad76",
+  "description": "Mount a horizontally scrollable strip of 40 cells, snapshot it, change DPI 1.0 -> 2.0 -> 1.0 via dpi_changed, and assert the settled frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell a\">1</div>",
+        "    <div class=\"cell b\">2</div>",
+        "    <div class=\"cell a\">3</div>",
+        "    <div class=\"cell b\">4</div>",
+        "    <div class=\"cell a\">5</div>",
+        "    <div class=\"cell b\">6</div>",
+        "    <div class=\"cell a\">7</div>",
+        "    <div class=\"cell b\">8</div>",
+        "    <div class=\"cell a\">9</div>",
+        "    <div class=\"cell b\">10</div>",
+        "    <div class=\"cell a\">11</div>",
+        "    <div class=\"cell b\">12</div>",
+        "    <div class=\"cell a\">13</div>",
+        "    <div class=\"cell b\">14</div>",
+        "    <div class=\"cell a\">15</div>",
+        "    <div class=\"cell b\">16</div>",
+        "    <div class=\"cell a\">17</div>",
+        "    <div class=\"cell b\">18</div>",
+        "    <div class=\"cell a\">19</div>",
+        "    <div class=\"cell b\">20</div>",
+        "    <div class=\"cell a\">21</div>",
+        "    <div class=\"cell b\">22</div>",
+        "    <div class=\"cell a\">23</div>",
+        "    <div class=\"cell b\">24</div>",
+        "    <div class=\"cell a\">25</div>",
+        "    <div class=\"cell b\">26</div>",
+        "    <div class=\"cell a\">27</div>",
+        "    <div class=\"cell b\">28</div>",
+        "    <div class=\"cell a\">29</div>",
+        "    <div class=\"cell b\">30</div>",
+        "    <div class=\"cell a\">31</div>",
+        "    <div class=\"cell b\">32</div>",
+        "    <div class=\"cell a\">33</div>",
+        "    <div class=\"cell b\">34</div>",
+        "    <div class=\"cell a\">35</div>",
+        "    <div class=\"cell b\">36</div>",
+        "    <div class=\"cell a\">37</div>",
+        "    <div class=\"cell b\">38</div>",
+        "    <div class=\"cell a\">39</div>",
+        "    <div class=\"cell b\">40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 120px; overflow-x: auto; overflow-y: hidden; background: #dddddd; }",
+        ".cell { width: 60px; height: 100px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; color: white; }",
+        ".a { background: #cc3333; }",
+        ".b { background: #3355cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "before"
+    }
+  ]
+}

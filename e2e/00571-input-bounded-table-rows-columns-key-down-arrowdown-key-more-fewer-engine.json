@@ -1,0 +1,87 @@
+{
+  "_source_hash": "f36df3e6e3710779",
+  "_source": "[input/bounded] mount a table with 20 rows and 5 columns and deliver a key_down of the ArrowDown key to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "key_down_arrow_down_bounded_work_table_20x5_f36df3e6",
+  "description": "Mount a 20-row, 5-column table and deliver an ArrowDown key_down: exactly one event pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\" tabindex=\"0\">",
+        "<table id=\"grid\">",
+        "<tr class=\"row\"><td>r0c0</td><td>r0c1</td><td>r0c2</td><td>r0c3</td><td>r0c4</td></tr>",
+        "<tr class=\"row\"><td>r1c0</td><td>r1c1</td><td>r1c2</td><td>r1c3</td><td>r1c4</td></tr>",
+        "<tr class=\"row\"><td>r2c0</td><td>r2c1</td><td>r2c2</td><td>r2c3</td><td>r2c4</td></tr>",
+        "<tr class=\"row\"><td>r3c0</td><td>r3c1</td><td>r3c2</td><td>r3c3</td><td>r3c4</td></tr>",
+        "<tr class=\"row\"><td>r4c0</td><td>r4c1</td><td>r4c2</td><td>r4c3</td><td>r4c4</td></tr>",
+        "<tr class=\"row\"><td>r5c0</td><td>r5c1</td><td>r5c2</td><td>r5c3</td><td>r5c4</td></tr>",
+        "<tr class=\"row\"><td>r6c0</td><td>r6c1</td><td>r6c2</td><td>r6c3</td><td>r6c4</td></tr>",
+        "<tr class=\"row\"><td>r7c0</td><td>r7c1</td><td>r7c2</td><td>r7c3</td><td>r7c4</td></tr>",
+        "<tr class=\"row\"><td>r8c0</td><td>r8c1</td><td>r8c2</td><td>r8c3</td><td>r8c4</td></tr>",
+        "<tr class=\"row\"><td>r9c0</td><td>r9c1</td><td>r9c2</td><td>r9c3</td><td>r9c4</td></tr>",
+        "<tr class=\"row\"><td>r10c0</td><td>r10c1</td><td>r10c2</td><td>r10c3</td><td>r10c4</td></tr>",
+        "<tr class=\"row\"><td>r11c0</td><td>r11c1</td><td>r11c2</td><td>r11c3</td><td>r11c4</td></tr>",
+        "<tr class=\"row\"><td>r12c0</td><td>r12c1</td><td>r12c2</td><td>r12c3</td><td>r12c4</td></tr>",
+        "<tr class=\"row\"><td>r13c0</td><td>r13c1</td><td>r13c2</td><td>r13c3</td><td>r13c4</td></tr>",
+        "<tr class=\"row\"><td>r14c0</td><td>r14c1</td><td>r14c2</td><td>r14c3</td><td>r14c4</td></tr>",
+        "<tr class=\"row\"><td>r15c0</td><td>r15c1</td><td>r15c2</td><td>r15c3</td><td>r15c4</td></tr>",
+        "<tr class=\"row\"><td>r16c0</td><td>r16c1</td><td>r16c2</td><td>r16c3</td><td>r16c4</td></tr>",
+        "<tr class=\"row\"><td>r17c0</td><td>r17c1</td><td>r17c2</td><td>r17c3</td><td>r17c4</td></tr>",
+        "<tr class=\"row\"><td>r18c0</td><td>r18c1</td><td>r18c2</td><td>r18c3</td><td>r18c4</td></tr>",
+        "<tr class=\"row\"><td>r19c0</td><td>r19c1</td><td>r19c2</td><td>r19c3</td><td>r19c4</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "#wrap { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#grid { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "td { width: 70px; height: 24px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#wrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

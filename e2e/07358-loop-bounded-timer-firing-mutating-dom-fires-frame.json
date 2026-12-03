@@ -2,7 +2,7 @@
   "_source_hash": "afe207a2a93446a8",
   "_source": "[loop/bounded] trigger a timer firing that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_dom_mutation_reaches_fixpoint_text_label_afe207a2",
-  "description": "A repeating timer that rewrites a text node every frame must make the engine reach a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "A repeating timer that rewrites a text node every frame must make the engine reach a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E?: assert_text: assert_text: selector '#label' text mismatch: expected fired, got fired 9]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

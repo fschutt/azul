@@ -1,0 +1,57 @@
+{
+  "_source_hash": "b4d1cb261b4e645c",
+  "_source": "[op/smoke] drive the snapshot_managers debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "snapshot_managers_accepted_basic_div_b4d1cb26",
+  "description": "Drive the snapshot_managers debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "snap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "snap",
+      "changed": []
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    }
+  ]
+}

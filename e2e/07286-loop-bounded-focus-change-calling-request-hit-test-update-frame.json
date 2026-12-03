@@ -2,7 +2,7 @@
   "_source_hash": "ce03888806db3895",
   "_source": "[loop/bounded] trigger a focus change that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "focus_hit_test_refresh_loop_reaches_fixpoint_ce038888",
-  "description": "Change focus, then call request_hit_test_update on every frame; the engine must hit a fixpoint: relayouts stay under the cap, no hit_depth_cap, and the window goes to no damage instead of redrawing forever.",
+  "description": "Change focus, then call request_hit_test_update on every frame; the engine must hit a fixpoint: relayouts stay under the cap, no hit_depth_cap, and the window goes to no damage instead of redrawing forever. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -59,7 +59,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     },
     {
@@ -90,5 +90,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

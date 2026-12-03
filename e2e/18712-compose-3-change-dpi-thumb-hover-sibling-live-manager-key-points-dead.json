@@ -1,0 +1,109 @@
+{
+  "_source_hash": "faa27640e031949f",
+  "_source": "[compose/3] in one timeline, change the DPI, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "dpi_then_thumb_drag_then_sibling_hover_no_dead_manager_keys_scroller_faa27640",
+  "description": "In one timeline change the DPI, drag the scrollbar thumb, hover a sibling node while the drag is live, and assert the managers' invariants (no key pointing at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"content\"></div>",
+        "  </div>",
+        "  <div id=\"sibling\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; }",
+        "#scroller { width: 200px; height: 300px; overflow-y: scroll; background: white; flex-shrink: 0; }",
+        "#content { width: 180px; height: 1500px; background: green; }",
+        "#sibling { width: 150px; height: 300px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sibling"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 275,
+      "y": 150,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

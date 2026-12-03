@@ -1,0 +1,106 @@
+{
+  "_source_hash": "ec983d6a600e325f",
+  "_source": "[dpi/damage] mount an absolutely positioned overlay above the content and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_overlay_full_damage_settles_ec983d6a",
+  "description": "Mount an absolutely positioned overlay above content at DPI 2.0, switch to DPI 1.0 via dpi_changed, assert layout and DOM regeneration ran, damage is full, and the window then settles to zero damage. [known failure 2026-12-03, E?: assert_changed: assert_changed: frame size changed between snapshot 'before' and now, so the pixel comparison is undefined — it is NOT evidence that anything was drawn. E]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"content\">",
+        "  <div id=\"a\" class=\"blk\"></div>",
+        "  <div id=\"b\" class=\"blk\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#content { position: relative; width: 400px; height: 300px; background: white; }",
+        ".blk { width: 120px; height: 60px; background: blue; }",
+        "#b { background: green; }",
+        "#overlay { position: absolute; left: 40px; top: 30px; width: 160px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192,
+      "tolerance": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 96,
+      "tolerance": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "8960e805635e5b1e",
   "_source": "[cross/X1] run a virtual-view scroll that has the node in its over-scan window to completion and assert invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
   "name": "scroll_into_view_agrees_with_scroll_manager_virtual_view_overscan_8960e805",
-  "description": "Scroll a virtual view within its over-scan window to completion, then scroll_into_view the view inside its outer scroller and assert invariant X1 (scroll_into_view and ScrollManager agree on the container and the amount scrolled). [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: after scroll_into_view, target (0, 4]",
+  "description": "Scroll a virtual view within its over-scan window to completion, then scroll_into_view the view inside its outer scroller and assert invariant X1 (scroll_into_view and ScrollManager agree on the container and the amount scrolled). [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: after scroll_into_view, target (0, 4) spans y ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

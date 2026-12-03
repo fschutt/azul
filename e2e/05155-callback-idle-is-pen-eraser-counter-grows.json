@@ -2,7 +2,7 @@
   "_source_hash": "f4d318527cd0cbb7",
   "_source": "[callback/idle] call CallbackInfo::is_pen_eraser on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "is_pen_eraser_idle_frames_no_damage_static_box_f4d31852",
-  "description": "Call CallbackInfo::is_pen_eraser on each of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_pen_eraser on each of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

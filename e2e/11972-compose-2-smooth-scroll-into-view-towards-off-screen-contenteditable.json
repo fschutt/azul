@@ -1,0 +1,128 @@
+{
+  "_source_hash": "72459555baf33682",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scroll_into_view_smooth_then_caret_blink_no_dead_node_refs_72459555",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\">far away</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 300px; height: 100px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor { height: 30px; background: lightblue; }",
+        "#spacer { height: 600px; background: lightgray; }",
+        "#target { height: 30px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#target"
+    }
+  ]
+}

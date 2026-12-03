@@ -2,7 +2,7 @@
   "_source_hash": "1de80e4211a4aa00",
   "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it keeps exactly one entry per live node, never two",
   "name": "media_player_one_entry_per_node_video_1de80e42",
-  "description": "Call media_play, media_seek and media_pause on a <video> node, then assert the media_player manager keeps exactly one entry per live node and never two. [known failure 2026-12-03: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"PlaybackState { position_s: 0.0, duration_s: 60.0, volume: 1]",
+  "description": "Call media_play, media_seek and media_pause on a <video> node, then assert the media_player manager keeps exactly one entry per live node and never two. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"PlaybackState { position_s: 0.0, duration_s: 60.0, volume: 1.0, playin]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

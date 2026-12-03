@@ -1,0 +1,118 @@
+{
+  "_source_hash": "3a9548681410f9f8",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its align-items from stretch to center via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "align_items_override_damages_then_settles_scroll_strip_3a954868",
+  "description": "Mount a horizontally scrollable strip of 40 cells, override align-items from stretch to center, assert the change produces damage and changed pixels, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell\">a</div>",
+        "<div class=\"cell\">b</div>",
+        "<div class=\"cell\">c</div>",
+        "<div class=\"cell\">d</div>",
+        "<div class=\"cell\">e</div>",
+        "<div class=\"cell\">f</div>",
+        "<div class=\"cell\">g</div>",
+        "<div class=\"cell\">h</div>",
+        "<div class=\"cell\">i</div>",
+        "<div class=\"cell\">j</div>",
+        "<div class=\"cell\">k</div>",
+        "<div class=\"cell\">l</div>",
+        "<div class=\"cell\">m</div>",
+        "<div class=\"cell\">n</div>",
+        "<div class=\"cell\">o</div>",
+        "<div class=\"cell\">p</div>",
+        "<div class=\"cell\">q</div>",
+        "<div class=\"cell\">r</div>",
+        "<div class=\"cell\">s</div>",
+        "<div class=\"cell\">t</div>",
+        "<div class=\"cell\">a</div>",
+        "<div class=\"cell\">b</div>",
+        "<div class=\"cell\">c</div>",
+        "<div class=\"cell\">d</div>",
+        "<div class=\"cell\">e</div>",
+        "<div class=\"cell\">f</div>",
+        "<div class=\"cell\">g</div>",
+        "<div class=\"cell\">h</div>",
+        "<div class=\"cell\">i</div>",
+        "<div class=\"cell\">j</div>",
+        "<div class=\"cell\">k</div>",
+        "<div class=\"cell\">l</div>",
+        "<div class=\"cell\">m</div>",
+        "<div class=\"cell\">n</div>",
+        "<div class=\"cell\">o</div>",
+        "<div class=\"cell\">p</div>",
+        "<div class=\"cell\">q</div>",
+        "<div class=\"cell\">r</div>",
+        "<div class=\"cell\">s</div>",
+        "<div class=\"cell\">t</div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; align-items: stretch; overflow-x: auto; overflow-y: hidden; width: 400px; height: 120px; background: white; }",
+        ".cell { width: 50px; flex-shrink: 0; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

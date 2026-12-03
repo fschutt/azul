@@ -1,0 +1,92 @@
+{
+  "_source_hash": "a0540a63b210bbeb",
+  "_source": "[input/over-invalidation] mount a single grey button with a :hover rule and deliver a swipe gesture to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "swipe_no_overinvalidation_hover_button_a0540a63",
+  "description": "Mount a single grey button with a :hover rule, deliver a swipe gesture and assert no damage, pixel-identical frame, at most one event pass, zero DOM regens and zero layout passes; then recolour the button via set_node_css_override as a positive control that does produce damage and changes pixels. [known failure 2026-12-03, E?: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenario cannot b]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".btn { width: 120px; height: 40px; background: grey; }",
+        ".btn:hover { background: grey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "swipe",
+      "dir": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

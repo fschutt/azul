@@ -1,0 +1,132 @@
+{
+  "_source_hash": "a71af48da3aed881",
+  "_source": "[fuzz/branch-delete] take this mutate/insert-prev-sibling scenario: «start a node drag on the node, then insert a new PRECEDING sibling so every following NodeId is renumbered immediately after mouse_down, before any movement, assert the interaction either completes or is cleanly cancelled, and every state machine ends idle». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "fuzz_delete_parent_before_insert_prev_sibling_drag_a71af48d",
+  "description": "Mouse_down on a draggable node, then delete the insert's parent before the insert_node step adds a preceding sibling; the window must stay alive, settle, and keep its managers consistent. [known failure 2026-12-03, E?: assert_node_count: assert_node_count: selector '#list' count mismatch: expected 0, got 1]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div id=\"item\" draggable=\"true\">Drag</div>",
+        "    <div id=\"other\">Other</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; }",
+        "#item { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        "#other { width: 100px; height: 40px; background: green; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#list",
+      "may_refuse": true
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#list",
+      "node_type": "div",
+      "position": 0,
+      "classes": [
+        "prev"
+      ],
+      "id": "newprev",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#list",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

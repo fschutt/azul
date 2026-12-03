@@ -1,0 +1,95 @@
+{
+  "_source_hash": "81a0bbca422722b6",
+  "_source": "[input/liveness] mount a sticky header above a scrolling body and deliver a key_down of the ArrowDown key to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "key_down_arrow_down_repaints_rects_patch_sticky_header_scroll_body_81a0bbca",
+  "description": "Mount a sticky header above a scrolling body, deliver an ArrowDown key_down to the focused scroller, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch rather than a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\"></div>",
+        "  <div id=\"body\" tabindex=\"0\">",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 40px; background: blue; }",
+        "#body { width: 400px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 380px; height: 50px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#body"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.9
+    }
+  ]
+}

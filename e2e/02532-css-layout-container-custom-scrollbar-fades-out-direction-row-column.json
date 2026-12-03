@@ -1,0 +1,127 @@
+{
+  "_source_hash": "05be2aaa81b31d88",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its flex-direction from row to column via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_direction_override_damages_then_settles_scroller_40_rows_05be2aaa",
+  "description": "Mount a 40-row scrolling flex container with a fading custom scrollbar, switch flex-direction from row to column via set_node_css_override, assert the change first produces damage and changed pixels, and the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"r a\" id=\"r0\"></div>",
+        "<div class=\"r b\" id=\"r1\"></div>",
+        "<div class=\"r a\" id=\"r2\"></div>",
+        "<div class=\"r b\" id=\"r3\"></div>",
+        "<div class=\"r a\" id=\"r4\"></div>",
+        "<div class=\"r b\" id=\"r5\"></div>",
+        "<div class=\"r a\" id=\"r6\"></div>",
+        "<div class=\"r b\" id=\"r7\"></div>",
+        "<div class=\"r a\" id=\"r8\"></div>",
+        "<div class=\"r b\" id=\"r9\"></div>",
+        "<div class=\"r a\" id=\"r10\"></div>",
+        "<div class=\"r b\" id=\"r11\"></div>",
+        "<div class=\"r a\" id=\"r12\"></div>",
+        "<div class=\"r b\" id=\"r13\"></div>",
+        "<div class=\"r a\" id=\"r14\"></div>",
+        "<div class=\"r b\" id=\"r15\"></div>",
+        "<div class=\"r a\" id=\"r16\"></div>",
+        "<div class=\"r b\" id=\"r17\"></div>",
+        "<div class=\"r a\" id=\"r18\"></div>",
+        "<div class=\"r b\" id=\"r19\"></div>",
+        "<div class=\"r a\" id=\"r20\"></div>",
+        "<div class=\"r b\" id=\"r21\"></div>",
+        "<div class=\"r a\" id=\"r22\"></div>",
+        "<div class=\"r b\" id=\"r23\"></div>",
+        "<div class=\"r a\" id=\"r24\"></div>",
+        "<div class=\"r b\" id=\"r25\"></div>",
+        "<div class=\"r a\" id=\"r26\"></div>",
+        "<div class=\"r b\" id=\"r27\"></div>",
+        "<div class=\"r a\" id=\"r28\"></div>",
+        "<div class=\"r b\" id=\"r29\"></div>",
+        "<div class=\"r a\" id=\"r30\"></div>",
+        "<div class=\"r b\" id=\"r31\"></div>",
+        "<div class=\"r a\" id=\"r32\"></div>",
+        "<div class=\"r b\" id=\"r33\"></div>",
+        "<div class=\"r a\" id=\"r34\"></div>",
+        "<div class=\"r b\" id=\"r35\"></div>",
+        "<div class=\"r a\" id=\"r36\"></div>",
+        "<div class=\"r b\" id=\"r37\"></div>",
+        "<div class=\"r a\" id=\"r38\"></div>",
+        "<div class=\"r b\" id=\"r39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { display: flex; flex-direction: row; width: 400px; height: 300px; overflow: auto; background: white; -azul-scrollbar-fade-delay: 100ms; -azul-scrollbar-fade-duration: 100ms; }",
+        ".r { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

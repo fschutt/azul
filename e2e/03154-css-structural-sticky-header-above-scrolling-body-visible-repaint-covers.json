@@ -1,0 +1,84 @@
+{
+  "_source_hash": "4e7cd807db82970d",
+  "_source": "[css/structural] mount a sticky header above a scrolling body and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_hidden_repaint_sound_sticky_header_4e7cd807",
+  "description": "Mount a sticky header above a scrolling body, change the header's overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel and the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "  <div id=\"content\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#page { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#header { position: sticky; top: 0px; z-index: 10; width: 200px; height: 50px; background: red; overflow: visible; }",
+        "#kid { width: 100px; height: 120px; background: blue; flex-shrink: 0; }",
+        "#content { width: 400px; height: 800px; background: lightgray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

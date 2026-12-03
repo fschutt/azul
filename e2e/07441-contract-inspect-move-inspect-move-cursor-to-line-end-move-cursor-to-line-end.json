@@ -1,0 +1,71 @@
+{
+  "_source_hash": "aad601be0a0caa02",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0} and wait_frame, then call inspect_move_cursor_to_line_end on #ed and keep its result, then call move_cursor_to_line_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_cursor_to_line_end_matches_inspect_contenteditable_wrapped_aad601be",
+  "description": "In a 120px-wide contenteditable that wraps onto two or more lines, the cursor that move_cursor_to_line_end leaves from byte 0 is the cursor inspect_move_cursor_to_line_end predicted.",
+  "pending": "no op compares two earlier responses, so equality of the inspected cursor and the moved cursor (byte and affinity) is only bounded here: both offsets must fall on the first line's end, byte 10 or 11 for a 15-char line",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_end",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "at_least": 10,
+      "at_most": 11
+    },
+    {
+      "op": "move_cursor_to_line_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "at_least": 10,
+      "at_most": 11
+    }
+  ]
+}

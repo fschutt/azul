@@ -1,0 +1,104 @@
+{
+  "_source_hash": "2af754c9c416492a",
+  "_source": "[dpi/roundtrip] mount a form with three focusable fields and a submit button, snapshot the frame, change the DPI scale from 1.0 to 2.0 via dpi_changed, let it settle, then change it back to 1.0 and assert the frame is pixel-identical to that first snapshot — the doubled scale changes the SCREENSHOT DIMENSIONS, so a one-way DPI change auto-passes every pixel assertion in the harness and only the round trip is a real comparison",
+  "name": "dpi_roundtrip_pixel_identical_form_fields_2af754c9",
+  "description": "Mount a form with three focusable fields and a submit button, snapshot the frame, change DPI 1.0 -> 2.0 -> 1.0 via dpi_changed, let it settle, and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "  <button id=\"submit\" class=\"btn\" tabindex=\"0\">Submit</button>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; padding: 10px; }",
+        ".field { width: 200px; height: 30px; margin-bottom: 10px; background: #dde8ff; border: 2px solid #335599; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn { width: 100px; height: 36px; background: #22aa44; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "first",
+      "threshold": 0,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "first",
+      "threshold": 0
+    }
+  ]
+}

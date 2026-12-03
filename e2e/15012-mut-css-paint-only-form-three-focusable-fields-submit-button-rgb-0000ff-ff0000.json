@@ -1,0 +1,131 @@
+{
+  "_source_hash": "60307ccafa48a70b",
+  "_source": "[mut/css/paint-only] mount a form with three focusable fields and a submit button and change its background-color from rgb(1e10,-1e10,0) to #0000ff via set_node_css_override; HOSTILE VALUE: the color `#ff0000` is replaced by rgb(1e10,-1e10,0); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_override_hostile_color_survives_form_60307cca",
+  "description": "Mount a form with three focusable fields and a submit button, override its background-color with the hostile rgb(1e10,-1e10,0), then with #0000ff, and assert the window still renders, answers finite rects, settles, keeps manager invariants and takes a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"0\" />",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"0\" />",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"0\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { width: 300px; height: 200px; background-color: #ff0000; display: flex; flex-direction: column; }",
+        "input { width: 200px; height: 24px; font-family: \"Azul Mock Mono\"; }",
+        "button { width: 80px; height: 30px; font-family: \"Azul Mock Mono\"; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-color",
+      "value": "rgb(1e10,-1e10,0)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-color",
+      "value": "#0000ff",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

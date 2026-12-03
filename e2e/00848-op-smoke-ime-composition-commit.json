@@ -1,0 +1,69 @@
+{
+  "_source_hash": "f7f33c83314409f3",
+  "_source": "[op/smoke] drive the ime_composition_commit debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "ime_composition_commit_accepted_contenteditable_f7f33c83",
+  "description": "Drive the ime_composition_commit debug op against a mounted DOM with a focused contenteditable, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">abc</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "ime_composition_update",
+      "text": "にほ"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "ime_composition_commit",
+      "text": "日本"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_dom",
+      "min_node_count": 1,
+      "contains": "editor"
+    }
+  ]
+}

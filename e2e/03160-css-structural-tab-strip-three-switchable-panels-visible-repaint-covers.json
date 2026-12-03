@@ -1,0 +1,102 @@
+{
+  "_source_hash": "ed4b5fd3e014a730",
+  "_source": "[css/structural] mount a tab strip with three switchable panels and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_hidden_repaint_sound_settles_tab_strip_ed4b5fd3",
+  "description": "Mount a tab strip with three switchable panels, change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel (Full counts as a structural change) and the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div id=\"tabbar\">",
+        "      <div class=\"tab\" id=\"tab1\"></div>",
+        "      <div class=\"tab\" id=\"tab2\"></div>",
+        "      <div class=\"tab\" id=\"tab3\"></div>",
+        "    </div>",
+        "    <div id=\"panels\">",
+        "      <div class=\"panel active\" id=\"p1\"></div>",
+        "      <div class=\"panel\" id=\"p2\"></div>",
+        "      <div class=\"panel\" id=\"p3\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: column; width: 200px; height: 100px; background: red; overflow: visible; }",
+        "#tabbar { display: flex; flex-direction: row; height: 30px; flex-shrink: 0; }",
+        ".tab { width: 60px; height: 30px; background: green; }",
+        "#panels { width: 100px; height: 200px; flex-shrink: 0; }",
+        ".panel { display: none; }",
+        ".panel.active { display: block; width: 100px; height: 200px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

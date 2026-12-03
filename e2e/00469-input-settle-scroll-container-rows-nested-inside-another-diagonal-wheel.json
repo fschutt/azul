@@ -1,0 +1,171 @@
+{
+  "_source_hash": "13d7e3a0639f8662",
+  "_source": "[input/settle] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a diagonal wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_diagonal_nested_scroll_settles_nested_scrollers_13d7e3a0",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, deliver a diagonal wheel scroll, assert the event produces damage, that paint damage is zero within 5 frames, and that it stays zero 3 frames later. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 5 frame(s) since the counter reset, got 4103]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"r ra\">i1</div>",
+        "<div class=\"r rb\">i2</div>",
+        "<div class=\"r ra\">i3</div>",
+        "<div class=\"r rb\">i4</div>",
+        "<div class=\"r ra\">i5</div>",
+        "<div class=\"r rb\">i6</div>",
+        "<div class=\"r ra\">i7</div>",
+        "<div class=\"r rb\">i8</div>",
+        "<div class=\"r ra\">i9</div>",
+        "<div class=\"r rb\">i10</div>",
+        "<div class=\"r ra\">i11</div>",
+        "<div class=\"r rb\">i12</div>",
+        "<div class=\"r ra\">i13</div>",
+        "<div class=\"r rb\">i14</div>",
+        "<div class=\"r ra\">i15</div>",
+        "<div class=\"r rb\">i16</div>",
+        "<div class=\"r ra\">i17</div>",
+        "<div class=\"r rb\">i18</div>",
+        "<div class=\"r ra\">i19</div>",
+        "<div class=\"r rb\">i20</div>",
+        "<div class=\"r ra\">i21</div>",
+        "<div class=\"r rb\">i22</div>",
+        "<div class=\"r ra\">i23</div>",
+        "<div class=\"r rb\">i24</div>",
+        "<div class=\"r ra\">i25</div>",
+        "<div class=\"r rb\">i26</div>",
+        "<div class=\"r ra\">i27</div>",
+        "<div class=\"r rb\">i28</div>",
+        "<div class=\"r ra\">i29</div>",
+        "<div class=\"r rb\">i30</div>",
+        "<div class=\"r ra\">i31</div>",
+        "<div class=\"r rb\">i32</div>",
+        "<div class=\"r ra\">i33</div>",
+        "<div class=\"r rb\">i34</div>",
+        "<div class=\"r ra\">i35</div>",
+        "<div class=\"r rb\">i36</div>",
+        "<div class=\"r ra\">i37</div>",
+        "<div class=\"r rb\">i38</div>",
+        "<div class=\"r ra\">i39</div>",
+        "<div class=\"r rb\">i40</div>",
+        "</div>",
+        "<div class=\"r2 ra\">o1</div>",
+        "<div class=\"r2 rb\">o2</div>",
+        "<div class=\"r2 ra\">o3</div>",
+        "<div class=\"r2 rb\">o4</div>",
+        "<div class=\"r2 ra\">o5</div>",
+        "<div class=\"r2 rb\">o6</div>",
+        "<div class=\"r2 ra\">o7</div>",
+        "<div class=\"r2 rb\">o8</div>",
+        "<div class=\"r2 ra\">o9</div>",
+        "<div class=\"r2 rb\">o10</div>",
+        "<div class=\"r2 ra\">o11</div>",
+        "<div class=\"r2 rb\">o12</div>",
+        "<div class=\"r2 ra\">o13</div>",
+        "<div class=\"r2 rb\">o14</div>",
+        "<div class=\"r2 ra\">o15</div>",
+        "<div class=\"r2 rb\">o16</div>",
+        "<div class=\"r2 ra\">o17</div>",
+        "<div class=\"r2 rb\">o18</div>",
+        "<div class=\"r2 ra\">o19</div>",
+        "<div class=\"r2 rb\">o20</div>",
+        "<div class=\"r2 ra\">o21</div>",
+        "<div class=\"r2 rb\">o22</div>",
+        "<div class=\"r2 ra\">o23</div>",
+        "<div class=\"r2 rb\">o24</div>",
+        "<div class=\"r2 ra\">o25</div>",
+        "<div class=\"r2 rb\">o26</div>",
+        "<div class=\"r2 ra\">o27</div>",
+        "<div class=\"r2 rb\">o28</div>",
+        "<div class=\"r2 ra\">o29</div>",
+        "<div class=\"r2 rb\">o30</div>",
+        "<div class=\"r2 ra\">o31</div>",
+        "<div class=\"r2 rb\">o32</div>",
+        "<div class=\"r2 ra\">o33</div>",
+        "<div class=\"r2 rb\">o34</div>",
+        "<div class=\"r2 ra\">o35</div>",
+        "<div class=\"r2 rb\">o36</div>",
+        "<div class=\"r2 ra\">o37</div>",
+        "<div class=\"r2 rb\">o38</div>",
+        "<div class=\"r2 ra\">o39</div>",
+        "<div class=\"r2 rb\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 380px; height: 280px; overflow: auto; background: #dddddd; }",
+        "#inner { width: 250px; height: 150px; overflow: auto; background: #cccccc; }",
+        "#inner .r { width: 500px; height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#outer .r2 { width: 700px; height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".ra { background: #ff8888; }",
+        ".rb { background: #88aaff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 50,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

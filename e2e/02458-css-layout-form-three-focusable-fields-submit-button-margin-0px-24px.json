@@ -1,0 +1,72 @@
+{
+  "_source_hash": "fa169a44dc33d80d",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its margin from 0px to 24px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "margin_override_repaints_without_underpaint_form_fields_fa169a44",
+  "description": "Mount a form with three focusable fields and a submit button, change its margin from 0px to 24px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\"/>",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\"/>",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\"/>",
+        "    <button id=\"submit\" class=\"btn\" tabindex=\"4\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: column; margin: 0px; width: 200px; background: lightblue; }",
+        ".field { width: 180px; height: 30px; background: yellow; border: 2px solid black; }",
+        ".btn { width: 100px; height: 30px; background: green; color: white; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": false,
+      "pixel_identity": true
+    }
+  ]
+}

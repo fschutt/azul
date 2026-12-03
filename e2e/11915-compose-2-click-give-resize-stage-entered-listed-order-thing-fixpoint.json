@@ -1,0 +1,96 @@
+{
+  "_source_hash": "60467ee09fe5eab1",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then resize the window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "focus_select_all_resize_reach_fixpoint_paragraph_60467ee0",
+  "description": "Click into a text paragraph to focus it, select all with ctrl+a, then resize the window; every stage is entered in order and everything settles to a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected focus_set -> selection_grew -> damage_full, got missing [selection_grew]; ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">The quick brown fox jumps over the lazy dog</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; height: 200px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "selection_grew",
+        "damage_full"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

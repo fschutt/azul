@@ -1,0 +1,86 @@
+{
+  "_source_hash": "0b6e73f3710793fb",
+  "_source": "[callback/patch] call CallbackInfo::change_node_image from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "change_node_image_repaint_incremental_matches_oracle_img_0b6e73f3",
+  "description": "Swap an img's picture the way CallbackInfo::change_node_image does and assert the repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
+  "pending": "no op calls CallbackInfo::change_node_image: set_node_image (a debug-op image swap) is used as the closest stand-in and no click callback drives it",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".pic { width: 100px; height: 100px; flex-shrink: 0; }",
+        "#side { width: 80px; height: 80px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 100,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 100,
+      "color": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

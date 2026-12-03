@@ -1,0 +1,111 @@
+{
+  "_source_hash": "c58cc3712d2f4ed7",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_drag_select_hover_fixpoint_c58cc371",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, hover a sibling while the drag is live, and assert the stages are entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_patch -> drag_active -> selection_grew -> hover_active, got missing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><span id=\"ta\">A</span><span id=\"tb\">B</span></div>",
+        "<div id=\"panel\">",
+        "<div id=\"tab_a\" class=\"pane\"><p class=\"t\">First tab body text, quite long</p></div>",
+        "<div id=\"tab_b\" class=\"pane hidden\"><p class=\"t\">Second tab text that is long enough to select</p></div>",
+        "</div>",
+        "<div id=\"side\">Sibling</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { height: 30px; background: gray; }",
+        "#panel { width: 400px; height: 100px; background: lightyellow; }",
+        ".pane { width: 400px; height: 100px; }",
+        ".hidden { display: none; }",
+        ".t { margin: 0; font-family: \"Azul Mock Mono\"; font-size: 20px; height: 50px; }",
+        "#side { width: 400px; height: 60px; margin-top: 0px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#side:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "pane",
+        "hidden"
+      ],
+      "id": "tab_a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "pane"
+      ],
+      "id": "tab_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 45
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 45
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#side"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 160
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_patch",
+        "drag_active",
+        "selection_grew",
+        "hover_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

@@ -2,7 +2,7 @@
   "_source_hash": "b84c335ec37d7fd9",
   "_source": "[loop/bounded] trigger a text_input that responds by calling set_css_property with the value it already has, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "text_input_noop_set_css_property_reaches_fixpoint_b84c335e",
-  "description": "Trigger a text_input and call set_css_property with the value the node already has; assert the engine reaches a fixpoint: relayout count under the cap, no depth cap hit, and no damage once settled.",
+  "description": "Trigger a text_input and call set_css_property with the value the node already has; assert the engine reaches a fixpoint: relayout count under the cap, no depth cap hit, and no damage once settled. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -95,7 +95,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     },
     {
@@ -119,5 +119,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

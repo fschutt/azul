@@ -1,0 +1,103 @@
+{
+  "_source_hash": "6fb17e919e433e9f",
+  "_source": "[resize/noop] window starts at 800x600 with a form with three focusable fields and a submit button and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_noop_form_fields_6fb17e91",
+  "description": "Window starts at 800x600 with a form of three focusable fields and a submit button; resizing to the exact same 800x600 is recognised as a no-op (no event pass, zero layout passes, no paint damage, identical pixels), and a background-color override afterwards is a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\"/>",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\"/>",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\"/>",
+        "    <button id=\"submit\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 800px; height: 600px; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; background: #dddddd; }",
+        ".field { width: 200px; height: 30px; background: #ffffff; margin: 5px; }",
+        "#submit { width: 100px; height: 36px; background: #3366cc; margin: 5px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#submit"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-color",
+      "value": "#cc2222"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

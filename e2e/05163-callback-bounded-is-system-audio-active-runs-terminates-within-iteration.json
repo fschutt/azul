@@ -2,7 +2,7 @@
   "_source_hash": "2dbfbc340a16f28b",
   "_source": "[callback/bounded] call CallbackInfo::is_system_audio_active from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
   "name": "callback_is_system_audio_active_terminates_within_budget_2dbfbc34",
-  "description": "Call CallbackInfo::is_system_audio_active from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_system_audio_active from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -36,13 +36,6 @@
       "op": "is_system_audio_active"
     },
     {
-      "op": "wait_frame"
-    },
-    {
-      "op": "wait",
-      "ms": 100
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "is_system_audio_active"
@@ -51,6 +44,13 @@
       "op": "assert_response",
       "path": "result",
       "type": "bool"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
     },
     {
       "op": "assert_work_bounded",

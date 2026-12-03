@@ -2,7 +2,7 @@
   "_source_hash": "1abac98ce4f809e7",
   "_source": "[loop/bounded] trigger a keypress that responds by calling set_css_property with the value it already has, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "keypress_noop_set_css_property_reaches_fixpoint_box_1abac98c",
-  "description": "Press a key, then call set_css_property with the value the node already has; the engine must reach a fixpoint: relayout count under the cap, no depth cap hit, and the window ends with no damage instead of redrawing forever, with a real background change as a positive control. [known failure 2026-12-03: focus_node: focus_node: '#box' resolves to node 5 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable,]",
+  "description": "Press a key, then call set_css_property with the value the node already has; the engine must reach a fixpoint: relayout count under the cap, no depth cap hit, and the window ends with no damage instead of redrawing forever, with a real background change as a positive control. [known failure 2026-12-03, E?: focus_node: focus_node: '#box' resolves to node 5 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabind]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,8 +2,7 @@
   "_source_hash": "318369e58b7114b9",
   "_source": "[loop/bounded] trigger a timer firing that responds by calling set_css_property with the value it already has, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_noop_set_css_property_reaches_fixpoint_box_318369e5",
-  "description": "A repeating timer fires while a set_css_property writes the value the node already has; the engine must reach a fixpoint (bounded relayouts, no depth cap, no damage), and a real value change afterwards must still repaint.",
-  "pending": "no op makes a timer callback call set_css_property: add_timer only rewrites a text node, so the same-value set_css_property is driven from the timeline while the timer fires",
+  "description": "A repeating timer fires while a set_css_property writes the value the node already has; the engine must reach a fixpoint (bounded relayouts, no depth cap, no damage), and a real value change afterwards must still repaint. [known failure 2026-12-03, E?: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 70 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -36,7 +35,7 @@
     },
     {
       "op": "add_timer",
-      "timer_id": 1,
+      "timer_id": 257,
       "interval_ms": 50,
       "node_id": 3,
       "text": "tick"
@@ -79,7 +78,7 @@
     },
     {
       "op": "remove_timer",
-      "timer_id": 1
+      "timer_id": 257
     },
     {
       "op": "wait",
@@ -122,5 +121,6 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

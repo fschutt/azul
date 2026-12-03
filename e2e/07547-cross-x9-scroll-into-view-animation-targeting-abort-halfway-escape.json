@@ -1,0 +1,121 @@
+{
+  "_source_hash": "baeedd399bf8bb1b",
+  "_source": "[cross/X9] run a scroll_into_view animation targeting the node and abort it halfway with an Escape keypress, then assert invariant X9 still holds: scrollbar_fade_active returns to false within the fade duration of the last scroll",
+  "name": "scroll_into_view_abort_escape_x9_fade_inactive_scroller_baeedd39",
+  "description": "Run a smooth scroll_into_view animation toward a node, abort it halfway with an Escape keypress, then assert cross-manager invariant X9 holds and the scrollbar fade state returns to inactive within the fade duration of the last scroll. [known failure 2026-12-03, E?: assert_state_machines_idle: assert_state_machines_idle: 1 state machine(s) did not settle after the interaction ended: expected every state machine idle, got scroll_manag]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"r12\">Row 12</div>",
+        "    <div class=\"row\" id=\"r13\">Row 13</div>",
+        "    <div class=\"row\" id=\"r14\">Row 14</div>",
+        "    <div class=\"row\" id=\"r15\">Row 15</div>",
+        "    <div class=\"row\" id=\"r16\">Row 16</div>",
+        "    <div class=\"row\" id=\"r17\">Row 17</div>",
+        "    <div class=\"row\" id=\"r18\">Row 18</div>",
+        "    <div class=\"row\" id=\"r19\">Row 19</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 40px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r18",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X9"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

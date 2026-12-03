@@ -2,7 +2,7 @@
   "_source_hash": "d8e6ee316ae875f5",
   "_source": "[resize/settle] window starts at 400x300 with an image node inside a flex row and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_height_only_settles_image_flex_row_d8e6ee31",
-  "description": "Window starts at 400x300 with an image in a flex row, is resized to 400x900 (height only); the resize costs at least one layout pass and one DOM regeneration, the window is back to zero paint damage within 6 frames, stays at zero damage 3 frames later, and never trips the event recursion depth cap. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: no bound given — at least one of max_relayouts, min_relayouts, exact_relayouts, max_dom_regens, min_dom_regens, exact_]",
+  "description": "Window starts at 400x300 with an image in a flex row, is resized to 400x900 (height only); the resize costs at least one layout pass and one DOM regeneration, the window is back to zero paint damage within 6 frames, stays at zero damage 3 frames later, and never trips the event recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -97,8 +97,8 @@
       "kind": "none"
     },
     {
-      "op": "assert_work_bounded"
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
     }
-  ],
-  "expect": "fail"
+  ]
 }

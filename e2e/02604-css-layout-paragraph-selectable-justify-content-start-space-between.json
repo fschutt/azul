@@ -1,0 +1,70 @@
+{
+  "_source_hash": "6e5e9360425baf6f",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its justify-content from flex-start to space-between via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "justify_content_override_damages_then_settles_flex_row_6e5e9360",
+  "description": "Mount a flex row of selectable paragraphs, switch its justify-content from flex-start to space-between with set_node_css_override, assert the change first produces non-empty damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <p id=\"left\" class=\"item\">Selectable left text</p>",
+        "  <p id=\"right\" class=\"item\">Selectable right text</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#row { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 60px; background: white; }",
+        ".item { width: 100px; height: 60px; margin: 0px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 12px; user-select: text; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1,
+      "which": "present"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

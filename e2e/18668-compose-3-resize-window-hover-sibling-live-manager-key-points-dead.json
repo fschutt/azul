@@ -1,0 +1,119 @@
+{
+  "_source_hash": "e58cbaf0b1a7a254",
+  "_source": "[compose/3] in one timeline, resize the window, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "resize_drag_thumb_hover_sibling_no_dead_manager_keys_scroller_e58cbaf0",
+  "description": "In one timeline: resize the window, drag the scrollbar thumb, hover a sibling node while the drag is live, and assert the managers hold no key pointing at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"scroller\"><div id=\"content\"></div></div>",
+        "  <div id=\"sib\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#row { display: flex; flex-direction: row; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: white; flex-shrink: 0; }",
+        "#content { width: 150px; height: 800px; background: green; }",
+        "#sib { width: 100px; height: 100px; background: orange; flex-shrink: 0; }",
+        "#sib:hover { background: purple; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sib"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 250,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

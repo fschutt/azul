@@ -1,0 +1,92 @@
+{
+  "_source_hash": "3f4b28e0057564ae",
+  "_source": "[input/bounded] mount a vertically scrollable list of 40 rows and deliver a diagonal wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_diagonal_work_bounded_scroll_list_3f4b28e0",
+  "description": "Mount a vertically scrollable list of 40 rows, deliver a diagonal wheel scroll, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and the depth cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1</div>",
+        "<div class=\"row\">Row 2</div>",
+        "<div class=\"row\">Row 3</div>",
+        "<div class=\"row\">Row 4</div>",
+        "<div class=\"row\">Row 5</div>",
+        "<div class=\"row\">Row 6</div>",
+        "<div class=\"row\">Row 7</div>",
+        "<div class=\"row\">Row 8</div>",
+        "<div class=\"row\">Row 9</div>",
+        "<div class=\"row\">Row 10</div>",
+        "<div class=\"row\">Row 11</div>",
+        "<div class=\"row\">Row 12</div>",
+        "<div class=\"row\">Row 13</div>",
+        "<div class=\"row\">Row 14</div>",
+        "<div class=\"row\">Row 15</div>",
+        "<div class=\"row\">Row 16</div>",
+        "<div class=\"row\">Row 17</div>",
+        "<div class=\"row\">Row 18</div>",
+        "<div class=\"row\">Row 19</div>",
+        "<div class=\"row\">Row 20</div>",
+        "<div class=\"row\">Row 21</div>",
+        "<div class=\"row\">Row 22</div>",
+        "<div class=\"row\">Row 23</div>",
+        "<div class=\"row\">Row 24</div>",
+        "<div class=\"row\">Row 25</div>",
+        "<div class=\"row\">Row 26</div>",
+        "<div class=\"row\">Row 27</div>",
+        "<div class=\"row\">Row 28</div>",
+        "<div class=\"row\">Row 29</div>",
+        "<div class=\"row\">Row 30</div>",
+        "<div class=\"row\">Row 31</div>",
+        "<div class=\"row\">Row 32</div>",
+        "<div class=\"row\">Row 33</div>",
+        "<div class=\"row\">Row 34</div>",
+        "<div class=\"row\">Row 35</div>",
+        "<div class=\"row\">Row 36</div>",
+        "<div class=\"row\">Row 37</div>",
+        "<div class=\"row\">Row 38</div>",
+        "<div class=\"row\">Row 39</div>",
+        "<div class=\"row\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ddeeff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": -40,
+      "delta_y": -120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

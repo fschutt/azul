@@ -1,0 +1,61 @@
+{
+  "_source_hash": "1aded574dc213592",
+  "_source": "[op/smoke] drive the global_hotkey_answer debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "global_hotkey_answer_accepted_basic_dom_1aded574",
+  "description": "Drive the global_hotkey_answer debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: global_hotkey_answer: global_hotkey_answer: the simulated backend is not installed (run with AZ_BACKEND=headless)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "taken"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 1
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    }
+  ],
+  "expect": "fail"
+}

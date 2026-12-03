@@ -1,0 +1,121 @@
+{
+  "_source_hash": "2fa38aa85539ef6e",
+  "_source": "[resize/settle] window starts at 300x200 with a tree view with expandable nodes and is resized to 60x40 (shrink below the content's minimum), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_settles_within_budget_tree_view_2fa38aa8",
+  "description": "Window starts at 300x200 with an expandable tree view, is resized to 60x40 (below the content minimum); the resize costs at least one layout pass and one DOM regeneration, damage returns to zero within 6 frames, stays zero 3 frames later, and the event recursion depth cap is never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "resize",
+      "width": 300,
+      "height": 200
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <div class=\"label\">Root A</div>",
+        "    <div class=\"children\">",
+        "      <div class=\"node\" id=\"n1a\">",
+        "        <div class=\"label\">Child A1 with a long label</div>",
+        "        <div class=\"children\">",
+        "          <div class=\"leaf\" id=\"l1\">Leaf one with long text</div>",
+        "          <div class=\"leaf\" id=\"l2\">Leaf two with long text</div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"leaf\" id=\"l3\">Leaf three</div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n2\">",
+        "    <div class=\"label\">Root B</div>",
+        "    <div class=\"children\">",
+        "      <div class=\"leaf\" id=\"l4\">Leaf four with long text</div>",
+        "      <div class=\"leaf\" id=\"l5\">Leaf five</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tree { display: flex; flex-direction: column; width: 100%; height: 100%; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: column; background: #dde; margin-left: 4px; }",
+        ".label { height: 20px; min-width: 200px; background: #99c; }",
+        ".children { display: flex; flex-direction: column; margin-left: 16px; }",
+        ".leaf { height: 18px; min-width: 180px; background: #cec; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ],
+  "expect": "fail"
+}

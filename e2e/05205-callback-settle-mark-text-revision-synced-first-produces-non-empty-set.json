@@ -2,7 +2,7 @@
   "_source_hash": "10b8ffc204050521",
   "_source": "[callback/settle] call CallbackInfo::mark_text_revision_synced from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "mark_text_revision_synced_settles_to_idle_editor_10b8ffc2",
-  "description": "Call CallbackInfo::mark_text_revision_synced and assert it first produces non-empty damage, then paint damage is zero within 5 frames, and still zero 3 frames later. [known failure 2026-12-03: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
+  "description": "Call CallbackInfo::mark_text_revision_synced and assert it first produces non-empty damage, then paint damage is zero within 5 frames, and still zero 3 frames later. [known failure 2026-12-03, E?: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

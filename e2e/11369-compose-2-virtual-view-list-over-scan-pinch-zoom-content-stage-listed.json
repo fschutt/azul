@@ -2,7 +2,7 @@
   "_source_hash": "28aefff3bf8fd56a",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then pinch-zoom the content, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
   "name": "compose_scroll_then_pinch_fixpoint_virtual_view_28aefff3",
-  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then pinch-zoom the content, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating, got missing [scroll_animatin]",
+  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then pinch-zoom the content, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating, got missing [scroll_animating]; observ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

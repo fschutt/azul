@@ -2,7 +2,7 @@
   "_source_hash": "f9d026a7fc2ddf18",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a scroll container inside a CSS transform, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "wheel_momentum_scroll_no_regen_in_transform_container_f9d026a7",
-  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform, then assert zero DOM regenerations, zero event-processing passes and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
+  "description": "Wheel-scroll with momentum a scroll container inside a CSS transform, then assert zero DOM regenerations, zero event-processing passes and at most one layout pass. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

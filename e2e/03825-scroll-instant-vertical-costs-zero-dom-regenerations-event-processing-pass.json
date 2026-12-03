@@ -2,7 +2,7 @@
   "_source_hash": "3ab5592a08f2ba6e",
   "_source": "[scroll/instant] perform an instant scroll on a 40-row vertical list, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "scroll_instant_bounded_work_list_40_rows_3ab5592a",
-  "description": "Perform an instant scroll on a 40-row vertical list and assert zero DOM regenerations, zero event passes and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of event-processing iterations (relayout_iterations): expected exactly 0, got 1]",
+  "description": "Perform an instant scroll on a 40-row vertical list and assert zero DOM regenerations, zero event passes and at most one layout pass. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 0.0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

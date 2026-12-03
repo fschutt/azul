@@ -1,0 +1,104 @@
+{
+  "_source_hash": "fcf15a91dfb0b825",
+  "_source": "[cross/X10] run a scrollbar-thumb drag on the node's scroll container and abort it halfway with an Escape keypress, then assert invariant X10 still holds: no manager key refers to a node that no longer exists",
+  "name": "scrollbar_drag_escape_abort_x10_invariant_scroller_fcf15a91",
+  "description": "Drag a scroll container's scrollbar thumb, abort halfway with an Escape keypress, then assert cross-manager invariant X10 (no manager key refers to a deleted node) still holds. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"found\":true,\"node_id\":3,\"dom_node_id\":3,\"orientation\":\"vertical\",\"horizontal\":{\"vis]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\" id=\"r1\"></div>",
+        "    <div class=\"row\" id=\"r2\"></div>",
+        "    <div class=\"row\" id=\"r3\"></div>",
+        "    <div class=\"row\" id=\"r4\"></div>",
+        "    <div class=\"row\" id=\"r5\"></div>",
+        "    <div class=\"row\" id=\"r6\"></div>",
+        "    <div class=\"row\" id=\"r7\"></div>",
+        "    <div class=\"row\" id=\"r8\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: scroll; background: #eeeeee; }",
+        ".row { width: 280px; height: 80px; background: steelblue; margin-bottom: 4px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller",
+      "orientation": "vertical"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 296,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "mouse_up",
+      "x": 296,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

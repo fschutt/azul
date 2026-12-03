@@ -2,7 +2,7 @@
   "_source_hash": "da04dd3ab5c89987",
   "_source": "[css/paint-only] mount an empty body with no content at all and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
   "name": "body_background_image_override_damages_then_settles_empty_body_da04dd3a",
-  "description": "Mount an empty body, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change first produces non-empty damage and different pixels, and that the window then settles back to zero damage. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Mount an empty body, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change first produces non-empty damage and different pixels, and that the window then settles back to zero damage. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

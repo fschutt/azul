@@ -2,7 +2,7 @@
   "_source_hash": "1dd19c927f5dd9de",
   "_source": "[input/bounded] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a mouse_down without a matching mouse_up to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
   "name": "mouse_down_work_bounded_contenteditable_textarea_1dd19c92",
-  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its height), deliver a mouse_down with no mouse_up, and assert exactly two event passes, zero DOM regenerations, at least one layout pass, and the recursion cap never tripped.",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its height), deliver a mouse_down with no mouse_up, and assert exactly two event passes, zero DOM regenerations, at least one layout pass, and the recursion cap never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -53,7 +53,8 @@
       "op": "assert_work_bounded",
       "exact_relayouts": 2,
       "exact_dom_regens": 0,
-      "min_layout_passes": 0
+      "min_layout_passes": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

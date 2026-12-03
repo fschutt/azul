@@ -2,7 +2,7 @@
   "_source_hash": "1bb4cff0a20e2e3d",
   "_source": "[cross/X10] run a pinch gesture centred on the node to completion and assert invariant X10: no manager key refers to a node that no longer exists",
   "name": "pinch_completion_manager_invariant_x10_box_1bb4cff0",
-  "description": "Run a pinch gesture centred on a node to completion and assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "Run a pinch gesture centred on a node to completion and assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03, E?: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenario cannot b]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

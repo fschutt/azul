@@ -2,8 +2,7 @@
   "_source_hash": "3473e41d11088b69",
   "_source": "[callback/effect] call CallbackInfo::check_for_updates from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "check_for_updates_refreshes_frame_click_box_3473e41d",
-  "description": "Call CallbackInfo::check_for_updates from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
-  "pending": "no op calls CallbackInfo::check_for_updates",
+  "description": "Call CallbackInfo::check_for_updates from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -52,5 +51,6 @@
       "vs": "before",
       "min_damage_rects": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

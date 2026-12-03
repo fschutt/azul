@@ -1,0 +1,68 @@
+{
+  "_source_hash": "a90cabb40e4341e2",
+  "_source": "[callback/headless] call CallbackInfo::get_safe_area_insets under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_safe_area_insets_degrades_cleanly_headless_a90cabb4",
+  "description": "Call CallbackInfo::get_safe_area_insets under the headless backend where no platform display-cutout resource exists and assert it degrades to default zero insets without panic or abort. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"SafeAreaInsets { top: None, bottom: None, left: None, right: None, key]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\">safe</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_safe_area_insets"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.top",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.bottom",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.left",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.right",
+      "equals": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    }
+  ],
+  "expect": "fail"
+}

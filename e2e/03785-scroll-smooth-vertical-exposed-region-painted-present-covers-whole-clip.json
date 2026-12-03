@@ -1,0 +1,196 @@
+{
+  "_source_hash": "d56e8918cbce1159",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a 40-row vertical list, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "smooth_scroll_damage_sound_vertical_list_40_rows_d56e8918",
+  "description": "Perform a smooth animated scroll on a 40-row vertical list, assert only the exposed strip is painted while present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly. [known failure 2026-12-03, E?: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_count > 0, ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row r0\">Row 0</div>",
+        "<div class=\"row r1\">Row 1</div>",
+        "<div class=\"row r0\">Row 2</div>",
+        "<div class=\"row r1\">Row 3</div>",
+        "<div class=\"row r0\">Row 4</div>",
+        "<div class=\"row r1\">Row 5</div>",
+        "<div class=\"row r0\">Row 6</div>",
+        "<div class=\"row r1\">Row 7</div>",
+        "<div class=\"row r0\">Row 8</div>",
+        "<div class=\"row r1\">Row 9</div>",
+        "<div class=\"row r0\">Row 10</div>",
+        "<div class=\"row r1\">Row 11</div>",
+        "<div class=\"row r0\">Row 12</div>",
+        "<div class=\"row r1\">Row 13</div>",
+        "<div class=\"row r0\">Row 14</div>",
+        "<div class=\"row r1\">Row 15</div>",
+        "<div class=\"row r0\">Row 16</div>",
+        "<div class=\"row r1\">Row 17</div>",
+        "<div class=\"row r0\">Row 18</div>",
+        "<div class=\"row r1\">Row 19</div>",
+        "<div class=\"row r0\">Row 20</div>",
+        "<div class=\"row r1\">Row 21</div>",
+        "<div class=\"row r0\">Row 22</div>",
+        "<div class=\"row r1\">Row 23</div>",
+        "<div class=\"row r0\">Row 24</div>",
+        "<div class=\"row r1\">Row 25</div>",
+        "<div class=\"row r0\">Row 26</div>",
+        "<div class=\"row r1\">Row 27</div>",
+        "<div class=\"row r0\">Row 28</div>",
+        "<div class=\"row r1\">Row 29</div>",
+        "<div class=\"row r0\">Row 30</div>",
+        "<div class=\"row r1\">Row 31</div>",
+        "<div class=\"row r0\">Row 32</div>",
+        "<div class=\"row r1\">Row 33</div>",
+        "<div class=\"row r0\">Row 34</div>",
+        "<div class=\"row r1\">Row 35</div>",
+        "<div class=\"row r0\">Row 36</div>",
+        "<div class=\"row r1\">Row 37</div>",
+        "<div class=\"row r0\">Row 38</div>",
+        "<div class=\"row r1\">Row 39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 400px; height: 300px; overflow: auto; display: flex; flex-direction: column; }",
+        "#list .row { height: 40px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r0 { background: #cde; }",
+        ".r1 { background: #edc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": ".r1:nth-child(20)",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "which": "present",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

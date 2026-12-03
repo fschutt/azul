@@ -1,0 +1,82 @@
+{
+  "_source_hash": "51399dd8fc166354",
+  "_source": "[contract/select-all] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, call inspect_select_all_changeset on #ed and keep its range, press primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} then the matching key_up), wait_frame, and assert get_node_selection_ranges on #ed is that same single range covering bytes 0..9, then call inspect_cut_changeset on #ed and assert the text it would cut is the whole original text",
+  "name": "select_all_shortcut_matches_preview_grapheme_contenteditable_51399dd8",
+  "description": "Mount a contenteditable with a combining-accent grapheme, focus it, preview select-all, press primary+a, then assert the selection is one range over bytes 0..9 and that the cut changeset is the whole original text. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' has the wrong length: expected len 1, got Some(0) ([])]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "inspect_select_all_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 9
+    },
+    {
+      "op": "inspect_cut_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "contains": "café ok"
+    }
+  ],
+  "expect": "fail"
+}

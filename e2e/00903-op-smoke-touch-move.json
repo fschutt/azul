@@ -1,0 +1,84 @@
+{
+  "_source_hash": "38d329b8d3b28e82",
+  "_source": "[op/smoke] drive the touch_move debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "touch_move_accepted_no_panic_flex_row_38d329b8",
+  "description": "Drive the touch_move debug op against a mounted DOM (after touch_start), assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 30,
+      "y": 20
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 90,
+      "y": 25
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 150,
+      "y": 30
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_stderr",
+      "not_contains": "panic"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    }
+  ],
+  "expect": "fail"
+}

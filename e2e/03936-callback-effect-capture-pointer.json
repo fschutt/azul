@@ -2,7 +2,7 @@
   "_source_hash": "ae1c666040a7bb6e",
   "_source": "[callback/effect] call CallbackInfo::capture_pointer from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "capture_pointer_refreshes_frame_box_ae1c6660",
-  "description": "Call CallbackInfo::capture_pointer from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Call CallbackInfo::capture_pointer from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

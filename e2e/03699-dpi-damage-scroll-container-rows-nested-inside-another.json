@@ -1,0 +1,179 @@
+{
+  "_source_hash": "e55dbe5188763d66",
+  "_source": "[dpi/damage] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change the DPI scale from 1.0 to 2.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_nested_scrollers_e55dbe51",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, change DPI from 1.0 to 2.0 via dpi_changed, and assert at least one layout pass and one DOM regeneration, FULL damage, and then settling to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\">Outer 1</div>",
+        "<div class=\"orow\">Outer 2</div>",
+        "<div class=\"orow\">Outer 3</div>",
+        "<div class=\"orow\">Outer 4</div>",
+        "<div class=\"orow\">Outer 5</div>",
+        "<div class=\"orow\">Outer 6</div>",
+        "<div class=\"orow\">Outer 7</div>",
+        "<div class=\"orow\">Outer 8</div>",
+        "<div class=\"orow\">Outer 9</div>",
+        "<div class=\"orow\">Outer 10</div>",
+        "<div class=\"orow\">Outer 11</div>",
+        "<div class=\"orow\">Outer 12</div>",
+        "<div class=\"orow\">Outer 13</div>",
+        "<div class=\"orow\">Outer 14</div>",
+        "<div class=\"orow\">Outer 15</div>",
+        "<div class=\"orow\">Outer 16</div>",
+        "<div class=\"orow\">Outer 17</div>",
+        "<div class=\"orow\">Outer 18</div>",
+        "<div class=\"orow\">Outer 19</div>",
+        "<div class=\"orow\">Outer 20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">Inner 1</div>",
+        "<div class=\"irow\">Inner 2</div>",
+        "<div class=\"irow\">Inner 3</div>",
+        "<div class=\"irow\">Inner 4</div>",
+        "<div class=\"irow\">Inner 5</div>",
+        "<div class=\"irow\">Inner 6</div>",
+        "<div class=\"irow\">Inner 7</div>",
+        "<div class=\"irow\">Inner 8</div>",
+        "<div class=\"irow\">Inner 9</div>",
+        "<div class=\"irow\">Inner 10</div>",
+        "<div class=\"irow\">Inner 11</div>",
+        "<div class=\"irow\">Inner 12</div>",
+        "<div class=\"irow\">Inner 13</div>",
+        "<div class=\"irow\">Inner 14</div>",
+        "<div class=\"irow\">Inner 15</div>",
+        "<div class=\"irow\">Inner 16</div>",
+        "<div class=\"irow\">Inner 17</div>",
+        "<div class=\"irow\">Inner 18</div>",
+        "<div class=\"irow\">Inner 19</div>",
+        "<div class=\"irow\">Inner 20</div>",
+        "<div class=\"irow\">Inner 21</div>",
+        "<div class=\"irow\">Inner 22</div>",
+        "<div class=\"irow\">Inner 23</div>",
+        "<div class=\"irow\">Inner 24</div>",
+        "<div class=\"irow\">Inner 25</div>",
+        "<div class=\"irow\">Inner 26</div>",
+        "<div class=\"irow\">Inner 27</div>",
+        "<div class=\"irow\">Inner 28</div>",
+        "<div class=\"irow\">Inner 29</div>",
+        "<div class=\"irow\">Inner 30</div>",
+        "<div class=\"irow\">Inner 31</div>",
+        "<div class=\"irow\">Inner 32</div>",
+        "<div class=\"irow\">Inner 33</div>",
+        "<div class=\"irow\">Inner 34</div>",
+        "<div class=\"irow\">Inner 35</div>",
+        "<div class=\"irow\">Inner 36</div>",
+        "<div class=\"irow\">Inner 37</div>",
+        "<div class=\"irow\">Inner 38</div>",
+        "<div class=\"irow\">Inner 39</div>",
+        "<div class=\"irow\">Inner 40</div>",
+        "</div>",
+        "<div class=\"orow\">Outer 21</div>",
+        "<div class=\"orow\">Outer 22</div>",
+        "<div class=\"orow\">Outer 23</div>",
+        "<div class=\"orow\">Outer 24</div>",
+        "<div class=\"orow\">Outer 25</div>",
+        "<div class=\"orow\">Outer 26</div>",
+        "<div class=\"orow\">Outer 27</div>",
+        "<div class=\"orow\">Outer 28</div>",
+        "<div class=\"orow\">Outer 29</div>",
+        "<div class=\"orow\">Outer 30</div>",
+        "<div class=\"orow\">Outer 31</div>",
+        "<div class=\"orow\">Outer 32</div>",
+        "<div class=\"orow\">Outer 33</div>",
+        "<div class=\"orow\">Outer 34</div>",
+        "<div class=\"orow\">Outer 35</div>",
+        "<div class=\"orow\">Outer 36</div>",
+        "<div class=\"orow\">Outer 37</div>",
+        "<div class=\"orow\">Outer 38</div>",
+        "<div class=\"orow\">Outer 39</div>",
+        "<div class=\"orow\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 300px; height: 120px; overflow: auto; background: #cce; }",
+        ".orow { height: 24px; background: #eee; }",
+        ".irow { height: 20px; background: #ccf; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

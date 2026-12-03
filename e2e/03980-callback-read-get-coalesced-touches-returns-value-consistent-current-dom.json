@@ -2,7 +2,7 @@
   "_source_hash": "693c2df8a5e84f4f",
   "_source": "[callback/read] call CallbackInfo::get_coalesced_touches from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "get_coalesced_touches_no_damage_control_recolor_box_693c2df8",
-  "description": "Call CallbackInfo::get_coalesced_touches from a click callback, assert a DOM-consistent value with no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03: assert_response: assert_response: 'result' has the wrong JSON type: expected \"array\", got string: \"[]\"]",
+  "description": "Call CallbackInfo::get_coalesced_touches from a click callback, assert a DOM-consistent value with no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' has the wrong JSON type: expected \"array\", got string: \"[]\"]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

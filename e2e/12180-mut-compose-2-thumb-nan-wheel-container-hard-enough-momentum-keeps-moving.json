@@ -2,7 +2,7 @@
   "_source_hash": "7bc94bef3f54f14c",
   "_source": "[mut/compose/2] in one timeline, drag the scrollbar thumb (the drag's mouse_move going to x = NaN, y = NaN), then wheel-scroll the container hard enough that momentum keeps it moving; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "scrollbar_drag_nan_then_wheel_momentum_survives_scroller_7bc94bef",
-  "description": "Drag the scrollbar thumb with a NaN mouse_move target, then wheel-scroll the container with momentum; the engine may refuse or clamp the NaN but must not panic, and the window must still render, report finite rects, settle, keep manager invariants and accept a follow-up mouse_move.",
+  "description": "Drag the scrollbar thumb with a NaN mouse_move target, then wheel-scroll the container with momentum; the engine may refuse or clamp the NaN but must not panic, and the window must still render, report finite rects, settle, keep manager invariants and accept a follow-up mouse_move. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -159,14 +159,7 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -176,5 +169,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

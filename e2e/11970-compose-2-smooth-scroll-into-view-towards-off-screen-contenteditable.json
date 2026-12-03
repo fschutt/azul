@@ -1,0 +1,95 @@
+{
+  "_source_hash": "d0a8437f52b7c609",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "scroll_into_view_smooth_then_caret_blink_incremental_damage_d0a8437f",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every repaint along the way is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"top\">top</div>",
+        "    <div id=\"spacer\"></div>",
+        "    <div id=\"target\">target</div>",
+        "  </div>",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #dddddd; }",
+        "#top { width: 180px; height: 80px; background: green; }",
+        "#spacer { width: 180px; height: 400px; background: blue; flex-shrink: 0; }",
+        "#target { width: 180px; height: 40px; background: red; }",
+        "#editor { width: 200px; height: 40px; margin-top: 20px; background: #ffffcc; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250,
+      "repeat": 8,
+      "frame_each": true
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

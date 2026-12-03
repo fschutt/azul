@@ -1,0 +1,77 @@
+{
+  "_source_hash": "71a95a0508265db5",
+  "_source": "[input/damage] mount a form with three focusable fields and a submit button and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "mouse_up_outside_window_damage_sound_tight_form_button_71a95a05",
+  "description": "Mount a form with three focusable fields and a submit button, deliver mouse_down on the button then mouse_up outside the window, and assert the repaint is sound and tight against the pre-event snapshot: every changed pixel is inside the damage, the damage-driven buffer matches a full repaint, and the repaint is a bounded patch.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\"></div>",
+        "  <div id=\"submit\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 40px; background: #dddddd; }",
+        ".field:focus { background: #99ccff; }",
+        "#f2 { background: #cccccc; }",
+        "#submit { width: 200px; height: 40px; background: blue; }",
+        "#submit:active { background: red; }",
+        "#submit:focus { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 140,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": 1000,
+      "y": 1000,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

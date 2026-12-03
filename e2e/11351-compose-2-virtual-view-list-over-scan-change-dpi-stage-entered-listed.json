@@ -2,7 +2,7 @@
   "_source_hash": "a9683b5a1abdde80",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then change the DPI, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
   "name": "compose_virtual_view_scroll_then_dpi_fixpoint_a9683b5a",
-  "description": "Scroll a virtual-view list past its over-scan window, then change the DPI, and assert the scroll and full-repaint stages are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scrollbar waiting to fade out]",
+  "description": "Scroll a virtual-view list past its over-scan window, then change the DPI, and assert the scroll and full-repaint stages are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E?: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scrollbar waiting to fade out]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

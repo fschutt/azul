@@ -1,0 +1,102 @@
+{
+  "_source_hash": "185f79fe118e7544",
+  "_source": "[resize/roundtrip] window starts at 500x600 with a tree view with expandable nodes, snapshot the frame, resize to 800x900 (grow both axes), let it settle, then resize back to 500x600 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_tree_view_185f79fe",
+  "description": "Start at 500x600 with an expandable tree view, snapshot, grow to 800x900, settle, resize back to 500x600 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node open\" id=\"n1\"><span class=\"tog\">v</span><span class=\"lbl\">Root</span></div>",
+        "  <div class=\"children\" id=\"c1\">",
+        "    <div class=\"node open d1\" id=\"n2\"><span class=\"tog\">v</span><span class=\"lbl\">Folder A</span></div>",
+        "    <div class=\"children\" id=\"c2\">",
+        "      <div class=\"node d2\" id=\"n3\"><span class=\"tog\">-</span><span class=\"lbl\">Leaf one</span></div>",
+        "      <div class=\"node d2\" id=\"n4\"><span class=\"tog\">-</span><span class=\"lbl\">Leaf two</span></div>",
+        "    </div>",
+        "    <div class=\"node d1\" id=\"n5\"><span class=\"tog\">&gt;</span><span class=\"lbl\">Folder B (collapsed)</span></div>",
+        "    <div class=\"node open d1\" id=\"n6\"><span class=\"tog\">v</span><span class=\"lbl\">Folder C</span></div>",
+        "    <div class=\"children\" id=\"c3\">",
+        "      <div class=\"node d2\" id=\"n7\"><span class=\"tog\">-</span><span class=\"lbl\">Leaf three</span></div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n8\"><span class=\"tog\">&gt;</span><span class=\"lbl\">Sibling root (collapsed)</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: #f4f4f4; margin: 0; }",
+        "#tree { width: 100%; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "  .node { display: flex; flex-direction: row; height: 28px; background: #dde6f5; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #8899bb; }",
+        ".open { background: #c5d5f0; }",
+        ".d1 { margin-left: 20px; }",
+        ".d2 { margin-left: 40px; background: #e8f0e0; }",
+        ".tog { width: 20px; color: #aa2200; }",
+        ".lbl { color: #112233; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "first"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "first",
+      "threshold": 0
+    }
+  ]
+}

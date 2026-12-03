@@ -2,7 +2,7 @@
   "_source_hash": "86181066477658cb",
   "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
   "name": "transform_paint_only_nested_scroll_containers_86181066",
-  "description": "Change the transform of a 40-row scroll container nested in another 40-row scroll container from none to translate(20px, 0) via set_node_css_override: pixels change, damage is a bounded patch, and zero layout passes are spent. [known failure 2026-12-03: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.7093]",
+  "description": "Change the transform of a 40-row scroll container nested in another 40-row scroll container from none to translate(20px, 0) via set_node_css_override: pixels change, damage is a bounded patch, and zero layout passes are spent. [known failure 2026-12-03, E?: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.7093]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

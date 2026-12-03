@@ -2,7 +2,7 @@
   "_source_hash": "0490a50b0df3c897",
   "_source": "[cross/X10] run a scroll_into_view animation targeting the node to completion and assert invariant X10: no manager key refers to a node that no longer exists",
   "name": "scroll_into_view_animation_invariant_x10_scroll_list_0490a50b",
-  "description": "Run a scroll_into_view animation targeting a node to completion and assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "description": "Run a scroll_into_view animation targeting a node to completion and assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03, E?: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "ee4d42c1979de0a6",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a 40-row vertical list, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "wheel_momentum_scroll_offset_matches_render_list_40_rows_ee4d42c1",
-  "description": "Perform a wheel scroll with momentum on a 40-row vertical list, assert the scroll offset and the rendered content agree and no stale row is left behind at the old offset. [known failure 2026-12-03: assert_response: assert_response: the response has no 'result': expected result, got {\"scroll_node_count\":1,\"scroll_states\":[{\"node_id\":2,\"scroll_x\":0.0,\"scroll]",
+  "description": "Perform a wheel scroll with momentum on a 40-row vertical list, assert the scroll offset and the rendered content agree and no stale row is left behind at the old offset. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"scroll_node_count\":1,\"scroll_states\":[{\"node_id\":2,\"scroll_x\":0.0,\"scroll_y\":120.0,]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,139 @@
+{
+  "_source_hash": "1a8fc92231103408",
+  "_source": "[resize/settle] window starts at 800x600 with a container of 40 rows with a custom scrollbar that fades out and is resized to 800x600 (resize to the exact same size), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_same_size_settles_scrollbar_fade_rows_1a8fc922",
+  "description": "A window at 800x600 holds 40 rows in a container with a fading custom scrollbar. Resizing to the exact same 800x600 must cost at least one layout pass and one DOM regeneration. It must return to zero paint damage within 6 frames, still show zero damage 3 frames later, and never trip the recursion depth cap. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"r12\">Row 12</div>",
+        "    <div class=\"row\" id=\"r13\">Row 13</div>",
+        "    <div class=\"row\" id=\"r14\">Row 14</div>",
+        "    <div class=\"row\" id=\"r15\">Row 15</div>",
+        "    <div class=\"row\" id=\"r16\">Row 16</div>",
+        "    <div class=\"row\" id=\"r17\">Row 17</div>",
+        "    <div class=\"row\" id=\"r18\">Row 18</div>",
+        "    <div class=\"row\" id=\"r19\">Row 19</div>",
+        "    <div class=\"row\" id=\"r20\">Row 20</div>",
+        "    <div class=\"row\" id=\"r21\">Row 21</div>",
+        "    <div class=\"row\" id=\"r22\">Row 22</div>",
+        "    <div class=\"row\" id=\"r23\">Row 23</div>",
+        "    <div class=\"row\" id=\"r24\">Row 24</div>",
+        "    <div class=\"row\" id=\"r25\">Row 25</div>",
+        "    <div class=\"row\" id=\"r26\">Row 26</div>",
+        "    <div class=\"row\" id=\"r27\">Row 27</div>",
+        "    <div class=\"row\" id=\"r28\">Row 28</div>",
+        "    <div class=\"row\" id=\"r29\">Row 29</div>",
+        "    <div class=\"row\" id=\"r30\">Row 30</div>",
+        "    <div class=\"row\" id=\"r31\">Row 31</div>",
+        "    <div class=\"row\" id=\"r32\">Row 32</div>",
+        "    <div class=\"row\" id=\"r33\">Row 33</div>",
+        "    <div class=\"row\" id=\"r34\">Row 34</div>",
+        "    <div class=\"row\" id=\"r35\">Row 35</div>",
+        "    <div class=\"row\" id=\"r36\">Row 36</div>",
+        "    <div class=\"row\" id=\"r37\">Row 37</div>",
+        "    <div class=\"row\" id=\"r38\">Row 38</div>",
+        "    <div class=\"row\" id=\"r39\">Row 39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 800px; height: 600px; background: white; }",
+        "#list { width: 400px; height: 300px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 100ms; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ccddff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "before"
+    }
+  ],
+  "expect": "fail"
+}

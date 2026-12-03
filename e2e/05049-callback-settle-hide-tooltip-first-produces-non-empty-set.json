@@ -2,7 +2,7 @@
   "_source_hash": "f98f83b8bc399b79",
   "_source": "[callback/settle] call CallbackInfo::hide_tooltip from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "hide_tooltip_damage_then_idle_button_f98f83b8",
-  "description": "Call CallbackInfo::hide_tooltip on a visible tooltip: it first produces non-empty damage, the window reaches zero paint damage within 5 frames of the change, and it stays at zero damage for 3 more frames. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Call CallbackInfo::hide_tooltip on a visible tooltip: it first produces non-empty damage, the window reaches zero paint damage within 5 frames of the change, and it stays at zero damage for 3 more frames. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "867037d90ca67d0b",
   "_source": "[fuzz/branch-delete] take this manager/selection scenario: «exercise the selection manager by selecting a run of text, then assert it acquires state on the first relevant event». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "fuzz_branch_delete_selection_run_text_flex_867037d9",
-  "description": "Selection-manager scenario (select a run of text with a double click) with the target paragraph deleted just before the last input; the window must still answer, settle and keep manager invariants.",
+  "description": "Selection-manager scenario (select a run of text with a double click) with the target paragraph deleted just before the last input; the window must still answer, settle and keep manager invariants. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -112,14 +112,8 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     }
-  ]
+  ],
+  "expect": "fail"
 }

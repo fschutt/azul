@@ -1,0 +1,66 @@
+{
+  "_source_hash": "ea114413534d6b40",
+  "_source": "[op/smoke] drive the simulate_webview_navigation debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "simulate_webview_navigation_accepted_no_panic_plain_div_ea114413",
+  "description": "Drive simulate_webview_navigation against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive. [known failure 2026-12-03, E?: simulate_webview_navigation: simulate_webview_navigation: there is no web view in this window]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "simulate_webview_navigation",
+      "url": "https://example.com/page"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_stderr",
+      "not_contains": "panic"
+    }
+  ],
+  "expect": "fail"
+}

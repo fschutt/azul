@@ -1,0 +1,79 @@
+{
+  "_source_hash": "5dfe6940e1d23e4f",
+  "_source": "[callback/bounded] call CallbackInfo::get_coalesced_touches from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "get_coalesced_touches_bounded_relayout_box_5dfe6940",
+  "description": "Call CallbackInfo::get_coalesced_touches from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' has the wrong JSON type: expected \"array\", got string: \"[]\"]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 30,
+      "y": 20
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 40,
+      "y": 25
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 50,
+      "y": 30
+    },
+    {
+      "op": "get_coalesced_touches"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    }
+  ],
+  "expect": "fail"
+}

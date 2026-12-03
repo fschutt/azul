@@ -1,0 +1,147 @@
+{
+  "_source_hash": "b95eab75afa7d510",
+  "_source": "[compose/3] in one timeline, change the DPI, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "dpi_tab_swap_reinteract_reaches_fixpoint_editor_tabs_b95eab75",
+  "description": "Change the DPI, replace a whole tab subtree with a different one, re-run the focus and typing interaction against the replacement subtree, then assert the stages were entered in order and everything settled. [known failure 2026-12-03, E?: text_input: No focused node - text input requires focus on contenteditable]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tab_a\" class=\"tab\"></div>",
+        "  <div id=\"tab_b\" class=\"tab\"></div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <div id=\"editor_a\" contenteditable=\"true\">alpha</div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { display: flex; flex-direction: row; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #6688cc; }",
+        "#panel { width: 400px; height: 200px; background: #ffffff; }",
+        "#editor_a { width: 300px; height: 40px; background: #ffeecc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor_a"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tab_a\" class=\"tab\"></div>",
+        "  <div id=\"tab_b\" class=\"tab active\"></div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <div id=\"editor_b\" contenteditable=\"true\">beta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { display: flex; flex-direction: row; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #6688cc; }",
+        ".active { background: #cc4444; }",
+        "#panel { width: 400px; height: 200px; background: #ffffff; }",
+        "#editor_b { width: 300px; height: 40px; background: #ccffee; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor_b"
+    },
+    {
+      "op": "text_input",
+      "text": "y"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "focus_set",
+        "editing_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

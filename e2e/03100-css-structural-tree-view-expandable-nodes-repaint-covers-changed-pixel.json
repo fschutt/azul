@@ -1,0 +1,110 @@
+{
+  "_source_hash": "b784e6f3826b7577",
+  "_source": "[css/structural] mount a tree view with expandable nodes and change its display from block to none via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "display_none_repaint_covers_changes_tree_view_b784e6f3",
+  "description": "Mount a tree view with expandable nodes, change a subtree's display from block to none via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is acceptable as a structural change) and that the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div class=\"node\" id=\"root\">",
+        "    <div class=\"label\" id=\"root_label\">Root</div>",
+        "    <div class=\"children\" id=\"root_children\">",
+        "      <div class=\"node\" id=\"a\">",
+        "        <div class=\"label\" id=\"a_label\">Alpha</div>",
+        "        <div class=\"children\" id=\"a_children\">",
+        "          <div class=\"leaf\" id=\"a1\">Alpha one</div>",
+        "          <div class=\"leaf\" id=\"a2\">Alpha two</div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"b\">",
+        "        <div class=\"label\" id=\"b_label\">Beta</div>",
+        "        <div class=\"children\" id=\"b_children\">",
+        "          <div class=\"leaf\" id=\"b1\">Beta one</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".node { display: block; background: #dde; }",
+        ".label { display: block; height: 24px; background: #88c; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".children { display: block; margin-left: 20px; background: #cfc; }",
+        ".leaf { display: block; height: 20px; background: #fc8; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root_children"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#root_children",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

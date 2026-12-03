@@ -2,7 +2,7 @@
   "_source_hash": "6afea81147e77175",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a 40-row vertical list, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "smooth_scroll_no_regen_bounded_layout_list_40_rows_6afea811",
-  "description": "Perform a smooth animated scroll on a 40-row vertical list and assert zero DOM regenerations, no event-processing pass, and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
+  "description": "Perform a smooth animated scroll on a 40-row vertical list and assert zero DOM regenerations, no event-processing pass, and at most one layout pass. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,143 @@
+{
+  "_source_hash": "39e4717df46d182f",
+  "_source": "[input/bounded] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a key_down of the ArrowDown key to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "key_down_arrow_nested_scrollers_bounded_work_39e4717d",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, deliver ArrowDown to the focused inner one, and assert exactly one event pass, zero DOM regens, at least one layout pass and no depth cap. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\" class=\"outer\">",
+        "<div class=\"r\">o1</div>",
+        "<div class=\"r\">o2</div>",
+        "<div class=\"r\">o3</div>",
+        "<div class=\"r\">o4</div>",
+        "<div class=\"r\">o5</div>",
+        "<div class=\"r\">o6</div>",
+        "<div class=\"r\">o7</div>",
+        "<div class=\"r\">o8</div>",
+        "<div class=\"r\">o9</div>",
+        "<div class=\"r\">o10</div>",
+        "<div class=\"r\">o11</div>",
+        "<div class=\"r\">o12</div>",
+        "<div class=\"r\">o13</div>",
+        "<div class=\"r\">o14</div>",
+        "<div class=\"r\">o15</div>",
+        "<div class=\"r\">o16</div>",
+        "<div class=\"r\">o17</div>",
+        "<div class=\"r\">o18</div>",
+        "<div class=\"r\">o19</div>",
+        "<div class=\"r\">o20</div>",
+        "<div id=\"inner\" class=\"inner\" tabindex=\"0\">",
+        "<div class=\"r\">i1</div>",
+        "<div class=\"r\">i2</div>",
+        "<div class=\"r\">i3</div>",
+        "<div class=\"r\">i4</div>",
+        "<div class=\"r\">i5</div>",
+        "<div class=\"r\">i6</div>",
+        "<div class=\"r\">i7</div>",
+        "<div class=\"r\">i8</div>",
+        "<div class=\"r\">i9</div>",
+        "<div class=\"r\">i10</div>",
+        "<div class=\"r\">i11</div>",
+        "<div class=\"r\">i12</div>",
+        "<div class=\"r\">i13</div>",
+        "<div class=\"r\">i14</div>",
+        "<div class=\"r\">i15</div>",
+        "<div class=\"r\">i16</div>",
+        "<div class=\"r\">i17</div>",
+        "<div class=\"r\">i18</div>",
+        "<div class=\"r\">i19</div>",
+        "<div class=\"r\">i20</div>",
+        "<div class=\"r\">i21</div>",
+        "<div class=\"r\">i22</div>",
+        "<div class=\"r\">i23</div>",
+        "<div class=\"r\">i24</div>",
+        "<div class=\"r\">i25</div>",
+        "<div class=\"r\">i26</div>",
+        "<div class=\"r\">i27</div>",
+        "<div class=\"r\">i28</div>",
+        "<div class=\"r\">i29</div>",
+        "<div class=\"r\">i30</div>",
+        "<div class=\"r\">i31</div>",
+        "<div class=\"r\">i32</div>",
+        "<div class=\"r\">i33</div>",
+        "<div class=\"r\">i34</div>",
+        "<div class=\"r\">i35</div>",
+        "<div class=\"r\">i36</div>",
+        "<div class=\"r\">i37</div>",
+        "<div class=\"r\">i38</div>",
+        "<div class=\"r\">i39</div>",
+        "<div class=\"r\">i40</div>",
+        "</div>",
+        "<div class=\"r\">o21</div>",
+        "<div class=\"r\">o22</div>",
+        "<div class=\"r\">o23</div>",
+        "<div class=\"r\">o24</div>",
+        "<div class=\"r\">o25</div>",
+        "<div class=\"r\">o26</div>",
+        "<div class=\"r\">o27</div>",
+        "<div class=\"r\">o28</div>",
+        "<div class=\"r\">o29</div>",
+        "<div class=\"r\">o30</div>",
+        "<div class=\"r\">o31</div>",
+        "<div class=\"r\">o32</div>",
+        "<div class=\"r\">o33</div>",
+        "<div class=\"r\">o34</div>",
+        "<div class=\"r\">o35</div>",
+        "<div class=\"r\">o36</div>",
+        "<div class=\"r\">o37</div>",
+        "<div class=\"r\">o38</div>",
+        "<div class=\"r\">o39</div>",
+        "<div class=\"r\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        ".outer { width: 300px; height: 250px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".inner { width: 200px; height: 100px; overflow: auto; background: #ddeeff; }",
+        ".r { height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#inner"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ],
+  "expect": "fail"
+}

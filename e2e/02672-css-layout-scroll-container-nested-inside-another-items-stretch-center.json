@@ -1,0 +1,144 @@
+{
+  "_source_hash": "7e5f5a045ee0b13c",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_align_items_one_layout_pass_nested_scrollers_7e5f5a04",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner one's align-items from stretch to center via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\">Outer row 1</div>",
+        "<div class=\"orow\">Outer row 2</div>",
+        "<div class=\"orow\">Outer row 3</div>",
+        "<div class=\"orow\">Outer row 4</div>",
+        "<div class=\"orow\">Outer row 5</div>",
+        "<div class=\"orow\">Outer row 6</div>",
+        "<div class=\"orow\">Outer row 7</div>",
+        "<div class=\"orow\">Outer row 8</div>",
+        "<div class=\"orow\">Outer row 9</div>",
+        "<div class=\"orow\">Outer row 10</div>",
+        "<div class=\"orow\">Outer row 11</div>",
+        "<div class=\"orow\">Outer row 12</div>",
+        "<div class=\"orow\">Outer row 13</div>",
+        "<div class=\"orow\">Outer row 14</div>",
+        "<div class=\"orow\">Outer row 15</div>",
+        "<div class=\"orow\">Outer row 16</div>",
+        "<div class=\"orow\">Outer row 17</div>",
+        "<div class=\"orow\">Outer row 18</div>",
+        "<div class=\"orow\">Outer row 19</div>",
+        "<div class=\"orow\">Outer row 20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">Inner row 1</div>",
+        "<div class=\"irow\">Inner row 2</div>",
+        "<div class=\"irow\">Inner row 3</div>",
+        "<div class=\"irow\">Inner row 4</div>",
+        "<div class=\"irow\">Inner row 5</div>",
+        "<div class=\"irow\">Inner row 6</div>",
+        "<div class=\"irow\">Inner row 7</div>",
+        "<div class=\"irow\">Inner row 8</div>",
+        "<div class=\"irow\">Inner row 9</div>",
+        "<div class=\"irow\">Inner row 10</div>",
+        "<div class=\"irow\">Inner row 11</div>",
+        "<div class=\"irow\">Inner row 12</div>",
+        "<div class=\"irow\">Inner row 13</div>",
+        "<div class=\"irow\">Inner row 14</div>",
+        "<div class=\"irow\">Inner row 15</div>",
+        "<div class=\"irow\">Inner row 16</div>",
+        "<div class=\"irow\">Inner row 17</div>",
+        "<div class=\"irow\">Inner row 18</div>",
+        "<div class=\"irow\">Inner row 19</div>",
+        "<div class=\"irow\">Inner row 20</div>",
+        "<div class=\"irow\">Inner row 21</div>",
+        "<div class=\"irow\">Inner row 22</div>",
+        "<div class=\"irow\">Inner row 23</div>",
+        "<div class=\"irow\">Inner row 24</div>",
+        "<div class=\"irow\">Inner row 25</div>",
+        "<div class=\"irow\">Inner row 26</div>",
+        "<div class=\"irow\">Inner row 27</div>",
+        "<div class=\"irow\">Inner row 28</div>",
+        "<div class=\"irow\">Inner row 29</div>",
+        "<div class=\"irow\">Inner row 30</div>",
+        "<div class=\"irow\">Inner row 31</div>",
+        "<div class=\"irow\">Inner row 32</div>",
+        "<div class=\"irow\">Inner row 33</div>",
+        "<div class=\"irow\">Inner row 34</div>",
+        "<div class=\"irow\">Inner row 35</div>",
+        "<div class=\"irow\">Inner row 36</div>",
+        "<div class=\"irow\">Inner row 37</div>",
+        "<div class=\"irow\">Inner row 38</div>",
+        "<div class=\"irow\">Inner row 39</div>",
+        "<div class=\"irow\">Inner row 40</div>",
+        "</div>",
+        "<div class=\"orow\">Outer row 21</div>",
+        "<div class=\"orow\">Outer row 22</div>",
+        "<div class=\"orow\">Outer row 23</div>",
+        "<div class=\"orow\">Outer row 24</div>",
+        "<div class=\"orow\">Outer row 25</div>",
+        "<div class=\"orow\">Outer row 26</div>",
+        "<div class=\"orow\">Outer row 27</div>",
+        "<div class=\"orow\">Outer row 28</div>",
+        "<div class=\"orow\">Outer row 29</div>",
+        "<div class=\"orow\">Outer row 30</div>",
+        "<div class=\"orow\">Outer row 31</div>",
+        "<div class=\"orow\">Outer row 32</div>",
+        "<div class=\"orow\">Outer row 33</div>",
+        "<div class=\"orow\">Outer row 34</div>",
+        "<div class=\"orow\">Outer row 35</div>",
+        "<div class=\"orow\">Outer row 36</div>",
+        "<div class=\"orow\">Outer row 37</div>",
+        "<div class=\"orow\">Outer row 38</div>",
+        "<div class=\"orow\">Outer row 39</div>",
+        "<div class=\"orow\">Outer row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 200px; overflow: auto; display: flex; flex-direction: column; background: #dddddd; }",
+        "#inner { width: 200px; height: 100px; overflow: auto; flex-shrink: 0; display: flex; flex-direction: column; align-items: stretch; background: #aaccee; }",
+        ".orow { height: 20px; flex-shrink: 0; background: #ffcc88; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".irow { height: 20px; flex-shrink: 0; background: #88cc88; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#inner"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

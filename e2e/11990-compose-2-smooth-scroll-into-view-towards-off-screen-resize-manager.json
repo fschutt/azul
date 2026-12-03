@@ -1,0 +1,105 @@
+{
+  "_source_hash": "85679763d9379ce0",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scroll_into_view_then_resize_manager_invariants_scroller_85679763",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert no manager key points at a dead node at any checkpoint. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: the scroll container (0, 2) is STILL ANIMATING]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row\" id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 300px; height: 150px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".row { width: 280px; height: 60px; flex-shrink: 0; background: lightblue; font-size: 14px; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "center",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "resize",
+      "width": 300,
+      "height": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#target"
+    }
+  ],
+  "expect": "fail"
+}

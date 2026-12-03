@@ -2,7 +2,7 @@
   "_source_hash": "d5dd71e8b58886ba",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then resize the window, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "virtual_view_scroll_then_resize_damage_incremental_d5dd71e8",
-  "description": "Scroll a virtual-view list past its over-scan window, then resize the window, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0000]",
+  "description": "Scroll a virtual-view list past its over-scan window, then resize the window, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0000]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

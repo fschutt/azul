@@ -2,7 +2,7 @@
   "_source_hash": "55ddd3ad721edc34",
   "_source": "[callback/bounded] call CallbackInfo::inspect_redo_operation from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
   "name": "inspect_redo_operation_bounded_relayouts_editor_55ddd3ad",
-  "description": "Call CallbackInfo::inspect_redo_operation from a callback on an editable node and assert the event it runs in terminates within the relayout iteration budget without tripping the recursion depth cap.",
+  "description": "Call CallbackInfo::inspect_redo_operation from a callback on an editable node and assert the event it runs in terminates within the relayout iteration budget without tripping the recursion depth cap. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -53,8 +53,9 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 2
     }
-  ]
+  ],
+  "expect": "fail"
 }

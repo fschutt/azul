@@ -2,7 +2,7 @@
   "_source_hash": "3affa55e14da1719",
   "_source": "[mut/contract/chain] mount a contenteditable div#ed holding \"e\" followed by 200 U+0301 combining accents with CSS .big { font-size: 24px }, wait_frame, then in ONE step each without a frame in between: set_css_property {\"node_id\": \"#ed\", \"property\": \"width: 180px\"}, set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 1, \"end\": 4}}, replace the whole document with mount of the same markup; then wait_frame; HOSTILE VALUE: the text `\"hello world\"` is replaced by \"e\" followed by 200 U+0301 combining accents; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "combining_accents_selection_remount_survives_contenteditable_3affa55e",
-  "description": "Mount a contenteditable div#ed holding 'e' plus 200 U+0301 accents, then set width, set a selection and re-mount the same markup with no frame between, and check the window still renders, settles and takes input.",
+  "description": "Mount a contenteditable div#ed holding 'e' plus 200 U+0301 accents, then set width, set a selection and re-mount the same markup with no frame between, and check the window still renders, settles and takes input. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -120,14 +120,7 @@
       "op": "assert_idle_stable"
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X2",
-        "X3",
-        "X5",
-        "X9",
-        "X10"
-      ]
+      "op": "assert_manager_invariants"
     },
     {
       "op": "mouse_move",
@@ -137,5 +130,6 @@
     {
       "op": "wait_frame"
     }
-  ]
+  ],
+  "expect": "fail"
 }

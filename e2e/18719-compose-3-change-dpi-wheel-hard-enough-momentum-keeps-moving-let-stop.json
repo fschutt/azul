@@ -1,0 +1,139 @@
+{
+  "_source_hash": "53c9a1ad352f7e88",
+  "_source": "[compose/3] in one timeline, change the DPI, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_pixel_identity_dpi_then_momentum_wheel_scroll_53c9a1ad",
+  "description": "Change the DPI, wheel-scroll the container hard enough that momentum keeps it moving, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "  <div class=\"row a\"></div>",
+        "  <div class=\"row b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 260px; height: 40px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c3"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

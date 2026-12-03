@@ -1,0 +1,83 @@
+{
+  "_source_hash": "b0d502a8f634c489",
+  "_source": "[op/smoke] drive the set_node_classes debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_node_classes_accepted_smoke_box_b0d502a8",
+  "description": "Drive the set_node_classes op against a mounted DOM, assert the op is accepted, nothing panics and the window stays alive. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"a\"></div>",
+        "  <div id=\"other\" class=\"a\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".a { width: 60px; height: 40px; background: blue; }",
+        ".b { width: 60px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#box",
+      "classes": [
+        "b"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box.b"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".a",
+      "expected": 1
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".b",
+      "expected": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "type",
+      "not_equals": "error"
+    }
+  ],
+  "expect": "fail"
+}

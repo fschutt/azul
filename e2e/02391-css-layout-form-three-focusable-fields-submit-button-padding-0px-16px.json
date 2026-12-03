@@ -1,0 +1,90 @@
+{
+  "_source_hash": "e2c296d0c0c5f1e9",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its padding from 0px to 16px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "padding_override_damages_then_settles_form_e2c296d0",
+  "description": "Mount a form with three focusable fields and a submit button, change its padding from 0px to 16px via set_node_css_override, assert damage is produced first and then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <button id=\"submit\" class=\"btn\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: column; padding: 0px; background: lightblue; width: 300px; font-family: \"Azul Mock Mono\"; }",
+        ".field { width: 120px; height: 24px; background: yellow; flex-shrink: 0; }",
+        ".btn { width: 80px; height: 30px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

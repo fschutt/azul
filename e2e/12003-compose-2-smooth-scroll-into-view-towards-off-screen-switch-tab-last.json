@@ -1,0 +1,168 @@
+{
+  "_source_hash": "acef696618171b27",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then switch a tab so a whole subtree is replaced, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "scroll_into_view_smooth_then_tab_switch_settles_idle_acef6966",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then switch a tab so a whole subtree is replaced, and assert every state machine is idle and the window reaches no-damage. [known failure 2026-12-03, E?: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab-a\" class=\"tab active\"></div>",
+        "    <div id=\"tab-b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\" id=\"r0\"></div>",
+        "    <div class=\"row\" id=\"r1\"></div>",
+        "    <div class=\"row\" id=\"r2\"></div>",
+        "    <div class=\"row\" id=\"r3\"></div>",
+        "    <div class=\"row\" id=\"r4\"></div>",
+        "    <div class=\"row\" id=\"r5\"></div>",
+        "    <div class=\"row\" id=\"r6\"></div>",
+        "    <div class=\"row\" id=\"r7\"></div>",
+        "    <div class=\"row\" id=\"r8\"></div>",
+        "    <div class=\"row\" id=\"r9\"></div>",
+        "    <div class=\"row\" id=\"r10\"></div>",
+        "    <div class=\"row\" id=\"r11\"></div>",
+        "    <div class=\"row\" id=\"r12\"></div>",
+        "    <div class=\"row\" id=\"r13\"></div>",
+        "    <div class=\"row\" id=\"r14\"></div>",
+        "    <div class=\"row\" id=\"r15\"></div>",
+        "    <div class=\"row\" id=\"r16\"></div>",
+        "    <div class=\"row\" id=\"r17\"></div>",
+        "    <div class=\"row\" id=\"r18\"></div>",
+        "    <div class=\"row\" id=\"target\"></div>",
+        "  </div>",
+        "  <div id=\"panel\">",
+        "    <div id=\"tabA\" class=\"pane\">",
+        "      <div class=\"item\" id=\"a1\"></div>",
+        "      <div class=\"item\" id=\"a2\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".active { background: blue; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 150px; height: 40px; background: green; margin-bottom: 4px; flex-shrink: 0; }",
+        "#target { background: red; }",
+        "#panel { width: 300px; height: 100px; background: #dddddd; }",
+        ".pane { width: 200px; height: 80px; background: orange; }",
+        ".item { width: 50px; height: 30px; background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#tabA"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "classes": [
+        "pane"
+      ],
+      "id": "tabB"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-a",
+      "classes": [
+        "tab"
+      ],
+      "id": "tab-a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-b",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#tabB",
+      "expected": 1
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#tabA"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ],
+  "expect": "fail"
+}

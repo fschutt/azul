@@ -2,7 +2,7 @@
   "_source_hash": "a978a79233f5e285",
   "_source": "[callback/effect] call CallbackInfo::focus_first from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "focus_first_callback_refreshes_frame_tabindex_boxes_a978a792",
-  "description": "Call CallbackInfo::focus_first after a click and assert the resulting frame repaints (damage non-empty) and the pixels differ from before. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Call CallbackInfo::focus_first after a click and assert the resulting frame repaints (damage non-empty) and the pixels differ from before. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "bfeced8842de982a",
   "_source": "[scroll/noop] perform a scrollbar-thumb drag on a scroll container whose content exactly fits (no overflow), assert the engine recognises there is nothing to scroll: the ScrollManager offset does not move, the accumulated paint damage stays kind \"none\", ZERO layout passes are spent and no scrollbar fade animation is armed; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "scrollbar_thumb_drag_noop_fitting_content_scroller_bfeced88",
-  "description": "Drag a scrollbar thumb on a scroll container whose content exactly fits: no scroll offset change, no damage, no layout pass, no fade armed; then a background-color override is the positive control that does damage and change pixels. [known failure 2026-12-03: assert_scroll: assert_scroll: node '#scroller' is not scrollable or has no scroll state]",
+  "description": "Drag a scrollbar thumb on a scroll container whose content exactly fits: no scroll offset change, no damage, no layout pass, no fade armed; then a background-color override is the positive control that does damage and change pixels. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: node '#scroller' is not scrollable or has no scroll state]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

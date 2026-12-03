@@ -2,7 +2,7 @@
   "_source_hash": "25250907ff1eca62",
   "_source": "[cross/X2] run a scroll_into_view animation targeting the node to completion and assert invariant X2: has_active_animations() is true exactly when some AnimatedScrollState has an animation and tick() asks for a repaint",
   "name": "scroll_into_view_animation_invariant_x2_scroll_list_25250907",
-  "description": "Run a smooth scroll_into_view animation to completion on a scrollable list and assert cross-manager invariant X2 (has_active_animations is true exactly when an animation exists and tick requests a repaint), both mid-flight and once it has finished. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: the scroll container (0, 2) is STILL]",
+  "description": "Run a smooth scroll_into_view animation to completion on a scrollable list and assert cross-manager invariant X2 (has_active_animations is true exactly when an animation exists and tick requests a repaint), both mid-flight and once it has finished. [known failure 2026-12-03, E?: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: the scroll container (0, 2) is STILL ANIMATING]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

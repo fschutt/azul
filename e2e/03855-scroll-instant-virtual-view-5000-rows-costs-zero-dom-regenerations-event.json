@@ -2,7 +2,7 @@
   "_source_hash": "acab0d79c5b7d1c5",
   "_source": "[scroll/instant] perform an instant scroll on a virtual-view list of 5000 rows, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
   "name": "instant_scroll_zero_regens_virtual_view_list_acab0d79",
-  "description": "Perform an instant scroll on a virtual-view list of 5000 rows and assert it costs zero DOM regenerations, no event-processing pass, and at most one layout pass. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
+  "description": "Perform an instant scroll on a virtual-view list of 5000 rows and assert it costs zero DOM regenerations, no event-processing pass, and at most one layout pass. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: wrong number of DOM regenerations: expected exactly 0, got 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "b861121e673f5b8f",
   "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it returns to an empty/idle state once the interaction ends",
   "name": "text_edit_manager_idle_after_typing_contenteditable_b861121e",
-  "description": "Exercise the text_edit manager by typing into a contenteditable node, then assert the managers return to an idle state once the interaction ends. [known failure 2026-12-03: assert_response: assert_response: the response has no 'result': expected result, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"selector\":\"div#ed]",
+  "description": "Exercise the text_edit manager by typing into a contenteditable node, then assert the managers return to an idle state once the interaction ends. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"selector\":\"div#editor.edito]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

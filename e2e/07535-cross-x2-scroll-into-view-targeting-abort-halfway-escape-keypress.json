@@ -1,0 +1,106 @@
+{
+  "_source_hash": "872a5310d47e0c99",
+  "_source": "[cross/X2] run a scroll_into_view animation targeting the node and abort it halfway with an Escape keypress, then assert invariant X2 still holds: has_active_animations() is true exactly when some AnimatedScrollState has an animation and tick() asks for a repaint",
+  "name": "scroll_into_view_escape_abort_x2_invariant_scroller_872a5310",
+  "description": "Run a scroll_into_view animation to a node and abort it halfway with an Escape keypress, then assert cross-manager invariant X2 (has_active_animations is true exactly when some AnimatedScrollState has an animation and tick asks for a repaint) still holds. [known failure 2026-12-03, E?: focus_node: focus_node: '#scroller' resolves to node 2 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no t]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row\" id=\"r0\"></div>",
+        "  <div class=\"row\" id=\"r1\"></div>",
+        "  <div class=\"row\" id=\"r2\"></div>",
+        "  <div class=\"row\" id=\"r3\"></div>",
+        "  <div class=\"row\" id=\"r4\"></div>",
+        "  <div class=\"row\" id=\"r5\"></div>",
+        "  <div class=\"row\" id=\"r6\"></div>",
+        "  <div class=\"row\" id=\"r7\"></div>",
+        "  <div class=\"row\" id=\"r8\"></div>",
+        "  <div class=\"row\" id=\"r9\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 360px; height: 80px; background: blue; margin-bottom: 4px; }",
+        "#r9 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#scroller"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r9",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X2"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X2"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

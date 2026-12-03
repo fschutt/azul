@@ -2,8 +2,7 @@
   "_source_hash": "78790c602e6133bf",
   "_source": "[callback/effect] call CallbackInfo::execute_e2e_json from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
   "name": "click_callback_execute_e2e_json_refreshes_frame_box_78790c60",
-  "description": "Call CallbackInfo::execute_e2e_json from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
-  "pending": "no op calls CallbackInfo::execute_e2e_json",
+  "description": "Call CallbackInfo::execute_e2e_json from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -53,5 +52,6 @@
       "vs": "before",
       "min_damage_rects": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }

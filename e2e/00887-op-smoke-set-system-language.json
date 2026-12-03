@@ -1,0 +1,77 @@
+{
+  "_source_hash": "a9ff725f6c51b96a",
+  "_source": "[op/smoke] drive the set_system_language debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_system_language_accepted_smoke_basic_div_a9ff725f",
+  "description": "Drive the set_system_language debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"label\">Hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_system_language"
+    },
+    {
+      "op": "set_system_language",
+      "locale": "de-DE"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_system_language"
+    },
+    {
+      "op": "assert_response",
+      "path": "system",
+      "equals": "de-DE"
+    },
+    {
+      "op": "set_system_language",
+      "locale": ""
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#label"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "Hello"
+    }
+  ]
+}

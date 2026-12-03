@@ -1,0 +1,150 @@
+{
+  "_source_hash": "2bef51dbfa25e80e",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container nested inside another scroll container, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
+  "name": "smooth_scroll_nested_paints_strip_present_covers_clip_nested_scrollers_2bef51db",
+  "description": "Smooth animated scroll on a scroll container nested inside another scroll container: only the exposed strip is painted, present damage covers the whole memmoved clip, and the damage-driven buffer equals a full repaint exactly. [known failure 2026-12-03, E?: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"row c0\"></div>",
+        "    <div class=\"row c1\"></div>",
+        "    <div class=\"row c2\"></div>",
+        "    <div class=\"row c3\"></div>",
+        "    <div class=\"row c4\"></div>",
+        "    <div class=\"row c5\"></div>",
+        "    <div class=\"row c6\"></div>",
+        "    <div class=\"row c7\"></div>",
+        "  </div>",
+        "  <div id=\"spacer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 250px; overflow: auto; background: #eeeeee; }",
+        "#inner { width: 200px; height: 150px; margin: 20px; overflow: auto; background: #dddddd; }",
+        "#spacer { width: 100px; height: 400px; background: #aaccaa; }",
+        ".row { width: 180px; height: 50px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: orange; }",
+        ".c2 { background: yellow; }",
+        ".c3 { background: green; }",
+        ".c4 { background: teal; }",
+        ".c5 { background: blue; }",
+        ".c6 { background: purple; }",
+        ".c7 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#inner",
+      "y": 120,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#outer",
+      "y": 0,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before",
+      "which": "present"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

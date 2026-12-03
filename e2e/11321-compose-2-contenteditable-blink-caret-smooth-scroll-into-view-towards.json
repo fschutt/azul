@@ -2,7 +2,7 @@
   "_source_hash": "2ce24e80784cfb78",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
   "name": "compose_focus_blink_smooth_scroll_fixpoint_editable_scroller_2ce24e80",
-  "description": "Focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected focus_set -> editing_active -> scroll_started -> scroll_animatin]",
+  "description": "Focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected focus_set -> editing_active -> scroll_started -> scroll_animating, got mis]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

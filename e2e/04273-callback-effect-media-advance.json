@@ -1,0 +1,76 @@
+{
+  "_source_hash": "57b1b01fe3358b31",
+  "_source": "[callback/effect] call CallbackInfo::media_advance from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "media_advance_refreshes_frame_video_57b1b01f",
+  "description": "Call CallbackInfo::media_advance on a playing video and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E?: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <video id=\"player\" controls=\"controls\"></video>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#player { width: 300px; height: 200px; background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "media_set_duration",
+      "node": "#player",
+      "duration_s": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_play",
+      "node": "#player"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "media_advance",
+      "node": "#player",
+      "dt_s": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

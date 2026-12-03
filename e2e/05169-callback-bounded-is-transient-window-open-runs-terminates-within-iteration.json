@@ -2,7 +2,7 @@
   "_source_hash": "05a179ff3726238c",
   "_source": "[callback/bounded] call CallbackInfo::is_transient_window_open from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
   "name": "is_transient_window_open_terminates_within_budget_div_05a179ff",
-  "description": "Call CallbackInfo::is_transient_window_open from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_transient_window_open from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -36,6 +36,11 @@
       "node": "#host"
     },
     {
+      "op": "assert_response",
+      "path": "result",
+      "type": "bool"
+    },
+    {
       "op": "wait_frame"
     },
     {
@@ -43,15 +48,9 @@
       "ms": 100
     },
     {
-      "op": "assert_response",
-      "path": "result",
-      "type": "bool"
-    },
-    {
       "op": "assert_work_bounded",
       "max_relayouts": 2,
       "max_dom_regens": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

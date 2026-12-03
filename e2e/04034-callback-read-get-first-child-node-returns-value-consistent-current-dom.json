@@ -1,0 +1,99 @@
+{
+  "_source_hash": "46c85902c38ac910",
+  "_source": "[callback/read] call CallbackInfo::get_first_child_node from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "get_first_child_node_no_damage_then_recolor_control_46c85902",
+  "description": "Call CallbackInfo::get_first_child_node from a click-fired callback, assert it returns the first child consistent with the DOM and produces no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"parent\">",
+        "    <div id=\"first\"></div>",
+        "    <div id=\"second\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#parent { width: 200px; height: 100px; background: red; }",
+        "#first { width: 50px; height: 50px; background: blue; }",
+        "#second { width: 50px; height: 50px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#parent"
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#parent"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#parent",
+      "property": "background-color",
+      "value": "yellow"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

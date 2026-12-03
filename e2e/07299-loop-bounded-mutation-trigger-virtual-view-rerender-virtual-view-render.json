@@ -2,7 +2,7 @@
   "_source_hash": "09e541ba857baea8",
   "_source": "[loop/bounded] trigger a DOM mutation that responds by calling trigger_virtual_view_rerender from inside the virtual-view render callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "virtual_view_rerender_trigger_reaches_fixpoint_list_09e541ba",
-  "description": "Mutate the DOM, call trigger_virtual_view_rerender on the virtual-view host, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and the window goes idle with no damage. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: the window repainted by frame 10 of 10 (+160 ms) with no input: expected paint damage = none, present damage = none, got]",
+  "description": "Mutate the DOM, call trigger_virtual_view_rerender on the virtual-view host, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and the window goes idle with no damage. [known failure 2026-12-03, E?: assert_idle_frames: assert_idle_frames: the window repainted by frame 10 of 10 (+160 ms) with no input: expected paint damage = none, present damage = none, got paint rec]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

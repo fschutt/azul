@@ -1,0 +1,82 @@
+{
+  "_source_hash": "487322a77f648aa6",
+  "_source": "[callback/idle] call CallbackInfo::get_animation_momentum on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "get_animation_momentum_idle_frames_stays_none_scroll_list_487322a7",
+  "description": "Call CallbackInfo::get_animation_momentum on every one of 20 idle frames of a scrollable list and assert the window still reaches FrameDamage::None and no work or resource counter grows. [known failure 2026-12-03, E?: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div id=\"row1\" class=\"row\">Row one</div>",
+        "  <div id=\"row2\" class=\"row\">Row two</div>",
+        "  <div id=\"row3\" class=\"row\">Row three</div>",
+        "  <div id=\"row4\" class=\"row\">Row four</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".row { width: 180px; height: 60px; background: lightblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_animation_momentum",
+      "node_id": "#list",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "eq",
+      "fonts": "eq",
+      "images": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    }
+  ],
+  "expect": "fail"
+}

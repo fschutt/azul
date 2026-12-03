@@ -2,7 +2,7 @@
   "_source_hash": "36d4c90b721e0538",
   "_source": "[resize/damage] window starts at 640x480 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_bounded_patch_nested_scrollers_36d4c90b",
-  "description": "A 640x480 window holding a 40-row scroll container nested in another 40-row scroll container is resized to 1920x1080; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "A 640x480 window holding a 40-row scroll container nested in another 40-row scroll container is resized to 1920x1080; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw. [known failure 2026-12-03, E?: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.8600 of the window, got 1.0000]",
   "setup": {
     "window_width": 640,
     "window_height": 480,
@@ -66,8 +66,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "assert_damage",

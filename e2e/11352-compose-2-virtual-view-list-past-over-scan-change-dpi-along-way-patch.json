@@ -2,7 +2,7 @@
   "_source_hash": "c01aa3d7c98700c7",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then change the DPI, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "scroll_then_dpi_change_incremental_virtual_view_list_c01aa3d7",
-  "description": "Scroll a virtual-view list past its over-scan window, then change the DPI, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected rects, got full]",
+  "description": "Scroll a virtual-view list past its over-scan window, then change the DPI, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected rects, got full]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

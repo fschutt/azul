@@ -2,7 +2,7 @@
   "_source_hash": "3770a232bf1e8b36",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a horizontally scrolling strip, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "smooth_scroll_fade_completes_horizontal_strip_3770a232",
-  "description": "Perform a smooth animated scroll on a horizontally scrolling strip, then assert the scrollbar fade completes and scrollbar_fade_active returns to false so the window stops generating frames. [known failure 2026-12-03: assert_response: assert_response: the response has no 'result': expected result, got {\"scroll_node_count\":2,\"scroll_states\":[{\"node_id\":0,\"scroll_x\":0.0,\"scroll]",
+  "description": "Perform a smooth animated scroll on a horizontally scrolling strip, then assert the scrollbar fade completes and scrollbar_fade_active returns to false so the window stops generating frames. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result': expected result, got {\"scroll_node_count\":2,\"scroll_states\":[{\"node_id\":0,\"scroll_x\":0.0,\"scroll_y\":0.0,\"c]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

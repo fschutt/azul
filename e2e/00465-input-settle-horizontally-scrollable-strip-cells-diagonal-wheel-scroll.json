@@ -1,0 +1,111 @@
+{
+  "_source_hash": "fba582e27765f540",
+  "_source": "[input/settle] mount a horizontally scrollable strip of 40 cells and deliver a diagonal wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_diagonal_damage_then_idle_hscroll_strip_fba582e2",
+  "description": "Mount a horizontally scrollable strip of 40 cells, deliver a diagonal wheel scroll, assert it first produces non-empty damage, that paint damage is zero within 5 frames of the change, and that it stays zero 3 frames later. [known failure 2026-12-03, E?: assert_idle_frames: assert_idle_frames: the window repainted by frame 1 of 3 (+16 ms) with no input: expected paint damage = none, present damage = none, got paint rects ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell a\">1</div>",
+        "<div class=\"cell b\">2</div>",
+        "<div class=\"cell a\">3</div>",
+        "<div class=\"cell b\">4</div>",
+        "<div class=\"cell a\">5</div>",
+        "<div class=\"cell b\">6</div>",
+        "<div class=\"cell a\">7</div>",
+        "<div class=\"cell b\">8</div>",
+        "<div class=\"cell a\">9</div>",
+        "<div class=\"cell b\">10</div>",
+        "<div class=\"cell a\">11</div>",
+        "<div class=\"cell b\">12</div>",
+        "<div class=\"cell a\">13</div>",
+        "<div class=\"cell b\">14</div>",
+        "<div class=\"cell a\">15</div>",
+        "<div class=\"cell b\">16</div>",
+        "<div class=\"cell a\">17</div>",
+        "<div class=\"cell b\">18</div>",
+        "<div class=\"cell a\">19</div>",
+        "<div class=\"cell b\">20</div>",
+        "<div class=\"cell a\">21</div>",
+        "<div class=\"cell b\">22</div>",
+        "<div class=\"cell a\">23</div>",
+        "<div class=\"cell b\">24</div>",
+        "<div class=\"cell a\">25</div>",
+        "<div class=\"cell b\">26</div>",
+        "<div class=\"cell a\">27</div>",
+        "<div class=\"cell b\">28</div>",
+        "<div class=\"cell a\">29</div>",
+        "<div class=\"cell b\">30</div>",
+        "<div class=\"cell a\">31</div>",
+        "<div class=\"cell b\">32</div>",
+        "<div class=\"cell a\">33</div>",
+        "<div class=\"cell b\">34</div>",
+        "<div class=\"cell a\">35</div>",
+        "<div class=\"cell b\">36</div>",
+        "<div class=\"cell a\">37</div>",
+        "<div class=\"cell b\">38</div>",
+        "<div class=\"cell a\">39</div>",
+        "<div class=\"cell b\">40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: auto; overflow-y: hidden; background: white; }",
+        ".cell { width: 100px; height: 100px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 20px; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 50,
+      "delta_x": -120,
+      "delta_y": -120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

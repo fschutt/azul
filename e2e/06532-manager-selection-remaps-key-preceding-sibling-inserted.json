@@ -2,7 +2,7 @@
   "_source_hash": "18f51a80132486f5",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it remaps its key when a preceding sibling is inserted",
   "name": "selection_remaps_key_on_preceding_insert_text_run_18f51a80",
-  "description": "Select a run of text with a double click, then insert a preceding sibling and assert the selection manager remaps its key so the selection survives. [known failure 2026-12-03: assert_response: assert_response: 'result' differs: expected true, got false]",
+  "description": "Select a run of text with a double click, then insert a preceding sibling and assert the selection manager remaps its key so the selection survives. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' differs: expected true, got false]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

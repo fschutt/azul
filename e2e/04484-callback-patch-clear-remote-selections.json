@@ -1,0 +1,108 @@
+{
+  "_source_hash": "b794a968163f0d18",
+  "_source": "[callback/patch] call CallbackInfo::clear_remote_selections from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "clear_remote_selections_patch_matches_oracle_text_block_b794a968",
+  "description": "Call CallbackInfo::clear_remote_selections from a callback and assert the repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03, E?: set_remote_selections: set_remote_selections: 'selections' must be a byte offset or {byte, run?, affinity?}, got {\"node\":\"#para\",\"range\":{\"start\":{\"run\":0,\"byte\":0,\"affin]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\">Remote participant selection text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; width: 300px; height: 30px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_remote_selections",
+      "owner": 1,
+      "selections": [
+        {
+          "node": "#para",
+          "range": {
+            "start": {
+              "run": 0,
+              "byte": 0,
+              "affinity": "downstream"
+            },
+            "end": {
+              "run": 0,
+              "byte": 6,
+              "affinity": "downstream"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "clear_remote_selections",
+      "owner": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

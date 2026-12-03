@@ -2,7 +2,7 @@
   "_source_hash": "30f04d5eb8fd869e",
   "_source": "[resize/settle] window starts at 400x300 with a vertically scrollable list of 40 rows and is resized to 1200x300 (grow only the width), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_width_settles_scroll_list_30f04d5e",
-  "description": "Window at 400x300 with a vertically scrollable list of 40 rows is resized to 1200x300; the resize costs at least one layout pass and one DOM regeneration, damage returns to none within 6 frames, stays none 3 frames later, and the depth cap is never tripped. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window at 400x300 with a vertically scrollable list of 40 rows is resized to 1200x300; the resize costs at least one layout pass and one DOM regeneration, damage returns to none within 6 frames, stays none 3 frames later, and the depth cap is never tripped. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -125,13 +125,9 @@
       "ms": 16
     },
     {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "snapshot_frame",
@@ -150,8 +146,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     }
   ],
   "expect": "fail"

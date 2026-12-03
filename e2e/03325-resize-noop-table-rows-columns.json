@@ -1,0 +1,114 @@
+{
+  "_source_hash": "a558fc5cdb5913f2",
+  "_source": "[resize/noop] window starts at 800x600 with a table with 20 rows and 5 columns and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_noop_table_20x5_a558fc5c",
+  "description": "Resizing an 800x600 window to 800x600 runs no event pass, no layout and no repaint, and a background-color override on a table cell afterwards is a positive control that does repaint.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\">",
+        "<table id=\"grid\">",
+        "<tr><td id=\"target\"></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#wrap { width: 800px; height: 600px; background: white; }",
+        "table { border-collapse: collapse; }",
+        "td { width: 100px; height: 20px; background: #dddddd; }",
+        "#target { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

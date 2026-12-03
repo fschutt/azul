@@ -1,0 +1,84 @@
+{
+  "_source_hash": "b6896263e82faa4f",
+  "_source": "[css/structural] mount a form with three focusable fields and a submit button and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_display_none_costs_one_layout_form_inputs_b6896263",
+  "description": "Mount a form with three focusable fields and a submit button, switch its display from block to none via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations. [known failure 2026-12-03, E?: assert_css: assert_css: '#form' display mismatch: expected block, got Display(Exact(Block))]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" type=\"text\" tabindex=\"1\" />",
+        "    <input id=\"f2\" type=\"text\" tabindex=\"2\" />",
+        "    <input id=\"f3\" type=\"text\" tabindex=\"3\" />",
+        "    <button id=\"submit\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "  </form>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: block; width: 200px; height: 120px; background: red; }",
+        "#after { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#form"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "input",
+      "expected": 3
+    },
+    {
+      "op": "assert_css",
+      "selector": "#form",
+      "property": "display",
+      "expected": "block"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#form",
+      "property": "display",
+      "expected": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ],
+  "expect": "fail"
+}

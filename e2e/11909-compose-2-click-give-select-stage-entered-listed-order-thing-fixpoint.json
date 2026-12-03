@@ -1,0 +1,149 @@
+{
+  "_source_hash": "852698f3b42d751b",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then drag the scrollbar thumb, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_focus_selectall_thumb_drag_fixpoint_scroller_852698f3",
+  "description": "In one timeline, click into a contenteditable text node to focus it, select all with ctrl+a, then drag the scrollbar thumb, and assert the stages focus_set, selection_grew, drag_active and scroll_started are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 3 of the expected stage(s) were never entered: expected focus_set -> selection_grew -> drag_active -> scroll_started, got missing ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"p\" contenteditable=\"true\">Hello world</p>",
+        "  <div id=\"spacer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#p { margin: 0; height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightyellow; }",
+        "#spacer { width: 150px; height: 600px; background: lightblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#p"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 30
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "selection_grew",
+        "drag_active",
+        "scroll_started"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

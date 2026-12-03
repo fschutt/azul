@@ -1,0 +1,65 @@
+{
+  "_source_hash": "3e970c451680a472",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "justify_content_override_one_layout_pass_form_flex_row_3e970c45",
+  "description": "Mount a form with three focusable fields and a submit button, change justify-content from flex-start to space-between via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" tabindex=\"0\" />",
+        "  <input id=\"f2\" class=\"field\" tabindex=\"0\" />",
+        "  <input id=\"f3\" class=\"field\" tabindex=\"0\" />",
+        "  <button id=\"submit\" class=\"btn\" tabindex=\"0\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#form { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 60px; background: white; }",
+        ".field { width: 50px; height: 30px; background: blue; flex-shrink: 0; }",
+        ".btn { width: 60px; height: 30px; background: red; flex-shrink: 0; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

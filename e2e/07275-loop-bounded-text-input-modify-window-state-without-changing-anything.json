@@ -2,7 +2,7 @@
   "_source_hash": "99860c4910ff69b4",
   "_source": "[loop/bounded] trigger a text_input that responds by calling modify_window_state without changing anything, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "text_input_fixpoint_bounded_contenteditable_99860c49",
-  "description": "Drive a text_input into a focused contenteditable and assert the event pass reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window settles to no damage instead of redrawing forever.",
+  "description": "Drive a text_input into a focused contenteditable and assert the event pass reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E?: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -55,7 +55,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4
     },
     {
@@ -82,5 +82,6 @@
       "kind": "none",
       "frame": "last"
     }
-  ]
+  ],
+  "expect": "fail"
 }

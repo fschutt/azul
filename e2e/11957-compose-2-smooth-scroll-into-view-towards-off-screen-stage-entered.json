@@ -1,0 +1,130 @@
+{
+  "_source_hash": "6556857a7dc84108",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_scroll_into_view_then_text_drag_fixpoint_6556857a",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert every stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E?: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating -> drag_active -> selection_grew, got m]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"label\">Select this sentence by dragging across it now</p>",
+        "<div id=\"scroller\">",
+        "<div id=\"spacer\"></div>",
+        "<div id=\"target\">Target</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; }",
+        "#label { margin: 0; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#scroller { width: 400px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#spacer { width: 300px; height: 800px; background: #cccccc; }",
+        "#target { width: 300px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 5,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 300,
+      "y": 12
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 300,
+      "y": 12,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "drag_active",
+        "selection_grew"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

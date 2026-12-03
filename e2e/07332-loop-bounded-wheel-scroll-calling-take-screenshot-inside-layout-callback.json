@@ -2,7 +2,7 @@
   "_source_hash": "c994f7fd4c7cf508",
   "_source": "[loop/bounded] trigger a wheel scroll that responds by calling take_screenshot from inside a layout callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "wheel_scroll_screenshot_reaches_fixpoint_scroller_c994f7fd",
-  "description": "Wheel-scroll a scroller and take a screenshot as the response; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage instead of redrawing forever. [known failure 2026-12-03: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "description": "Wheel-scroll a scroller and take a screenshot as the response; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage instead of redrawing forever. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

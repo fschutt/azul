@@ -2,7 +2,7 @@
   "_source_hash": "7d38a9810f625b57",
   "_source": "[loop/bounded] trigger a keypress that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "key_hit_test_update_loop_reaches_fixpoint_box_7d38a981",
-  "description": "Trigger a keypress, call request_hit_test_update, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03: focus_node: focus_node: '#a' resolves to node 5 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, n]",
+  "description": "Trigger a keypress, call request_hit_test_update, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E?: focus_node: focus_node: '#a' resolves to node 5 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabindex]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

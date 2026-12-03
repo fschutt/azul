@@ -2,7 +2,7 @@
   "_source_hash": "d25153b7895bb8a7",
   "_source": "[callback/bounded] call CallbackInfo::keyring_unlock from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
   "name": "keyring_unlock_bounded_work_callback_d25153b7",
-  "description": "Call CallbackInfo::keyring_unlock from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03: keyring_unlock: keyring_unlock: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run)]",
+  "description": "Call CallbackInfo::keyring_unlock from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -54,6 +54,5 @@
       "max_relayouts": 2,
       "max_dom_regens": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "acc9b879b9d3c177",
   "_source": "[callback/read] call CallbackInfo::get_computed_css_property from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "get_computed_css_property_read_no_damage_then_bg_control_box_acc9b879",
-  "description": "Call CallbackInfo::get_computed_css_property from a click callback, assert a value consistent with the DOM and no damage or layout pass, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03: assert_response: assert_response: 'result' does not contain the expected substring: expected 0000, got \"BackgroundColor(Exact(Color(ColorU { r: 0, g: 0, b: 255,]",
+  "description": "Call CallbackInfo::get_computed_css_property from a click callback, assert a value consistent with the DOM and no damage or layout pass, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03, E?: assert_response: assert_response: 'result' does not contain the expected substring: expected 0000, got \"BackgroundColor(Exact(Color(ColorU { r: 0, g: 0, b: 255, a: 255 })]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

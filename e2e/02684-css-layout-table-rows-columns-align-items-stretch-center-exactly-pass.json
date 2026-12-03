@@ -1,0 +1,72 @@
+{
+  "_source_hash": "db3bf673db485e36",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "align_items_override_one_layout_pass_flex_table_20x5_db3bf673",
+  "description": "Mount a 20-row, 5-column table and change its align-items from stretch to center with set_node_css_override; exactly one layout pass is spent, with zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\" id=\"r0\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r1\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r2\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r3\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r4\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r5\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r6\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r7\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r8\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r9\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r10\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r11\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r12\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r13\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r14\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r15\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r16\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r17\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r18\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "<div class=\"row\" id=\"r19\"><div class=\"cell\">a</div><div class=\"cell\">b</div><div class=\"cell\">c</div><div class=\"cell\">d</div><div class=\"cell\">e</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { display: flex; flex-direction: column; align-items: stretch; width: 400px; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 12px; background: lightblue; }",
+        ".cell { width: 50px; height: 12px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 10px; background: steelblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#table",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "_source_hash": "38322400db6bfd34",
+  "_source": "[css/structural] mount two z-index stacked translucent boxes and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_override_manager_invariants_zindex_translucent_38322400",
+  "description": "Mount two z-index stacked translucent boxes, change the parent's overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"lower\"></div>",
+        "    <div id=\"upper\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; background: #ccccff; overflow: visible; position: relative; }",
+        "#lower { position: absolute; left: 20px; top: 20px; width: 100px; height: 200px; background: rgba(255, 0, 0, 0.5); z-index: 1; }",
+        "#upper { position: absolute; left: 60px; top: 40px; width: 100px; height: 200px; background: rgba(0, 0, 255, 0.5); z-index: 2; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "mgr_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

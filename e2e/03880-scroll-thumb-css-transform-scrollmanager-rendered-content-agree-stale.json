@@ -2,7 +2,7 @@
   "_source_hash": "d4e8ad09dad84800",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container inside a CSS transform, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scrollbar_thumb_drag_agrees_in_transform_scroll_column_d4e8ad09",
-  "description": "Drag the scrollbar thumb of a scroll container nested in a CSS-transformed parent, then assert the scroll offset is the clamped maximum and that the damage-driven frame equals a full repaint, so no stale row is left at the old offset. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 450.0 (± 1.0), got 0.0]",
+  "description": "Drag the scrollbar thumb of a scroll container nested in a CSS-transformed parent, then assert the scroll offset is the clamped maximum and that the damage-driven frame equals a full repaint, so no stale row is left at the old offset. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 450.0 (± 1.0), got 0.0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

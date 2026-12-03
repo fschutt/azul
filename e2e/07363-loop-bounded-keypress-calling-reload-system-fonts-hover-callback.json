@@ -2,7 +2,7 @@
   "_source_hash": "4fcaef528861b5c2",
   "_source": "[loop/bounded] trigger a keypress that responds by calling reload_system_fonts from a hover callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "reload_system_fonts_hover_keypress_reaches_fixpoint_4fcaef52",
-  "description": "Trigger a keypress and call reload_system_fonts from a hover callback context; assert the engine reaches a fixpoint: relayouts stay under the cap, hit_depth_cap is not tripped, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03: focus_node: focus_node: '#hoverbox' resolves to node 3 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contentedit]",
+  "description": "Trigger a keypress and call reload_system_fonts from a hover callback context; assert the engine reaches a fixpoint: relayouts stay under the cap, hit_depth_cap is not tripped, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E?: focus_node: focus_node: '#hoverbox' resolves to node 3 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no t]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

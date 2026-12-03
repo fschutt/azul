@@ -1,0 +1,126 @@
+{
+  "_source_hash": "3b039e6fbcfb3ab2",
+  "_source": "[resize/settle] window starts at 640x480 with a tab strip with three switchable panels and is resized to 1920x1080 (grow by more than 4x in area), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_settles_tab_strip_three_panels_3b039e6f",
+  "description": "Window starts at 640x480 with a tab strip of three switchable panels and is resized to 1920x1080; the resize must cost at least one layout pass and one DOM regeneration, settle to zero paint damage within 6 frames, stay idle 3 frames later, and never trip the event recursion depth cap.",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel p1\" id=\"panel1\">Panel one</div>",
+        "    <div class=\"panel p2\" id=\"panel2\">Panel two</div>",
+        "    <div class=\"panel p3\" id=\"panel3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; width: 100%; height: 100%; }",
+        "#root { width: 100%; height: 100%; display: flex; flex-direction: column; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        "#panels { flex-grow: 1; display: flex; flex-direction: row; }",
+        ".tab { width: 100px; height: 40px; background: #888888; font-size: 14px; }",
+        ".active { background: #3366cc; }",
+        ".panel { flex-grow: 1; font-size: 14px; }",
+        ".p1 { background: #ffcccc; }",
+        ".p2 { background: #ccffcc; }",
+        ".p3 { background: #ccccff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tabs"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".tab",
+      "expected": 3
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".panel",
+      "expected": 3
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1920
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 1080
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

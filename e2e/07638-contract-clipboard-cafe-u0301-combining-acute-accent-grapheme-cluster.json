@@ -1,0 +1,118 @@
+{
+  "_source_hash": "8b2d7d230f85aadf",
+  "_source": "[contract/clipboard] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, select bytes 0..4 with set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 0, \"end\": 4}}, wait_frame, press primary+c (key_down {\"key\": \"c\", \"modifiers\": {\"primary\": true}} then key_up), wait_frame, and assert get_clipboard_content's plain_text is exactly the selected text; then call set_clipboard_content {\"content\": \"XY\"}, move the caret to the end with move_cursor_to_document_end, call paste_from_clipboard, wait_frame, and assert get_node_text_content ends with \"XY\" and get_node_text_length grew by exactly 2",
+  "name": "copy_paste_grapheme_cluster_clipboard_contenteditable_8b2d7d23",
+  "description": "Copy a selection ending mid-grapheme from a contenteditable div, check the clipboard's plain_text is the selected text, then set the clipboard to XY, paste at document end and check the text grew by exactly 2. [known failure 2026-12-03, E?: assert_response: assert_response: the response has no 'result.plain_text': expected result.plain_text, got {\"method\":\"get_clipboard_content\",\"result\":null}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "set_selection",
+      "node_id": "#ed",
+      "selection": {
+        "start": 0,
+        "end": 4
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_clipboard_content"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.plain_text",
+      "equals": "café"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 9
+    },
+    {
+      "op": "set_clipboard_content",
+      "content": "XY"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "paste_from_clipboard"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "café okXY"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 11
+    }
+  ],
+  "expect": "fail"
+}

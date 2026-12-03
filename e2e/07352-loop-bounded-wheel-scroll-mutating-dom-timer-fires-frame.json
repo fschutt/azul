@@ -2,7 +2,7 @@
   "_source_hash": "63af0ade968d74a4",
   "_source": "[loop/bounded] trigger a wheel scroll that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "wheel_timer_mutation_reaches_fixpoint_scroll_list_63af0ade",
-  "description": "Wheel-scroll a list while a per-frame timer rewrites a text node, then assert the relayout depth stays bounded without hitting the depth cap and the window settles to no damage. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "Wheel-scroll a list while a per-frame timer rewrites a text node, then assert the relayout depth stays bounded without hitting the depth cap and the window settles to no damage. [known failure 2026-12-03, E?: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

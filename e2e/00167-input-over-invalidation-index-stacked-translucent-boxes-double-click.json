@@ -2,7 +2,7 @@
   "_source_hash": "0a0c563500396b78",
   "_source": "[input/over-invalidation] mount two z-index stacked translucent boxes and deliver a double click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "double_click_no_overinvalidate_translucent_zstack_0a0c5635",
-  "description": "Deliver a double click to a z-index stacked pair of translucent boxes that cannot change anything: no paint damage, pixels identical, at most one event pass, zero DOM regens and zero layout passes; then a background-color override as a positive control does produce damage and changes pixels. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "description": "Deliver a double click to a z-index stacked pair of translucent boxes that cannot change anything: no paint damage, pixels identical, at most one event pass, zero DOM regens and zero layout passes; then a background-color override as a positive control does produce damage and changes pixels. [known failure 2026-12-03, E?: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

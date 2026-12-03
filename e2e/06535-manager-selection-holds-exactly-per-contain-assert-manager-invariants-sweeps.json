@@ -2,7 +2,7 @@
   "_source_hash": "4e0c387f96b356ee",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it",
   "name": "selection_manager_invariants_text_run_4e0c387f",
-  "description": "Select a run of text, then assert the selection manager holds exactly one key per live node and none for nodes the DOM lacks, as assert_manager_invariants sweeps it. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: manager 'selection' is NOT recorded by snapshot_managers and will not be silently passed — there is ]",
+  "description": "Select a run of text, then assert the selection manager holds exactly one key per live node and none for nodes the DOM lacks, as assert_manager_invariants sweeps it. [known failure 2026-12-03, E?: assert_only_managers_changed: assert_only_managers_changed: manager 'selection' is NOT recorded by snapshot_managers and will not be silently passed — there is no Selecti]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

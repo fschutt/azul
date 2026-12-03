@@ -1,0 +1,148 @@
+{
+  "_source_hash": "7a1e732ede1a14ef",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_drag_select_fixpoint_text_panel_7a1e732e",
+  "description": "Switch a tab so the whole panel subtree is replaced, press and drag to start a text selection, repeat the drag on the replacement subtree, and assert the stages were entered in order and everything settled. [known failure 2026-12-03, E?: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_patch -> drag_active -> selection_grew, got missing [drag_active]; ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"panel-a\" class=\"panel\"><div class=\"line\">alpha alpha alpha alpha alpha</div><div class=\"line\">alpha alpha alpha alpha alpha</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 60px; height: 40px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".panel { width: 400px; height: 200px; background: white; }",
+        ".line { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab sel\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"panel-b\" class=\"panel\"><div class=\"line\">bravo bravo bravo bravo bravo</div><div class=\"line\">bravo bravo bravo bravo bravo</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 60px; height: 40px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".sel { background: #6688ff; }",
+        ".panel { width: 400px; height: 200px; background: #eeffee; }",
+        ".line { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 70
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_patch",
+        "drag_active",
+        "selection_grew"
+      ]
+    }
+  ],
+  "expect": "fail"
+}
