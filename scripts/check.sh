@@ -113,33 +113,12 @@ FEATURE THRASH
   The stage order above groups the default-feature stages first to pay that
   cost exactly once per run. Do not reorder casually.
 
-THE 28 `#[ignore]`d TESTS, AND WHY NO JOB RUNS `-- --ignored` (triaged 2026-08-20)
-  There is deliberately no `cargo test -- --ignored` step anywhere, because
-  every one of the 28 was checked and NONE of them would be green:
-
-    14 in dll/  hardware. The 5 menu:: ones panic inside display.rs:443 —
-                real display enumeration — on a Mac with a display attached,
-                let alone on a headless runner, and the 3 display:: ones fail
-                the same way; 2 video_codec::provision need a real Linux
-                desktop's /lib/modules + apt metadata; 1 screencap::dmabuf
-                needs a GPU/libEGL; 1 headless:: is a documented
-                damage-tracking gap. Measured: 9 of the 14 even compile on
-                macOS, and 9 of 9 fail.
-    12 in layout/tests/text3/  RED, and not for want of hardware. They run
-                headless in milliseconds and fail 12/12: each pins a hard-coded
-                coordinate from the OLD text3 generation. Someone must
-                adjudicate each one (stale expectation vs. real regression);
-                the reason string on each now says so and says it was measured.
-     1 flex_intrinsic_text::frame_around_overflow_hidden_strip_shrinks_too
-                RED: the documented taffy 0.10 nested-scroll-container gap.
-     1 ribbon_tab_whitespace::probe_tab_wrap_and_caption_centering_across_widths
-                GREEN in 37s, but it asserts NOTHING — it prints the widths at
-                which a label wraps. The LAW it probes IS enforced by the
-                non-ignored test directly below it. Not worth 801 layouts of
-                runner time.
-
-  So `-- --ignored` cannot be a gate today. Fix the 12 text3 pins and it can be,
-  for that target.
+NO TEST IS IGNORED
+  There is no `cargo test -- --ignored` step because there is nothing for it to run: a test that
+  is red is fixed in the test or in the code, a test that needs a display, a network or a person
+  is made hermetic (the headless backend, a fake, a planted tree) or removed, and a dump or a
+  measurement is a tool, not a test. layout/tests/no_test_is_ignored.rs fails on any attribute
+  that ignores a test (`cfg_attr(miri, ignore)` excepted: Miri cannot dlopen or start a process).
 
 NOT COVERED HERE (needs a runner, a display, or another OS):
   reftests, the JSON E2E scenario corpus under e2e/, Miri, the cross-compile

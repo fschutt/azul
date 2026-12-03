@@ -5,17 +5,13 @@
 //! The vectors cover every codec byte (0, 1, 2, 4), every transform (0, 1, 2), every transform
 //! record (literal, Lepton, deflate, PNG IDAT, a Lepton record inside a deflate record) and both
 //! member-only codecs. Never edit or delete a vector; a new format version adds new ones.
-//!
-//! `AZC_WRITE_GOLDEN=1 cargo test -p azlin-compress --test golden -- --ignored` writes the
-//! vectors that are missing (it never overwrites one) and prints the BLAKE3 lines for the table.
 
 mod common;
 
 use std::path::PathBuf;
 
 use azlin_compress::{
-    container::read_header, decode, decode_member, encode, encode_member, segment::Choice, Budget,
-    Kind, Limits, Options, TransformId, MEMBER_CONTAINER,
+    container::read_header, decode, decode_member, Options, TransformId, MEMBER_CONTAINER,
 };
 use common::Rng;
 
@@ -178,30 +174,4 @@ fn originals() -> Vec<(&'static str, Vec<u8>)> {
         ("v1-member-dictionary", br#"{"id": 7, "name": "user7", "active": true, "score": 412, "tags": ["a", "b"]}"#.to_vec()),
         ("v1-member-jpeg", include_bytes!("fixtures/progressive.jpg").to_vec()),
     ]
-}
-
-/// How each vector is encoded: one thread, no time limit, small segments for the codec ones so
-/// that a short last segment occurs.
-fn writer_options(name: &str) -> Options {
-    let mut options = Options {
-        threads: 1,
-        limits: Limits {
-            codec_time: Budget::UNLIMITED,
-            transform_time: Budget::UNLIMITED,
-            ..Limits::default()
-        },
-        ..Options::idle()
-    };
-    match name {
-        "v1-zstd" => {
-            options.segment_size = 4096;
-            options.max_brotli_quality = 0;
-        }
-        "v1-brotli" => {
-            options.segment_size = 4096;
-            options.dictionaries = false;
-        }
-        _ => {}
-    }
-    options
 }

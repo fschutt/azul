@@ -87,6 +87,11 @@ fn ignored_tests_found() -> Vec<(String, usize)> {
     for file in &files {
         let source = fs::read_to_string(root.join(file))
             .unwrap_or_else(|e| panic!("cannot read {file}: {e}"));
+        // (the search of the standard library is fast even in a debug build; the lines of a
+        // hundred megabytes of sources are not)
+        if !source.contains("ignore") {
+            continue;
+        }
         for (at, line) in source.lines().enumerate() {
             if ignores_a_test(line) {
                 found.push((file.clone(), at + 1));

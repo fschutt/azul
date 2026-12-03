@@ -203,10 +203,9 @@ error too.
 container (`<name>.member` a member record). `tests/golden.rs` pins each original's BLAKE3, the
 transform and the codec bytes each container uses, and that the folder holds nothing else.
 
-TODO(final round): the vectors are not written yet (the crate had no build when this version was
-specified). `AZC_WRITE_GOLDEN=1 cargo test -p azlin-compress --test golden -- --ignored --nocapture`
-writes them once; their BLAKE3 lines and codec bytes go into the test's table, and both are
-committed. Until then `tests/golden.rs` fails, as a RED test should.
+The vectors of version 1 are committed, with their BLAKE3 lines and codec bytes in the test's table.
+The vectors of a new format version are written once, by encoding the originals of `tests/golden.rs`
+with the options that version names, and committed with the table.
 
 | vector | what it covers |
 |---|---|
