@@ -1063,7 +1063,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT System text size 2.0, Large icons: the cells of the icon grid grow with the text, the names are whole"
+        "text": "SHOT System text size 2.0, Large icons: the icon grid grows its cells, but its icon box (layout/src/widgets/icon_grid.rs thumb_base) is a fixed px square while the engine scales the glyph in it: the icons overflow it and cover the names (finding for the IconGrid widget)"
       },
       {
         "op": "take_screenshot"

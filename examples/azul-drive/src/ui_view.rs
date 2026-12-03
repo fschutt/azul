@@ -1182,8 +1182,11 @@ fn content_row(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
             .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
             .with_child(name_cell(s, app, entry, 32.0))
             .with_child(
-                Dom::create_span_with_text(AzString::from(entry.kind()))
-                    .with_css("font-size: 12px; opacity: 0.7; margin-left: 38px;"),
+                // The kind lines up with the name, past the icon (32 px and a gap): the icon grows with the text.
+                Dom::create_span_with_text(AzString::from(entry.kind())).with_css(format!(
+                    "font-size: 12px; opacity: 0.7; margin-left: {}px;",
+                    model::grown_by(38.0, 32.0, s.text_scale)
+                )),
             ),
     );
     row.add_child(
