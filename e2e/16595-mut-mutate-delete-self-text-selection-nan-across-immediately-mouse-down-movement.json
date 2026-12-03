@@ -2,7 +2,7 @@
   "_source_hash": "89c9bbf81d245ba3",
   "_source": "[mut/mutate/delete-self] start a text-selection drag (the drag's mouse_move going to x = NaN, y = NaN) across the node, then delete the node itself immediately after mouse_down, before any movement; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "selection_drag_delete_self_nan_move_text_node_89c9bbf8",
-  "description": "Start a text-selection drag across a text node, delete the node right after mouse_down, then move the drag to NaN,NaN; the window must stay alive, settle and keep working. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Start a text-selection drag across a text node, delete the node right after mouse_down, then move the drag to NaN,NaN; the window must stay alive, settle and keep working.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -125,6 +125,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

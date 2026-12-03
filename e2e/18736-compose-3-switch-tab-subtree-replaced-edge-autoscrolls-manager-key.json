@@ -2,7 +2,7 @@
   "_source_hash": "45055c2bb77050a3",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
   "name": "selection_autoscroll_after_subtree_swap_no_dead_manager_keys_45055c2b",
-  "description": "Switch a tab (replace a whole subtree), press and drag to start a text selection, drag past the container edge to autoscroll, and assert at every checkpoint that no manager key points at a dead node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Switch a tab (replace a whole subtree), press and drag to start a text selection, drag past the container edge to autoscroll, and assert at every checkpoint that no manager key points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -160,6 +160,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

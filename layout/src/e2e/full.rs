@@ -12716,6 +12716,21 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The verdict of invariant X6 for an open session.
+///
+/// `editable`: the session sits in editable text. `focus_is_live`: `None` without a focus, else
+/// whether the focused node exists. `None` back means the invariant holds.
+pub(crate) const fn x6_violation(editable: bool, focus_is_live: Option<bool>) -> Option<&'static str> {
+    match focus_is_live {
+        None if editable => Some(
+            "X6: an editing session is open in editable text but focus_manager.focused_node is \
+             None - blur must end the session",
+        ),
+        None | Some(true) => None,
+        Some(false) => Some("X6: multi_cursor is Some and focus points at a node that no longer exists"),
+    }
+}
+
 fn eval_assert_manager_invariants(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -13138,22 +13153,18 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: multi_cursor ⇒ focus is set, live and the same node -----------
-    if cross.iter().any(|c| c == "X6") {
-        if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
-            checked += 1;
-            match lw.focus_manager.focused_node {
-                None => violations.push(
-                    "X6: text_edit_manager.multi_cursor is Some but focus_manager.focused_node is \
-                     None — blur must clear both"
-                        .to_string(),
-                ),
-                Some(f) if !dom_node_is_live(lw, f) => violations.push(
-                    "X6: multi_cursor is Some and focus points at a node that no longer exists"
-                        .to_string(),
-                ),
-                Some(_) => {}
-            }
+    // ---- X6: an editing session has a live focus; a static selection needs none ----
+    //
+    // A caret or a range over static text is a selection, not an editing
+    // session: a click on a paragraph places one, no element takes the focus,
+    // and the selection of a browser lives the same way. Only a session in
+    // editable text ends with the focus (`handle_focus_change_for_cursor_blink`).
+    // A focus that is set must name a node that exists.
+    if cross.iter().any(|c| c == "X6") && lw.text_edit_manager.multi_cursor.is_some() {
+        checked += 1;
+        let focus_is_live = lw.focus_manager.focused_node.map(|f| dom_node_is_live(lw, f));
+        if let Some(why) = x6_violation(lw.session_is_editable(), focus_is_live) {
+            violations.push(why.to_string());
         }
     }
 

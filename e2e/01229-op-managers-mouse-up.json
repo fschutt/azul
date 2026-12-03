@@ -2,7 +2,7 @@
   "_source_hash": "8b39f0eac343f05a",
   "_source": "[op/managers] drive the mouse_up debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
   "name": "mouse_up_manager_invariants_button_row_8b39f0ea",
-  "description": "Drive mouse_down then mouse_up against a mounted DOM of buttons, then assert no manager holds a key pointing at a node that does not exist. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Drive mouse_down then mouse_up against a mounted DOM of buttons, then assert no manager holds a key pointing at a node that does not exist.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -69,6 +69,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

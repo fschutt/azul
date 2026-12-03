@@ -180,6 +180,10 @@ mod popup_ops_tests;
 #[cfg(test)]
 mod select_all_ops_tests;
 
+// The invariant X6 of `assert_manager_invariants`: an editing session has a live focus, a selection over static text needs none.
+#[cfg(test)]
+mod manager_invariants_tests;
+
 // The value and the states an app declares on a node in place (`set_accessibility_value`, `set_accessibility_state`) are in the
 // accessibility tree at once, through the real dispatcher.
 #[cfg(all(test, feature = "a11y"))]

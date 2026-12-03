@@ -2,7 +2,7 @@
   "_source_hash": "ec301cf013c27ac9",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
   "name": "compose_longpress_menu_drag_hover_manager_invariants_text_rows_ec301cf0",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to start a text selection, hover a sibling while the drag is live, and assert manager invariants (no manager key points at a dead node) at every checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to start a text selection, hover a sibling while the drag is live, and assert manager invariants (no manager key points at a dead node) at every checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -130,6 +130,5 @@
       "op": "assert_exists",
       "selector": "#b"
     }
-  ],
-  "expect": "fail"
+  ]
 }

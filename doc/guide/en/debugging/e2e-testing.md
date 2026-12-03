@@ -171,6 +171,8 @@ The engine keeps ~20 managers on `LayoutWindow` (scroll, focus, hover, gesture, 
 - `X7` — focus was cleared, so no cursor scroll may still be owed (`cursor_needs_initialization` / `pending_contenteditable_focus`).
 - `X8` — during a text-selection drag, the container that autoscrolled is the selection focus node's own scroll container.
 
+`X6` says that an editing session in editable text has a live focus. A caret or range over static text is a selection and needs no focus, as in a browser.
+
 Naming a manager the assertion cannot check, or an invariant nobody implemented, is a hard failure with the reason attached — never a silent pass. `min_checked` lets a scenario require that the sweep actually inspected N things, so "nothing was wrong" cannot be confused with "there was no state to inspect".
 
 **Did this op move a manager it has no business touching?** — `snapshot_managers` (`as`) + `assert_only_managers_changed` (params: `vs`, `changed`, `min_populated?`). Record every manager's state, perform one op, and require the set that moved to be *exactly* `changed`. Write `"changed": []` for "this must not touch a single manager".

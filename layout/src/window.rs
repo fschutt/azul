@@ -18279,6 +18279,18 @@ impl LayoutWindow {
         is_node_contenteditable_inherited(&layout_result.styled_dom, node_id)
     }
 
+    /// Whether the session (`text_edit_manager.multi_cursor`) sits in editable text.
+    ///
+    /// A caret or a range over static text is a selection and not an editing
+    /// session. It lives without a focus, as the selection of a browser does,
+    /// and a focus change leaves it alone. `false` without a session.
+    #[must_use]
+    pub fn session_is_editable(&self) -> bool {
+        self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
+            self.is_node_contenteditable_inherited_internal(mc.block.dom(), mc.block.container())
+        })
+    }
+
     /// Whether `node_id` is `ancestor` itself or lives anywhere below it.
     ///
     /// Walks parents rather than descending, so the cost is the node's depth
@@ -18515,12 +18527,8 @@ impl LayoutWindow {
                             .iter()
                             .any(|sel| matches!(sel.selection, Selection::Range(_)))
                 })
-                .is_some_and(|mc| {
-                    !self.is_node_contenteditable_inherited_internal(
-                        mc.block.dom(),
-                        mc.block.container(),
-                    )
-                });
+                .is_some()
+                && !self.session_is_editable();
             // Likewise a selection over static text that spans BLOCKS: it
             // sits in `cross_block`, beside a session that is only its anchor
             // caret, and `clear_editing` would end it.
