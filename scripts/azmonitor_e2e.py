@@ -243,7 +243,13 @@ def body(args, logs, out):
         first = app.until("the table built from row %d" % top, lambda: built_from(app, top))
         app.frame(3)
         if app.shows("accounts-daemon", every_dom=True):
-            raise Failure("the first process is still shown after scrolling %d rows down" % top)
+            # which DOM still holds it, and what the window looks like: the rows of the view the table renders into, or a stale document
+            doms = app.dom_ids()
+            holding = [dom for dom in doms
+                       if any("accounts-daemon" in t for t in e2e.strings(app.op("get_node_hierarchy", dom_id=dom)))]
+            app.screenshot(os.path.join(out, "3-scrolled-still-shown.png"))
+            raise Failure("the first process is still shown after scrolling %d rows down (DOMs %s hold it, of %s)"
+                          % (top, holding, doms))
         thumb = thumb_rect(app)
         if thumb is None:
             raise Failure("the process table has no scroll bar thumb after scrolling")

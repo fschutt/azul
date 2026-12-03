@@ -1428,3 +1428,98 @@ fn a_cell_differs_by_its_text_its_number_or_its_icon() {
         "zero and negative zero are the same number, as `==` has it"
     );
 }
+
+// ---- a table inside a view that is rendered again (AzMonitor's live views) ----
+
+/// How often the outer view built its table: the first build is at the top of the data, every later one at row 5.
+struct OuterBuilds(Arc<std::sync::atomic::AtomicUsize>);
+
+extern "C" fn outer_view(
+    mut data: RefAny,
+    _info: azul_core::callbacks::VirtualViewCallbackInfo,
+) -> azul_core::callbacks::VirtualViewReturn {
+    let build = data
+        .downcast_ref::<OuterBuilds>()
+        .map(|builds| builds.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        .expect("the view's data");
+    let mut view = DataTableView::create();
+    view.top = if build == 0 { 0 } else { 5 };
+    let table = small().with_viewport(600.0, 300.0).with_view(view).with_theme(UiTheme::Flat);
+    let rect = azul_core::geom::LogicalRect::new(
+        azul_core::geom::LogicalPosition::zero(),
+        azul_core::geom::LogicalSize::new(600.0, 300.0),
+    );
+    azul_core::callbacks::VirtualViewReturn::with_dom(Dom::create_div().with_child(table.dom()), rect, rect)
+}
+
+/// Every text of every document the window shows: the page's, the outer view's and the table's own.
+fn texts_of_the_window(lw: &crate::window::LayoutWindow) -> Vec<String> {
+    lw.layout_results
+        .values()
+        .flat_map(|result| result.styled_dom.node_data.as_ref().iter())
+        .filter_map(|node| match node.get_node_type() {
+            NodeType::Text(text) => Some(text.as_str().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The table is a view inside the view the app re-renders on every reading (AzMonitor's process table lives in a live view): the rows the
+/// outer view's new build asks for are the rows shown, not the rows of the build before.
+#[test]
+fn a_table_in_a_view_that_is_rendered_again_shows_the_rows_of_its_new_top() {
+    use azul_core::{callbacks::VirtualViewCallback, geom::LogicalSize, resources::RendererResources};
+
+    use crate::{callbacks::ExternalSystemCallbacks, window::LayoutWindow, window_state::FullWindowState};
+
+    let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut dom = Dom::create_body().with_css("margin: 0px;").with_child(
+        Dom::create_virtual_view(
+            RefAny::new(OuterBuilds(Arc::clone(&builds))),
+            VirtualViewCallback::create(outer_view),
+        )
+        .with_css("position: absolute; left: 0px; top: 0px; width: 600px; height: 300px;"),
+    );
+    let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
+    let mut lw = LayoutWindow::new(rust_fontconfig::FcFontCache::default()).expect("a layout window");
+    let mut ws = FullWindowState::default();
+    ws.size.dimensions = LogicalSize::new(600.0, 300.0);
+    lw.current_window_state = ws.clone();
+    lw.layout_new_generation(
+        styled,
+        &ws,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut None,
+    )
+    .expect("the page lays out");
+    let texts = texts_of_the_window(&lw);
+    assert!(texts.iter().any(|t| t == "C0000"), "the first build starts at row 0: {texts:?}");
+
+    // the frame's drain of a queued re-render of the outer view
+    let (host, view) = *lw
+        .virtual_view_manager
+        .all_view_keys()
+        .first()
+        .expect("the page holds the outer view");
+    let mut views = azul_core::FastBTreeSet::new();
+    views.insert(view);
+    let mut updates = std::collections::BTreeMap::new();
+    updates.insert(host, views);
+    lw.queue_virtual_view_updates(updates);
+    let state = lw.current_window_state.clone();
+    let updated = lw.process_pending_virtual_view_updates(
+        &state,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+    );
+    assert_eq!(updated.len(), 1, "the outer view was rendered again");
+    assert!(builds.load(std::sync::atomic::Ordering::SeqCst) >= 2, "the outer view built its table again");
+
+    let texts = texts_of_the_window(&lw);
+    assert!(texts.iter().any(|t| t == "C0005"), "the new build starts at row 5: {texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "C0000"),
+        "row 0 is out of view after the second build, in every document the window shows: {texts:?}"
+    );
+}
