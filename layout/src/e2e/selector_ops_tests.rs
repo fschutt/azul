@@ -386,6 +386,29 @@ fn deleting_a_node_clears_the_ids_of_everything_that_hung_below_it_at_once() {
 }
 
 #[test]
+fn a_focus_the_app_sets_restyles_both_ends() {
+    // `focus_node` goes through the `SetFocusTarget` change an app's `set_focus` pushes. The DLL's arm restyles the node that takes the
+    // focus (`:focus` begins) and the one that loses it (`:focus` ends); the runner's arm moved the focus and left both painted as
+    // before, so every callback that moves the focus was a dead control in a scenario.
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"a\" tabindex=\"0\" class=\"f\"></div><div id=\"b\" tabindex=\"0\" class=\"f\"></div></body>"
+        ], "css": ["html, body { margin: 0; padding: 0; }", ".f { width: 100px; height: 40px; background: #dddddd; }",
+                   ".f:focus { background: #ff0000; }"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "snapshot_frame", "as": "none_focused" }),
+        serde_json::json!({ "op": "focus_node", "selector": "#a" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_changed", "vs": "none_focused", "min_damage_rects": 1 }),
+        serde_json::json!({ "op": "snapshot_frame", "as": "a_focused" }),
+        serde_json::json!({ "op": "focus_node", "selector": "#b" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_changed", "vs": "a_focused", "min_damage_rects": 1 }),
+    ];
+    assert_passes(&run("focus_restyles_both_ends", false, steps));
+}
+
+#[test]
 fn insert_node_by_parent_selector_appends_under_that_parent() {
     let mut steps = mounted();
     steps.extend([

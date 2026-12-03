@@ -2536,17 +2536,23 @@ impl Runner {
                     &out_of_scope,
                 ) {
                     Ok(FocusResolution::Resolved(new_focus)) => {
+                        // Both ends are restyled, as in the DLL's arm: `:focus` begins on the node that takes the focus and ends on
+                        // the one that loses it. Without it a focus an app (or `focus_node`, `focus_next`) set was invisible.
+                        let old_focus = lw.focus_manager.get_focused_node().copied();
                         lw.focus_manager.set_focused_node(Some(new_focus));
                         lw.scroll_node_into_view(new_focus, ScrollIntoViewOptions::nearest(), now);
                         arm_caret_for_focus(lw, Some(new_focus), &window_state);
                         lw.finalize_pending_focus_changes();
-                        ProcessEventResult::ShouldReRenderCurrentWindow
+                        apply_focus_restyle(lw, old_focus, Some(new_focus))
+                            .max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
                     Ok(FocusResolution::ClearRequested) => {
+                        let old_focus = lw.focus_manager.get_focused_node().copied();
                         lw.focus_manager.set_focused_node(None);
                         arm_caret_for_focus(lw, None, &window_state);
                         lw.finalize_pending_focus_changes();
-                        ProcessEventResult::ShouldReRenderCurrentWindow
+                        apply_focus_restyle(lw, old_focus, None)
+                            .max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
                     // A MISS is not a clear: a selector that matched nothing
                     // (e.g. a VirtualView that has not materialized yet) must
