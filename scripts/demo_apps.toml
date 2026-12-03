@@ -562,12 +562,14 @@ e2e = true   # the QA variant too: the scenario files of examples/azul-show/e2e 
 # What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside). A viewer type: the app
 # reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin. The type is the app's own, so
 # its identifier is declared to the system (conforming to public.json: a deck is JSON). PowerPoint files are not read or written by the app, so they are
-# not declared.
+# not declared. The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
+# sheet puts on the file, and a receiver's filter that names another type is not offered the file (scripts/test_documents_manifest.py
+# checks every declaration against the table).
 [[app.documents]]
 name = "AzShow presentation"
 role = "viewer"
 extensions = ["show"]
-mime = ["application/vnd.azul.azshow+json"]
+mime = ["application/vnd.azul.show"]
 uti = "com.azul.azshow.deck"
 uti_conforms_to = ["public.json"]
 
