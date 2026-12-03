@@ -1,0 +1,148 @@
+{
+  "name": "select_all_covers_a_right_to_left_text",
+  "description": "Select all in a right-to-left field covers the whole text, the way it does in a left-to-right one: the first and the last item of a line stand in visual order, which runs the other way there, so the range of a two-letter Hebrew word was empty and that of a longer one only its middle. The shortcut, the preview of the select-all op and the cut preview agree.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"two\" contenteditable=\"true\" dir=\"rtl\">של</div>",
+        "  <div id=\"four\" contenteditable=\"true\" dir=\"rtl\">שלום</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#two, #four { width: 200px; height: 40px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#two"
+    },
+    {
+      "op": "inspect_select_all_changeset",
+      "target": "#two"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.end.offset",
+      "equals": 4
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#two"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 4
+    },
+    {
+      "op": "focus_node",
+      "selector": "#four"
+    },
+    {
+      "op": "inspect_select_all_changeset",
+      "target": "#four"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.end.offset",
+      "equals": 8
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#four"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 8
+    },
+    {
+      "op": "inspect_cut_changeset",
+      "target": "#four"
+    },
+    {
+      "op": "assert_response",
+      "contains": "שלום"
+    }
+  ]
+}
