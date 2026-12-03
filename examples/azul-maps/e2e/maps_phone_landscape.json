@@ -209,8 +209,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azmaps_link-copied"
+        "op": "assert_shared",
+        "title": "Stuttgart",
+        "text": "openstreetmap.org/?mlat=48.7"
       },
       {
         "op": "wait_frame"
@@ -223,144 +224,6 @@
       },
       {
         "op": "take_screenshot"
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "tick_ms",
-        "ms": 100
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#__azmaps_link-copied"
       },
       {
         "op": "click",
