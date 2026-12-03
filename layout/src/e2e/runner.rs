@@ -2296,7 +2296,8 @@ impl Runner {
                 // (caret blink's "idle frame does no work") into FULL damage.
                 let had_work = !self.layout_window.animations.is_empty()
                     || self.layout_window.has_zombies()
-                    || self.layout_window.has_track_work();
+                    || self.layout_window.has_track_work()
+                    || self.layout_window.scroll_manager.has_active_animations();
                 if !had_work {
                     return ProcessEventResult::DoNothing;
                 }
@@ -2304,6 +2305,18 @@ impl Runner {
                 for _ in 0..(*steps).max(1) {
                     self.layout_window.tick_animations(dt);
                 }
+                // The easing of a smooth scroll (`scroll_into_view` smooth, a programmatic `scroll_to`) is advanced by the
+                // scroll manager's own tick, which every shell calls once per rendered frame ("Advance easing-based scroll
+                // animations"). The runner never did: a smooth scroll stayed at its start offset for ever and `wait_settled`
+                // reported "a scroll easing" until its timeout.
+                let scroll_ticked = {
+                    let now = self.now();
+                    let tick = self.layout_window.scroll_manager.tick(now);
+                    if tick.needs_repaint {
+                        self.layout_window.scroll_manager.calculate_scrollbar_states();
+                    }
+                    tick.needs_repaint
+                };
                 // Sample the tracks for THIS frame — may invoke COMPONENT
                 // animation functions with a full TimerCallbackInfo; their
                 // queued changes apply exactly like timer changes.
@@ -2339,7 +2352,12 @@ impl Runner {
                 // key (a transform tween, a FLIP slide) only re-render - the
                 // DL / GPU-value diff turns them into bounded damage; anything
                 // else rebuilds the display list.
-                extra.max(self.layout_window.take_animation_frame_work())
+                let frame_work = extra.max(self.layout_window.take_animation_frame_work());
+                if scroll_ticked {
+                    frame_work.max(ProcessEventResult::ShouldReRenderCurrentWindow)
+                } else {
+                    frame_work
+                }
             }
 
             CallbackChange::StopE2eJson { .. } => ProcessEventResult::DoNothing,
