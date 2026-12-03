@@ -97,6 +97,9 @@ fn the_sidebar_says_its_toggle_and_its_rows_controls_in_the_language_of_the_wind
             ("Collaboration is on, turn it off", "Zusammenarbeit ist aktiv, ausschalten"),
         ],
     );
+    // the foot row's words are VISIBLE text as well as the name of the button: the German window does not show the English line
+    let german = tree_in("de-DE", documents().with_state(SidebarState::Expanded).dom());
+    assert!(!german.iter().any(|w| w == "Collapse the sidebar"), "the visible line is German too: {german:?}");
     assert_says(|| documents().with_state(SidebarState::Rail).dom(), &[("Expand the sidebar", "Seitenleiste ausklappen")]);
     assert_says(|| documents().with_state(SidebarState::Handle).dom(), &[("Show the sidebar", "Seitenleiste einblenden")]);
 }
@@ -118,5 +121,12 @@ fn the_sheet_and_the_preview_grip_say_their_words_in_the_language_of_the_window(
             .dom()
     };
     assert_says(sheet, &[("Close", "Schlie\u{00DF}en"), ("Actions", "Aktionen")]);
-    assert_says(|| Preview::create(Dom::create_div(), Dom::create_div()).with_form(FormFactor::Phone).dom(), &[("Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern")]);
+    // no title: the engine's word, visible in the bar and said as the pane's name; the grip says Resize and what it resizes
+    assert_says(
+        || Preview::create(Dom::create_div(), Dom::create_div()).with_form(FormFactor::Phone).dom(),
+        &[("Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"), ("Preview", "Vorschau")],
+    );
+    // a title the app gave is the app's
+    let titled = tree_in("de-DE", Preview::create(Dom::create_div(), Dom::create_div()).with_title(AzString::from("report.pdf")).dom());
+    assert!(titled.iter().any(|w| w == "report.pdf") && !titled.iter().any(|w| w == "Vorschau"), "{titled:?}");
 }

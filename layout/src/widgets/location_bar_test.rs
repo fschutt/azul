@@ -340,3 +340,35 @@ fn the_root_has_the_dom_id_the_app_gave_and_none_otherwise() {
     let editing = bar().with_dom_id(AzString::from("location")).with_editing(true, AzString::from("Fonts")).dom();
     assert!(has_id(&editing, "location"));
 }
+
+// ---- compact height ----
+
+/// The `flex-direction` the root of `dom` declares (parsed).
+fn root_direction(dom: &Dom) -> Option<azul_css::props::layout::LayoutFlexDirection> {
+    dom.root.style.iter_inline_properties().find_map(|(property, conditions)| match property {
+        azul_css::props::property::CssProperty::FlexDirection(v) if conditions.as_ref().is_empty() => v.get_property().copied(),
+        _ => None,
+    })
+}
+
+#[test]
+fn at_compact_height_the_block_is_one_row_that_keeps_the_name_and_the_pen_and_otherwise_the_trail_is_over_the_name() {
+    use azul_core::{callbacks::WindowSizeScope, geom::LogicalSize};
+    use azul_css::props::layout::LayoutFlexDirection;
+    let build = |w: f32, h: f32, simulated_phone: bool| {
+        let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(w, h), false, simulated_phone);
+        bar().with_editable(true).dom()
+    };
+    // a landscape phone (here a simulated one: 865 x 411 dp is wider than tall, so the desktop forms stay): TABS' second axis of the phone rule
+    let compact = build(865.0, 411.0, true);
+    assert_eq!(root_direction(&compact), Some(LayoutFlexDirection::Row), "the trail, the name and the pen stand on one line");
+    assert!(first(&compact, LOCATION_NAME_CLASS).is_some(), "the name is still there: the folder you are in");
+    assert!(first(&compact, LOCATION_PEN_CLASS).is_some(), "so is the pen");
+    assert!(text_of(&compact).contains("Fonts"));
+    assert_eq!(crumb_labels(&compact), vec!["azul".to_string(), "assets".to_string()], "and the trail");
+    // the same width on a desktop, a desktop window of any height, a phone upright: the block as it was
+    for (w, h, simulated_phone) in [(865.0, 411.0, false), (1280.0, 800.0, false), (1280.0, 800.0, true), (411.0, 914.0, true)] {
+        let dom = build(w, h, simulated_phone);
+        assert_eq!(root_direction(&dom), Some(LayoutFlexDirection::Column), "{w} x {h} (phone {simulated_phone}): the trail over the name");
+    }
+}

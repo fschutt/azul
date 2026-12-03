@@ -49,6 +49,7 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     // the phone's quick-action sheet and the preview's grip
     ("azul-sheet-close", "Close", "Schlie\u{00DF}en"),
     ("azul-sheet-actions", "Actions", "Aktionen"),
+    ("azul-preview-title", "Preview", "Vorschau"),
     ("azul-preview-resize", "Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"),
 ];
 

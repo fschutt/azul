@@ -47,6 +47,7 @@ use azul_core::{
     refany::RefAny,
 };
 use azul_css::{
+    dynamic_selector::CssPropertyWithConditions,
     impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_mut,
     impl_vec_partialeq,
     props::{basic::color::ColorU, layout::LayoutFlexWrap, property::CssProperty},
@@ -1407,8 +1408,13 @@ fn row(
                 .with_child(badge.dom()),
         );
     }
+    // the label, the mark of a change and the badge of a restart: where the label column (two fifths of the row) has no room for all of
+    // them the later ones wrap under the label, the label is not squeezed to nothing beside them (a phone's dialog: `L` under the badge)
     let mut label_column: Vec<Dom> = alloc::vec![Dom::create_div()
-        .with_css_props(dialog_kit::part(ROW_MIDDLE_BASE, &[]))
+        .with_css_props(dialog_kit::part(
+            ROW_MIDDLE_BASE,
+            &[CssPropertyWithConditions::simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap))],
+        ))
         .with_children(DomVec::from_vec(head))];
     if !s.help.as_str().is_empty() {
         label_column.push(dialog_kit::highlighted_line(

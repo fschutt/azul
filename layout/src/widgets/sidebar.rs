@@ -1523,7 +1523,9 @@ struct Tip(AzString);
 
 extern "C" fn on_tip_show(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(tip) = data.downcast_ref::<Tip>().map(|t| t.0.clone()) {
-        info.show_tooltip(tip);
+        // a tooltip that is a KEY of the engine's words (`AzString::tr`) is said in the window's language, the app's own message first
+        let text = if tip.is_localizable() { info.translate(tip, azul_core::dom::FluentArgKVVec::from_vec(Vec::new())) } else { tip };
+        info.show_tooltip(text);
     }
     Update::DoNothing
 }
@@ -2451,21 +2453,21 @@ const STATUS_BLOCK_CSS: &str = "display: block; width: 100%;";
 
 /// A button of the rail's foot (help, the toggle): an icon in a face with its slop, its label a
 /// tooltip.
-fn rail_foot_button(ctx: &Ctx, icon_name: &str, name: AzString, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
+fn rail_foot_button(ctx: &Ctx, icon_name: &str, name: AzString, class: &'static str, ev: SidebarEvent) -> Dom {
     let mut css = face_css(ctx);
     face_states(ctx, &mut css, false);
     let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, RAIL_ICON_PX, ctx.look.quiet), slop(ctx)];
     let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
         .with_ids_and_classes(classes(class, &[]))
-        .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
+        .with_accessibility_info(AccessibilityInfo::named(name.clone(), AccessibilityRole::PushButton))
         .with_tab_index(TabIndex::Auto);
     let mut list = alloc::vec![callback(EventFilter::Hover(HoverEventFilter::Click), ctx.part(ev), on_part_click)];
-    list.extend(tip_callbacks(&AzString::from(label), false));
+    list.extend(tip_callbacks(&name, false));
     on_all(node, list)
 }
 
 /// A row of the expanded sidebar's foot (help, the toggle).
-fn foot_row(ctx: &Ctx, icon_name: &str, name: AzString, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
+fn foot_row(ctx: &Ctx, icon_name: &str, name: AzString, class: &'static str, ev: SidebarEvent) -> Dom {
     let h = ctx.row_h();
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
@@ -2480,7 +2482,7 @@ fn foot_row(ctx: &Ctx, icon_name: &str, name: AzString, label: &str, class: &'st
     let children: Vec<Dom> = alloc::vec![
         icon(icon_name, 18.0, ctx.look.quiet),
         styled(
-            widget_p_with_text(AzString::from(label)),
+            widget_p_with_text(name.clone()),
             "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;",
         ),
     ];
@@ -2714,6 +2716,10 @@ fn build(sb: Sidebar) -> Dom {
 
     // ---- the rail: navigation at the top, quick access at the bottom, then the foot ----
     if !expanded {
+        // a window of COMPACT HEIGHT (a phone held sideways, 411 dp): the quick strip and the foot together are taller than the window
+        // (four buttons of 48 dp, help, the pies, the toggle) and the navigation list shrank to nothing while the toggle stood below the
+        // window: the strip stands at the end of the scrolling list instead, so that the foot (help, pies, toggle) keeps its place
+        let compact = crate::widgets::tabs::compact_height_build();
         // every group is as wide as the face and its slop, so that the slop is inside the group's
         // own clip; the rail itself clips nothing
         let group_w = RAIL_WIDTH + RAIL_SLOP;
@@ -2737,6 +2743,10 @@ fn build(sb: Sidebar) -> Dom {
             first_section = false;
             nav.extend(buttons);
         }
+        if compact && !quick.is_empty() {
+            nav.push(rule("width: 12px;"));
+            nav.extend(quick.iter().enumerate().map(|(i, a)| quick_button(&ctx, a, i)));
+        }
         kids.push(
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
@@ -2750,7 +2760,7 @@ fn build(sb: Sidebar) -> Dom {
             .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
             .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Outline)),
         );
-        if !quick.is_empty() {
+        if !compact && !quick.is_empty() {
             kids.push(rule("width: 12px;"));
             let buttons: Vec<Dom> = quick.iter().enumerate().map(|(i, a)| quick_button(&ctx, a, i)).collect();
             kids.push(
@@ -2771,7 +2781,6 @@ fn build(sb: Sidebar) -> Dom {
                 &ctx,
                 "help",
                 help.clone(),
-                help.as_str(),
                 SIDEBAR_HELP_CLASS,
                 event(SidebarEventKind::HelpClicked, state),
             ));
@@ -2783,7 +2792,6 @@ fn build(sb: Sidebar) -> Dom {
             &ctx,
             "chevron_right",
             AzString::tr("azul-sidebar-expand"),
-            "Expand the sidebar",
             SIDEBAR_TOGGLE_CLASS,
             event(SidebarEventKind::StateChanged, state.toggled(handle_in_cycle)),
         ));
@@ -2866,7 +2874,6 @@ fn build(sb: Sidebar) -> Dom {
             &ctx,
             "help",
             help.clone(),
-            help.as_str(),
             SIDEBAR_HELP_CLASS,
             event(SidebarEventKind::HelpClicked, state),
         ));
@@ -2878,7 +2885,6 @@ fn build(sb: Sidebar) -> Dom {
         &ctx,
         "chevron_left",
         AzString::tr("azul-sidebar-collapse"),
-        "Collapse the sidebar",
         SIDEBAR_TOGGLE_CLASS,
         event(SidebarEventKind::StateChanged, state.toggled(handle_in_cycle)),
     ));

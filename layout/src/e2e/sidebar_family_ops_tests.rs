@@ -9,7 +9,7 @@
 //! The pages: a 1000 x 600 desktop window with the rail at the left (18 px) and the Preview docked at the right (320 px), a 400 x
 //! 800 phone window with the Preview's bottom pane (130 px at its peek) and a 411 x 700 phone window with the drawer open.
 
-use azul_core::{callbacks::Update, dom::Dom, refany::RefAny, styled_dom::StyledDom};
+use azul_core::{callbacks::Update, dom::Dom, geom::LogicalSize, refany::RefAny, styled_dom::StyledDom};
 use azul_css::AzString;
 
 use super::{runner::run_e2e_test_with_dom, E2eTest, E2eTestResult};
@@ -17,10 +17,15 @@ use crate::{
     callbacks::CallbackInfo,
     widgets::{
         app_frame::AppFrame,
-        location_bar::{LocationBar, LocationEvent, LocationEventKind, LocationOnEventCallbackType},
+        location_bar::{
+            LocationBar, LocationCrumb, LocationEvent, LocationEventKind, LocationOnEventCallbackType, LOCATION_CLASS,
+            LOCATION_CRUMBS_CLASS, LOCATION_NAME_ROW_CLASS,
+        },
         preview::{Preview, PreviewEvent, PreviewEventKind, PreviewOnEventCallbackType},
+        pie_marker::PieTone,
         sidebar::{
-            Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarRow, SidebarSection,
+            Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarQuickAction, SidebarRow,
+            SidebarSection, SidebarStatus, SIDEBAR_TOGGLE_CLASS,
         },
         sidebar_layout::{FormFactor, SidebarState},
         text_input::TextInput,
@@ -789,4 +794,90 @@ fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_
     assert!(toggle_y >= 140.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
     assert!(list_y + list_h <= toggle_y + 0.5, "the navigation group ends where the foot begins: {list_y} + {list_h} against {toggle_y}");
     assert!(list_h > 40.0, "the group keeps room for buttons: {list_h}");
+}
+
+// ---- the location block at compact height ----
+
+/// The location block alone in a column of 600 px with no height of its own, built for a window of `w` x `h` dp that is, or is not,
+/// a simulated phone (the build asks the size: `compact_height_build`).
+fn compact_block_page(w: f32, h: f32, simulated_phone: bool) -> StyledDom {
+    let _scope = azul_core::callbacks::WindowSizeScope::enter_for_window(LogicalSize::new(w, h), false, simulated_phone);
+    let bar = LocationBar::create(AzString::from("Fonts"))
+        .with_parent(LocationCrumb::create(AzString::from("azul"), 1))
+        .with_parent(LocationCrumb::create(AzString::from("assets"), 2))
+        .with_editable(true)
+        .with_form(FormFactor::Desktop);
+    let root = Dom::create_div().with_css("position: relative; width: 600px;").with_child(bar.dom());
+    let mut dom = Dom::create_body().with_child(root);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 600px; }");
+    StyledDom::create(&mut dom, css)
+}
+
+#[test]
+fn the_location_block_is_one_short_line_at_compact_height_and_two_lines_on_a_desktop() {
+    let steps = [
+        frame(),
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{LOCATION_CLASS}") }),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{LOCATION_CRUMBS_CLASS}") }),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{LOCATION_NAME_ROW_CLASS}") }),
+    ];
+    // 865 x 411 on a simulated phone: the trail and the name row side by side, the block under 72 dp
+    let (result, told) = run_page("location_compact", (865, 411), &steps, |_| compact_block_page(865.0, 411.0, true));
+    assert_passes(&result, &told);
+    let (_, _, _, block_height) = laid_out_rect(&result, 2);
+    let (_, trail_top, trail_width, trail_height) = laid_out_rect(&result, 3);
+    let (name_left, name_top, _, name_height) = laid_out_rect(&result, 4);
+    assert!(block_height < 72.0, "the block is under 72 dp: {block_height}");
+    assert!(name_top < trail_top + trail_height, "the name row stands on the trail's line: trail {trail_top}..{}, name {name_top}", trail_top + trail_height);
+    assert!(name_left > 0.0 && trail_width > 0.0 && name_height > 0.0, "both have a box");
+    // 1280 x 800: the trail over the name, as before
+    let (result, told) = run_page("location_desktop", (1280, 800), &steps, |_| compact_block_page(1280.0, 800.0, false));
+    assert_passes(&result, &told);
+    let (_, trail_top, _, trail_height) = laid_out_rect(&result, 3);
+    let (_, name_top, _, _) = laid_out_rect(&result, 4);
+    assert!(name_top >= trail_top + trail_height - 0.5, "the name stands under the trail: trail {trail_top}..{}, name {name_top}", trail_top + trail_height);
+}
+
+// ---- the rail at compact height ----
+
+/// A phone's rail in a window of `w` x `h` dp, built for a window that is, or is not, a simulated phone: three navigation buttons, four
+/// quick actions, help, two pies and the toggle (the foot M2's landscape scenario found taller than the window).
+fn compact_rail_page(w: f32, h: f32, simulated_phone: bool) -> StyledDom {
+    let _scope = azul_core::callbacks::WindowSizeScope::enter_for_window(LogicalSize::new(w, h), false, simulated_phone);
+    let mut section = SidebarSection::create(AzString::from("Places"));
+    for name in ["Inbox", "Drafts", "Sent"] {
+        section = section.with_row(SidebarRow::create(AzString::from(name)).with_icon(AzString::from("folder")));
+    }
+    let mut sidebar = Sidebar::create()
+        .with_section(section)
+        .with_help(AzString::from("Help"))
+        .with_status(SidebarStatus::create(AzString::from("Sync"), 0.8, PieTone::Busy))
+        .with_status(SidebarStatus::create(AzString::from("Drive"), 0.6, PieTone::Accent))
+        .with_form(FormFactor::Phone)
+        .with_state(SidebarState::Rail);
+    for (name, icon) in [("Bold", "format_bold"), ("Italic", "format_italic"), ("Underline", "format_underlined"), ("Undo", "undo")] {
+        sidebar = sidebar.with_quick_action(SidebarQuickAction::create(AzString::from(name), AzString::from(icon)));
+    }
+    let root = Dom::create_div()
+        .with_css(&format!("display: flex; flex-direction: row; width: {w}px; height: {h}px;"))
+        .with_child(sidebar.dom());
+    let mut dom = Dom::create_body().with_child(root);
+    let (css, _) = azul_css::parser2::new_from_str(&format!("* {{ margin: 0; padding: 0; }} body {{ width: {w}px; height: {h}px; }}"));
+    StyledDom::create(&mut dom, css)
+}
+
+#[test]
+fn the_rails_foot_stays_in_a_window_of_compact_height_where_the_quick_strip_and_the_foot_were_taller_than_it() {
+    // 915 x 340 dp on a simulated phone: the quick strip (4 x 48 dp) plus help, two pies and the toggle need more than the window has; the
+    // strip stands at the end of the scrolling list and the toggle stays inside the window (M2's azdrive_phone_landscape)
+    let steps = [
+        frame(),
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{SIDEBAR_TOGGLE_CLASS}") }),
+    ];
+    let (result, told) = run_page("rail_compact", (915, 340), &steps, |_| compact_rail_page(915.0, 340.0, true));
+    assert_passes(&result, &told);
+    let (_, y, _, h) = laid_out_rect(&result, 2);
+    assert!(y + h <= 340.5, "the toggle at the foot is inside the window: {y}..{}", y + h);
 }
