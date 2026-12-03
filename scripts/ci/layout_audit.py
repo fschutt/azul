@@ -590,13 +590,44 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
     return result
 
 
+TOUCH_FLOOR_DP = 48.0           # the platform's touch target floor on Android (iOS: 44 pt): layout/src/managers/a11y.rs touch_target_bounds publishes an interactive node smaller than it at the floor's size
+
+
+def ui_root_bounds(xml_text, package):
+    """The bounds [x0, y0, x1, y1] (SCREEN pixels) of the largest node of `package` in a `uiautomator dump`: the app's root as the system's accessibility services see it (the witness for the
+    tree's view-local boxes: scripts/android/AzulAccessibilityBridge.java adds the host's location on the screen), or None."""
+    best = None
+    for m in re.finditer(r'<node\b[^>]*?\bpackage="([^"]*)"[^>]*?\bbounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"', xml_text or ""):
+        if m.group(1) != package:
+            continue
+        b = [int(m.group(i)) for i in range(2, 6)]
+        area = (b[2] - b[0]) * (b[3] - b[1])
+        if best is None or area > best[0]:
+            best = (area, b)
+    return best[1] if best else None
+
+
+def _grown_by_the_floor(box_dp, layout_rect):
+    """True when `box_dp` (l, t, r, b) is the layout node's box grown by the touch target floor: on each axis it is not longer than the node's (+ 2 dp), or the node is shorter than the floor and the box is
+    the floor long, centred on the node (+- 2 dp)."""
+    for lo, hi, start, length in ((0, 2, layout_rect["x"], layout_rect["width"]), (1, 3, layout_rect["y"], layout_rect["height"])):
+        got = box_dp[hi] - box_dp[lo]
+        if got <= length + 2.0 and box_dp[lo] >= start - 2.0:
+            continue
+        centre_got, centre_is = (box_dp[lo] + box_dp[hi]) / 2.0, start + length / 2.0
+        if length < TOUCH_FLOOR_DP and abs(got - TOUCH_FLOOR_DP) <= 1.5 and abs(centre_got - centre_is) <= 2.0:
+            continue
+        return False
+    return True
+
+
 def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
     """WP-A11Y's E16 (master 3d2c8beee4, 3 Dec 2026): the accessibility tree is published at the density the layout was made with, in DEVICE pixels. Two questions: (1) the root group's
     bounds equal the window's (the system's app bounds): portrait [0, 128, 1080, 2274] on the Pixel 8 image for every app (before the fix an empty AzReader library was published at 1.0:
     [0, 48.8, 411.4, 866.3]); (2) a node's accessibility box divided by the density lies inside its layout node's BORDER box (the export is the content box inside it, inset by padding and
     border; a hit-slop grown box would lie outside it by the slop): the count of nodes that do not is the mixed-units count. -> {"root_bounds": [...] | None, "app_bounds": [...] | None,
     "root_matches_app": bool | None, "published_in_dp": bool, "compared": n, "outside": m, "outside_top": [...]}"""
-    out = {"root_bounds": None, "app_bounds": None, "root_matches_app": None, "published_in_dp": False, "compared": 0, "outside": 0, "outside_top": [], "dp_like": 0}
+    out = {"root_bounds": None, "app_bounds": None, "root_matches_app": None, "published_in_dp": False, "compared": 0, "outside": 0, "outside_top": [], "dp_like": 0, "grown_by_the_floor": 0}
     by_id = {n.get("id"): n for n in a11y}
     roots = []
     for n in a11y:
@@ -611,7 +642,9 @@ def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
     if app:
         out["app_bounds"] = [round(float(v), 1) for v in app]
         if out["root_bounds"]:
-            out["root_matches_app"] = all(abs(a - b) <= 2.0 for a, b in zip(out["root_bounds"], out["app_bounds"]))
+            # the tree is VIEW-LOCAL (WP-A11Y): the left edge may be the window's own 0 in a letterboxed landscape window and the top may lie below the status bar: the width and the bottom edge must equal the app's
+            rb, ab = out["root_bounds"], out["app_bounds"]
+            out["root_matches_app"] = abs((rb[2] - rb[0]) - (ab[2] - ab[0])) <= 2.0 and abs(rb[3] - ab[3]) <= 2.0 and rb[1] >= ab[1] - 2.0
     outside = []
     for a in a11y:
         b, lay = a.get("bounds"), layout_by_id.get(a.get("node_id"))
@@ -627,7 +660,10 @@ def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
             if abs(rw - 1.0 / scale) < 0.06 and abs(rh - 1.0 / scale) < 0.06:
                 out["dp_like"] += 1                            # a box a density-th of its layout node's: published in dp, not in device pixels
         if not _inside(content, _rect_dp(r), slack=2.0):
-            outside.append(_entry(lay, a, content, f"accessibility box {[round(float(v), 1) for v in b]} px is larger than the layout node's box ({scale} px per dp)"))
+            if _grown_by_the_floor(content, r):
+                out["grown_by_the_floor"] = out.get("grown_by_the_floor", 0) + 1       # the touch target rule working (commit 927d6f9e45): by design
+            else:
+                outside.append(_entry(lay, a, content, f"accessibility box {[round(float(v), 1) for v in b]} px is larger than the layout node's box and not the floor's growth ({scale} px per dp)"))
     out["outside"] = len(outside)
     out["outside_top"] = outside[:8]
     return out
@@ -703,8 +739,8 @@ def report_markdown(audits, label=""):
             verdict = "matches" if au["root_matches_app"] else ("DOES NOT match" if au["root_matches_app"] is False else "cannot be compared with")
             out += [f"### Accessibility tree units (device pixels, the window's own density): the root group {au['root_bounds']} {verdict} the app bounds {au['app_bounds']}"
                     + ("; it is published in dp (width = the window's dp width)" if au["published_in_dp"] else "")
-                    + f"; {au.get('dp_like', 0)} boxes are a density-th of their layout node's size (published in dp); {au['outside']} of {au['compared']} nodes have an accessibility box LARGER than their layout node "
-                    "(the grown 48 dp hit box of a small control, or the box of a composite widget's container)", ""]
+                    + f"; {au.get('dp_like', 0)} boxes are a density-th of their layout node's size (published in dp); {au.get('grown_by_the_floor', 0)} of {au['compared']} are the touch target floor's growth of a small "
+                    f"control to {TOUCH_FLOOR_DP:.0f} dp (by design); {au['outside']} are larger than their layout node otherwise (a composite widget's container, or the role on another node)", ""]
             out += _table(au["outside_top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
         sw = a["sideways_scroll"]
         out += [f"### Scroll containers whose content is wider than the container: {sw['count']} of {sw['scrollers']} ({sw.get('page_level', sw['count'])} page-level: the page scrolls sideways; {sw.get('rows', 0)} rows by design)", ""]

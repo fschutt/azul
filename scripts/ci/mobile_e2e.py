@@ -443,10 +443,29 @@ def e2e_session(args):
                 f"root {au.get('root_bounds')} against the app bounds {au.get('app_bounds')}" + ("; published in dp" if au.get("published_in_dp") else ""), required=False)
         s.check(f"{orient}: no accessibility box is published in dp (a box a density-th of its layout node's size)", au.get("dp_like", 0) == 0,
                 f"{au.get('dp_like')} of {au.get('compared')} are", required=False)
-        # 3 Dec 2026 (run 46999482836): 197 of 2247 boxes are LARGER than their layout node: the grown 48 dp hit box of a small control (a 15 x 15 dp checkbox is 48 x 48 in the tree) or a composite
-        # widget's container; WP-A11Y said the tree reports the control's own box: informational, the numbers go to its owner
-        s.check(f"{orient}: no accessibility box is larger than its layout node's box (no grown hit boxes)", au.get("outside", 0) == 0,
-                f"{au.get('outside')} of {au.get('compared')} are", required=False)
+        # 3 Dec 2026 (run 46999482836): 197 of 2247 boxes were LARGER than their layout node: the touch target floor's growth of a small control (a 15 x 15 dp checkbox is 48 x 48 in the tree: layout/src/managers/a11y.rs
+        # touch_target_bounds, commit 927d6f9e45, by design: WP-A11Y), now counted apart (grown_by_the_floor); what is left is a composite widget's container or a role on another node
+        s.check(f"{orient}: no accessibility box is larger than its layout node's box beyond the touch target floor's growth", au.get("outside", 0) == 0,
+                f"{au.get('outside')} of {au.get('compared')} are (plus {au.get('grown_by_the_floor', 0)} grown to the floor by design)", required=False)
+        # the screen-coordinate WITNESS for the tree's view-local boxes (WP-A11Y, 3 Dec 2026: the engine's dump is view-local, scripts/android/AzulAccessibilityBridge.java adds the host's location on the screen
+        # for setBoundsInScreen): the system's own view of the app's root (`uiautomator dump`) must be the tree's root plus the window's origin (the left letterbox of a landscape window: [128, 63][2274, 1080])
+        try:
+            dev.sh("uiautomator dump /sdcard/qa-ui.xml", timeout=60)
+            ui_xml = dev.sh("cat /sdcard/qa-ui.xml", timeout=60)
+            witness = la.ui_root_bounds(ui_xml, args.package) if ui_xml.strip() else None
+            if ui_xml.strip():
+                (run.logs_dir / f"uiautomator-{orient}.xml").write_text(ui_xml, encoding="utf-8")
+        except Exception as ex:  # noqa: BLE001
+            witness = None
+            s.note(f"uiautomator dump: {str(ex)[:100]}")
+        if witness and au.get("root_bounds"):
+            root = au["root_bounds"]
+            origin_x = bars["app"][0] if bars.get("app") and bars["app"][0] > 0 else 0
+            expected = [round(root[0] + origin_x), round(root[1]), round(root[2] + origin_x), round(root[3])]
+            s.check(f"{orient}: the system's own view of the app's root (uiautomator) is the tree's root plus the window's origin", all(abs(a - b) <= 2 for a, b in zip(witness, expected)),
+                    f"uiautomator {witness}; the tree's root {root} + x {origin_x} = {expected}", required=False)
+        else:
+            s.note(f"{orient}: no uiautomator witness of the app's root (the dump gave {'nothing' if witness is None else witness})")
         sw = result["sideways_scroll"]
         pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
         s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
