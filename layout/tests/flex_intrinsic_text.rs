@@ -477,56 +477,6 @@ fn overflow_hidden_item_shrinks_below_min_content() {
     );
 }
 
-/// Nested variant: the shrunk flex item is a FRAME (overflow: visible) whose
-/// CHILD is the scroll container. Browsers collapse the frame's min-content
-/// contribution here (bounded by the child scroll container's zeroed
-/// minimum); taffy 0.10 does NOT — the frame keeps its full min-content and
-/// refuses to shrink. KNOWN ENGINE GAP (upstream taffy): kept as an ignored
-/// characterization test. Workaround for widgets: make the direct flex item
-/// the scroll container (see the ribbon gallery frame).
-#[test]
-#[ignore = "taffy 0.10 gap: nested scroll-container min-content contribution is not collapsed"]
-fn frame_around_overflow_hidden_strip_shrinks_too() {
-    const PROBE_CSS: &str = r#"
-        body { display: flex; flex-direction: row; }
-        .frame { display: flex; flex-direction: row; flex-grow: 1; }
-        .strip { display: flex; flex-direction: row; overflow: hidden; flex-grow: 1; }
-        .cell { width: 120px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #ccc; }
-        .spinner { width: 15px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #c77; }
-        .tail { width: 120px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #77c; }
-    "#;
-
-    let mut strip = Dom::create_div().with_ids_and_classes(class("strip"));
-    for _ in 0..8 {
-        strip = strip.with_child(Dom::create_div().with_ids_and_classes(class("cell")));
-    }
-    let frame = Dom::create_div()
-        .with_ids_and_classes(class("frame"))
-        .with_child(strip)
-        .with_child(Dom::create_div().with_ids_and_classes(class("spinner")));
-    let dom = Dom::create_body()
-        .with_child(frame)
-        .with_child(Dom::create_div().with_ids_and_classes(class("tail")));
-
-    let lw = layout_dom(dom, PROBE_CSS, 500.0, 100.0);
-    // 0 body, 1 frame, 2 strip, 3..=10 cells, 11 spinner, 12 tail
-    let frame_rect = lw.get_node_layout_rect(node_id(1)).expect("frame rect");
-    let tail_rect = lw.get_node_layout_rect(node_id(12)).expect("tail rect");
-    println!("frame = {frame_rect:?}\ntail = {tail_rect:?}");
-
-    assert!(
-        frame_rect.size.width < 400.0,
-        "frame around a scroll container did not shrink: width = {}",
-        frame_rect.size.width
-    );
-    assert!(
-        tail_rect.origin.x + tail_rect.size.width <= 500.5,
-        "tail pushed off-screen: x={} w={}",
-        tail_rect.origin.x,
-        tail_rect.size.width
-    );
-}
-
 /// Two adjacent TEXT children in an auto-width flex row (exactly what a
 /// resolved font icon + label produce in the live ribbon). If the engine
 /// merges them into one anonymous IFC and measures its max-content as

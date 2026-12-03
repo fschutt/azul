@@ -3675,8 +3675,8 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     // which `calculate_intrinsic_sizes` set to the box's OWN
                     // width (its min-content CONTRIBUTION, not its content): a
                     // row item `width: 200px; flex-basis: 50px` is 200 wide
-                    // here, 50 in Chrome (the two `#[ignore]`d tests of
-                    // `e2e/flex_item_ops_tests.rs` carry the numbers). Allowing
+                    // here, 50 in Chrome (the engine ledger, E90, has the two
+                    // tests that carried the numbers). Allowing
                     // 0 here changes the minimum of every empty box with its
                     // own width in every flex row (spacers, swatches): its own
                     // commit behind the golden corpus, WPT and the reftests.
