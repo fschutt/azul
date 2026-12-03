@@ -30671,6 +30671,101 @@ impl LayoutWindow {
         crate::overlay::flatten_inline_content(content)
     }
 
+    /// `CallbackChange::DeleteNode`: the node AND everything that hung below it leave the document of `dom_id`.
+    /// Returns whether a node was deleted (the root and an id outside the document are not deletable).
+    ///
+    /// Node ids stay stable (the flat arrays are not compacted), so a deleted node is a TOMBSTONE: an empty `Div` with no ids, classes
+    /// or callbacks, no parent, no children. The whole subtree is tombstoned: the children of the deleted node used to keep their
+    /// ids, classes and text (a selector, a counting assertion or an attribute read still found them, a restyle still walked them,
+    /// and a display list built from the old layout tree still painted their text, which the cascade no longer gave a colour).
+    ///
+    /// The node is unlinked from its siblings, except as the FIRST child of a parent that has more: the flat hierarchy derives a
+    /// node's first child as `id + 1`, so the parent's walk starts at the tombstone whatever its pointers say, and clearing its
+    /// `next_sibling` dropped every later sibling from the tree. That tombstone stays in the sibling chain as a placeholder (no parent
+    /// of its own, so it is no node of the document: a selector does not find it, `get_parent_node` of it answers none), `display: none`
+    /// so that it paints and lays out nothing.
+    pub fn delete_node(&mut self, dom_id: DomId, node_id: NodeId) -> bool {
+        let placeholder = {
+            let Some(layout_result) = self.layout_results.get_mut(&dom_id) else {
+                return false;
+            };
+            let styled_dom = &mut layout_result.styled_dom;
+            let node_count = styled_dom.node_data.as_ref().len();
+            if node_id.index() == 0 || node_id.index() >= node_count {
+                return false;
+            }
+
+            // The subtree, found before any pointer is cleared (a corrupt hierarchy cannot make it longer than the document).
+            let mut doomed = vec![node_id];
+            let mut open = vec![node_id];
+            {
+                let hierarchy = styled_dom.node_hierarchy.as_container();
+                while let Some(parent) = open.pop() {
+                    let mut child = hierarchy[parent].first_child_id(parent);
+                    while let Some(c) = child {
+                        if doomed.len() >= node_count {
+                            break;
+                        }
+                        doomed.push(c);
+                        open.push(c);
+                        child = hierarchy[c].next_sibling_id();
+                    }
+                }
+            }
+
+            for &n in &doomed {
+                let data = &mut styled_dom.node_data.as_container_mut()[n];
+                data.set_node_type(NodeType::Div);
+                data.set_ids_and_classes(Vec::new().into());
+                data.set_callbacks(Vec::new().into());
+            }
+
+            let hierarchy = &mut styled_dom.node_hierarchy;
+            let (prev_sib, next_sib, parent) = {
+                let h = hierarchy.as_container();
+                (
+                    h[node_id].previous_sibling_id(),
+                    h[node_id].next_sibling_id(),
+                    h[node_id].parent_id(),
+                )
+            };
+            let placeholder = prev_sib.is_none() && next_sib.is_some();
+            if let Some(prev) = prev_sib {
+                hierarchy.as_container_mut()[prev].next_sibling = NodeId::into_raw(&next_sib);
+            }
+            if let Some(next) = next_sib {
+                if !placeholder {
+                    hierarchy.as_container_mut()[next].previous_sibling = NodeId::into_raw(&prev_sib);
+                }
+            } else if let Some(p) = parent {
+                // The last child: the parent's last child is the one before it (none: the parent has no children left).
+                hierarchy.as_container_mut()[p].last_child = NodeId::into_raw(&prev_sib);
+            }
+            for &n in &doomed {
+                let item = &mut hierarchy.as_container_mut()[n];
+                item.last_child = 0;
+                item.parent = 0;
+                if placeholder && n == node_id {
+                    continue; // keeps only its place in the sibling chain
+                }
+                item.previous_sibling = 0;
+                item.next_sibling = 0;
+            }
+            placeholder
+        };
+        if placeholder {
+            let _ = self.apply_content_change_for_host(crate::overlay::ContentChange::NodeCss {
+                dom_id,
+                node_id,
+                props: vec![CssProperty::const_display(
+                    azul_css::props::layout::display::LayoutDisplay::None,
+                )],
+                override_only: true,
+            });
+        }
+        true
+    }
+
     /// `CallbackChange::ChangeNodeText`: the app sets the text of the text
     /// node `node_id` of `dom_id` to `text`. Returns whether anything changed;
     /// the caller owes the relayout (and, in a shell, its cache invalidation).
