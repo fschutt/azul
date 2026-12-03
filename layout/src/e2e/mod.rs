@@ -176,6 +176,9 @@ mod tab_content_toggle_ops_tests;
 #[cfg(test)]
 mod popup_ops_tests;
 
+#[cfg(test)]
+mod probe4_tests;
+
 // A callback selects all the text of a field (`CallbackInfo::select_all_text`): typing then replaces it, through the real dispatcher.
 #[cfg(test)]
 mod select_all_ops_tests;
