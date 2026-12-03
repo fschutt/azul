@@ -2,7 +2,7 @@
   "_source_hash": "3b92a7ba581cb51a",
   "_source": "[contract/extend-selection] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 4}, wait_frame, call move_cursor_to_document_end {\"target\": \"#ed\", \"extend_selection\": true}, wait_frame, then assert get_node_selection_ranges on #ed returns exactly ONE range whose start (the anchor, ranges are not sorted) has offset 4 and whose end (the focus) is where inspect_move_cursor_to_document_end (called before the move) said the caret would go, node_has_selection is true unless the caret could not move, and get_selection_state agrees with both",
   "name": "extend_selection_to_document_end_rtl_contenteditable_3b92a7ba",
-  "description": "In an RTL contenteditable holding a 4-letter Hebrew word, place the caret at byte 4, extend the selection to the document end, and check that one range runs from anchor 4 to the end that inspect predicted, and that node_has_selection and get_selection_state agree. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "description": "In an RTL contenteditable holding a 4-letter Hebrew word, place the caret at byte 4, extend the selection to the document end, and check that one range runs from anchor 4 to the end that inspect predicted, and that node_has_selection and get_selection_state agree.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -89,6 +89,5 @@
       "op": "assert_response",
       "type": "selection_state"
     }
-  ],
-  "expect": "fail"
+  ]
 }

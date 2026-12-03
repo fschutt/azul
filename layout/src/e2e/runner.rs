@@ -1344,9 +1344,9 @@ impl Runner {
         // shortcut Backspace/Delete straight to the C-API `delete_backward`; once
         // that shortcut is removed to match native macOS, the real path has to
         // run here. We apply `ApplySelectionOp` (arrows / Backspace / Delete) via
-        // the same `apply_selection_op` the DLL's arm calls; other pre-callback
-        // changes (clipboard shortcuts, select-all) still flow through the
-        // existing `CallbackChange` machinery.
+        // the same `apply_selection_op` the DLL's arm calls, and the click, the
+        // drag, undo, redo and select-all the same way; the changes below that
+        // arm that are not ported are listed where the match ends.
         {
             use azul_core::events::{InputInterpreterInfo, InputInterpreterState, SystemChange};
             let pre_filter = {
@@ -1491,6 +1491,16 @@ impl Runner {
                     }
                     SystemChange::RedoTextEdit { target } => {
                         if self.layout_window.redo_text_edit(*target) {
+                            result = result
+                                .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                        }
+                    }
+                    // Ctrl/Cmd+A: every block of the focused editing host,
+                    // through the body the shells apply the shortcut with. The
+                    // arm did not exist, so the shortcut of a scenario selected no
+                    // text and the caret stayed a caret.
+                    SystemChange::SelectAllText => {
+                        if self.layout_window.select_all_in_focus() {
                             result = result
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }

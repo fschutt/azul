@@ -2,7 +2,7 @@
   "_source_hash": "6d11640788abdee0",
   "_source": "[compose/3] in one timeline, resize the window, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_pixel_identity_resize_click_selectall_type_paragraph_6d116407",
-  "description": "Resize the window, click into a contenteditable paragraph to focus it, select all with ctrl+a, type a character, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Resize the window, click into a contenteditable paragraph to focus it, select all with ctrl+a, type a character, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -128,6 +128,5 @@
       "vs": "after_select_all",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

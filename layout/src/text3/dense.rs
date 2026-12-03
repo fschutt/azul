@@ -907,7 +907,7 @@ impl DenseText {
             }
             pos += 1;
         }
-        self.last_cluster_cursor().unwrap_or(cursor)
+        self.visual_last_cluster_cursor().unwrap_or(cursor)
     }
 
     /// (d6d) Point -> cursor hit test by the SAME rule as the sparse
@@ -1126,19 +1126,56 @@ impl DenseText {
         UnifiedLayout::cursor_from_grapheme_offset(&stops, (offset + 1).min(stops.len()))
     }
 
-    /// (d6f) Leading cursor on the FIRST cluster — sparse
-    /// `get_first_cluster_cursor` twin.
+    /// (d6f) Leading cursor on the FIRST cluster of the text in the order it is read - the sparse
+    /// `get_first_cluster_cursor` twin: the cluster with the lowest `(source_run, start_byte)`. The clusters stand
+    /// in visual order, which runs the other way in right-to-left text.
     #[must_use]
     pub fn first_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
-        self.cursor_at_index(0, azul_core::selection::CursorAffinity::Leading)
+        self.cluster_cursor_in_reading_order(false)
     }
 
-    /// (d4) The trailing cursor on the LAST cluster — the dense twin of
-    /// the sparse `items.iter().rev().find_map(Cluster)` scans (which
-    /// skip trailing non-clusters, exactly as taking the last dense
-    /// cluster does). `None` when the layout has no clusters.
+    /// (d4) The trailing cursor on the LAST cluster of the text in the order it is read - the dense twin of the
+    /// sparse `get_last_cluster_cursor` (`UnifiedLayout::end_cursor`): the cluster with the highest
+    /// `(source_run, start_byte)`. `None` when the layout has no clusters.
     #[must_use]
     pub fn last_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
+        self.cluster_cursor_in_reading_order(true)
+    }
+
+    /// The edge cluster of the text by `(source_run, start_byte)`: the last with `last` (trailing edge), else the
+    /// first (leading edge).
+    fn cluster_cursor_in_reading_order(
+        &self,
+        last: bool,
+    ) -> Option<azul_core::selection::TextCursor> {
+        use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
+        let mut edge: Option<(u32, u32)> = None;
+        for run in &self.runs {
+            for ci in run.clusters.start..run.clusters.end {
+                let key = (run.source_run, self.clusters.get(ci as usize)?.start_byte);
+                edge = Some(match edge {
+                    Some(held) if (last && held >= key) || (!last && held <= key) => held,
+                    _ => key,
+                });
+            }
+        }
+        let (source_run, start_byte_in_run) = edge?;
+        Some(TextCursor {
+            cluster_id: GraphemeClusterId {
+                source_run,
+                start_byte_in_run,
+            },
+            affinity: if last {
+                CursorAffinity::Trailing
+            } else {
+                CursorAffinity::Leading
+            },
+        })
+    }
+
+    /// The trailing cursor on the last cluster in VISUAL order: where a walk over the clusters towards their end
+    /// stops (`move_cursor_to_next_word`, as the sparse walk over the items does).
+    fn visual_last_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
         let last_ci = u32::try_from(self.clusters.len()).ok()?.checked_sub(1)?;
         let c = self.clusters.last()?;
         let run = self

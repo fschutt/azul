@@ -2,7 +2,7 @@
   "_source_hash": "e637e27434ce24e2",
   "_source": "[contract/undo-text] mount a contenteditable div#ed holding \"start\", focus_node #ed, wait_frame, select all with primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} + key_up), then text_input \"new\" with a wait_frame after each step and get_node_text_content read before the last edit, then assert get_undo_text on #ed EQUALS that text from before the last edit (it is the text an undo restores), press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up), wait_frame, and assert get_node_text_content now equals it too while get_redo_text equals the text from after the last edit",
   "name": "undo_text_restores_pre_edit_text_contenteditable_div_e637e274",
-  "description": "Select all in a contenteditable div#ed holding 'start', type 'new', then check get_undo_text equals the pre-edit text, undo with primary+z restores it, and get_redo_text equals the post-edit text. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "description": "Select all in a contenteditable div#ed holding 'start', type 'new', then check get_undo_text equals the pre-edit text, undo with primary+z restores it, and get_redo_text equals the post-edit text.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -118,6 +118,5 @@
       "path": "result",
       "equals": "new"
     }
-  ],
-  "expect": "fail"
+  ]
 }
