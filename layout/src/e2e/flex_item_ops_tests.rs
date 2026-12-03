@@ -5,11 +5,12 @@
 //! the column (18 px), and the column's `overflow-x: hidden` cut off what stood out of it: the rail's hit slop, a press beside the
 //! 16 px face that did nothing. It clears it for the items of a row only, as it did (`taffy_bridge::main_axis_is_the_width`).
 //!
-//! OPEN (SIDEBAR ledger S27, engine ledger E90): an EMPTY block item of a row with BOTH `width: 200px` and `flex-basis: 50px` is
-//! 200 wide in this engine, where Chrome (and the spec: the automatic minimum is min(content, specified size), 0 for an empty
-//! box) says 50; and (S30, E91) an auto-height column is as tall as the flex BASES of its items where Chrome's is as tall as
-//! their hypothetical sizes. The tests that carried Chrome's numbers were red and are not kept here: their text is in the
-//! engine ledger, with the root causes. The fixes are for after the website release.
+//! An EMPTY block item of a row with BOTH `width: 200px` and `flex-basis: 50px` is 50 wide, as in Chrome (headless, 2026-12-03:
+//! 50 x 40 in a row and in a reversed row): the automatic minimum of a flex item is min(its content size, its specified size), and
+//! the content size of an empty box is 0, so the basis stands. The minimum of such a box was its own width (the stored min-content
+//! is the box's css-sizing contribution, not its content) until `taffy_bridge::compute_non_flex_layout` answered a content-size
+//! query with the content's own width (SIDEBAR ledger S27, engine ledger E90).
+
 
 use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_css::AzString;
@@ -91,3 +92,29 @@ fn an_item_of_a_column_takes_the_basis_over_its_height() {
     );
     assert_passes(&result);
 }
+
+#[test]
+fn an_empty_item_of_a_row_takes_the_basis_over_its_width() {
+    // Chrome: min-width: auto is min(content 0, width 200) = 0, so the basis of 50 stands
+    let result = laid_out(
+        "row_basis_over_width",
+        "display: flex; flex-direction: row; width: 300px; height: 100px;",
+        "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;",
+        50.0,
+        40.0,
+    );
+    assert_passes(&result);
+}
+
+#[test]
+fn an_empty_item_of_a_reversed_row_takes_the_basis_over_its_width() {
+    let result = laid_out(
+        "row_reverse_basis_over_width",
+        "display: flex; flex-direction: row-reverse; width: 300px; height: 100px;",
+        "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;",
+        50.0,
+        40.0,
+    );
+    assert_passes(&result);
+}
+
