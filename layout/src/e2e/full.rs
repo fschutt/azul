@@ -150,6 +150,37 @@ fn continuation_blocked(
 
 // ==================== Types ====================
 
+/// How an op's target is found, beyond its own fields: the envelope keys `text_exact`, `accessible_name` and `index`, siblings of `op` like
+/// `dom_id`, so that every op that names a node honours them.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetHints {
+    /// A `text` target must EQUAL the text a node shows: without it an equal text is preferred and a text that contains the given one is
+    /// the fallback (see `resolve_node_target`).
+    pub text_exact: bool,
+    /// The target is the node the accessibility tree names exactly this, what a screen reader announces for it; it ranks after `node_id`
+    /// and `selector` and before `text`.
+    pub accessible_name: Option<String>,
+    /// Which of the nodes of that name, in document order; the first by default.
+    pub index: usize,
+}
+
+#[cfg(feature = "std")]
+impl TargetHints {
+    /// The hints an op JSON object carries, taken OUT of it (the op's own parse must not see them).
+    pub fn take_from(fields: &mut serde_json::Map<String, serde_json::Value>) -> Self {
+        let text_exact = fields.remove("text_exact").and_then(|v| v.as_bool()).unwrap_or(false);
+        let accessible_name = fields.remove("accessible_name").and_then(|v| v.as_str().map(str::to_string));
+        // `index` only belongs to the envelope next to an `accessible_name`: no op has an `index` of its own, but one may come
+        let index = if accessible_name.is_some() {
+            fields.remove("index").and_then(|v| v.as_u64()).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
+        } else {
+            0
+        };
+        Self { text_exact, accessible_name, index }
+    }
+}
+
 /// Request from HTTP thread to timer callback
 #[cfg(feature = "std")]
 #[derive(Debug)]
@@ -166,9 +197,8 @@ pub struct DebugRequest {
     /// rather than per op, so EVERY node-addressing op honours it.
     /// Discover the live ids with the `list_doms` op.
     pub dom_id: Option<u64>,
-    /// Whether a `text` target of the op must EQUAL the text a node shows (the envelope key `text_exact`, a sibling of `op` like `dom_id`).
-    /// Without it an equal text is preferred and a text that contains the given one is the fallback: see [`resolve_node_target`].
-    pub text_exact: bool,
+    /// How the op's target is found beyond its own fields (the envelope keys `text_exact`, `accessible_name`, `index`): see [`TargetHints`].
+    pub hints: TargetHints,
     pub response_tx: mpsc::Sender<DebugResponseData>,
     /// What the op answered with, as JSON, written by [`send_ok`] and read by the executor
     /// ([`process_debug_event`]) once the op returned: the window's session keeps it for
@@ -4886,12 +4916,46 @@ fn parse_accessibility_action(
 
 // ==================== Node Resolution Helper ====================
 
+/// The nodes of `dom_id` the accessibility tree names exactly `name`, in document order: what a screen reader announces for them (the
+/// tree's own name of a node, taken from a text child where the node declares none). Empty in a build without the `a11y` feature.
+#[cfg(all(feature = "std", feature = "a11y"))]
+fn nodes_by_accessible_name(
+    layout_window: &crate::window::LayoutWindow,
+    dom_id: azul_core::dom::DomId,
+    name: &str,
+) -> Vec<azul_core::id::NodeId> {
+    let update = layout_window.a11y_manager.full_tree();
+    let root = layout_window.a11y_manager.root_id;
+    let mut found: Vec<azul_core::id::NodeId> = update
+        .nodes
+        .iter()
+        .filter(|(id, node)| *id != root && node.label() == Some(name))
+        .filter_map(|(id, _)| {
+            let (dom, node) = crate::managers::a11y::decode_a11y_node_id(*id);
+            (dom == dom_id).then_some(node)
+        })
+        .collect();
+    found.sort_by_key(azul_core::id::NodeId::index);
+    found
+}
+
+/// Without the `a11y` feature there is no accessibility tree to name a node.
+#[cfg(all(feature = "std", not(feature = "a11y")))]
+fn nodes_by_accessible_name(
+    _layout_window: &crate::window::LayoutWindow,
+    _dom_id: azul_core::dom::DomId,
+    _name: &str,
+) -> Vec<azul_core::id::NodeId> {
+    Vec::new()
+}
+
 /// Resolves a node target (selector, `node_id`, or text) to a `NodeId`.
 /// Returns the first matching node or None if no match found.
 ///
 /// A `text` target takes the first node whose shown text EQUALS it (surrounding whitespace aside), and only when there is none the
 /// first node whose text CONTAINS it: `VIEW` finds the tab "VIEW" before the tab "REVIEW", and `EVIEW` still finds "REVIEW". With
-/// `exact` only an equal text counts (the request's `text_exact`).
+/// `hints.text_exact` only an equal text counts. A target named by `hints.accessible_name` is the node the accessibility tree names so (the
+/// `hints.index`-th, in document order): it ranks after `node_id` and `selector` and before `text`.
 #[cfg(feature = "std")]
 fn resolve_node_target(
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -4899,7 +4963,7 @@ fn resolve_node_target(
     selector: Option<&str>,
     node_id: Option<u64>,
     text: Option<&str>,
-    exact: bool,
+    hints: &TargetHints,
 ) -> Option<azul_core::id::NodeId> {
     use azul_core::{dom::DomId, id::NodeId};
 
@@ -4938,6 +5002,13 @@ fn resolve_node_target(
         }
     }
 
+    // The accessibility tree's name for the node: what a screen reader announces, exactly.
+    if let Some(name) = hints.accessible_name.as_deref() {
+        return nodes_by_accessible_name(callback_info.get_layout_window(), dom_id, name)
+            .get(hints.index)
+            .copied();
+    }
+
     // Text content: what the node shows (typed text included). An equal text first, a text that contains it second.
     if let Some(txt) = text {
         let shown = shown_texts(callback_info.get_layout_window(), dom_id);
@@ -4946,7 +5017,7 @@ fn resolve_node_target(
             .iter()
             .position(|t| t.as_deref().is_some_and(|t| t.trim() == wanted))
             .or_else(|| {
-                (!exact)
+                (!hints.text_exact)
                     .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt))))
                     .flatten()
             });
@@ -5405,14 +5476,14 @@ fn resolve_node_center(
     selector: Option<&str>,
     node_id: Option<u64>,
     text: Option<&str>,
-    exact: bool,
+    hints: &TargetHints,
 ) -> Option<(f32, f32)> {
     use azul_core::{
         dom::{DomId, DomNodeId},
         id::NodeId,
     };
 
-    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text, exact) {
+    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text, hints) {
         let dom_node_id = DomNodeId {
             dom: dom_id,
             node: Some(nid).into(),
@@ -6698,7 +6769,7 @@ pub fn queue_e2e_tests(tests: Vec<E2eTest>) -> mpsc::Receiver<DebugResponseData>
         window_id: None,
         wait_for_render: false,
         dom_id: None,
-        text_exact: false,
+        hints: TargetHints::default(),
         response_tx: tx,
         answered: Mutex::new(None),
     };
@@ -7571,8 +7642,8 @@ pub fn handle_event_request(
         /// The DOM this op addresses; omitted = the root DOM (0).
         /// A sibling of `op`, not a field of it: one spelling for every op.
         dom_id: Option<u64>,
-        /// `text` targets must equal the shown text (envelope key `text_exact`).
-        text_exact: bool,
+        /// How the target is found beyond the op's fields (envelope keys `text_exact`, `accessible_name`, `index`).
+        hints: TargetHints,
         /// Override the default 30 s response timeout (seconds).
         /// E2E tests should set this to 300+.
         timeout_secs: Option<u64>,
@@ -7592,7 +7663,7 @@ pub fn handle_event_request(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let dom_id = fields.remove("dom_id").and_then(|v| v.as_u64());
-            let text_exact = fields.remove("text_exact").and_then(|v| v.as_bool()).unwrap_or(false);
+            let hints = TargetHints::take_from(&mut fields);
             let timeout_secs = fields.remove("timeout_secs").and_then(|v| v.as_u64());
             let event = parse_debug_event(serde_json::Value::Object(fields))?;
             Ok(EventRequest {
@@ -7600,7 +7671,7 @@ pub fn handle_event_request(
                 window_id,
                 wait_for_render,
                 dom_id,
-                text_exact,
+                hints,
                 timeout_secs,
             })
         });
@@ -7617,7 +7688,7 @@ pub fn handle_event_request(
                 window_id: req.window_id,
                 wait_for_render: req.wait_for_render,
                 dom_id: req.dom_id,
-                text_exact: req.text_exact,
+                hints: req.hints,
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -8043,8 +8114,8 @@ impl AssertionResult {
 /// | `op`                 | Required params                              |
 /// |----------------------|----------------------------------------------|
 /// | `assert_text`        | `selector`, `expected`                       |
-/// | `assert_exists`      | `selector`                                   |
-/// | `assert_not_exists`  | `selector`                                   |
+/// | `assert_exists`      | `selector` or `accessible_name`, `index?`    |
+/// | `assert_not_exists`  | `selector` or `accessible_name`              |
 /// | `assert_node_count`  | `selector`, `expected` (number)              |
 /// | `assert_layout`      | `selector`, `property`, `expected`, `tolerance?`, `within?` |
 /// | `assert_css`         | `selector`, `property`, `expected`           |
@@ -8168,7 +8239,7 @@ fn eval_assert_text(
         Some(selector),
         None,
         None,
-        false,
+        &TargetHints::default(),
     ) else {
         return AssertionResult::fail(format!(
             "assert_text: no node matches selector '{selector}'"
@@ -8221,8 +8292,20 @@ fn eval_assert_exists(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> AssertionResult {
-    if let Some(bad) = reject_unknown_params("assert_exists", params, &["selector"]) {
+    if let Some(bad) = reject_unknown_params("assert_exists", params, &["selector", "accessible_name", "index"]) {
         return bad;
+    }
+    if let Some(name) = params.get("accessible_name").and_then(|v| v.as_str()) {
+        let index = params.get("index").and_then(serde_json::Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let named = nodes_by_accessible_name(callback_info.get_layout_window(), params_dom(params), name);
+        return if named.len() > index {
+            AssertionResult::pass(format!("assert_exists: {} node(s) are named '{name}' (index {index} is there)", named.len()))
+        } else {
+            AssertionResult::fail(format!(
+                "assert_exists: {} node(s) are named '{name}', index {index} is not among them (what a screen reader announces)",
+                named.len()
+            ))
+        };
     }
     let selector = match params.get("selector").and_then(|v| v.as_str()) {
         Some(s) if !s.is_empty() => s,
@@ -8249,8 +8332,16 @@ fn eval_assert_not_exists(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> AssertionResult {
-    if let Some(bad) = reject_unknown_params("assert_not_exists", params, &["selector"]) {
+    if let Some(bad) = reject_unknown_params("assert_not_exists", params, &["selector", "accessible_name"]) {
         return bad;
+    }
+    if let Some(name) = params.get("accessible_name").and_then(|v| v.as_str()) {
+        let named = nodes_by_accessible_name(callback_info.get_layout_window(), params_dom(params), name);
+        return if named.is_empty() {
+            AssertionResult::pass(format!("assert_not_exists: no node is named '{name}'"))
+        } else {
+            AssertionResult::fail(format!("assert_not_exists: {} node(s) are named '{name}'", named.len()))
+        };
     }
     let selector = match params.get("selector").and_then(|v| v.as_str()) {
         Some(s) if !s.is_empty() => s,
@@ -8733,7 +8824,7 @@ fn reveal_click_target(
     node_id: Option<&u64>,
     selector: Option<&String>,
     text: Option<&String>,
-    exact: bool,
+    hints: &TargetHints,
     at: (f32, f32),
 ) -> (f32, f32) {
     use azul_core::{
@@ -8747,7 +8838,7 @@ fn reveal_click_target(
         selector.map(String::as_str),
         node_id.copied(),
         text.map(String::as_str),
-        exact,
+        hints,
     ) else {
         return at;
     };
@@ -8903,7 +8994,7 @@ fn layout_box_of(
         Some(selector),
         None,
         None,
-        false,
+        &TargetHints::default(),
     ) else {
         return Err(format!("assert_layout: no node matches {what}'{selector}'"));
     };
@@ -9034,7 +9125,7 @@ fn eval_assert_css(
         Some(selector),
         None,
         None,
-        false,
+        &TargetHints::default(),
     ) else {
         return AssertionResult::fail(format!(
             "assert_css: no node matches selector '{selector}'"
@@ -9425,7 +9516,7 @@ fn eval_assert_above_keyboard(
         Some("") => return AssertionResult::fail("assert_above_keyboard: 'selector' is empty"),
         Some(selector) => {
             let Some(node_id) =
-                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None, false)
+                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None, &TargetHints::default())
             else {
                 return AssertionResult::fail(format!(
                     "assert_above_keyboard: no node matches selector '{selector}'"
@@ -9516,7 +9607,7 @@ fn eval_assert_scroll(
         Some(selector),
         None,
         None,
-        false,
+        &TargetHints::default(),
     ) else {
         return AssertionResult::fail(format!(
             "assert_scroll: no node matches selector '{selector}'"
@@ -9787,8 +9878,13 @@ fn window_logical_area(callback_info: &azul_layout::callbacks::CallbackInfo) -> 
 pub const ASSERTIONS: &[(&str, &str, &str)] = &[
     ("assert_text", "selector, expected",
      "the text content of the first node matching `selector` equals the string `expected`"),
-    ("assert_exists", "selector", "at least one node matches `selector`"),
-    ("assert_not_exists", "selector", "no node matches `selector`"),
+    ("assert_exists", "selector?, accessible_name?, index?",
+     "at least one node matches `selector`; or, with `accessible_name` instead, a node is \
+      named exactly that in the accessibility tree (what a screen reader announces), and with \
+      `index` (from 0, default 0) at least `index` + 1 nodes are"),
+    ("assert_not_exists", "selector?, accessible_name?",
+     "no node matches `selector`; or, with `accessible_name` instead, no node is named \
+      exactly that in the accessibility tree"),
     ("assert_node_count", "selector, expected",
      "exactly `expected` (a number) nodes match `selector`"),
     ("assert_layout", "selector, property, expected, tolerance?, within?",
@@ -16282,7 +16378,7 @@ fn resume_e2e_continuation_inner(
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: None,
-                            text_exact: false,
+                            hints: TargetHints::default(),
                             response_tx: tx,
                             answered: Mutex::new(None),
                         };
@@ -16772,9 +16868,8 @@ fn resume_e2e_continuation_inner(
                 // would drop it silently and the step would address DOM 0.
                 let step_dom_id = cmd.get("dom_id").and_then(serde_json::Value::as_u64);
                 cmd.remove("dom_id");
-                // `text_exact` is an envelope key too: a `text` of the step must equal the shown text.
-                let step_text_exact = cmd.get("text_exact").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                cmd.remove("text_exact");
+                // `text_exact`, `accessible_name` and `index` are envelope keys too (how the step's target is found).
+                let step_hints = TargetHints::take_from(&mut cmd);
                 let cmd_json = serde_json::Value::Object(cmd);
                 match parse_debug_event(cmd_json) {
                     Ok(mut debug_event) => {
@@ -16798,7 +16893,7 @@ fn resume_e2e_continuation_inner(
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: step_dom_id,
-                            text_exact: step_text_exact,
+                            hints: step_hints,
                             response_tx: step_tx,
                             answered: Mutex::new(None),
                         };
@@ -19487,7 +19582,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             // Is the node one assistive technology can actually see? Same
@@ -20109,7 +20204,7 @@ fn serve_debug_event(
                     node_id.as_ref(),
                     selector.as_ref(),
                     text.as_ref(),
-                    request.text_exact,
+                    &request.hints,
                     at,
                 )
             });
@@ -20232,7 +20327,7 @@ fn serve_debug_event(
                     node_id.as_ref(),
                     selector.as_ref(),
                     text.as_ref(),
-                    request.text_exact,
+                    &request.hints,
                     at,
                 )
             };
@@ -21522,7 +21617,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -21650,7 +21745,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -22683,7 +22778,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -22739,7 +22834,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -22792,7 +22887,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -23055,7 +23150,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -24382,7 +24477,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                request.text_exact,
+                &request.hints,
             ) else {
                 send_err(
                     request,
@@ -28167,7 +28262,7 @@ mod dom_id_envelope_tests {
             window_id: None,
             wait_for_render: false,
             dom_id,
-            text_exact: false,
+            hints: TargetHints::default(),
             response_tx: tx,
             answered: std::sync::Mutex::new(None),
         }
@@ -28457,7 +28552,7 @@ mod debug_routing_tests {
                 window_id: Some(String::from("azmail-compose-1")),
                 wait_for_render: false,
                 dom_id: None,
-                text_exact: false,
+                hints: TargetHints::default(),
                 response_tx: tx,
                 answered: std::sync::Mutex::new(None),
             }
