@@ -1,0 +1,97 @@
+{
+  "_source_hash": "a15ca3bbcf99d0bc",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_pinch_focus_blink_type_fixpoint_contenteditable_a15ca3bb",
+  "description": "In one timeline pinch-zoom the content, focus a contenteditable node and blink its caret, type a character into it, then assert each stage was entered in order and everything reaches a fixpoint. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { width: 100px; height: 50px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 200,
+      "center_y": 150,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "focus_set",
+        "editing_active"
+      ]
+    }
+  ],
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
+}

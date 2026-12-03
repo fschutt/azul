@@ -1,0 +1,112 @@
+{
+  "_source_hash": "70c897b9ae6ac4e4",
+  "_source": "[op/repeat] drive the set_node_classes debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "set_node_classes_repeat_50_settles_flex_row_70c897b9",
+  "description": "Drive set_node_classes 50 times in a row on a mounted DOM, then assert no counter grows without bound and the frame settles. [known failure 2026-12-03, E97: assert_memory_growth: assert_memory_growth: this build reads no resident memory (the probe feature is off): refusing to pass while measuring nothing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">one</div>",
+        "  <div class=\"box\" id=\"b\">two</div>",
+        "  <div class=\"box\" id=\"c\">three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".hot { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#b",
+      "classes": [
+        "box",
+        "hot"
+      ],
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 50,
+      "max_dom_regens": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq",
+      "images": "eq"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 33554432
+    }
+  ],
+  "expect": "fail"
+}

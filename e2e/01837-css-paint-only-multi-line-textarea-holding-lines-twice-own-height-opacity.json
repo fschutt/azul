@@ -2,7 +2,7 @@
   "_source_hash": "acdf89e716299dee",
   "_source": "[css/paint-only] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
   "name": "opacity_override_pixel_identity_contenteditable_textarea_acdf89e7",
-  "description": "Mount a contenteditable multi-line textarea holding 40 lines of text (content twice its height), change its opacity from 1.0 to 0.4 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure 2026-12-03: assert_damage_sound: assert_damage_sound: the incrementally-repainted buffer does NOT match an independent full repaint — the incremental path produced differen]",
+  "description": "Mount a contenteditable multi-line textarea holding 40 lines of text (content twice its height), change its opacity from 1.0 to 0.4 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: the incrementally-repainted buffer does NOT match an independent full repaint — the incremental path produced different pixels: ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

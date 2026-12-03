@@ -1,0 +1,167 @@
+{
+  "_source_hash": "477af6bfb7ead827",
+  "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_dpi_then_text_drag_autoscroll_fixpoint_477af6bf",
+  "description": "In one timeline change the DPI, press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert each stage is entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 3 of the expected stage(s) were never entered: expected drag_active -> selection_grew -> scroll_started, got missing [drag_active,]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div class=\"line\">Line 01 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 02 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 03 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 04 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 05 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 06 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 07 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 08 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 09 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 10 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 11 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 12 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 13 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 14 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 15 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 16 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 17 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 18 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 19 alpha beta gamma delta</div>",
+        "<div class=\"line\">Line 20 alpha beta gamma delta</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 300px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".line { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 200,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "drag_active",
+        "selection_grew",
+        "scroll_started"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

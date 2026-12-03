@@ -1,0 +1,160 @@
+{
+  "_source_hash": "63c740e0ae11d105",
+  "_source": "[compose/3] in one timeline, change the DPI, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_matches_full_repaint_dpi_tab_switch_rehover_63c740e0",
+  "description": "In one timeline, hover a tab panel item, change the DPI, replace the tab's whole subtree with a second mount, then hover the item in the replacement subtree, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "  </div>",
+        "  <div id=\"panel\">",
+        "    <div class=\"item\" id=\"itemA\">Alpha</div>",
+        "    <div class=\"item\" id=\"itemA2\">Beta</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: #3366cc; }",
+        "#panel { padding: 10px; background: #eeeeee; height: 200px; }",
+        ".item { width: 120px; height: 40px; margin-bottom: 8px; background: #99cc99; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".item:hover { background: #cc3333; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#itemA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab active\" id=\"tab2\">Two</div>",
+        "  </div>",
+        "  <div id=\"panel2\">",
+        "    <div class=\"gap\" id=\"gap\"></div>",
+        "    <div class=\"item\" id=\"itemB\">Gamma</div>",
+        "    <div class=\"item\" id=\"itemB2\">Delta</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: #3366cc; }",
+        "#panel2 { padding: 10px; background: #ffeecc; height: 200px; }",
+        ".gap { width: 20px; height: 70px; background: #ccccff; }",
+        ".item { width: 120px; height: 40px; margin-left: 150px; margin-bottom: 8px; background: #99cc99; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".item:hover { background: #cc3333; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#itemB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ]
+}

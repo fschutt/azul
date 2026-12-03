@@ -1,0 +1,112 @@
+{
+  "_source_hash": "ae958b4803e3cf3c",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_damage_sound_scroll_list_ae958b48",
+  "description": "Mount a vertically scrollable 40-row list in a column flex container, change its flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen. [known failure 2026-12-03, E93: assert_damage_covers_changes: assert_damage_covers_changes: the damage set does NOT cover every changed pixel (under-paint → stale pixels on screen): expected 0 uncovered]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "</div>",
+        "<div id=\"footer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#list { flex-grow: 0; flex-shrink: 0; height: 100px; width: 400px; overflow: auto; background: gray; }",
+        "#footer { height: 40px; width: 400px; flex-shrink: 0; background: green; }",
+        ".row { height: 20px; flex-shrink: 0; }",
+        ".a { background: steelblue; }",
+        ".b { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "ctl_before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "ctl_before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,96 @@
+{
+  "_source_hash": "0070817a9c1e89a6",
+  "_source": "[callback/leak] call CallbackInfo::compare_strings 500 times in a row from one click callback and assert every resource counter is back at the snapshot taken before the loop, sampling at iteration 1, 100 and 500 so a sawtooth cannot hide between two samples",
+  "name": "click_loop_resource_counters_stable_text_button_0070817a",
+  "description": "Call CallbackInfo::compare_strings 500 times from one click callback and assert every resource counter is back at the pre-loop snapshot at iterations 1, 100 and 500. No op calls compare_strings, so this is a stand-in that clicks 500 times.",
+  "pending": "no op calls CallbackInfo::compare_strings; the 500 clicks stand in for the 500 calls and leave the sampling points at 1, 100 and 500.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"btn\" class=\"btn\">Compare</div>",
+        "<div id=\"label\" class=\"lbl\">alpha beta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        ".btn { width: 120px; height: 40px; background: blue; color: white; font-family: MyFakeLeakFamily, \"Azul Mock Mono\"; font-size: 14px; }",
+        ".lbl { width: 200px; height: 30px; font-family: MyFakeLeakFamily, \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "click",
+      "selector": "#btn",
+      "repeat": 99
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "click",
+      "selector": "#btn",
+      "repeat": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

@@ -2,8 +2,7 @@
   "_source_hash": "502e6f070f885e7b",
   "_source": "[callback/settle] call CallbackInfo::mark_document_edit_applied_with_inverse from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
   "name": "mark_document_edit_applied_damage_then_idle_button_502e6f07",
-  "description": "Call the mark-document-edit-applied callback API from a callback, assert it first produces non-empty damage, the window is back to zero paint damage within 5 frames, and stays at zero damage for 3 more frames.",
-  "pending": "no op calls CallbackInfo::mark_document_edit_applied_with_inverse; closest op mark_document_edit_applied is used",
+  "description": "Call the mark-document-edit-applied callback API from a callback, assert it first produces non-empty damage, the window is back to zero paint damage within 5 frames, and stays at zero damage for 3 more frames. [known failure 2026-12-03, E97: assert_damage: assert_damage: too few paint damage rects: expected >= 1, got 0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -66,5 +65,6 @@
       "step_ms": 16,
       "vs": "after"
     }
-  ]
+  ],
+  "expect": "fail"
 }

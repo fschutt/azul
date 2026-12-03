@@ -1,0 +1,152 @@
+{
+  "_source_hash": "b8a1d430a177322a",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then change the DPI, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_swap_then_dpi_then_rerun_no_dead_manager_keys_b8a1d430",
+  "description": "Drive hover, click, focus and scroll in tab A, replace the whole tab subtree, change the DPI, re-run the interaction on the new subtree, and check the manager invariants (no key on a dead node) at every checkpoint. [known failure 2026-12-03, E97: insert_node: insert_node: no node matches '#panel-b' (parent_selector; the document has 11 node(s). A node that comes from a `mount` exists only after the next frame: put]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tabbar\"><div id=\"tab-a\" class=\"tab\"></div><div id=\"tab-b\" class=\"tab\"></div></div>",
+        "  <div id=\"tabs-body\">",
+        "    <div id=\"panel-a\" class=\"panel\">",
+        "      <div id=\"a-btn\" class=\"btn\" tabindex=\"0\"></div>",
+        "      <div id=\"a-list\"><div id=\"a-tall\"></div></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { width: 400px; height: 300px; background: white; }",
+        "#tabbar { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        "#tab-b { background: silver; }",
+        ".panel { width: 300px; height: 200px; background: lightblue; }",
+        ".btn { width: 100px; height: 40px; background: green; }",
+        ".btn:hover { background: orange; }",
+        "#a-list { width: 200px; height: 80px; overflow: auto; background: yellow; }",
+        "#a-tall { width: 150px; height: 400px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a-btn"
+    },
+    {
+      "op": "click",
+      "selector": "#a-btn"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a-btn"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#a-list",
+      "delta_x": 0,
+      "delta_y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#tabs-body",
+      "node_type": "div",
+      "id": "panel-b",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel-b",
+      "node_type": "div",
+      "id": "b-btn",
+      "classes": [
+        "btn"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b-btn"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b-btn"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b-btn"
+    },
+    {
+      "op": "click",
+      "selector": "#b-btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

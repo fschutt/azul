@@ -1,0 +1,59 @@
+{
+  "_source_hash": "f9c69d53a052447b",
+  "_source": "[callback/bounded] call CallbackInfo::get_all_children_nodes from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "get_all_children_nodes_bounded_relayout_flex_row_f9c69d53",
+  "description": "Call CallbackInfo::get_all_children_nodes from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' has the wrong length: expected len 3, got Some(7) ([{\"node\":4,\"selector\":\"text:nth-child(5)\"},{\"node\":5,\"selector\":\"div#a.box\"}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 0
+    }
+  ],
+  "expect": "fail"
+}

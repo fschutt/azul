@@ -2,7 +2,7 @@
   "_source_hash": "725d4c5a1e487288",
   "_source": "[loop/bounded] trigger a text_input that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_mutation_after_text_input_reaches_fixpoint_editor_725d4c5a",
-  "description": "Trigger a text_input while a per-frame timer rewrites a text node; the engine must reach a fixpoint with bounded relayouts, no depth cap hit, and no damage once settled. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "Trigger a text_input while a per-frame timer rewrites a text node; the engine must reach a fixpoint with bounded relayouts, no depth cap hit, and no damage once settled. [known failure 2026-12-03, E97: text_input: No focused node - text input requires focus on contenteditable]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,83 @@
+{
+  "_source_hash": "7ef313af668249e9",
+  "_source": "[callback/settle] call CallbackInfo::change_node_image_mask from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
+  "name": "image_mask_change_settles_to_idle_img_7ef313af",
+  "description": "Change a node's image from a click callback, assert the change produces damage, the window returns to zero paint damage within 5 frames, and stays idle for 3 more frames.",
+  "pending": "no op calls CallbackInfo::change_node_image_mask; set_node_image on the clicked <img> is the closest image-change stand-in",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#pic { width: 100px; height: 100px; background-color: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#pic"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 100,
+      "height": 100,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

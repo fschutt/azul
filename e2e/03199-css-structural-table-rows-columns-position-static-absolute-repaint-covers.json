@@ -1,0 +1,102 @@
+{
+  "_source_hash": "4d5ec00c81ee3488",
+  "_source": "[css/structural] mount a table with 20 rows and 5 columns and change its position from static to absolute via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "position_static_to_absolute_damage_sound_table_20x5_4d5ec00c",
+  "description": "Mount a 20x5 table, change its position from static to absolute with set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is allowed because the change is structural, so a layout pass must have run), and assert the window settles. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: OVER-PAINT — the rects damage is far larger than the region that actually changed: expected area <= 4.00 x the changed bbox, got]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<table id=\"tbl\">",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "<tr><td>a</td><td>b</td><td>c</td><td>d</td><td>e</td></tr>",
+        "</table>",
+        "<div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tbl { position: static; display: table; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 8px; }",
+        "td { width: 40px; height: 10px; background: blue; color: white; }",
+        "#after { width: 200px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

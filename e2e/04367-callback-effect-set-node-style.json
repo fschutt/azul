@@ -1,0 +1,63 @@
+{
+  "_source_hash": "0c9cec88fb34c911",
+  "_source": "[callback/effect] call CallbackInfo::set_node_style from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_node_style_click_refreshes_frame_box_0c9cec88",
+  "description": "Call CallbackInfo::set_node_style (via the set_node_style op) from a click callback, then assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#box"
+    },
+    {
+      "op": "set_node_style",
+      "node_id": "#box",
+      "style": "background-color: red;"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

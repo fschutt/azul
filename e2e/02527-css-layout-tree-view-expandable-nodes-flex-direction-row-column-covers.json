@@ -1,0 +1,100 @@
+{
+  "_source_hash": "4e3e7541f620e3bb",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_override_repaints_soundly_tree_view_4e3e7541",
+  "description": "Mount a tree view with expandable nodes, change its flex-direction from row to column via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\"><div class=\"label\" id=\"l1\"></div></div>",
+        "    <div class=\"node\" id=\"n2\"><div class=\"label\" id=\"l2\"></div><div class=\"child\" id=\"c2a\"></div><div class=\"child\" id=\"c2b\"></div></div>",
+        "    <div class=\"node\" id=\"n3\"><div class=\"label\" id=\"l3\"></div><div class=\"child\" id=\"c3a\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { display: flex; flex-direction: row; }",
+        "#tree { width: 400px; height: 300px; }",
+        "#tree { align-items: flex-start; }",
+        "#tree { justify-content: flex-start; }",
+        "#tree { background: white; }",
+        "#tree { flex-wrap: nowrap; }",
+        "#tree { overflow: hidden; }",
+        "#tree { padding: 0px; }",
+        "#tree { margin: 0px; }",
+        "#tree { border-width: 0px; }",
+        "#tree { position: relative; }",
+        "#tree { box-sizing: border-box; }",
+        "#tree { color: black; }",
+        "#tree { font-family: \"Azul Mock Mono\"; }",
+        "#tree { font-size: 14px; }",
+        "#tree { line-height: 1; }",
+        "#tree { gap: 0px; }",
+        "#tree { flex-shrink: 0; }",
+        "#tree { opacity: 1; }",
+        "#tree { visibility: visible; }",
+        "#tree { z-index: 0; }",
+        "#tree { cursor: default; }",
+        "#tree { transform: none; }",
+        "#tree { box-shadow: none; }",
+        "#tree { filter: none; }",
+        "#tree { text-shadow: none; }",
+        "#tree { outline: none; }",
+        "#tree { min-width: 0px; }",
+        "#tree { min-height: 0px; }",
+        "#tree { max-width: 400px; }",
+        "#tree { max-height: 300px; }",
+        ".node { width: 80px; background: #dde; margin: 4px; flex-shrink: 0; }",
+        ".label { width: 60px; height: 20px; background: #336; margin: 4px; flex-shrink: 0; }",
+        ".child { width: 40px; height: 16px; background: #c33; margin: 4px 4px 4px 20px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

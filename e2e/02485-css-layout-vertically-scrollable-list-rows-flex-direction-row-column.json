@@ -1,0 +1,120 @@
+{
+  "_source_hash": "48d008de5a4c1011",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_override_repaints_soundly_scroll_list_48d008de",
+  "description": "Mount a vertically scrollable list of 40 rows laid out as a flex row, switch its flex-direction to column via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row r0\">0</div>",
+        "<div class=\"row r1\">1</div>",
+        "<div class=\"row r2\">2</div>",
+        "<div class=\"row r3\">3</div>",
+        "<div class=\"row r4\">4</div>",
+        "<div class=\"row r5\">5</div>",
+        "<div class=\"row r6\">6</div>",
+        "<div class=\"row r7\">7</div>",
+        "<div class=\"row r8\">8</div>",
+        "<div class=\"row r9\">9</div>",
+        "<div class=\"row r0\">10</div>",
+        "<div class=\"row r1\">11</div>",
+        "<div class=\"row r2\">12</div>",
+        "<div class=\"row r3\">13</div>",
+        "<div class=\"row r4\">14</div>",
+        "<div class=\"row r5\">15</div>",
+        "<div class=\"row r6\">16</div>",
+        "<div class=\"row r7\">17</div>",
+        "<div class=\"row r8\">18</div>",
+        "<div class=\"row r9\">19</div>",
+        "<div class=\"row r0\">20</div>",
+        "<div class=\"row r1\">21</div>",
+        "<div class=\"row r2\">22</div>",
+        "<div class=\"row r3\">23</div>",
+        "<div class=\"row r4\">24</div>",
+        "<div class=\"row r5\">25</div>",
+        "<div class=\"row r6\">26</div>",
+        "<div class=\"row r7\">27</div>",
+        "<div class=\"row r8\">28</div>",
+        "<div class=\"row r9\">29</div>",
+        "<div class=\"row r0\">30</div>",
+        "<div class=\"row r1\">31</div>",
+        "<div class=\"row r2\">32</div>",
+        "<div class=\"row r3\">33</div>",
+        "<div class=\"row r4\">34</div>",
+        "<div class=\"row r5\">35</div>",
+        "<div class=\"row r6\">36</div>",
+        "<div class=\"row r7\">37</div>",
+        "<div class=\"row r8\">38</div>",
+        "<div class=\"row r9\">39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { display: flex; flex-direction: row; width: 300px; height: 200px; overflow: auto; background: #dddddd; }",
+        ".row { width: 50px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r0 { background: red; }",
+        ".r1 { background: green; }",
+        ".r2 { background: blue; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }",
+        ".r5 { background: teal; }",
+        ".r6 { background: brown; }",
+        ".r7 { background: navy; }",
+        ".r8 { background: olive; }",
+        ".r9 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

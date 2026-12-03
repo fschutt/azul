@@ -1,0 +1,114 @@
+{
+  "_source_hash": "f77440b015c4e932",
+  "_source": "[input/liveness] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_drag_nested_scroll_damage_patch_nested_scrollers_f77440b0",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, deliver a touch_start/touch_move/touch_end drag, and assert non-empty damage, changed pixels, and a rects patch that is not a whole-window repaint. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"r a\">Inner 1</div><div class=\"r b\">Inner 2</div><div class=\"r a\">Inner 3</div><div class=\"r b\">Inner 4</div><div class=\"r a\">Inner 5</div><div class=\"r b\">Inner 6</div><div class=\"r a\">Inner 7</div><div class=\"r b\">Inner 8</div><div class=\"r a\">Inner 9</div><div class=\"r b\">Inner 10</div>",
+        "<div class=\"r a\">Inner 11</div><div class=\"r b\">Inner 12</div><div class=\"r a\">Inner 13</div><div class=\"r b\">Inner 14</div><div class=\"r a\">Inner 15</div><div class=\"r b\">Inner 16</div><div class=\"r a\">Inner 17</div><div class=\"r b\">Inner 18</div><div class=\"r a\">Inner 19</div><div class=\"r b\">Inner 20</div>",
+        "<div class=\"r a\">Inner 21</div><div class=\"r b\">Inner 22</div><div class=\"r a\">Inner 23</div><div class=\"r b\">Inner 24</div><div class=\"r a\">Inner 25</div><div class=\"r b\">Inner 26</div><div class=\"r a\">Inner 27</div><div class=\"r b\">Inner 28</div><div class=\"r a\">Inner 29</div><div class=\"r b\">Inner 30</div>",
+        "<div class=\"r a\">Inner 31</div><div class=\"r b\">Inner 32</div><div class=\"r a\">Inner 33</div><div class=\"r b\">Inner 34</div><div class=\"r a\">Inner 35</div><div class=\"r b\">Inner 36</div><div class=\"r a\">Inner 37</div><div class=\"r b\">Inner 38</div><div class=\"r a\">Inner 39</div><div class=\"r b\">Inner 40</div>",
+        "</div>",
+        "<div class=\"r c\">Outer 1</div><div class=\"r d\">Outer 2</div><div class=\"r c\">Outer 3</div><div class=\"r d\">Outer 4</div><div class=\"r c\">Outer 5</div><div class=\"r d\">Outer 6</div><div class=\"r c\">Outer 7</div><div class=\"r d\">Outer 8</div><div class=\"r c\">Outer 9</div><div class=\"r d\">Outer 10</div>",
+        "<div class=\"r c\">Outer 11</div><div class=\"r d\">Outer 12</div><div class=\"r c\">Outer 13</div><div class=\"r d\">Outer 14</div><div class=\"r c\">Outer 15</div><div class=\"r d\">Outer 16</div><div class=\"r c\">Outer 17</div><div class=\"r d\">Outer 18</div><div class=\"r c\">Outer 19</div><div class=\"r d\">Outer 20</div>",
+        "<div class=\"r c\">Outer 21</div><div class=\"r d\">Outer 22</div><div class=\"r c\">Outer 23</div><div class=\"r d\">Outer 24</div><div class=\"r c\">Outer 25</div><div class=\"r d\">Outer 26</div><div class=\"r c\">Outer 27</div><div class=\"r d\">Outer 28</div><div class=\"r c\">Outer 29</div><div class=\"r d\">Outer 30</div>",
+        "<div class=\"r c\">Outer 31</div><div class=\"r d\">Outer 32</div><div class=\"r c\">Outer 33</div><div class=\"r d\">Outer 34</div><div class=\"r c\">Outer 35</div><div class=\"r d\">Outer 36</div><div class=\"r c\">Outer 37</div><div class=\"r d\">Outer 38</div><div class=\"r c\">Outer 39</div><div class=\"r d\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 240px; overflow-y: scroll; background: #dddddd; }",
+        "#inner { width: 200px; height: 150px; overflow-y: scroll; background: #eeeeee; flex-shrink: 0; }",
+        "#inner .r, #outer > .r { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }",
+        "#inner .a { background: #cc3333; }",
+        "#inner .b { background: #3333cc; }",
+        "#outer > .c { background: #33aa33; }",
+        "#outer > .d { background: #aaaa33; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 130
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 110
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 90
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 70
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 60
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

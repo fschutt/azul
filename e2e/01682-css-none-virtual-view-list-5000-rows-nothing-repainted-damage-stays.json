@@ -2,7 +2,7 @@
   "_source_hash": "6036c057a65b0ce3",
   "_source": "[css/none] mount a virtual-view list with 5000 virtual rows and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
   "name": "cursor_override_no_damage_virtual_view_5000_rows_6036c057",
-  "description": "Mount a 5000-row virtual-view list, change its cursor from default to pointer via set_node_css_override and assert damage stays none, then change its background-color as a positive control and assert that produces damage and changed pixels. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
+  "description": "Mount a 5000-row virtual-view list, change its cursor from default to pointer via set_node_css_override and assert damage stays none, then change its background-color as a positive control and assert that produces damage and changed pixels. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected none, got rects]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

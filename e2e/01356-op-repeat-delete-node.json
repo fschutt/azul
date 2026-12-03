@@ -1,0 +1,159 @@
+{
+  "_source_hash": "33b69370d6817474",
+  "_source": "[op/repeat] drive the delete_node debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "delete_node_repeat_50_bounded_settles_list_33b69370",
+  "description": "Drive delete_node 50 times in a row against a 60-item list and assert the work counters stay bounded, no resource counter grows, and the frame settles. [known failure 2026-12-03, E97: assert_node_count: assert_node_count: selector '.item' count mismatch: expected 10, got 59]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "<div class=\"item\">row</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#list { display: flex; flex-direction: column; width: 400px; }",
+        ".item { height: 20px; background: #3060c0; font-family: \"Azul Mock Mono\"; font-size: 12px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".item",
+      "expected": 60
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#list > .item:first-child",
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".item",
+      "expected": 10
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 50,
+      "max_relayouts": 50,
+      "max_dom_regens": 50
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "le",
+      "font_chain_cache": "le",
+      "font_hash_to_families": "le",
+      "fonts": "le",
+      "images": "le"
+    }
+  ],
+  "expect": "fail"
+}

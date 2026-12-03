@@ -2,7 +2,7 @@
   "_source_hash": "9addacb1cd9a038e",
   "_source": "[cross/X4] run a scrollbar-thumb drag on the node's scroll container to completion and assert invariant X4: GestureAndDragManager.active_drag and the legacy DragDropManager.active_drag never disagree about whether a drag is live",
   "name": "scrollbar_thumb_drag_x4_drag_agreement_scroll_container_9addacb1",
-  "description": "Run a scrollbar-thumb drag on a scroll container to completion and assert cross-manager invariant X4: GestureAndDragManager.active_drag and DragDropManager.active_drag never disagree about whether a drag is live. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X4 was requested but NO drag is active. ]",
+  "description": "Run a scrollbar-thumb drag on a scroll container to completion and assert cross-manager invariant X4: GestureAndDragManager.active_drag and DragDropManager.active_drag never disagree about whether a drag is live. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X4 was requested but NO drag is active. The invari]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

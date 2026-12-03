@@ -1,0 +1,101 @@
+{
+  "_source_hash": "5f1e2d94e3ecb207",
+  "_source": "[input/liveness] mount a table with 20 rows and 5 columns and deliver a key_down of the ArrowDown key to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "key_arrow_down_repaints_rect_patch_table_20x5_5f1e2d94",
+  "description": "Mount a 20-row, 5-column table in a focusable scroller, deliver ArrowDown to it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch rather than a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\" tabindex=\"0\">",
+        "<table id=\"grid\">",
+        "<tr class=\"a\"><td>r1c1</td><td>r1c2</td><td>r1c3</td><td>r1c4</td><td>r1c5</td></tr>",
+        "<tr class=\"b\"><td>r2c1</td><td>r2c2</td><td>r2c3</td><td>r2c4</td><td>r2c5</td></tr>",
+        "<tr class=\"a\"><td>r3c1</td><td>r3c2</td><td>r3c3</td><td>r3c4</td><td>r3c5</td></tr>",
+        "<tr class=\"b\"><td>r4c1</td><td>r4c2</td><td>r4c3</td><td>r4c4</td><td>r4c5</td></tr>",
+        "<tr class=\"a\"><td>r5c1</td><td>r5c2</td><td>r5c3</td><td>r5c4</td><td>r5c5</td></tr>",
+        "<tr class=\"b\"><td>r6c1</td><td>r6c2</td><td>r6c3</td><td>r6c4</td><td>r6c5</td></tr>",
+        "<tr class=\"a\"><td>r7c1</td><td>r7c2</td><td>r7c3</td><td>r7c4</td><td>r7c5</td></tr>",
+        "<tr class=\"b\"><td>r8c1</td><td>r8c2</td><td>r8c3</td><td>r8c4</td><td>r8c5</td></tr>",
+        "<tr class=\"a\"><td>r9c1</td><td>r9c2</td><td>r9c3</td><td>r9c4</td><td>r9c5</td></tr>",
+        "<tr class=\"b\"><td>r10c1</td><td>r10c2</td><td>r10c3</td><td>r10c4</td><td>r10c5</td></tr>",
+        "<tr class=\"a\"><td>r11c1</td><td>r11c2</td><td>r11c3</td><td>r11c4</td><td>r11c5</td></tr>",
+        "<tr class=\"b\"><td>r12c1</td><td>r12c2</td><td>r12c3</td><td>r12c4</td><td>r12c5</td></tr>",
+        "<tr class=\"a\"><td>r13c1</td><td>r13c2</td><td>r13c3</td><td>r13c4</td><td>r13c5</td></tr>",
+        "<tr class=\"b\"><td>r14c1</td><td>r14c2</td><td>r14c3</td><td>r14c4</td><td>r14c5</td></tr>",
+        "<tr class=\"a\"><td>r15c1</td><td>r15c2</td><td>r15c3</td><td>r15c4</td><td>r15c5</td></tr>",
+        "<tr class=\"b\"><td>r16c1</td><td>r16c2</td><td>r16c3</td><td>r16c4</td><td>r16c5</td></tr>",
+        "<tr class=\"a\"><td>r17c1</td><td>r17c2</td><td>r17c3</td><td>r17c4</td><td>r17c5</td></tr>",
+        "<tr class=\"b\"><td>r18c1</td><td>r18c2</td><td>r18c3</td><td>r18c4</td><td>r18c5</td></tr>",
+        "<tr class=\"a\"><td>r19c1</td><td>r19c2</td><td>r19c3</td><td>r19c4</td><td>r19c5</td></tr>",
+        "<tr class=\"b\"><td>r20c1</td><td>r20c2</td><td>r20c3</td><td>r20c4</td><td>r20c5</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#scroller { width: 300px; height: 150px; overflow: auto; background: #dddddd; }",
+        "#grid { width: 280px; }",
+        "td { width: 56px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 12px; color: black; }",
+        ".a { background: #ffcccc; }",
+        ".b { background: #ccccff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#scroller"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.95
+    }
+  ]
+}

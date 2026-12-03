@@ -1,0 +1,75 @@
+{
+  "_source_hash": "2d35f81fd688c461",
+  "_source": "[op/managers] drive the mock debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "mock_op_manager_invariants_no_dangling_nodes_2d35f81f",
+  "description": "Drive the mock debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards. [known failure 2026-12-03, E97: mock: mock: unknown key `file_dialog`]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\" tabindex=\"0\">Alpha</div>",
+        "  <div id=\"b\" class=\"box\" tabindex=\"0\">Beta</div>",
+        "  <div id=\"scroller\"><div id=\"tall\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".box { width: 100px; height: 40px; background: blue; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; }",
+        "#tall { width: 100px; height: 400px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mock",
+      "set": {
+        "file_dialog": {
+          "open_file": {
+            "name": "a.txt",
+            "data": "hello"
+          }
+        }
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b"
+    }
+  ],
+  "expect": "fail"
+}

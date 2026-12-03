@@ -1,0 +1,62 @@
+{
+  "_source_hash": "7c54c4ef71258f4c",
+  "_source": "[css/layout] mount a virtual-view list with 5000 virtual rows and change its flex-grow from 0 to 1 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_grow_override_one_layout_pass_virtual_view_list_7c54c4ef",
+  "description": "Mount a 5000-row virtual-view list in a flex row, override its flex-grow from 0 to 1, and assert exactly one layout pass, no DOM regeneration and no event pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\"><div id=\"list\"></div></div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { width: 100px; height: 200px; overflow: auto; flex-grow: 0; background: #eeeeee; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

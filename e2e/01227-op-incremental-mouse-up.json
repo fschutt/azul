@@ -1,0 +1,94 @@
+{
+  "_source_hash": "add74d8f110e3b57",
+  "_source": "[op/incremental] drive the mouse_up debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "mouse_up_damage_is_rects_patch_active_box_add74d8f",
+  "description": "Press and release the mouse over a small box with an :active style, and assert the repaint caused by mouse_up is a Rects patch, never a Full repaint, and that it covers every changed pixel. [known failure 2026-12-03, E97: assert_damage_incremental: assert_damage_incremental: paint damage is empty — nothing was repainted: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div id=\"btn\"></div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#stage { position: relative; width: 400px; height: 300px; background: white; }",
+        "#btn { position: absolute; left: 20px; top: 20px; width: 100px; height: 100px; background: blue; }",
+        "#btn:active { background: red; }",
+        "#other { position: absolute; left: 250px; top: 150px; width: 60px; height: 60px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 70,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_up",
+      "x": 70,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

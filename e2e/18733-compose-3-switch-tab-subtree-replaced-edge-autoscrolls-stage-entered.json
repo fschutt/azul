@@ -1,0 +1,210 @@
+{
+  "_source_hash": "fa9032d995e158b9",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "tab_switch_then_drag_select_autoscroll_composes_fixpoint_fa9032d9",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, drag past the container edge so it autoscrolls, then assert each stage is entered in order and everything settles. [known failure 2026-12-03, E97: assert_composition: assert_composition: 4 of the expected stage(s) were never entered: expected damage_patch -> drag_active -> selection_grew -> scroll_started -> scroll_]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab active\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "<div id=\"panel\"><div id=\"short\">Panel A</div></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 60px; height: 30px; background: #bbbbbb; }",
+        ".active { background: #8888ff; }",
+        "#panel { width: 300px; height: 100px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab active\">B</div></div>",
+        "<div id=\"panel\">",
+        "<div class=\"line\">Line 01 some selectable text here</div>",
+        "<div class=\"line\">Line 02 some selectable text here</div>",
+        "<div class=\"line\">Line 03 some selectable text here</div>",
+        "<div class=\"line\">Line 04 some selectable text here</div>",
+        "<div class=\"line\">Line 05 some selectable text here</div>",
+        "<div class=\"line\">Line 06 some selectable text here</div>",
+        "<div class=\"line\">Line 07 some selectable text here</div>",
+        "<div class=\"line\">Line 08 some selectable text here</div>",
+        "<div class=\"line\">Line 09 some selectable text here</div>",
+        "<div class=\"line\">Line 10 some selectable text here</div>",
+        "<div class=\"line\">Line 11 some selectable text here</div>",
+        "<div class=\"line\">Line 12 some selectable text here</div>",
+        "<div class=\"line\">Line 13 some selectable text here</div>",
+        "<div class=\"line\">Line 14 some selectable text here</div>",
+        "<div class=\"line\">Line 15 some selectable text here</div>",
+        "<div class=\"line\">Line 16 some selectable text here</div>",
+        "<div class=\"line\">Line 17 some selectable text here</div>",
+        "<div class=\"line\">Line 18 some selectable text here</div>",
+        "<div class=\"line\">Line 19 some selectable text here</div>",
+        "<div class=\"line\">Line 20 some selectable text here</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 60px; height: 30px; background: #bbbbbb; }",
+        ".active { background: #8888ff; }",
+        "#panel { width: 300px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".line { height: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 250,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 250,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 250,
+      "y": 250
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 250,
+      "y": 290
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 250,
+      "y": 290,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_patch",
+        "drag_active",
+        "selection_grew",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

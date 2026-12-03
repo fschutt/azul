@@ -1,0 +1,101 @@
+{
+  "_source_hash": "3be6cacf9970f393",
+  "_source": "[dpi/damage] mount two z-index stacked translucent boxes and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_stacked_translucent_3be6cacf",
+  "description": "Mount two z-index stacked translucent boxes at dpi 2.0, change DPI to 1.0 via dpi_changed, and assert at least one layout pass and one DOM regeneration, FULL damage, then settling to zero damage. [known failure 2026-12-03, E97: assert_changed: assert_changed: frame size changed between snapshot 'before' and now, so the pixel comparison is undefined — it is NOT evidence that anything was drawn. E]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"a\" class=\"box\"></div>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 120px; height: 100px; }",
+        "#a { left: 20px; top: 20px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#b { left: 70px; top: 50px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192,
+      "tolerance": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 96,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,137 @@
+{
+  "_source_hash": "c4bd3bbe196f8192",
+  "_source": "[op/repeat] drive the set_app_state debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "set_app_state_repeat_bounded_settles_text_box_c4bd3bbe",
+  "description": "Mount a DOM, issue set_app_state 50 times in a row, and assert no resource counter grows without bound, work stays bounded and the frame settles back to idle. [known failure 2026-12-03, E97: assert_memory_growth: assert_memory_growth: this build reads no resident memory (the probe feature is off): refusing to pass while measuring nothing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "  <p id=\"label\">hello</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 60px; background: blue; }",
+        "#label { font-family: MyFakeFamilyA, \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_app_state",
+      "state": {
+        "counter": 0
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_app_state",
+      "state": {
+        "counter": 1
+      },
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_app_state",
+      "path": "counter",
+      "expected": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_dom_regens": 1,
+      "max_dom_regens": 50,
+      "max_layout_passes": 50
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "le",
+      "font_hash_map": "le",
+      "images": "le",
+      "image_key_map": "le",
+      "parsed_fonts": "le",
+      "font_hash_to_families": "le",
+      "font_chain_cache": "le"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 52428800
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "hello"
+    }
+  ],
+  "expect": "fail"
+}

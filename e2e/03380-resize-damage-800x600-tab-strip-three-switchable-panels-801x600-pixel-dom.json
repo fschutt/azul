@@ -1,0 +1,79 @@
+{
+  "_source_hash": "f9e165369a3e8e30",
+  "_source": "[resize/damage] window starts at 800x600 with a tab strip with three switchable panels and is resized to 801x600 (grow the width by a single pixel) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_one_px_width_bounded_damage_tab_strip_f9e16536",
+  "description": "Window at 800x600 with a tab strip of three switchable panels is resized to 801x600; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\">Panel one</div>",
+        "    <div class=\"panel\" id=\"p2\">Panel two</div>",
+        "    <div class=\"panel\" id=\"p3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#app { width: 800px; height: 600px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: #dddddd; }",
+        ".tab { width: 100px; height: 40px; background: #3366cc; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        "#panels { display: flex; flex-direction: row; height: 200px; }",
+        ".panel { width: 200px; height: 200px; background: #66cc66; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

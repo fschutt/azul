@@ -1,0 +1,162 @@
+{
+  "_source_hash": "5d3ce25c1a189dc9",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then press and drag to start a text selection, then copy the selection to the clipboard, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_long_press_menu_select_copy_incremental_text_box_5d3ce25c",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to select text, copy the selection, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_response: assert_response: response does not contain the expected substring: expected Hello, got {\"type\":\"json\",\"value\":{\"method\":\"get_clipboard_content\",\"result\":]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"target\">Hello selectable world</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#target { width: 200px; height: 40px; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "long_press",
+      "x": 20,
+      "y": 20,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_select"
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 20
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 20
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 20
+    },
+    {
+      "op": "mouse_up",
+      "x": 100,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "pre_select",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "get_clipboard_content"
+    },
+    {
+      "op": "assert_response",
+      "contains": "Hello"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,71 @@
+{
+  "_source_hash": "3bc6902e26043257",
+  "_source": "[css/structural] mount a tab strip with three switchable panels and change its position from static to absolute via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_position_costs_one_layout_pass_tab_strip_3bc6902e",
+  "description": "Mount a tab strip with three switchable panels, change its position from static to absolute via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"t1\">One</div>",
+        "    <div class=\"tab\" id=\"t2\">Two</div>",
+        "    <div class=\"tab\" id=\"t3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panel1\" class=\"panel\">Panel one</div>",
+        "  <div id=\"panel2\" class=\"panel\">Panel two</div>",
+        "  <div id=\"panel3\" class=\"panel\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#tabs { display: flex; flex-direction: row; position: static; width: 300px; height: 30px; background: #336699; }",
+        "#t1 { width: 60px; height: 30px; background: red; }",
+        "#t2 { width: 60px; height: 30px; background: green; }",
+        "#t3 { width: 60px; height: 30px; background: blue; }",
+        "#panel1 { display: block; height: 50px; background: #ffcc00; }",
+        "#panel2 { display: none; height: 50px; background: #00ccff; }",
+        "#panel3 { display: none; height: 50px; background: #cc00ff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+{
+  "_source_hash": "be11cdac9315bc6f",
+  "_source": "[mut/resize/settle] window starts at 800x900 with a table with 20 rows and 1 columns and is resized to 500x600 (shrink both axes); HOSTILE VALUE: the columns count `5` is replaced by 1; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_shrink_hostile_columns_table_settles_be11cdac",
+  "description": "Start at 800x900 with a 20-row, 1-column table (the hostile column count 5 replaced by 1), shrink to 500x600, then check the window still renders, body rect is finite, it settles, manager invariants hold and a mouse move still renders.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr id=\"r0\"><td>Row 0</td></tr>",
+        "<tr id=\"r1\"><td>Row 1</td></tr>",
+        "<tr id=\"r2\"><td>Row 2</td></tr>",
+        "<tr id=\"r3\"><td>Row 3</td></tr>",
+        "<tr id=\"r4\"><td>Row 4</td></tr>",
+        "<tr id=\"r5\"><td>Row 5</td></tr>",
+        "<tr id=\"r6\"><td>Row 6</td></tr>",
+        "<tr id=\"r7\"><td>Row 7</td></tr>",
+        "<tr id=\"r8\"><td>Row 8</td></tr>",
+        "<tr id=\"r9\"><td>Row 9</td></tr>",
+        "<tr id=\"r10\"><td>Row 10</td></tr>",
+        "<tr id=\"r11\"><td>Row 11</td></tr>",
+        "<tr id=\"r12\"><td>Row 12</td></tr>",
+        "<tr id=\"r13\"><td>Row 13</td></tr>",
+        "<tr id=\"r14\"><td>Row 14</td></tr>",
+        "<tr id=\"r15\"><td>Row 15</td></tr>",
+        "<tr id=\"r16\"><td>Row 16</td></tr>",
+        "<tr id=\"r17\"><td>Row 17</td></tr>",
+        "<tr id=\"r18\"><td>Row 18</td></tr>",
+        "<tr id=\"r19\"><td>Row 19</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#tbl { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "td { padding: 4px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

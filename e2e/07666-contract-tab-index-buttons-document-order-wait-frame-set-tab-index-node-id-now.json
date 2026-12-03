@@ -1,0 +1,112 @@
+{
+  "_source_hash": "f81804225ab0630a",
+  "_source": "[contract/tab-index] mount buttons #a, #b, #c in document order, wait_frame, call set_tab_index {\"node_id\": \"#c\", \"tab_index\": 1}, wait_frame, call focus_first, wait_frame, and assert get_focused_node is #c (the node with a positive tabindex now comes first), then set_tab_index #c to \"none\", wait_frame, focus_first again and assert the focus is #a and #c is never visited by focus_next",
+  "name": "tab_index_positive_first_then_none_skipped_buttons_f8180422",
+  "description": "Mount buttons #a, #b, #c; a positive tabindex on #c makes focus_first land on #c; setting it to none makes focus_first land on #a and focus_next never visits #c.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"a\">A</button>",
+        "  <button id=\"b\">B</button>",
+        "  <button id=\"c\">C</button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "button { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_tab_index",
+      "node_id": "#c",
+      "tab_index": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "set_tab_index",
+      "node_id": "#c",
+      "tab_index": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "not_contains": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    }
+  ]
+}

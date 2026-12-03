@@ -1,0 +1,69 @@
+{
+  "_source_hash": "98e4baa87b844ba6",
+  "_source": "[callback/effect] call CallbackInfo::open_menu_at from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "open_menu_at_refreshes_frame_button_98e4baa8",
+  "description": "Call CallbackInfo::open_menu_at from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\">Open</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 80px; height: 30px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "open_menu_at",
+      "menu": [
+        "Cut",
+        "Copy",
+        "Paste"
+      ],
+      "position": {
+        "x": 150,
+        "y": 120
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

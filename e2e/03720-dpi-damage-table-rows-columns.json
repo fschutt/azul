@@ -1,0 +1,125 @@
+{
+  "_source_hash": "eaf14d41e00ddaec",
+  "_source": "[dpi/damage] mount a table with 20 rows and 5 columns and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_forces_full_damage_table_20x5_eaf14d41",
+  "description": "Mount a 20x5 table at DPI scale 2.0, switch to 1.0 via dpi_changed, and assert at least one layout pass and DOM regeneration, FULL damage, and then zero damage once settled. [known failure 2026-12-03, E97: assert_changed: assert_changed: frame size changed between snapshot 'before' and now, so the pixel comparison is undefined — it is NOT evidence that anything was drawn. E]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\" id=\"r0\"><div class=\"cell\">0,0</div><div class=\"cell\">0,1</div><div class=\"cell\">0,2</div><div class=\"cell\">0,3</div><div class=\"cell\">0,4</div></div>",
+        "<div class=\"row\" id=\"r1\"><div class=\"cell\">1,0</div><div class=\"cell\">1,1</div><div class=\"cell\">1,2</div><div class=\"cell\">1,3</div><div class=\"cell\">1,4</div></div>",
+        "<div class=\"row\" id=\"r2\"><div class=\"cell\">2,0</div><div class=\"cell\">2,1</div><div class=\"cell\">2,2</div><div class=\"cell\">2,3</div><div class=\"cell\">2,4</div></div>",
+        "<div class=\"row\" id=\"r3\"><div class=\"cell\">3,0</div><div class=\"cell\">3,1</div><div class=\"cell\">3,2</div><div class=\"cell\">3,3</div><div class=\"cell\">3,4</div></div>",
+        "<div class=\"row\" id=\"r4\"><div class=\"cell\">4,0</div><div class=\"cell\">4,1</div><div class=\"cell\">4,2</div><div class=\"cell\">4,3</div><div class=\"cell\">4,4</div></div>",
+        "<div class=\"row\" id=\"r5\"><div class=\"cell\">5,0</div><div class=\"cell\">5,1</div><div class=\"cell\">5,2</div><div class=\"cell\">5,3</div><div class=\"cell\">5,4</div></div>",
+        "<div class=\"row\" id=\"r6\"><div class=\"cell\">6,0</div><div class=\"cell\">6,1</div><div class=\"cell\">6,2</div><div class=\"cell\">6,3</div><div class=\"cell\">6,4</div></div>",
+        "<div class=\"row\" id=\"r7\"><div class=\"cell\">7,0</div><div class=\"cell\">7,1</div><div class=\"cell\">7,2</div><div class=\"cell\">7,3</div><div class=\"cell\">7,4</div></div>",
+        "<div class=\"row\" id=\"r8\"><div class=\"cell\">8,0</div><div class=\"cell\">8,1</div><div class=\"cell\">8,2</div><div class=\"cell\">8,3</div><div class=\"cell\">8,4</div></div>",
+        "<div class=\"row\" id=\"r9\"><div class=\"cell\">9,0</div><div class=\"cell\">9,1</div><div class=\"cell\">9,2</div><div class=\"cell\">9,3</div><div class=\"cell\">9,4</div></div>",
+        "<div class=\"row\" id=\"r10\"><div class=\"cell\">10,0</div><div class=\"cell\">10,1</div><div class=\"cell\">10,2</div><div class=\"cell\">10,3</div><div class=\"cell\">10,4</div></div>",
+        "<div class=\"row\" id=\"r11\"><div class=\"cell\">11,0</div><div class=\"cell\">11,1</div><div class=\"cell\">11,2</div><div class=\"cell\">11,3</div><div class=\"cell\">11,4</div></div>",
+        "<div class=\"row\" id=\"r12\"><div class=\"cell\">12,0</div><div class=\"cell\">12,1</div><div class=\"cell\">12,2</div><div class=\"cell\">12,3</div><div class=\"cell\">12,4</div></div>",
+        "<div class=\"row\" id=\"r13\"><div class=\"cell\">13,0</div><div class=\"cell\">13,1</div><div class=\"cell\">13,2</div><div class=\"cell\">13,3</div><div class=\"cell\">13,4</div></div>",
+        "<div class=\"row\" id=\"r14\"><div class=\"cell\">14,0</div><div class=\"cell\">14,1</div><div class=\"cell\">14,2</div><div class=\"cell\">14,3</div><div class=\"cell\">14,4</div></div>",
+        "<div class=\"row\" id=\"r15\"><div class=\"cell\">15,0</div><div class=\"cell\">15,1</div><div class=\"cell\">15,2</div><div class=\"cell\">15,3</div><div class=\"cell\">15,4</div></div>",
+        "<div class=\"row\" id=\"r16\"><div class=\"cell\">16,0</div><div class=\"cell\">16,1</div><div class=\"cell\">16,2</div><div class=\"cell\">16,3</div><div class=\"cell\">16,4</div></div>",
+        "<div class=\"row\" id=\"r17\"><div class=\"cell\">17,0</div><div class=\"cell\">17,1</div><div class=\"cell\">17,2</div><div class=\"cell\">17,3</div><div class=\"cell\">17,4</div></div>",
+        "<div class=\"row\" id=\"r18\"><div class=\"cell\">18,0</div><div class=\"cell\">18,1</div><div class=\"cell\">18,2</div><div class=\"cell\">18,3</div><div class=\"cell\">18,4</div></div>",
+        "<div class=\"row\" id=\"r19\"><div class=\"cell\">19,0</div><div class=\"cell\">19,1</div><div class=\"cell\">19,2</div><div class=\"cell\">19,3</div><div class=\"cell\">19,4</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { width: 400px; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 80px; height: 14px; font-family: \"Azul Mock Mono\"; font-size: 10px; background: lightblue; border-right: 1px solid blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192,
+      "tolerance": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

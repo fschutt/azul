@@ -1,0 +1,83 @@
+{
+  "_source_hash": "64bcd42ccb70b85c",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its width from 200px to 320px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "width_change_repaints_sound_damage_box_grid_64bcd42c",
+  "description": "Mount a 10x10 grid of coloured boxes, change its width from 200px to 320px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"grid\">",
+        "<div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div>",
+        "<div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div>",
+        "<div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div>",
+        "<div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div>",
+        "<div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div>",
+        "<div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div>",
+        "<div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div>",
+        "<div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div>",
+        "<div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div>",
+        "<div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div><div class=\"b k3\"></div><div class=\"b k0\"></div><div class=\"b k1\"></div><div class=\"b k2\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; align-content: flex-start; width: 200px; background: #dddddd; }",
+        ".b { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".k0 { background: red; }",
+        ".k1 { background: green; }",
+        ".k2 { background: blue; }",
+        ".k3 { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

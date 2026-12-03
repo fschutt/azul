@@ -1,0 +1,125 @@
+{
+  "_source_hash": "e0c09d9be74b66d9",
+  "_source": "[op/repeat] drive the touch_move debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "touch_move_repeat_bounded_settles_flex_row_e0c09d9b",
+  "description": "Drive touch_move 50 times in a row against a mounted DOM and assert no counter grows without bound and the frame still settles. [known failure 2026-12-03, E97: assert_state_machines_idle: assert_state_machines_idle: 1 state machine(s) did not settle after the interaction ended: expected every state machine idle, got gpu_state_ma]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 30,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 100,
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 0,
+      "max_layout_passes": 0
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 5,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "images": "eq"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,74 @@
+{
+  "_source_hash": "da896258c9cde3cf",
+  "_source": "[op/incremental] drive the set_node_text debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "set_node_text_damage_is_rects_not_full_label_row_da896258",
+  "description": "Drive set_node_text on a mounted DOM and assert the repaint it causes is a Rects patch, never a full-window repaint, with the damage sound against the earlier frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\">Hello</p>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; background: yellow; width: 120px; height: 30px; margin: 0; }",
+        "#other { width: 100px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "World"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "World"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ]
+}

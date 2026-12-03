@@ -1,0 +1,86 @@
+{
+  "_source_hash": "6f3d08231f3817b8",
+  "_source": "[op/incremental] drive the focus debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "focus_node_damage_is_rects_patch_two_inputs_6f3d0823",
+  "description": "Drive focus_node against a mounted DOM with two focusable inputs and assert any repaint it causes is a Rects patch, never a Full repaint, and that damage covers every changed pixel. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <input id=\"a\" class=\"field\" tabindex=\"0\" />",
+        "  <input id=\"b\" class=\"field\" tabindex=\"0\" />",
+        "  <div id=\"filler\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".field { width: 150px; height: 30px; margin: 10px; background: #dddddd; border: 2px solid #888888; }",
+        ".field:focus { border: 2px solid #ff0000; background: #ffffcc; }",
+        "#filler { width: 100px; height: 50px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus",
+      "may_refuse": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_dom_regens": 0
+    }
+  ],
+  "expect": "fail"
+}

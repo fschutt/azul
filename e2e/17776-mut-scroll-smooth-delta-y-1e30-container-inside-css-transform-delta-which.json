@@ -1,0 +1,112 @@
+{
+  "_source_hash": "6036f420e1153a18",
+  "_source": "[mut/scroll/smooth] perform a smooth animated scroll (by delta_y = 1e30) on a scroll container inside a CSS transform; HOSTILE VALUE: the scroll delta, which the original line left at an ordinary value, is 1e30; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "smooth_scroll_hostile_delta_transformed_container_6036f420",
+  "description": "Scroll a container inside a CSS transform by a hostile delta_y of 1e30, then check the window still renders, reports finite bounds, settles to idle, keeps its manager invariants and accepts a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"wrap\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#wrap { width: 300px; height: 200px; transform: translate(10px, 10px) scale(1.2); background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: red; }",
+        "#tall { width: 150px; height: 2000px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#scroller",
+      "delta_x": 0,
+      "delta_y": 1e+30,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

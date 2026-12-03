@@ -1,0 +1,155 @@
+{
+  "_source_hash": "1918ce1b83de2cd7",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_scrollbar_drag_hover_fixpoint_1918ce1b",
+  "description": "Switch a tab so a whole subtree is replaced, drag the scrollbar thumb, hover a sibling node while the drag is live, then assert each stage was entered in order and everything reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_full -> drag_active -> scroll_started -> hover_active, got missing ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"panel\">",
+        "    <div class=\"rowa\">A1</div><div class=\"rowa\">A2</div><div class=\"rowa\">A3</div><div class=\"rowa\">A4</div>",
+        "    <div class=\"rowa\">A5</div><div class=\"rowa\">A6</div><div class=\"rowa\">A7</div><div class=\"rowa\">A8</div>",
+        "    <div class=\"rowa\">A9</div><div class=\"rowa\">A10</div><div class=\"rowa\">A11</div><div class=\"rowa\">A12</div>",
+        "  </div>",
+        "  <div id=\"side\">",
+        "    <div id=\"tab-a\" class=\"tab\">Tab A</div>",
+        "    <div id=\"tab-b\" class=\"tab\">Tab B</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; }",
+        "#panel { width: 200px; height: 200px; overflow-y: scroll; background: #eeeeee; flex-shrink: 0; }",
+        "#side { width: 150px; margin-left: 20px; }",
+        ".tab { width: 120px; height: 40px; background: #3366cc; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".rowa { height: 40px; background: #cceecc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"panel\">",
+        "    <div class=\"rowb\">B1</div><div class=\"rowb\">B2</div><div class=\"rowb\">B3</div><div class=\"rowb\">B4</div>",
+        "    <div class=\"rowb\">B5</div><div class=\"rowb\">B6</div><div class=\"rowb\">B7</div><div class=\"rowb\">B8</div>",
+        "    <div class=\"rowb\">B9</div><div class=\"rowb\">B10</div><div class=\"rowb\">B11</div><div class=\"rowb\">B12</div>",
+        "    <div class=\"rowb\">B13</div><div class=\"rowb\">B14</div>",
+        "  </div>",
+        "  <div id=\"side\">",
+        "    <div id=\"tab-a\" class=\"tab\">Tab A</div>",
+        "    <div id=\"tab-b\" class=\"tab\">Tab B</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; }",
+        "#panel { width: 200px; height: 200px; overflow-y: scroll; background: #eeeeee; flex-shrink: 0; }",
+        "#side { width: 150px; margin-left: 20px; }",
+        ".tab { width: 120px; height: 40px; background: #3366cc; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".tab:hover { background: #cc3333; }",
+        ".rowb { height: 40px; background: #eecccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 260,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "drag_active",
+        "scroll_started",
+        "hover_active"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

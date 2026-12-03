@@ -1,0 +1,95 @@
+{
+  "_source_hash": "73495f0e5ff96dce",
+  "_source": "[contract/spatial-nav] mount a 3x2 grid of 80x40px buttons with 10px gaps, ids #a #b #c on the top row and #d #e #f on the bottom row, wait_frame, call spatial_navigation_search {\"node_id\": \"#e\", \"direction\": \"up\", \"options\": null} and assert the answer is #b (the nearest focusable in that direction), and get_focusable_areas on the body with mode \"visible\" lists exactly the six buttons",
+  "name": "spatial_nav_up_and_focusable_areas_grid_buttons_73495f0e",
+  "description": "Mount a 3x2 grid of 80x40px buttons with 10px gaps, search up from #e and expect #b, and get_focusable_areas on the body in visible mode lists exactly the six buttons.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "  <div class=\"row\">",
+        "    <button id=\"a\" class=\"btn\">A</button>",
+        "    <button id=\"b\" class=\"btn\">B</button>",
+        "    <button id=\"c\" class=\"btn\">C</button>",
+        "  </div>",
+        "  <div class=\"row\">",
+        "    <button id=\"d\" class=\"btn\">D</button>",
+        "    <button id=\"e\" class=\"btn\">E</button>",
+        "    <button id=\"f\" class=\"btn\">F</button>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#grid { display: flex; flex-direction: column; }",
+        "#grid .row { display: flex; flex-direction: row; margin-bottom: 10px; }",
+        ".btn { width: 80px; height: 40px; margin-right: 10px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "spatial_navigation_search",
+      "node_id": "#e",
+      "direction": "up",
+      "options": null
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "get_focusable_areas",
+      "node_id": "body",
+      "mode": "visible"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 6
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[1].selector",
+      "contains": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[2].selector",
+      "contains": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[3].selector",
+      "contains": "#d"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[4].selector",
+      "contains": "#e"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[5].selector",
+      "contains": "#f"
+    }
+  ]
+}

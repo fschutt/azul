@@ -1,0 +1,159 @@
+{
+  "_source_hash": "dbe5f6b50b0a5bab",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert every resource counter returns to the pre-composition baseline",
+  "name": "scroll_into_view_smooth_then_pinch_resources_return_scroller_dbe5f6b5",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, pinch-zoom the content while it glides, let everything settle, and assert every resource counter is back at the pre-composition baseline. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 5000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"r10\">Row 10</div>",
+        "    <div class=\"row\" id=\"r11\">Row 11</div>",
+        "    <div class=\"row\" id=\"r12\">Row 12</div>",
+        "    <div class=\"row\" id=\"far\">Far target</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 120px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 50px; flex-shrink: 0; background: #99ccff; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#far { background: #ff9966; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.0,
+      "center_x": 150,
+      "center_y": 60,
+      "initial_distance": 100,
+      "current_distance": 100,
+      "began": true,
+      "ended": false
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 60,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "began": false,
+      "ended": false
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 60,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "began": false,
+      "ended": true
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ],
+  "expect": "fail"
+}

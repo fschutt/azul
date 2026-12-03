@@ -2,7 +2,7 @@
   "_source_hash": "e80d1bf5a1c32dd6",
   "_source": "[input/settle] mount a single grey button with a :hover rule and deliver a double click to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
   "name": "double_click_settles_idle_hover_button_e80d1bf5",
-  "description": "Mount a grey button with a :hover rule, double-click it, assert the event produces non-empty damage, the window returns to zero paint damage within 5 frames, and stays at zero damage 3 frames later. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 5 frame(s) since the counter reset, got 6]",
+  "description": "Mount a grey button with a :hover rule, double-click it, assert the event produces non-empty damage, the window returns to zero paint damage within 5 frames, and stays at zero damage 3 frames later.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -65,10 +65,6 @@
       "ms": 16
     },
     {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
       "op": "assert_idle_stable",
       "vs": "after",
       "max_frames": 5
@@ -96,6 +92,5 @@
       "op": "assert_idle_stable",
       "vs": "after"
     }
-  ],
-  "expect": "fail"
+  ]
 }

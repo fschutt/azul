@@ -1,0 +1,119 @@
+{
+  "_source_hash": "6217a98b28c7cbc4",
+  "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "resize_drag_select_hover_manager_invariants_text_siblings_6217a98b",
+  "description": "In one timeline, resize the window, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting no manager key points at a dead node at every checkpoint. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"t1\" class=\"line\">Hello selectable world</p>",
+        "  <p id=\"t2\" class=\"line\">Second sibling paragraph</p>",
+        "  <div id=\"side\" class=\"hov\">Hover me</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; height: 200px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".line { height: 30px; margin: 0; background: #eeeeee; }",
+        ".hov { height: 40px; background: blue; color: white; }",
+        ".hov:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 280
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 360
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 15
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#side"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 80,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

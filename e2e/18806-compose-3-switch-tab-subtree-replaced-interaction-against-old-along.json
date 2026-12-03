@@ -1,0 +1,274 @@
+{
+  "_source_hash": "84859d91b3b0a5b2",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_select_all_incremental_patch_tabbed_panels_84859d91",
+  "description": "Switch a tab so a whole subtree is replaced, click into its paragraph and select all with ctrl+a, then repeat against the subtree that replaced it, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before_select_b' - nothing the scenario did ch]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab_a\" class=\"tab active\"></div>",
+        "    <div id=\"tab_b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel_a\" class=\"panel pa\"><p id=\"pa\">Alpha paragraph text</p></div>",
+        "    <div id=\"panel_b\" class=\"panel pb hidden\"><p id=\"pb\">Beta paragraph text</p></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        ".tab { width: 100px; height: 30px; background: #cccccc; }",
+        ".active { background: #336699; }",
+        ".panel { width: 300px; height: 100px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".pa { background: #ffeeee; }",
+        ".pb { background: #eeeeff; }",
+        ".hidden { display: none; }",
+        "p { margin: 0px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch1"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel_a",
+      "classes": [
+        "panel",
+        "pa",
+        "hidden"
+      ],
+      "id": "panel_a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel_b",
+      "classes": [
+        "panel",
+        "pb"
+      ],
+      "id": "panel_b"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "tab"
+      ],
+      "id": "tab_a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tab_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_select_b"
+    },
+    {
+      "op": "click",
+      "selector": "#pb"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_select_b",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel_b",
+      "classes": [
+        "panel",
+        "pb",
+        "hidden"
+      ],
+      "id": "panel_b"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel_a",
+      "classes": [
+        "panel",
+        "pa"
+      ],
+      "id": "panel_a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab"
+      ],
+      "id": "tab_b"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tab_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_select_a"
+    },
+    {
+      "op": "click",
+      "selector": "#pa"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_select_a",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

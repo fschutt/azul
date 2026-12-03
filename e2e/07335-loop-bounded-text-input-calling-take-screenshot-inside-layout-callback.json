@@ -2,7 +2,7 @@
   "_source_hash": "3f5ba61669a1c1dc",
   "_source": "[loop/bounded] trigger a text_input that responds by calling take_screenshot from inside a layout callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "text_input_screenshot_reaches_fixpoint_contenteditable_3f5ba616",
-  "description": "Drive a text_input into a focused contenteditable, call take_screenshot from the callback path, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is ex]",
+  "description": "Drive a text_input into a focused contenteditable, call take_screenshot from the callback path, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW event-processing iterations (relayout_iterations) — the step did less work than the test requires, which is exactly what]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -63,7 +63,7 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_relayouts": 0,
+      "min_relayouts": 1,
       "max_relayouts": 4,
       "max_dom_regens": 3
     },

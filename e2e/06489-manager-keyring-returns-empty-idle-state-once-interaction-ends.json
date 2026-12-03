@@ -2,7 +2,7 @@
   "_source_hash": "5dd089a109e87691",
   "_source": "[manager/keyring] exercise the keyring manager by storing and reading a keyring secret from a callback, then assert it returns to an empty/idle state once the interaction ends",
   "name": "keyring_store_get_delete_returns_idle_static_div_5dd089a1",
-  "description": "Store and read a keyring secret from callbacks, delete it, and assert the keyring result no longer holds the secret and every state machine is idle. [known failure 2026-12-03: keyring_store: keyring_store: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run); ]",
+  "description": "Store and read a keyring secret from callbacks, delete it, and assert the keyring result no longer holds the secret and every state machine is idle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -85,6 +85,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

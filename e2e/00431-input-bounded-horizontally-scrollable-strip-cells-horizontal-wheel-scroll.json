@@ -1,0 +1,96 @@
+{
+  "_source_hash": "98060f4b47653471",
+  "_source": "[input/bounded] mount a horizontally scrollable strip of 40 cells and deliver a horizontal wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_horizontal_work_bounded_scroll_strip_98060f4b",
+  "description": "Mount a horizontally scrollable strip of 40 cells, deliver a horizontal wheel scroll, and assert exactly one event pass, zero DOM regenerations, at least one layout pass and the depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell\">0</div>",
+        "<div class=\"cell\">1</div>",
+        "<div class=\"cell\">2</div>",
+        "<div class=\"cell\">3</div>",
+        "<div class=\"cell\">4</div>",
+        "<div class=\"cell\">5</div>",
+        "<div class=\"cell\">6</div>",
+        "<div class=\"cell\">7</div>",
+        "<div class=\"cell\">8</div>",
+        "<div class=\"cell\">9</div>",
+        "<div class=\"cell\">10</div>",
+        "<div class=\"cell\">11</div>",
+        "<div class=\"cell\">12</div>",
+        "<div class=\"cell\">13</div>",
+        "<div class=\"cell\">14</div>",
+        "<div class=\"cell\">15</div>",
+        "<div class=\"cell\">16</div>",
+        "<div class=\"cell\">17</div>",
+        "<div class=\"cell\">18</div>",
+        "<div class=\"cell\">19</div>",
+        "<div class=\"cell\">20</div>",
+        "<div class=\"cell\">21</div>",
+        "<div class=\"cell\">22</div>",
+        "<div class=\"cell\">23</div>",
+        "<div class=\"cell\">24</div>",
+        "<div class=\"cell\">25</div>",
+        "<div class=\"cell\">26</div>",
+        "<div class=\"cell\">27</div>",
+        "<div class=\"cell\">28</div>",
+        "<div class=\"cell\">29</div>",
+        "<div class=\"cell\">30</div>",
+        "<div class=\"cell\">31</div>",
+        "<div class=\"cell\">32</div>",
+        "<div class=\"cell\">33</div>",
+        "<div class=\"cell\">34</div>",
+        "<div class=\"cell\">35</div>",
+        "<div class=\"cell\">36</div>",
+        "<div class=\"cell\">37</div>",
+        "<div class=\"cell\">38</div>",
+        "<div class=\"cell\">39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: auto; overflow-y: hidden; background: white; }",
+        ".cell { width: 80px; height: 80px; flex-shrink: 0; background: blue; border-right: 2px solid red; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 50,
+      "delta_x": -120,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

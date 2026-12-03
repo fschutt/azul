@@ -1,0 +1,179 @@
+{
+  "_source_hash": "74f4485cd298219e",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then resize the window, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_swap_resize_rehover_stays_incremental_subtree_replace_74f4485c",
+  "description": "Hover a button, switch a tab so the whole panel subtree is replaced, resize the window, then hover the button in the replacement subtree, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: mouse_move: mouse_move: '#btn-b' is node 10 but it has no box (display: none, or not laid out yet), so there is no point to move the pointer to]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "  <div id=\"panel\">",
+        "    <div class=\"pane-a\" id=\"pane-a\"><div class=\"btn\" id=\"btn-a\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#panel { width: 300px; height: 150px; background: #dddddd; }",
+        ".pane-a { width: 200px; height: 100px; background: red; }",
+        ".pane-b { width: 200px; height: 100px; padding-left: 100px; background: green; }",
+        ".btn { width: 60px; height: 40px; background: blue; }",
+        ".btn:hover { background: orange; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "forbid_full": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "classes": [
+        "pane-b"
+      ],
+      "id": "pane-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#pane-b",
+      "node_type": "div",
+      "classes": [
+        "btn"
+      ],
+      "id": "btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "forbid_full": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 280
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

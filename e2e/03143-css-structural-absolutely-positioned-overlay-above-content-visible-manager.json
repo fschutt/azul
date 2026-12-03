@@ -1,0 +1,101 @@
+{
+  "_source_hash": "0d015e7ca8ea5098",
+  "_source": "[css/structural] mount an absolutely positioned overlay above the content and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "overflow_override_managers_live_abs_overlay_0d015e7c",
+  "description": "Mount an absolutely positioned overlay above the content, change its overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"><div id=\"para\">Content</div></div>",
+        "  <div id=\"overlay\"><div id=\"kid\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 300px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#overlay { position: absolute; left: 20px; top: 20px; width: 200px; height: 100px; background: red; overflow: visible; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#overlay"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "mgr_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#overlay"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#kid"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#content"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#overlay",
+      "expected": 1
+    }
+  ]
+}

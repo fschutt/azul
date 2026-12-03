@@ -1,0 +1,189 @@
+{
+  "_source_hash": "c2558625d1b64730",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "scrollbar_drag_after_tab_switch_damage_pixel_identical_c2558625",
+  "description": "Switch a tab so a whole subtree is replaced, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab on\" id=\"ta\"></div><div class=\"tab\" id=\"tb\"></div></div>",
+        "  <div id=\"panelA\"><div class=\"pa\"></div><div class=\"pa2\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".on { background: blue; }",
+        "#panelA { width: 200px; height: 200px; background: lightgreen; }",
+        ".pa { width: 100px; height: 60px; background: orange; }",
+        ".pa2 { width: 60px; height: 60px; background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"ta\"></div><div class=\"tab on\" id=\"tb\"></div></div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".on { background: blue; }",
+        "#scroller { width: 200px; height: 200px; overflow-y: scroll; background: white; }",
+        ".row { width: 180px; height: 100px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 130
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 299
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 299
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

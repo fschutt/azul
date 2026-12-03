@@ -1,0 +1,124 @@
+{
+  "_source_hash": "df590f767d4d1d1e",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_drag_repaints_rects_patch_contenteditable_textarea_40_lines_df590f76",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its height), deliver touch_start / touch_move / touch_end to it, and assert non-empty damage, changed pixels, and a rects patch that does not cover the whole window. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div>Line 1</div>",
+        "<div>Line 2</div>",
+        "<div>Line 3</div>",
+        "<div>Line 4</div>",
+        "<div>Line 5</div>",
+        "<div>Line 6</div>",
+        "<div>Line 7</div>",
+        "<div>Line 8</div>",
+        "<div>Line 9</div>",
+        "<div>Line 10</div>",
+        "<div>Line 11</div>",
+        "<div>Line 12</div>",
+        "<div>Line 13</div>",
+        "<div>Line 14</div>",
+        "<div>Line 15</div>",
+        "<div>Line 16</div>",
+        "<div>Line 17</div>",
+        "<div>Line 18</div>",
+        "<div>Line 19</div>",
+        "<div>Line 20</div>",
+        "<div>Line 21</div>",
+        "<div>Line 22</div>",
+        "<div>Line 23</div>",
+        "<div>Line 24</div>",
+        "<div>Line 25</div>",
+        "<div>Line 26</div>",
+        "<div>Line 27</div>",
+        "<div>Line 28</div>",
+        "<div>Line 29</div>",
+        "<div>Line 30</div>",
+        "<div>Line 31</div>",
+        "<div>Line 32</div>",
+        "<div>Line 33</div>",
+        "<div>Line 34</div>",
+        "<div>Line 35</div>",
+        "<div>Line 36</div>",
+        "<div>Line 37</div>",
+        "<div>Line 38</div>",
+        "<div>Line 39</div>",
+        "<div>Line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: #dddddd; }",
+        "#editor { position: absolute; left: 0px; top: 0px; width: 200px; height: 200px; overflow: auto; background: white; color: black; font-family: \"Azul Mock Mono\"; font-size: 8px; line-height: 10px; }",
+        "#editor div { height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 150
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 110
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

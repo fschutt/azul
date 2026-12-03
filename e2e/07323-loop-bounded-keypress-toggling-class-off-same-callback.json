@@ -2,7 +2,7 @@
   "_source_hash": "a9ede551d0b7989e",
   "_source": "[loop/bounded] trigger a keypress that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "class_toggle_on_keypress_reaches_fixpoint_box_a9ede551",
-  "description": "Press a key whose handler toggles a class on and then off again; the engine must reach a fixpoint: relayout count under the cap, no depth-cap hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 2230 px differ]",
+  "description": "Press a key whose handler toggles a class on and then off again; the engine must reach a fixpoint: relayout count under the cap, no depth-cap hit, and the window settles to no damage instead of redrawing forever. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 2230 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,160 @@
+{
+  "_source_hash": "b6f1a16d50fc5cd5",
+  "_source": "[mut/css/paint-only] mount a horizontally scrollable strip of 40 cells and change its box-shadow from none to 0 0 1e-45px black via set_node_css_override; HOSTILE VALUE: the box-shadow length/number inside the value set by set_node_css_override `8px` is replaced by 1e-45px; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_override_hostile_box_shadow_scroll_strip_b6f1a16d",
+  "description": "Mount a horizontally scrollable strip of 40 cells, set its box-shadow to 0 0 1e-45px black via set_node_css_override (hostile value, may be refused), then assert the window still renders, body rect is finite, it settles, manager invariants hold and a mouse_move still works.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\">0</div>",
+        "<div class=\"cell\">1</div>",
+        "<div class=\"cell\">2</div>",
+        "<div class=\"cell\">3</div>",
+        "<div class=\"cell\">4</div>",
+        "<div class=\"cell\">5</div>",
+        "<div class=\"cell\">6</div>",
+        "<div class=\"cell\">7</div>",
+        "<div class=\"cell\">8</div>",
+        "<div class=\"cell\">9</div>",
+        "<div class=\"cell\">10</div>",
+        "<div class=\"cell\">11</div>",
+        "<div class=\"cell\">12</div>",
+        "<div class=\"cell\">13</div>",
+        "<div class=\"cell\">14</div>",
+        "<div class=\"cell\">15</div>",
+        "<div class=\"cell\">16</div>",
+        "<div class=\"cell\">17</div>",
+        "<div class=\"cell\">18</div>",
+        "<div class=\"cell\">19</div>",
+        "<div class=\"cell\">20</div>",
+        "<div class=\"cell\">21</div>",
+        "<div class=\"cell\">22</div>",
+        "<div class=\"cell\">23</div>",
+        "<div class=\"cell\">24</div>",
+        "<div class=\"cell\">25</div>",
+        "<div class=\"cell\">26</div>",
+        "<div class=\"cell\">27</div>",
+        "<div class=\"cell\">28</div>",
+        "<div class=\"cell\">29</div>",
+        "<div class=\"cell\">30</div>",
+        "<div class=\"cell\">31</div>",
+        "<div class=\"cell\">32</div>",
+        "<div class=\"cell\">33</div>",
+        "<div class=\"cell\">34</div>",
+        "<div class=\"cell\">35</div>",
+        "<div class=\"cell\">36</div>",
+        "<div class=\"cell\">37</div>",
+        "<div class=\"cell\">38</div>",
+        "<div class=\"cell\">39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; padding: 20px; }",
+        "#strip { display: flex; flex-direction: row; width: 300px; height: 80px; overflow-x: auto; overflow-y: hidden; background: #dddddd; box-shadow: none; }",
+        ".cell { width: 60px; height: 60px; flex-shrink: 0; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "box-shadow",
+      "value": "0 0 1e-45px black",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

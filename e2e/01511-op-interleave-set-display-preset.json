@@ -1,0 +1,95 @@
+{
+  "_source_hash": "0a747b69e98851fe",
+  "_source": "[op/interleave] drive the set_display_preset debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "set_display_preset_during_smooth_scroll_scroll_list_0a747b69",
+  "description": "Drive set_display_preset while a wheel-started smooth scroll glide is still running, then assert the scroll reaches its target, the preset is applied and the window settles. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result.display_preset': expected result.display_preset, got {\"method\":\"get_current_window_flags\",\"result\":\"WindowFl]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\"></div>",
+        "  <div class=\"row\" id=\"r1\"></div>",
+        "  <div class=\"row\" id=\"r2\"></div>",
+        "  <div class=\"row\" id=\"r3\"></div>",
+        "  <div class=\"row\" id=\"r4\"></div>",
+        "  <div class=\"row\" id=\"r5\"></div>",
+        "  <div class=\"row\" id=\"r6\"></div>",
+        "  <div class=\"row\" id=\"r7\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 380px; height: 100px; background: blue; flex-shrink: 0; border-bottom-width: 2px; border-bottom-style: solid; border-bottom-color: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "set_display_preset",
+      "preset": "pixel8"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "get_current_window_flags"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.display_preset",
+      "contains": "ixel8"
+    },
+    {
+      "op": "get_display_features"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    }
+  ],
+  "expect": "fail"
+}

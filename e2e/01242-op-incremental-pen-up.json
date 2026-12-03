@@ -1,0 +1,101 @@
+{
+  "_source_hash": "6b097673af806bab",
+  "_source": "[op/incremental] drive the pen_up debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "pen_up_repaint_is_rect_patch_not_full_box_row_6b097673",
+  "description": "Drive pen_down, pen_move and pen_up against a mounted DOM and assert any repaint they cause is a Rects patch, never a Full repaint, since pen_up is not structural. [known failure 2026-12-03, E97: assert_damage_incremental: assert_damage_incremental: paint damage is empty — nothing was repainted: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        "#b:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "pen_down",
+      "x": 100,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 100,
+      "y": 22,
+      "pressure": 0.5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_up",
+      "x": 100,
+      "y": 22
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_dom_regens": 0
+    }
+  ],
+  "expect": "fail"
+}

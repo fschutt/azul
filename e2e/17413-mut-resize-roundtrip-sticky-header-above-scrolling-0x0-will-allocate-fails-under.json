@@ -1,0 +1,158 @@
+{
+  "_source_hash": "a907670740c51f68",
+  "_source": "[mut/resize/roundtrip] window starts at 800x900 with a sticky header above a scrolling body, snapshot the frame, resize to 0x0, let it settle, then resize back to 800x900; HOSTILE VALUE: the window size `500x600` is replaced by 0x0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_zero_roundtrip_sticky_header_scroll_body_a9076707",
+  "description": "Window 800x900 with a sticky header above a scrolling body: snapshot, resize to the hostile 0x0, settle, resize back to 800x900, and assert the window still works (rects finite, idle, manager invariants, mouse_move renders).",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\">Row 1</div>",
+        "    <div class=\"row\">Row 2</div>",
+        "    <div class=\"row\">Row 3</div>",
+        "    <div class=\"row\">Row 4</div>",
+        "    <div class=\"row\">Row 5</div>",
+        "    <div class=\"row\">Row 6</div>",
+        "    <div class=\"row\">Row 7</div>",
+        "    <div class=\"row\">Row 8</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#page { width: 800px; height: 900px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 60px; background: blue; color: white; font-family: \"Azul Mock Mono\"; }",
+        "#scroller { flex-grow: 1; overflow: auto; background: #eeeeee; }",
+        ".row { height: 200px; background: green; border-bottom: 2px solid black; font-family: \"Azul Mock Mono\"; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 0,
+      "height": 0,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

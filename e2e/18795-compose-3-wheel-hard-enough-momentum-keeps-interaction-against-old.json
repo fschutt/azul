@@ -1,0 +1,235 @@
+{
+  "_source_hash": "00142b8e849ad565",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then wheel-scroll the container hard enough that momentum keeps it moving, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_wheel_momentum_damage_pixel_identity_scroll_container_00142b8e",
+  "description": "Switch a tab so a whole subtree is replaced, wheel-scroll the container with momentum, then repeat the switch and the scroll against the replacing subtree, checking at each checkpoint that damage-driven pixels equal the full-repaint oracle. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"ta\"></div><div class=\"tab\" id=\"tb\"></div><div class=\"tab\" id=\"tc\"></div></div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"panel\" id=\"pa\">",
+        "      <div class=\"ra\"></div><div class=\"ra\"></div><div class=\"ra\"></div><div class=\"ra\"></div><div class=\"ra\"></div><div class=\"ra\"></div>",
+        "    </div>",
+        "    <div class=\"panel hidden\" id=\"pb\">",
+        "      <div class=\"rb\"></div><div class=\"rb\"></div><div class=\"rb\"></div><div class=\"rb\"></div><div class=\"rb\"></div><div class=\"rb\"></div>",
+        "    </div>",
+        "    <div class=\"panel hidden\" id=\"pc\">",
+        "      <div class=\"rc\"></div><div class=\"rc\"></div><div class=\"rc\"></div><div class=\"rc\"></div><div class=\"rc\"></div><div class=\"rc\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 30px; background: #dddddd; }",
+        "#ta { width: 60px; height: 30px; background: #884400; }",
+        "#tb { width: 60px; height: 30px; background: #004488; }",
+        "#tc { width: 60px; height: 30px; background: #448800; }",
+        "#scroller { width: 400px; height: 270px; overflow: auto; background: white; }",
+        ".panel { display: block; width: 380px; }",
+        ".hidden { display: none; }",
+        ".ra { width: 380px; height: 116px; background: red; border-bottom: 4px solid black; }",
+        ".rb { width: 380px; height: 116px; background: blue; border-bottom: 4px solid yellow; }",
+        ".rc { width: 380px; height: 116px; background: green; border-bottom: 4px solid purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pa",
+      "classes": [
+        "panel",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pb",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pb",
+      "classes": [
+        "panel",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pc",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

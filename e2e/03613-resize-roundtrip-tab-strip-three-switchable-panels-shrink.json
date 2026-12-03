@@ -1,0 +1,112 @@
+{
+  "_source_hash": "04a77f5ce33dcf4a",
+  "_source": "[resize/roundtrip] window starts at 800x900 with a tab strip with three switchable panels, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_tab_strip_04a77f5c",
+  "description": "Window starts at 800x900 with a tab strip of three switchable panels, snapshot the frame, resize to 500x600, settle, resize back to 800x900 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel p1\" id=\"panel1\">First panel content</div>",
+        "    <div class=\"panel p2\" id=\"panel2\">Second panel content</div>",
+        "    <div class=\"panel p3\" id=\"panel3\">Third panel content</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#app { width: 100%; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; background: #333333; }",
+        "#tabs .tab { padding: 8px 16px; color: white; background: #555555; border-right-width: 1px; border-right-style: solid; border-right-color: black; }",
+        "#tabs .active { background: #2255cc; }",
+        "#panels { display: flex; flex-direction: column; }",
+        ".panel { padding: 12px; height: 120px; margin: 6px; }",
+        ".p1 { background: #ffcccc; }",
+        ".p2 { background: #ccffcc; }",
+        ".p3 { background: #ccccff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "original"
+    }
+  ]
+}

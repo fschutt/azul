@@ -1,0 +1,133 @@
+{
+  "_source_hash": "f68f50600353f3d9",
+  "_source": "[input/damage] mount a vertically scrollable list of 40 rows and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "wheel_diagonal_scroll_damage_sound_tight_list_40_rows_f68f5060",
+  "description": "Mount a vertically scrollable list of 40 rows, deliver a diagonal wheel scroll, and assert the repaint is sound (covers every changed pixel), pixel-identical to a full repaint, and a bounded patch rather than a full-window redraw. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row r0\" id=\"row0\">Row 0</div>",
+        "    <div class=\"row r1\" id=\"row1\">Row 1</div>",
+        "    <div class=\"row r0\" id=\"row2\">Row 2</div>",
+        "    <div class=\"row r1\" id=\"row3\">Row 3</div>",
+        "    <div class=\"row r0\" id=\"row4\">Row 4</div>",
+        "    <div class=\"row r1\" id=\"row5\">Row 5</div>",
+        "    <div class=\"row r0\" id=\"row6\">Row 6</div>",
+        "    <div class=\"row r1\" id=\"row7\">Row 7</div>",
+        "    <div class=\"row r0\" id=\"row8\">Row 8</div>",
+        "    <div class=\"row r1\" id=\"row9\">Row 9</div>",
+        "    <div class=\"row r0\" id=\"row10\">Row 10</div>",
+        "    <div class=\"row r1\" id=\"row11\">Row 11</div>",
+        "    <div class=\"row r0\" id=\"row12\">Row 12</div>",
+        "    <div class=\"row r1\" id=\"row13\">Row 13</div>",
+        "    <div class=\"row r0\" id=\"row14\">Row 14</div>",
+        "    <div class=\"row r1\" id=\"row15\">Row 15</div>",
+        "    <div class=\"row r0\" id=\"row16\">Row 16</div>",
+        "    <div class=\"row r1\" id=\"row17\">Row 17</div>",
+        "    <div class=\"row r0\" id=\"row18\">Row 18</div>",
+        "    <div class=\"row r1\" id=\"row19\">Row 19</div>",
+        "    <div class=\"row r0\" id=\"row20\">Row 20</div>",
+        "    <div class=\"row r1\" id=\"row21\">Row 21</div>",
+        "    <div class=\"row r0\" id=\"row22\">Row 22</div>",
+        "    <div class=\"row r1\" id=\"row23\">Row 23</div>",
+        "    <div class=\"row r0\" id=\"row24\">Row 24</div>",
+        "    <div class=\"row r1\" id=\"row25\">Row 25</div>",
+        "    <div class=\"row r0\" id=\"row26\">Row 26</div>",
+        "    <div class=\"row r1\" id=\"row27\">Row 27</div>",
+        "    <div class=\"row r0\" id=\"row28\">Row 28</div>",
+        "    <div class=\"row r1\" id=\"row29\">Row 29</div>",
+        "    <div class=\"row r0\" id=\"row30\">Row 30</div>",
+        "    <div class=\"row r1\" id=\"row31\">Row 31</div>",
+        "    <div class=\"row r0\" id=\"row32\">Row 32</div>",
+        "    <div class=\"row r1\" id=\"row33\">Row 33</div>",
+        "    <div class=\"row r0\" id=\"row34\">Row 34</div>",
+        "    <div class=\"row r1\" id=\"row35\">Row 35</div>",
+        "    <div class=\"row r0\" id=\"row36\">Row 36</div>",
+        "    <div class=\"row r1\" id=\"row37\">Row 37</div>",
+        "    <div class=\"row r0\" id=\"row38\">Row 38</div>",
+        "    <div class=\"row r1\" id=\"row39\">Row 39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 400px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; flex-shrink: 0; }",
+        ".r0 { background: #cc3333; color: white; }",
+        ".r1 { background: #3366cc; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": -40,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

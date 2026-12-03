@@ -2,7 +2,7 @@
   "_source_hash": "0654b4eecdca4ffe",
   "_source": "[callback/read] call CallbackInfo::get_current_window_flags from inside a callback fired by a click and assert merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "get_current_window_flags_no_damage_then_recolor_control_0654b4ee",
-  "description": "Call CallbackInfo::get_current_window_flags from a callback fired by a click and assert no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"WindowFlags { frame: Normal, decorations: Normal, background]",
+  "description": "Call CallbackInfo::get_current_window_flags from a callback fired by a click and assert no damage and zero layout passes, then recolour the node via set_node_css_override as a positive control that does produce damage and change pixels. [known failure 2026-12-03, E97: assert_response: assert_response: 'result' has the wrong JSON type: expected \"object\", got string: \"WindowFlags { frame: Normal, decorations: Normal, background_material:]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

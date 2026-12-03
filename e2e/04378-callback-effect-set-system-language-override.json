@@ -1,0 +1,71 @@
+{
+  "_source_hash": "a777900dfc38ac24",
+  "_source": "[callback/effect] call CallbackInfo::set_system_language_override from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_system_language_override_refreshes_frame_flex_row_a777900d",
+  "description": "Call CallbackInfo::set_system_language_override (to an RTL locale) after a click and assert the resulting frame refreshes: damage is non-empty and the pixels differ. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"box a\">Hello</div>",
+        "  <div id=\"other\" class=\"box b\">World</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 80px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_system_language_override",
+      "locale": "ar-SA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ],
+  "expect": "fail"
+}

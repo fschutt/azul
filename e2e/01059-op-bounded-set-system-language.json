@@ -1,0 +1,66 @@
+{
+  "_source_hash": "46af5354dbca56cf",
+  "_source": "[op/bounded] drive the set_system_language debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "set_system_language_bounded_work_text_row_46af5354",
+  "description": "Drive the set_system_language debug op against a mounted DOM and assert it costs a bounded number of relayout iterations and never trips the event recursion depth cap. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result.system': expected result.system, got {\"system\":\"de-DE\",\"system_rtl\":false,\"active\":\"de-DE\",\"active_rtl\":fals]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Hello</div>",
+        "  <div class=\"box\" id=\"b\">World</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_system_language",
+      "locale": "de-DE"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_system_language"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.system",
+      "equals": "de-DE"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_dom_regens": 0,
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    }
+  ],
+  "expect": "fail"
+}

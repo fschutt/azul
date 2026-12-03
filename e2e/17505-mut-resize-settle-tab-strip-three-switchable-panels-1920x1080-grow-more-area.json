@@ -1,0 +1,137 @@
+{
+  "_source_hash": "810eb7f470dc8b4d",
+  "_source": "[mut/resize/settle] window starts at 16384x16384 with a tab strip with three switchable panels and is resized to 1920x1080 (grow by more than 4x in area); HOSTILE VALUE: the window size `640x480` is replaced by 16384x16384; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_16384_survives_settles_tab_strip_810eb7f4",
+  "description": "Mount a tab strip with three panels in a 640x480 window, resize it to the hostile 16384x16384 (the engine may refuse or honour it), then check the window still renders, answers a finite body rect, settles, keeps its manager invariants and takes a mouse move.",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"strip\">",
+        "<div class=\"tab\" id=\"tab1\">One</div>",
+        "<div class=\"tab\" id=\"tab2\">Two</div>",
+        "<div class=\"tab\" id=\"tab3\">Three</div>",
+        "</div>",
+        "<div id=\"panels\">",
+        "<div class=\"panel\" id=\"p1\">Panel one</div>",
+        "<div class=\"panel hidden\" id=\"p2\">Panel two</div>",
+        "<div class=\"panel hidden\" id=\"p3\">Panel three</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; }",
+        "#strip { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #8899cc; font-size: 14px; }",
+        "#panels { display: flex; flex-direction: column; }",
+        ".panel { width: 300px; height: 120px; background: #ccffcc; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#strip"
+    },
+    {
+      "op": "resize",
+      "width": 16384,
+      "height": 16384,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

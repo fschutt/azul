@@ -1,0 +1,81 @@
+{
+  "_source_hash": "a49d92ea9eb67d8e",
+  "_source": "[resize/damage] window starts at 400x300 with a tab strip with three switchable panels and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_width_patch_tab_strip_a49d92ea",
+  "description": "Window starts at 400x300 with a tab strip of three switchable panels and is resized to 1200x300; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.6667]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\">Panel one</div>",
+        "    <div class=\"panel\" id=\"p2\">Panel two</div>",
+        "    <div class=\"panel\" id=\"p3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#app { width: 100%; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; background: gray; }",
+        ".tab { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        "#panels { display: flex; flex-direction: row; height: 200px; }",
+        "#p1 { width: 120px; height: 200px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#p2 { width: 120px; height: 200px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#p3 { width: 120px; height: 200px; background: orange; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.68
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

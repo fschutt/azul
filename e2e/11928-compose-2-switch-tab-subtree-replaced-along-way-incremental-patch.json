@@ -1,0 +1,176 @@
+{
+  "_source_hash": "5746e08c80716607",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then switch a tab so a whole subtree is replaced, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_click_select_all_tab_swap_incremental_paragraph_tabs_5746e08c",
+  "description": "Click into a contenteditable paragraph to focus it, select all with ctrl+a, then switch a tab by replacing the whole panel subtree, and assert every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.9904]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab_a\" class=\"tab on\"></div>",
+        "    <div id=\"tab_b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel_a\" class=\"panel pa\">",
+        "      <p id=\"para\" contenteditable=\"true\">Hello azul paragraph text</p>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 100px; height: 30px; background: gray; }",
+        ".tab.on { background: navy; }",
+        "#content { width: 300px; height: 120px; }",
+        ".panel { width: 300px; height: 120px; }",
+        ".pa { background: lightyellow; }",
+        ".pb { background: lightgreen; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "tab_before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panel",
+        "pb"
+      ],
+      "id": "panel_b"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "tab"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab",
+        "on"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "tab_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "tab_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

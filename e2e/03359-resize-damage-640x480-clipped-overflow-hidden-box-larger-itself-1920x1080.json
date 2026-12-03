@@ -1,0 +1,70 @@
+{
+  "_source_hash": "746e30681cafa552",
+  "_source": "[resize/damage] window starts at 640x480 with a clipped overflow:hidden box with content larger than itself and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_clipped_box_746e3068",
+  "description": "Window starts at 640x480 with an overflow:hidden box holding larger content, is resized to 1920x1080 via a window resize event; assert the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch rather than a whole-window redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0000]",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 100%; height: 100%; background: white; }",
+        "#box { width: 200px; height: 100px; overflow: hidden; background: red; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,201 @@
+{
+  "_source_hash": "2b387c43ff9b5400",
+  "_source": "[mut/compose/2] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb (the drag's mouse_move going to x = inf, y = inf); HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is inf (written as the JSON string \"inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "tab_switch_then_thumb_drag_inf_survives_scroll_tabs_2b387c43",
+  "description": "Switch a tab so a whole subtree is replaced, then drag the scrollbar thumb with a mouse_move to x=inf, y=inf (hostile value, may be refused or clamped); afterwards the window still renders, body rect is finite, it settles, manager invariants hold, and a normal mouse_move works. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab active\" id=\"tab_a\">A</div>",
+        "  <div class=\"tab\" id=\"tab_b\">B</div>",
+        "</div>",
+        "<div id=\"panel\" class=\"panel_a\">",
+        "  <div id=\"content_a\">",
+        "    <div class=\"row\">one</div>",
+        "    <div class=\"row\">two</div>",
+        "    <div class=\"row\">three</div>",
+        "    <div class=\"row\">four</div>",
+        "    <div class=\"row\">five</div>",
+        "    <div class=\"row\">six</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        ".active { background: blue; }",
+        "#panel { width: 380px; height: 200px; overflow: scroll; background: yellow; }",
+        ".row { width: 360px; height: 80px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab_a\">A</div>",
+        "  <div class=\"tab active\" id=\"tab_b\">B</div>",
+        "</div>",
+        "<div id=\"panel\" class=\"panel_b\">",
+        "  <div id=\"content_b\">",
+        "    <div class=\"item\">alpha</div>",
+        "    <div class=\"item\">beta</div>",
+        "    <div class=\"item\">gamma</div>",
+        "    <div class=\"item\">delta</div>",
+        "    <div class=\"item\">epsilon</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        ".active { background: blue; }",
+        "#panel { width: 380px; height: 200px; overflow: scroll; background: yellow; }",
+        ".item { width: 360px; height: 100px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 392,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": "inf",
+      "y": "inf",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": "inf",
+      "y": "inf",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,67 @@
+{
+  "_source_hash": "1c482e8b77940626",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_damage_sound_tree_view_1c482e8b",
+  "description": "Mount a tree view with expandable nodes, change one node's flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left on screen. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><div class=\"leaf\"></div></div>",
+        "  <div class=\"node grow\" id=\"n2\"><div class=\"leaf\"></div></div>",
+        "  <div class=\"node\" id=\"n3\"><div class=\"leaf\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".node { height: 30px; flex-shrink: 0; flex-grow: 0; background: green; }",
+        ".grow { background: orange; }",
+        ".leaf { width: 120px; height: 14px; margin-left: 20px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n2",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

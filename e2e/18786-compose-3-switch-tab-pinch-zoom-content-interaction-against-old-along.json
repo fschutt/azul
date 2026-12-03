@@ -1,0 +1,256 @@
+{
+  "_source_hash": "be1c7a65a80ede4f",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then pinch-zoom the content, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_pinch_rerun_incremental_patches_tabs_panel_be1c7a65",
+  "description": "Switch a tab so a whole subtree is replaced, pinch-zoom the content, then repeat both against the replacing subtree, and assert every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E93: assert_damage_incremental: assert_damage_incremental: paint repaint is not incremental enough: expected area <= 0.5000 of the window, got 0.9839]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab-a\" class=\"tab active\"></div>",
+        "    <div id=\"tab-b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel-a\" class=\"panel pa\"><div id=\"kid-a\" class=\"kid\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 60px; height: 30px; margin: 5px; background: gray; }",
+        ".active { background: blue; }",
+        "#content { width: 400px; height: 200px; }",
+        ".panel { width: 200px; height: 120px; margin: 10px; }",
+        ".pa { background: red; }",
+        ".pb { background: green; }",
+        ".pc { background: orange; }",
+        ".kid { width: 50px; height: 50px; background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-a",
+      "classes": [
+        "tab"
+      ],
+      "id": "tab-a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-b",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tab-b"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "id": "panel-b",
+      "classes": [
+        "panel",
+        "pb"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 110,
+      "center_y": 110,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-b",
+      "classes": [
+        "tab"
+      ],
+      "id": "tab-b"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-a",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tab-a"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "id": "panel-c",
+      "classes": [
+        "panel",
+        "pc"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-c"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 110,
+      "center_y": 110,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

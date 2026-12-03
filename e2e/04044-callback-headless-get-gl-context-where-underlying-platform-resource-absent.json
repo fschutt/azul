@@ -1,0 +1,47 @@
+{
+  "_source_hash": "5849efd3634fe28b",
+  "_source": "[callback/headless] call CallbackInfo::get_gl_context under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_gl_context_degrades_headless_no_panic_5849efd3",
+  "description": "Call CallbackInfo::get_gl_context under AZ_BACKEND=headless, where no GL platform resource exists, and assert it degrades cleanly (None/default, no panic, no abort).",
+  "pending": "no op calls CallbackInfo::get_gl_context",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gpu_provision_hooks"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_stderr",
+      "not_contains": "panic"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    }
+  ]
+}

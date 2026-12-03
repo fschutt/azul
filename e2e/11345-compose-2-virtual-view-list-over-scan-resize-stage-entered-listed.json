@@ -2,7 +2,7 @@
   "_source_hash": "0f21835d91f51079",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then resize the window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
   "name": "compose_scroll_virtual_view_then_resize_fixpoint_0f21835d",
-  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then resize the window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating -> damage_full, got missing []",
+  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then resize the window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> scroll_animating -> damage_full, got missing [scroll_ani]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

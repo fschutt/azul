@@ -1,0 +1,174 @@
+{
+  "_source_hash": "b75cafe588c98966",
+  "_source": "[mut/compose/2] in one timeline, drag the scrollbar thumb, then pinch (with scale = NaN)-zoom the content; HOSTILE VALUE: the pinch scale, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "pinch_nan_scale_after_thumb_drag_scroller_b75cafe5",
+  "description": "Drag the scrollbar thumb, then pinch-zoom with scale NaN; the engine may refuse or clamp it but must not panic, and the window must still render, settle, keep manager invariants and accept a mouse move. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r1\">one</div>",
+        "  <div class=\"row\" id=\"r2\">two</div>",
+        "  <div class=\"row\" id=\"r3\">three</div>",
+        "  <div class=\"row\" id=\"r4\">four</div>",
+        "  <div class=\"row\" id=\"r5\">five</div>",
+        "  <div class=\"row\" id=\"r6\">six</div>",
+        "  <div class=\"row\" id=\"r7\">seven</div>",
+        "  <div class=\"row\" id=\"r8\">eight</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".row { width: 280px; height: 60px; background: lightblue; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#list"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 296,
+      "y": 20
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 296,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": "NaN",
+      "center_x": 150,
+      "center_y": 100,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
+}

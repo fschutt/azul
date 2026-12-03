@@ -2,7 +2,7 @@
   "_source_hash": "d896ef85913b41eb",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container with a sticky header, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scrollbar_thumb_drag_sticky_header_consistent_scroll_list_d896ef85",
-  "description": "Drag the scrollbar thumb of a scroll container with a sticky header; the ScrollManager offset and the rendered pixels must agree, with no stale row left at the old offset. [known failure 2026-12-03: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 768.0 (± 150.0), got 0.0]",
+  "description": "Drag the scrollbar thumb of a scroll container with a sticky header; the ScrollManager offset and the rendered pixels must agree, with no stale row left at the old offset. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 768.0 (± 150.0), got 0.0]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -2,7 +2,7 @@
   "_source_hash": "0dbc96aeb7b2f680",
   "_source": "[callback/bounded] call CallbackInfo::keyring_delete_in from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
   "name": "keyring_delete_in_work_bounded_simple_box_0dbc96ae",
-  "description": "Call CallbackInfo::keyring_delete_in from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap. [known failure 2026-12-03: keyring_delete_in: keyring_delete_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headles]",
+  "description": "Call CallbackInfo::keyring_delete_in from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -53,6 +53,5 @@
       "max_relayouts": 2,
       "max_dom_regens": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

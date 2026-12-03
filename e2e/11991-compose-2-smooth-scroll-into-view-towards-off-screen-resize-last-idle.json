@@ -1,0 +1,124 @@
+{
+  "_source_hash": "b1c31da46ba95474",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "scroll_into_view_then_resize_state_machines_idle_scroller_b1c31da4",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert every state machine is idle and the window reaches no damage. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 5000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"item\" id=\"i0\"></div>",
+        "  <div class=\"item\" id=\"i1\"></div>",
+        "  <div class=\"item\" id=\"i2\"></div>",
+        "  <div class=\"item\" id=\"i3\"></div>",
+        "  <div class=\"item\" id=\"i4\"></div>",
+        "  <div class=\"item\" id=\"i5\"></div>",
+        "  <div class=\"item\" id=\"i6\"></div>",
+        "  <div class=\"item\" id=\"i7\"></div>",
+        "  <div class=\"item\" id=\"i8\"></div>",
+        "  <div class=\"item\" id=\"i9\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".item { width: 300px; height: 100px; background: blue; margin-bottom: 10px; flex-shrink: 0; }",
+        "#i9 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#i9",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "rest"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "rest"
+    }
+  ],
+  "expect": "fail"
+}

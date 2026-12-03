@@ -1,0 +1,94 @@
+{
+  "_source_hash": "c225790e44fe4bb6",
+  "_source": "[dpi/damage] mount a tree view with expandable nodes and change the DPI scale from 1.0 to 1.5 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_tree_view_c225790e",
+  "description": "Mount a tree view with expandable nodes, change DPI from 1.0 to 1.5 and assert at least one layout pass and DOM regeneration, FULL damage, then settle to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><span class=\"label\">Root</span>",
+        "    <div class=\"node child\" id=\"n2\"><span class=\"label\">Folder A</span>",
+        "      <div class=\"node child\" id=\"n3\"><span class=\"label\">File A1</span></div>",
+        "      <div class=\"node child\" id=\"n4\"><span class=\"label\">File A2</span></div>",
+        "    </div>",
+        "    <div class=\"node child\" id=\"n5\"><span class=\"label\">Folder B</span>",
+        "      <div class=\"node child\" id=\"n6\"><span class=\"label\">File B1</span></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { width: 400px; height: 300px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: column; padding: 2px; background: #cce0ff; border: 1px solid #335599; }",
+        ".child { margin-left: 16px; background: #ffddcc; }",
+        ".label { height: 18px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

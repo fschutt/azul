@@ -1,0 +1,77 @@
+{
+  "_source_hash": "a7f94dedc2d7903f",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_repaints_sound_sticky_header_a7f94ded",
+  "description": "Mount a sticky header above a scrolling body in a fixed-height flex column, change the header's flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted and the damage covers every changed pixel with no stale under-painted region.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"scroller\">",
+        "    <div id=\"content\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0px; height: 40px; flex-grow: 0; flex-shrink: 0; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#scroller { height: 150px; flex-grow: 0; flex-shrink: 0; overflow: auto; background: green; }",
+        "#content { width: 200px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

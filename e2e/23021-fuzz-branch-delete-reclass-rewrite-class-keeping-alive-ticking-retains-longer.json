@@ -1,0 +1,132 @@
+{
+  "_source_hash": "ae7488c2b63b73de",
+  "_source": "[fuzz/branch-delete] take this mutate/reclass scenario: «start a momentum scroll of the node's container, then rewrite the node's id and class list via set_node_classes, keeping the node itself alive while the resulting scroll animation is still ticking, assert no manager retains a key for a node that no longer exists (X10)». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "branch_delete_reclass_momentum_scroll_keeps_managers_sound_ae7488c2",
+  "description": "Fuzz branch-delete: start a momentum scroll of a container, delete the node just before the set_node_classes rewrite of its id and class list, then check the node is gone, the window still answers get_node_rect, settles to idle, and manager invariants (X10) hold.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div id=\"item\" class=\"row\">Row one</div>",
+        "    <div id=\"other\" class=\"row\">Row two</div>",
+        "    <div id=\"tail\" class=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #dddddd; }",
+        ".row { height: 40px; background: #3366cc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".tall { height: 800px; background: #cc6633; }",
+        ".renamed { height: 60px; background: #33cc66; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "delete_node",
+      "selector": "#item",
+      "may_refuse": true
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#item",
+      "classes": [
+        "renamed"
+      ],
+      "id": "item2",
+      "may_refuse": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#item",
+      "expected": 0
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

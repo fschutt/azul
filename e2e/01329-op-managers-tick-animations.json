@@ -1,0 +1,71 @@
+{
+  "_source_hash": "6dcbc7887dc5cf12",
+  "_source": "[op/managers] drive the tick_animations debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "tick_animations_manager_invariants_flex_row_6dcbc788",
+  "description": "Drive the tick_animations debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"box\" id=\"a\"></div>",
+        "<div class=\"box\" id=\"b\"></div>",
+        "<div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; transition: width 200ms; }",
+        ".wide { width: 120px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#b",
+      "classes": [
+        "box",
+        "wide"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16000,
+      "steps": 10
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 50000,
+      "steps": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

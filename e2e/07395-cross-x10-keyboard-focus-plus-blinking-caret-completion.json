@@ -2,7 +2,7 @@
   "_source_hash": "6be48465700ee721",
   "_source": "[cross/X10] run keyboard focus plus a blinking caret on the node to completion and assert invariant X10: no manager key refers to a node that no longer exists",
   "name": "focus_caret_blink_x10_no_dangling_keys_contenteditable_6be48465",
-  "description": "Run keyboard focus plus a blinking caret on a contenteditable node to completion, then assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03: assert_response: assert_response: the response has no 'result': expected result, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"selector\":\"div#ed]",
+  "description": "Run keyboard focus plus a blinking caret on a contenteditable node to completion, then assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"has_focus\":true,\"focused_node\":{\"dom_id\":0,\"node_id\":3,\"selector\":\"div#editor\",\"is_]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

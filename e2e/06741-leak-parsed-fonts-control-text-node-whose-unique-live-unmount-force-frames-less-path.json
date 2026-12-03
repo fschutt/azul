@@ -2,7 +2,7 @@
   "_source_hash": "25022260549fa242",
   "_source": "[leak/parsed_fonts-control] Mount a text node whose font-family is unique to it, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
   "name": "unmount_releases_parsed_fonts_unique_family_text_25022260",
-  "description": "Mount a text node in a font family unique to it, snapshot the resource counters while it is live, unmount it, run 3 GC frames, and assert parsed_fonts is strictly less than the live snapshot. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 4, got 4]",
+  "description": "Mount a text node in a font family unique to it, snapshot the resource counters while it is live, unmount it, run 3 GC frames, and assert parsed_fonts is strictly less than the live snapshot. [known failure 2026-12-03, E95: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 4, got 4]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

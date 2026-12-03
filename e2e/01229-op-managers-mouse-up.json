@@ -1,0 +1,74 @@
+{
+  "_source_hash": "8b39f0eac343f05a",
+  "_source": "[op/managers] drive the mouse_up debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "mouse_up_manager_invariants_button_row_8b39f0ea",
+  "description": "Drive mouse_down then mouse_up against a mounted DOM of buttons, then assert no manager holds a key pointing at a node that does not exist. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X6: text_edit_manager.multi_cursor is Some but foc]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"btn\" id=\"a\">A</div>",
+        "  <div class=\"btn\" id=\"b\">B</div>",
+        "  <div class=\"btn\" id=\"c\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; width: 400px; height: 300px; }",
+        ".btn { width: 80px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn:hover { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 120,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

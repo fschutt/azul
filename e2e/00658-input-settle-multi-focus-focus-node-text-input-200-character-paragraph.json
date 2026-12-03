@@ -1,0 +1,159 @@
+{
+  "_source_hash": "3d47e8ac10b3572d",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "text_input_paragraph_settles_contenteditable_textarea_3d47e8ac",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines (twice its height), focus it, deliver a 200 character text_input, assert non-empty damage first, then zero paint damage within 5 frames and still zero 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <div>Line 1 of text</div>",
+        "    <div>Line 2 of text</div>",
+        "    <div>Line 3 of text</div>",
+        "    <div>Line 4 of text</div>",
+        "    <div>Line 5 of text</div>",
+        "    <div>Line 6 of text</div>",
+        "    <div>Line 7 of text</div>",
+        "    <div>Line 8 of text</div>",
+        "    <div>Line 9 of text</div>",
+        "    <div>Line 10 of text</div>",
+        "    <div>Line 11 of text</div>",
+        "    <div>Line 12 of text</div>",
+        "    <div>Line 13 of text</div>",
+        "    <div>Line 14 of text</div>",
+        "    <div>Line 15 of text</div>",
+        "    <div>Line 16 of text</div>",
+        "    <div>Line 17 of text</div>",
+        "    <div>Line 18 of text</div>",
+        "    <div>Line 19 of text</div>",
+        "    <div>Line 20 of text</div>",
+        "    <div>Line 21 of text</div>",
+        "    <div>Line 22 of text</div>",
+        "    <div>Line 23 of text</div>",
+        "    <div>Line 24 of text</div>",
+        "    <div>Line 25 of text</div>",
+        "    <div>Line 26 of text</div>",
+        "    <div>Line 27 of text</div>",
+        "    <div>Line 28 of text</div>",
+        "    <div>Line 29 of text</div>",
+        "    <div>Line 30 of text</div>",
+        "    <div>Line 31 of text</div>",
+        "    <div>Line 32 of text</div>",
+        "    <div>Line 33 of text</div>",
+        "    <div>Line 34 of text</div>",
+        "    <div>Line 35 of text</div>",
+        "    <div>Line 36 of text</div>",
+        "    <div>Line 37 of text</div>",
+        "    <div>Line 38 of text</div>",
+        "    <div>Line 39 of text</div>",
+        "    <div>Line 40 of text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 150px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor div { height: 15px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "The quick brown fox jumps over the lazy dog and keeps running through the green field while the sun sets slowly behind the distant hills, painting the whole sky in warm orange and pink colours for everyone to see."
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

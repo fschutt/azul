@@ -1,0 +1,107 @@
+{
+  "_source_hash": "85100aadede98684",
+  "_source": "[css/structural] mount an absolutely positioned overlay above the content and change its position from static to absolute via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "static_to_absolute_overlay_managers_live_nodes_85100aad",
+  "description": "Mount an overlay above the content, change its position from static to absolute via set_node_css_override, and assert every manager key still points at a live node afterwards. [known failure 2026-12-03, E97: focus_node: focus_node: '#c1' resolves to node 4 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabinde]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\">",
+        "    <div id=\"c1\"></div>",
+        "    <div id=\"c2\"></div>",
+        "  </div>",
+        "  <div id=\"overlay\"></div>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 100px; background: blue; }",
+        "#c1 { width: 100px; height: 50px; background: green; }",
+        "#c2 { width: 100px; height: 50px; background: yellow; }",
+        "#overlay { width: 120px; height: 60px; background: red; }",
+        "#after { width: 80px; height: 40px; background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#c1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#c2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1,
+      "which": "present"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#overlay"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#c1"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#c2"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#after"
+    }
+  ],
+  "expect": "fail"
+}

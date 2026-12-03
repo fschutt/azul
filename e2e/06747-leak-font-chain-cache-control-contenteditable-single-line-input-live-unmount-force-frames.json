@@ -2,7 +2,7 @@
   "_source_hash": "49318ee9c76ae944",
   "_source": "[leak/font_chain_cache-control] Mount a contenteditable single-line input, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of the font chain cache is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
   "name": "unmount_releases_font_chain_cache_contenteditable_input_49318ee9",
-  "description": "Mount a contenteditable single-line input, snapshot the resource counters while it is live, unmount it and run 3 frames, then assert the font chain cache count is strictly less than the live snapshot. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 1, got 1]",
+  "description": "Mount a contenteditable single-line input, snapshot the resource counters while it is live, unmount it and run 3 frames, then assert the font chain cache count is strictly less than the live snapshot. [known failure 2026-12-03, E95: assert_resource_counts: assert_resource_counts: 'font_chain_cache' leaked / drifted from the baseline: expected lt 1, got 1]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

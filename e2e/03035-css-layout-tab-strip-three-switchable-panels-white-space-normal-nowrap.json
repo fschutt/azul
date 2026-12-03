@@ -1,0 +1,66 @@
+{
+  "_source_hash": "2df8ad7d38436b4e",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its white-space from normal to nowrap via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "white_space_override_one_layout_pass_tab_strip_2df8ad7d",
+  "description": "Mount a tab strip with three switchable panels, change its white-space from normal to nowrap via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"strip\" class=\"strip\">",
+        "    <div class=\"tab\" id=\"tab1\">First tab label here</div>",
+        "    <div class=\"tab\" id=\"tab2\">Second tab label here</div>",
+        "    <div class=\"tab\" id=\"tab3\">Third tab label here</div>",
+        "  </div>",
+        "  <div id=\"panel1\" class=\"panel\">Panel one</div>",
+        "  <div id=\"panel2\" class=\"panel hidden\">Panel two</div>",
+        "  <div id=\"panel3\" class=\"panel hidden\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#strip { display: block; width: 120px; white-space: normal; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".tab { display: inline-block; padding: 4px; background: #3366cc; color: white; }",
+        ".panel { width: 200px; height: 60px; background: #eeeeaa; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

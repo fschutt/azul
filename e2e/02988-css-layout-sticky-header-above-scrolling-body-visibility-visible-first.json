@@ -2,7 +2,7 @@
   "_source_hash": "d254e02020d9c40b",
   "_source": "[css/layout] mount a sticky header above a scrolling body and change its visibility from visible to hidden via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
   "name": "visibility_hidden_damage_then_settle_sticky_header_d254e020",
-  "description": "Mount a sticky header above a scrolling body, change the header's visibility from visible to hidden via set_node_css_override, assert the change produces non-empty damage and pixel change, then the window settles back to zero damage. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3600 px differ]",
+  "description": "Mount a sticky header above a scrolling body, change the header's visibility from visible to hidden via set_node_css_override, assert the change produces non-empty damage and pixel change, then the window settles back to zero damage. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3600 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

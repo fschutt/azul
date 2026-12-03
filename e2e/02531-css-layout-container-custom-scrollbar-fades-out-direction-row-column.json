@@ -1,0 +1,62 @@
+{
+  "_source_hash": "a86f054dca8e4d9a",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_direction_override_one_layout_pass_scrollbar_fade_list_a86f054d",
+  "description": "Mount a 40-row container with a fading custom scrollbar, switch its flex-direction from row to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">1</div><div class=\"row\">2</div><div class=\"row\">3</div><div class=\"row\">4</div><div class=\"row\">5</div>",
+        "<div class=\"row\">6</div><div class=\"row\">7</div><div class=\"row\">8</div><div class=\"row\">9</div><div class=\"row\">10</div>",
+        "<div class=\"row\">11</div><div class=\"row\">12</div><div class=\"row\">13</div><div class=\"row\">14</div><div class=\"row\">15</div>",
+        "<div class=\"row\">16</div><div class=\"row\">17</div><div class=\"row\">18</div><div class=\"row\">19</div><div class=\"row\">20</div>",
+        "<div class=\"row\">21</div><div class=\"row\">22</div><div class=\"row\">23</div><div class=\"row\">24</div><div class=\"row\">25</div>",
+        "<div class=\"row\">26</div><div class=\"row\">27</div><div class=\"row\">28</div><div class=\"row\">29</div><div class=\"row\">30</div>",
+        "<div class=\"row\">31</div><div class=\"row\">32</div><div class=\"row\">33</div><div class=\"row\">34</div><div class=\"row\">35</div>",
+        "<div class=\"row\">36</div><div class=\"row\">37</div><div class=\"row\">38</div><div class=\"row\">39</div><div class=\"row\">40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { display: flex; flex-direction: row; width: 400px; height: 200px; overflow: auto; background: white; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { width: 30px; height: 20px; flex-shrink: 0; background: #3366cc; font-family: \"Azul Mock Mono\"; font-size: 10px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "_source_hash": "7eab9f3478e78ca1",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert every resource counter returns to the pre-composition baseline",
+  "name": "scroll_into_view_smooth_then_dpi_resources_return_baseline_7eab9f34",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, change the DPI mid-flight, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"item\" id=\"i0\">Item zero</div>",
+        "  <div class=\"item\" id=\"i1\">Item one</div>",
+        "  <div class=\"item\" id=\"i2\">Item two</div>",
+        "  <div class=\"item\" id=\"i3\">Item three</div>",
+        "  <div class=\"item\" id=\"i4\">Item four</div>",
+        "  <div class=\"item\" id=\"i5\">Item five</div>",
+        "  <div class=\"item\" id=\"i6\">Item six</div>",
+        "  <div class=\"item\" id=\"i7\">Item seven</div>",
+        "  <div class=\"item\" id=\"i8\">Item eight</div>",
+        "  <div class=\"item\" id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 300px; height: 150px; overflow: auto; background: white; }",
+        ".item { width: 280px; height: 100px; flex-shrink: 0; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

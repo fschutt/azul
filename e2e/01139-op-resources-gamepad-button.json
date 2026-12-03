@@ -1,0 +1,119 @@
+{
+  "_source_hash": "a1f4d97da4bc7ea1",
+  "_source": "[op/resources] drive the gamepad_button debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "gamepad_button_resources_return_to_baseline_text_box_a1f4d97d",
+  "description": "Drive the gamepad_button debug op against a mounted DOM and assert every resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"label\">Pad</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 200px; height: 100px; background: blue; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 1
+    },
+    {
+      "op": "gamepad_button",
+      "id": 1,
+      "button": "south",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 1,
+      "button": "south",
+      "pressed": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 1,
+      "button": "dpad_up",
+      "pressed": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_button",
+      "id": 1,
+      "button": "dpad_up",
+      "pressed": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_disconnect",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

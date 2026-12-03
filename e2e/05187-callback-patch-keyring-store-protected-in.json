@@ -2,7 +2,7 @@
   "_source_hash": "714e53b86e66d34a",
   "_source": "[callback/patch] call CallbackInfo::keyring_store_protected_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
   "name": "keyring_store_protected_in_repaint_incremental_rects_714e53b8",
-  "description": "Call CallbackInfo::keyring_store_protected_in from a callback and assert the resulting repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: keyring_store_protected_in: keyring_store_protected_in: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-]",
+  "description": "Call CallbackInfo::keyring_store_protected_in from a callback and assert the resulting repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -73,6 +73,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

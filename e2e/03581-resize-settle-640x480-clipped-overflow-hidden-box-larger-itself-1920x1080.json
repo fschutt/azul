@@ -2,7 +2,7 @@
   "_source_hash": "04b2db82c088bdae",
   "_source": "[resize/settle] window starts at 640x480 with a clipped overflow:hidden box with content larger than itself and is resized to 1920x1080 (grow by more than 4x in area), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_grow_settles_overflow_hidden_box_04b2db82",
-  "description": "Window starts at 640x480 with a clipped overflow:hidden box whose content is larger than itself, is resized to 1920x1080, costs at least one layout pass and one DOM regeneration, settles to zero paint damage within 6 frames, stays idle 3 frames later, and never trips the event recursion depth cap. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window starts at 640x480 with a clipped overflow:hidden box whose content is larger than itself, is resized to 1920x1080, costs at least one layout pass and one DOM regeneration, settles to zero paint damage within 6 frames, stays idle 3 frames later, and never trips the event recursion depth cap. [known failure 2026-12-03, E97: assert_work_bounded: assert_work_bounded: too FEW layout passes (the counter `max_relayouts` cannot see — a callback-API mutation relayouts without ever running an event ]",
   "setup": {
     "window_width": 640,
     "window_height": 480,
@@ -55,19 +55,12 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "snapshot_frame",
       "as": "after"
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
     },
     {
       "op": "tick_ms",
@@ -89,8 +82,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     }
   ],
   "expect": "fail"

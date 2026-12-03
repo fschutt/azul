@@ -1,0 +1,109 @@
+{
+  "_source_hash": "b091a3ecbe6922eb",
+  "_source": "[op/repeat] drive the simulate_webview_title debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "simulate_webview_title_repeat_50_bounded_webview_b091a3ec",
+  "description": "Drive simulate_webview_title 50 times in a row against a mounted DOM, then assert no resource or work counter grows without bound and the frame settles. [known failure 2026-12-03, E97: assert_memory_growth: assert_memory_growth: this build reads no resident memory (the probe feature is off): refusing to pass while measuring nothing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<webview id=\"wv\" src=\"about:blank\"></webview>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#wv { width: 200px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "simulate_webview_title",
+      "title": "final title",
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "assert_response",
+      "contains": "final title"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 5,
+      "max_dom_regens": 1,
+      "max_layout_passes": 1
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "le",
+      "font_hash_map": "le",
+      "images": "le",
+      "image_key_map": "le",
+      "parsed_fonts": "le",
+      "font_hash_to_families": "le",
+      "font_chain_cache": "le"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 16777216
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

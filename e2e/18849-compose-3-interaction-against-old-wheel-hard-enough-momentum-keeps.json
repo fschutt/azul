@@ -1,0 +1,159 @@
+{
+  "_source_hash": "49a1705d7d2a39d6",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_hover_tab_switch_wheel_momentum_fixpoint_49a1705d",
+  "description": "Hover an item, switch tab so the subtree is replaced, hover the replacing subtree, wheel-scroll its container with momentum, and assert hover, scroll start and scroll animation are entered in order and everything settles. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected hover_active -> scroll_started -> scroll_animating, got missing [scroll_an]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "<div id=\"panel-a\">",
+        "  <div id=\"a-item-0\" class=\"item\">a0</div>",
+        "  <div id=\"a-item-1\" class=\"item\">a1</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        "#tabs .tab { width: 60px; height: 30px; background: silver; }",
+        "#panel-a { width: 300px; height: 150px; background: lightblue; }",
+        ".item { width: 300px; height: 40px; background: lightgreen; }",
+        ".item:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a-item-0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "<div id=\"list\">",
+        "  <div id=\"b-item-0\" class=\"item\">b0</div>",
+        "  <div id=\"b-item-1\" class=\"item\">b1</div>",
+        "  <div id=\"b-item-2\" class=\"item\">b2</div>",
+        "  <div id=\"b-item-3\" class=\"item\">b3</div>",
+        "  <div id=\"b-item-4\" class=\"item\">b4</div>",
+        "  <div id=\"b-item-5\" class=\"item\">b5</div>",
+        "  <div id=\"b-item-6\" class=\"item\">b6</div>",
+        "  <div id=\"b-item-7\" class=\"item\">b7</div>",
+        "  <div id=\"b-item-8\" class=\"item\">b8</div>",
+        "  <div id=\"b-item-9\" class=\"item\">b9</div>",
+        "  <div id=\"b-item-10\" class=\"item\">b10</div>",
+        "  <div id=\"b-item-11\" class=\"item\">b11</div>",
+        "  <div id=\"b-item-12\" class=\"item\">b12</div>",
+        "  <div id=\"b-item-13\" class=\"item\">b13</div>",
+        "  <div id=\"b-item-14\" class=\"item\">b14</div>",
+        "  <div id=\"b-item-15\" class=\"item\">b15</div>",
+        "  <div id=\"b-item-16\" class=\"item\">b16</div>",
+        "  <div id=\"b-item-17\" class=\"item\">b17</div>",
+        "  <div id=\"b-item-18\" class=\"item\">b18</div>",
+        "  <div id=\"b-item-19\" class=\"item\">b19</div>",
+        "  <div id=\"b-item-20\" class=\"item\">b20</div>",
+        "  <div id=\"b-item-21\" class=\"item\">b21</div>",
+        "  <div id=\"b-item-22\" class=\"item\">b22</div>",
+        "  <div id=\"b-item-23\" class=\"item\">b23</div>",
+        "  <div id=\"b-item-24\" class=\"item\">b24</div>",
+        "  <div id=\"b-item-25\" class=\"item\">b25</div>",
+        "  <div id=\"b-item-26\" class=\"item\">b26</div>",
+        "  <div id=\"b-item-27\" class=\"item\">b27</div>",
+        "  <div id=\"b-item-28\" class=\"item\">b28</div>",
+        "  <div id=\"b-item-29\" class=\"item\">b29</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        "#tabs .tab { width: 60px; height: 30px; background: silver; }",
+        "#list { width: 300px; height: 150px; overflow: auto; background: lightblue; }",
+        ".item { width: 300px; height: 40px; flex-shrink: 0; background: lightgreen; }",
+        ".item:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b-item-0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 6000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

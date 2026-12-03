@@ -2,7 +2,7 @@
   "_source_hash": "5c773371f9bd167d",
   "_source": "[loop/bounded] trigger an idle tick that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "timer_mutating_dom_every_frame_reaches_fixpoint_text_label_5c773371",
-  "description": "Register a timer that rewrites a text node every frame, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window goes to zero damage instead of redrawing forever. [known failure 2026-12-03: add_timer: add_timer: timer_id 1 is inside the RESERVED system-timer block (< 256); registering there would overwrite an engine timer (caret blink / scroll mome]",
+  "description": "Register a timer that rewrites a text node every frame, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window goes to zero damage instead of redrawing forever. [known failure 2026-12-03, E97: assert_text: assert_text: selector '#label' text mismatch: expected ticked, got ticked 9]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

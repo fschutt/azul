@@ -1,0 +1,93 @@
+{
+  "_source_hash": "f451983dcc482683",
+  "_source": "[contract/focus-order] mount an input#i, a contenteditable div#ed and a textarea#t in document order, wait_frame, call focus_first, wait_frame, then call focus_next 3 times with a wait_frame after each, calling get_focused_node after every step, and assert the focused nodes are, in order, #i, #ed, #t and then #i again (the sequential focus order the HTML spec defines: positive tabindex ascending, then tabindex 0 / natural order in document order; tabindex=-1, display:none and disabled are skipped; focus_next wraps)",
+  "name": "focus_next_wraps_in_document_order_input_editable_textarea_f451983d",
+  "description": "Mount input#i, contenteditable div#ed and textarea#t, call focus_first then focus_next 3 times, reading get_focused_node after each step, and assert the focus order is #i, #ed, #t, then wraps to #i.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <input id=\"i\" type=\"text\" />",
+        "  <div id=\"ed\" contenteditable=\"true\">editable</div>",
+        "  <textarea id=\"t\"></textarea>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#i { width: 200px; height: 30px; }",
+        "#ed { width: 200px; height: 30px; }",
+        "#t { width: 200px; height: 60px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#i"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#ed"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#t"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#i"
+    }
+  ]
+}

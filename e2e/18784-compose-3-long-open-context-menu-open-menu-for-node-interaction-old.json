@@ -1,0 +1,152 @@
+{
+  "_source_hash": "88e13b6cb0fd08b0",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then long-press a node and open a context menu for it with open_menu_for_node, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "menu_after_subtree_swap_no_dead_manager_keys_tabs_88e13b6c",
+  "description": "Switch a tab so a whole subtree is replaced, long-press a node and open a context menu for it with open_menu_for_node, repeat the interaction on the replacement subtree, and assert no manager holds a key to a dead node at each checkpoint. [known failure 2026-12-03, E97: insert_node: insert_node: no node matches '#panel-b' (parent_selector; the document has 8 node(s). A node that comes from a `mount` exists only after the next frame: put ]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "<div id=\"content\">",
+        "<div class=\"panel\" id=\"panel-a\"><div class=\"item\" id=\"item-a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; width: 400px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: navy; }",
+        "#content { width: 400px; height: 270px; background: white; }",
+        ".panel { width: 400px; height: 270px; }",
+        ".item { width: 200px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 20,
+      "y": 50,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#item-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panel"
+      ],
+      "id": "panel-b"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#item-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#item-b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 20,
+      "y": 50,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#item-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,169 @@
+{
+  "_source_hash": "b58924e2db203763",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then scroll a virtual-view list past its over-scan window, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_vv_scroll_rerun_no_dead_manager_keys_b58924e2",
+  "description": "Switch a tab so a whole subtree is replaced, scroll a virtual-view list past its over-scan window, re-run the same interaction on the replacement subtree, and assert manager invariants (no key pointing at a dead node) at every checkpoint. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#list-b' scroll-y mismatch: expected 3000.0 (± 1.0), got 6000.0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab on\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "  <div id=\"pane-a\" class=\"pane\">",
+        "    <div id=\"field-a\" class=\"field\" contenteditable=\"true\">alpha</div>",
+        "    <div id=\"list-a\" class=\"list\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 24px; }",
+        ".tab { width: 60px; height: 24px; background: gray; }",
+        ".tab.on { background: blue; }",
+        ".pane { width: 400px; height: 270px; }",
+        ".field { width: 300px; height: 30px; background: #eee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: #ddd; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list-a",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field-a"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list-a",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list-a",
+      "y": 3000
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab on\">B</div></div>",
+        "  <div id=\"pane-b\" class=\"pane\">",
+        "    <div id=\"field-b\" class=\"field\" contenteditable=\"true\">beta</div>",
+        "    <div id=\"list-b\" class=\"list\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 24px; }",
+        ".tab { width: 60px; height: 24px; background: gray; }",
+        ".tab.on { background: blue; }",
+        ".pane { width: 400px; height: 270px; }",
+        ".field { width: 300px; height: 30px; background: #eee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: #ddd; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list-b",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pane-b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field-b"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list-b",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list-b",
+      "y": 3000
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    }
+  ],
+  "expect": "fail"
+}

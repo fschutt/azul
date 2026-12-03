@@ -1,0 +1,56 @@
+{
+  "_source_hash": "8c4fa8fef02fae04",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its align-items from stretch to center via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "align_items_override_one_layout_pass_paragraph_flex_8c4fa8fe",
+  "description": "Mount a paragraph of selectable text in a flex container, change align-items from stretch to center via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <p id=\"para\">Selectable paragraph text in a flex row</p>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 200px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 150px; margin: 0; background: lightblue; user-select: text; }",
+        "#side { width: 50px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

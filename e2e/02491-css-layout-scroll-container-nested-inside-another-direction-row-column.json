@@ -1,0 +1,108 @@
+{
+  "_source_hash": "87e640c98f4d7629",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaints_nested_scrollers_87e640c9",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, switch the inner one's flex-direction from row to column with set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div>",
+        "<div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div>",
+        "<div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div>",
+        "<div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div>",
+        "<div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div>",
+        "<div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div>",
+        "<div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div>",
+        "<div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div><div class=\"irow i1\"></div><div class=\"irow i2\"></div>",
+        "</div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div>",
+        "<div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div><div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "<div class=\"orow o1\"></div><div class=\"orow o2\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".orow { width: 360px; height: 20px; flex-shrink: 0; }",
+        ".o1 { background: green; }",
+        ".o2 { background: orange; }",
+        "#inner { display: flex; flex-direction: row; width: 300px; height: 100px; overflow: auto; background: white; }",
+        ".irow { width: 30px; height: 20px; flex-shrink: 0; }",
+        ".i1 { background: red; }",
+        ".i2 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

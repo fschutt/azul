@@ -2,7 +2,7 @@
   "_source_hash": "fb7ce3896441a3f2",
   "_source": "[loop/bounded] trigger a wheel scroll that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "wheel_scroll_into_view_visible_node_reaches_fixpoint_scroller_fb7ce389",
-  "description": "Wheel-scroll a container, then scroll_into_view a node that is already fully visible; the engine must reach a fixpoint: relayout count under the cap, no depth cap hit, and the window settles to no damage. [known failure 2026-12-03: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 40.0 (± 1.0), got 34.2]",
+  "description": "Wheel-scroll a container, then scroll_into_view a node that is already fully visible; the engine must reach a fixpoint: relayout count under the cap, no depth cap hit, and the window settles to no damage. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#scroller' scroll-y mismatch: expected 40.0 (± 1.0), got 34.2]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

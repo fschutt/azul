@@ -2,7 +2,7 @@
   "_source_hash": "d870cc89f62c1f7e",
   "_source": "[scroll/momentum] perform a wheel scroll with momentum on a virtual-view list of 5000 rows, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
   "name": "wheel_momentum_scrollbar_fade_settles_virtual_view_list_d870cc89",
-  "description": "Wheel-scroll with momentum on a 5000-row virtual-view list, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever ]",
+  "description": "Wheel-scroll with momentum on a 5000-row virtual-view list, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames. [known failure 2026-12-03, E97: assert_state_machines_idle: assert_state_machines_idle: NO FRAME was rendered since the last reset — every state machine is vacuously settled when nothing ever drove one.]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

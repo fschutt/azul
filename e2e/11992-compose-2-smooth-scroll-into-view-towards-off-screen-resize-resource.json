@@ -1,0 +1,116 @@
+{
+  "_source_hash": "ff172e75ecf61fb0",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert every resource counter returns to the pre-composition baseline",
+  "name": "scroll_into_view_resize_resources_return_baseline_scroller_ff172e75",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert every resource counter returns to the pre-composition baseline. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"top\">Top label</div>",
+        "    <div id=\"filler\"></div>",
+        "    <div id=\"target\">Target label</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#top { height: 20px; background: red; }",
+        "#filler { height: 800px; background: blue; }",
+        "#target { height: 30px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "resize",
+      "width": 300,
+      "height": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ],
+  "expect": "fail"
+}

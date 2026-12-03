@@ -1,0 +1,101 @@
+{
+  "_source_hash": "048e61b427de2cdb",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its margin from 0px to 24px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "margin_override_damages_then_settles_grid_10x10_048e61b4",
+  "description": "Mount a 10x10 grid of coloured boxes, change the grid's margin from 0px to 24px via set_node_css_override, assert it produces non-empty damage and pixel changes, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#grid { margin: 0px; width: 200px; }",
+        ".row { display: flex; flex-direction: row; }",
+        ".c { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

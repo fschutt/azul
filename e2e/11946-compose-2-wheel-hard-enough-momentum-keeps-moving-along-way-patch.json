@@ -1,0 +1,141 @@
+{
+  "_source_hash": "21a90359614e939d",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "focus_select_all_wheel_momentum_incremental_damage_scroll_container_21a90359",
+  "description": "Click into a text node to focus it, select all with ctrl+a, then wheel-scroll the container with momentum and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.5000 of the window, got 1.0563]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"para\" contenteditable=\"true\">The quick brown fox jumps over the lazy dog and keeps running across the field until the text wraps over several lines inside the box.</p>",
+        "  <div id=\"spacer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 14px; margin: 0; background: #ccddff; }",
+        "#spacer { width: 150px; height: 1500px; background: #ffddcc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "selection_grew",
+        "scroll_started",
+        "scroll_animating",
+        "damage_patch"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

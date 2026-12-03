@@ -1,0 +1,76 @@
+{
+  "_source_hash": "f99969a9088be39b",
+  "_source": "[op/bounded] drive the wheel debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "wheel_bounded_relayouts_scroll_list_f99969a9",
+  "description": "Drive the wheel debug op against a mounted scrollable DOM, assert it costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: '#list' scroll-y mismatch: expected 120.0 (± 1.0), got 117.6]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r1\">One</div>",
+        "  <div class=\"row\" id=\"r2\">Two</div>",
+        "  <div class=\"row\" id=\"r3\">Three</div>",
+        "  <div class=\"row\" id=\"r4\">Four</div>",
+        "  <div class=\"row\" id=\"r5\">Five</div>",
+        "  <div class=\"row\" id=\"r6\">Six</div>",
+        "  <div class=\"row\" id=\"r7\">Seven</div>",
+        "  <div class=\"row\" id=\"r8\">Eight</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 60px; background: #3366cc; margin-bottom: 4px; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2
+    }
+  ],
+  "expect": "fail"
+}

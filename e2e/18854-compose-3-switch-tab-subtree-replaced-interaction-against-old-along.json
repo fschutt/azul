@@ -1,0 +1,238 @@
+{
+  "_source_hash": "aae9fb50817ddade",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "incremental_repaint_tab_swap_hover_focus_select_all_aae9fb50",
+  "description": "Switch a tab so a whole subtree is replaced, repeat the hover interaction on the replacement subtree, then click into a contenteditable paragraph and select all with ctrl+a, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'hover_b_before' - nothing the scenario did cha]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab active\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "  <div id=\"panel-a\" class=\"panel\"><div class=\"btn\" id=\"btn-a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; }",
+        ".active { background: #3355cc; }",
+        ".panel { width: 240px; height: 100px; background: #dddddd; }",
+        ".btn { width: 100px; height: 40px; background: gray; }",
+        ".btn:hover { background: red; }",
+        "#para { width: 200px; height: 40px; background: #ffffff; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        "#para:focus { background: #eeeeff; }",
+        "#btn-b { margin-left: 120px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hover_a_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "hover_a_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "switch_before"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab active\" id=\"tab-b\"></div></div>",
+        "  <div id=\"panel-b\" class=\"panel\"><div class=\"btn\" id=\"btn-b\"></div><p id=\"para\" contenteditable=\"true\">Hello azul paragraph</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; }",
+        ".active { background: #3355cc; }",
+        ".panel { width: 240px; height: 100px; background: #dddddd; }",
+        ".btn { width: 100px; height: 40px; background: gray; }",
+        ".btn:hover { background: red; }",
+        "#para { width: 200px; height: 40px; background: #ffffff; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; margin: 0; }",
+        "#para:focus { background: #eeeeff; }",
+        "#btn-b { margin-left: 120px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "switch_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hover_b_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "hover_b_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "focus_before"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "focus_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "select_before"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "select_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

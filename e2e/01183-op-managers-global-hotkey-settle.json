@@ -1,0 +1,71 @@
+{
+  "_source_hash": "8fb23eb49a6f9783",
+  "_source": "[op/managers] drive the global_hotkey_settle debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "global_hotkey_settle_manager_node_refs_valid_mounted_dom_8fb23eb4",
+  "description": "Drive the global_hotkey_settle debug op against a mounted DOM and assert no manager key points at a node that does not exist afterwards. [known failure 2026-12-03, E97: global_hotkey_answer: global_hotkey_answer: the simulated backend is not installed (run with AZ_BACKEND=headless)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"field\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"box\">box</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; }",
+        "#field { width: 200px; height: 40px; background: white; }",
+        "#box { width: 100px; height: 40px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "pending"
+    },
+    {
+      "op": "global_hotkey",
+      "accelerator": "Ctrl+Alt+K"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "global_hotkey_settle",
+      "accelerator": "Ctrl+Alt+K",
+      "result": "active"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

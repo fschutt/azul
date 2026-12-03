@@ -1,0 +1,179 @@
+{
+  "_source_hash": "43db8c7c28e8f867",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its padding from 0px to 16px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "padding_change_damages_then_settles_scrollbar_fade_rows_43db8c7c",
+  "description": "Mount a 40-row overflow container with a fading custom scrollbar, change its padding 0px to 16px via set_node_css_override, assert the change produces damage and pixel changes first, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\"></div>",
+        "<div class=\"row b\" id=\"r1\"></div>",
+        "<div class=\"row a\" id=\"r2\"></div>",
+        "<div class=\"row b\" id=\"r3\"></div>",
+        "<div class=\"row a\" id=\"r4\"></div>",
+        "<div class=\"row b\" id=\"r5\"></div>",
+        "<div class=\"row a\" id=\"r6\"></div>",
+        "<div class=\"row b\" id=\"r7\"></div>",
+        "<div class=\"row a\" id=\"r8\"></div>",
+        "<div class=\"row b\" id=\"r9\"></div>",
+        "<div class=\"row a\" id=\"r10\"></div>",
+        "<div class=\"row b\" id=\"r11\"></div>",
+        "<div class=\"row a\" id=\"r12\"></div>",
+        "<div class=\"row b\" id=\"r13\"></div>",
+        "<div class=\"row a\" id=\"r14\"></div>",
+        "<div class=\"row b\" id=\"r15\"></div>",
+        "<div class=\"row a\" id=\"r16\"></div>",
+        "<div class=\"row b\" id=\"r17\"></div>",
+        "<div class=\"row a\" id=\"r18\"></div>",
+        "<div class=\"row b\" id=\"r19\"></div>",
+        "<div class=\"row a\" id=\"r20\"></div>",
+        "<div class=\"row b\" id=\"r21\"></div>",
+        "<div class=\"row a\" id=\"r22\"></div>",
+        "<div class=\"row b\" id=\"r23\"></div>",
+        "<div class=\"row a\" id=\"r24\"></div>",
+        "<div class=\"row b\" id=\"r25\"></div>",
+        "<div class=\"row a\" id=\"r26\"></div>",
+        "<div class=\"row b\" id=\"r27\"></div>",
+        "<div class=\"row a\" id=\"r28\"></div>",
+        "<div class=\"row b\" id=\"r29\"></div>",
+        "<div class=\"row a\" id=\"r30\"></div>",
+        "<div class=\"row b\" id=\"r31\"></div>",
+        "<div class=\"row a\" id=\"r32\"></div>",
+        "<div class=\"row b\" id=\"r33\"></div>",
+        "<div class=\"row a\" id=\"r34\"></div>",
+        "<div class=\"row b\" id=\"r35\"></div>",
+        "<div class=\"row a\" id=\"r36\"></div>",
+        "<div class=\"row b\" id=\"r37\"></div>",
+        "<div class=\"row a\" id=\"r38\"></div>",
+        "<div class=\"row b\" id=\"r39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #dddddd; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: white; padding: 0px; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 20px; }",
+        ".a { background: blue; }",
+        ".b { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

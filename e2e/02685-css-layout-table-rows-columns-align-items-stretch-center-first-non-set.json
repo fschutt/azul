@@ -1,0 +1,100 @@
+{
+  "_source_hash": "ae3059d517424994",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its align-items from stretch to center via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "align_items_override_damages_then_settles_flex_wrap_table_ae3059d5",
+  "description": "Mount a 20-row by 5-column table, change its align-items from stretch to center with set_node_css_override, assert the change produces damage and changed pixels, then assert the window settles back to zero damage. [known failure 2026-12-03, E97: assert_node_count: assert_node_count: selector '.c' count mismatch: expected 100, got 95]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "<div class=\"c t\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div><div class=\"c\"><div class=\"k\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { display: flex; flex-direction: row; flex-wrap: wrap; align-items: stretch; width: 400px; background: white; }",
+        ".c { width: 80px; flex-shrink: 0; background: #3388ff; }",
+        ".t { height: 12px; }",
+        ".k { width: 80px; height: 4px; background: #ffcc00; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#table",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ],
+  "expect": "fail"
+}

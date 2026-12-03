@@ -2,7 +2,7 @@
   "_source_hash": "bd6e4c475bea3ab9",
   "_source": "[callback/patch] call CallbackInfo::insert_text from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
   "name": "insert_text_click_patch_rects_matches_oracle_editable_div_bd6e4c47",
-  "description": "Click a contenteditable, call CallbackInfo::insert_text, and assert the repaint is an incremental Rects patch (never full) that matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
+  "description": "Click a contenteditable, call CallbackInfo::insert_text, and assert the repaint is an incremental Rects patch (never full) that matches the full-repaint oracle pixel for pixel. [known failure 2026-12-03, E97: assert_damage: assert_damage: wrong paint damage kind: expected rects, got none]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

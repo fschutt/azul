@@ -1,0 +1,137 @@
+{
+  "_source_hash": "a18a59c56cab3dd1",
+  "_source": "[contract/inspect-delete] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0}, wait_frame, call inspect_delete on #ed and keep the range and text it predicts, then call delete_forward {\"target\": \"#ed\"}, wait_frame, and assert get_node_text_content on #ed is the original text with EXACTLY that range removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length dropped by the predicted length, and at the edge where nothing can be deleted the prediction is null AND the text is unchanged",
+  "name": "inspect_delete_matches_delete_forward_grapheme_editable_div_a18a59c5",
+  "description": "Mount a contenteditable div#ed with \"cafe\\u0301 ok\", put the caret at 0, check that inspect_delete predicts exactly what delete_forward removes (text content and length), and that at the end of the text the prediction is null and the text is unchanged. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result.text': expected result.text, got {\"method\":\"inspect_delete\",\"result\":{\"range\":{\"start\":{\"run\":0,\"byte\":0,\"af]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 9
+    },
+    {
+      "op": "inspect_delete",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.text",
+      "equals": "c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.range.end.offset",
+      "equals": 1
+    },
+    {
+      "op": "delete_forward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "afé ok"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 8
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_delete",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "delete_forward",
+      "target": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "afé ok"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 8
+    }
+  ],
+  "expect": "fail"
+}

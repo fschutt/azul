@@ -1,0 +1,63 @@
+{
+  "_source_hash": "3bf583813d6c2624",
+  "_source": "[op/bounded] drive the set_mode debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "set_mode_bounded_relayouts_flex_row_3bf58381",
+  "description": "Drive the set_mode debug op against a mounted DOM and assert the op costs a bounded number of relayout iterations and never trips the event recursion depth cap. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result.resolved': expected result.resolved, got {\"mode\":\"dark\",\"resolved\":\"dark\"}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "  <div class=\"box\" id=\"c\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_mode",
+      "mode": "dark"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.resolved",
+      "equals": "dark"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_dom_regens": 0,
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    }
+  ],
+  "expect": "fail"
+}

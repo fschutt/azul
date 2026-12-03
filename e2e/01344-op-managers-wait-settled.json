@@ -1,0 +1,82 @@
+{
+  "_source_hash": "76000283e49b9920",
+  "_source": "[op/managers] drive the wait_settled debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "wait_settled_manager_invariants_flex_row_76000283",
+  "description": "Drive the wait_settled debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards. [known failure 2026-12-03, E97: focus_node: focus_node: '#b' resolves to node 5 but neither it nor any node inside it can hold focus (not a/button/input/select/textarea, not contenteditable, no tabindex]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "  <div class=\"box\" id=\"c\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        ".box:hover { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#c",
+      "classes": [
+        "box",
+        "moved"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#root",
+      "node_type": "div",
+      "classes": [
+        "box"
+      ],
+      "id": "d"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

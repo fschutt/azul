@@ -2,7 +2,7 @@
   "_source_hash": "a3aeb9d28a310881",
   "_source": "[callback/idle] call CallbackInfo::is_pen_barrel_button_pressed on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "pen_barrel_button_query_idle_frames_stay_clean_a3aeb9d2",
-  "description": "Call CallbackInfo::is_pen_barrel_button_pressed on every one of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_pen_barrel_button_pressed on every one of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03, E97: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-all in proc]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

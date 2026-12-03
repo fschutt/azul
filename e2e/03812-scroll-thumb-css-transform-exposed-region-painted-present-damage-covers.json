@@ -2,7 +2,7 @@
   "_source_hash": "65f418121ff3aa2d",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container inside a CSS transform, assert the exposed strip is the only region PAINTED while the present damage covers the whole memmoved clip, and the damage-driven buffer matches a full repaint exactly",
   "name": "scrollbar_thumb_drag_transformed_container_damage_sound_65f41812",
-  "description": "Drag a scrollbar thumb of a scroll container inside a CSS transform, then check that paint damage is not a full repaint, present damage covers every changed pixel, and the damage-driven buffer matches a full repaint exactly. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did c]",
+  "description": "Drag a scrollbar thumb of a scroll container inside a CSS transform, then check that paint damage is not a full repaint, present damage covers every changed pixel, and the damage-driven buffer matches a full repaint exactly. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'before' - nothing the scenario did changed a p]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

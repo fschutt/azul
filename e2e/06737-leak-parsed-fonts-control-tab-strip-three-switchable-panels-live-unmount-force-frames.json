@@ -2,7 +2,7 @@
   "_source_hash": "b7704ac6d8132f0c",
   "_source": "[leak/parsed_fonts-control] Mount a tab strip with three switchable panels, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
   "name": "unmount_releases_parsed_fonts_tab_strip_b7704ac6",
-  "description": "Mount a tab strip with three switchable panels, snapshot the resource counters while it is live, unmount it and run 3 frames, then assert parsed_fonts is strictly less than the live snapshot, proving the release path runs. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 5, got 5]",
+  "description": "Mount a tab strip with three switchable panels, snapshot the resource counters while it is live, unmount it and run 3 frames, then assert parsed_fonts is strictly less than the live snapshot, proving the release path runs. [known failure 2026-12-03, E95: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 5, got 5]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

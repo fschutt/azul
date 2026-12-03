@@ -1,0 +1,58 @@
+{
+  "_source_hash": "d602d29d199558ab",
+  "_source": "[css/layout] mount a clipped overflow:hidden box with content larger than itself and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "justify_content_override_spends_one_layout_pass_clipped_box_d602d29d",
+  "description": "Mount a clipped overflow:hidden flex box with content larger than itself, override justify-content from flex-start to space-between, and assert exactly one layout pass, zero DOM regenerations and no event pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div class=\"kid\" id=\"k1\"></div>",
+        "    <div class=\"kid\" id=\"k2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: flex; flex-direction: row; justify-content: flex-start; overflow: hidden; width: 200px; height: 100px; background: red; }",
+        ".kid { width: 40px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "2d5f64b1bc6c66c8",
   "_source": "[resize/settle] window starts at 640x480 with a vertically scrollable list of 40 rows and is resized to 1920x1080 (grow by more than 4x in area), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_settles_within_budget_scroll_list_2d5f64b1",
-  "description": "Window starts at 640x480 with a vertically scrollable list of 40 rows, is resized to 1920x1080; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, still reports zero damage 3 frames later, and never trips the event recursion depth cap. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 24582]",
+  "description": "Window starts at 640x480 with a vertically scrollable list of 40 rows, is resized to 1920x1080; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, still reports zero damage 3 frames later, and never trips the event recursion depth cap. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: the window took more frames to settle than the test allows: expected <= 6 frame(s) since the counter reset, got 24582]",
   "setup": {
     "window_width": 640,
     "window_height": 480,

@@ -2,7 +2,7 @@
   "_source_hash": "34174f32a4999c24",
   "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it does not force a full redraw when only it changed",
   "name": "media_play_seek_pause_no_full_redraw_video_34174f32",
-  "description": "Call media_play, media_seek and media_pause on a <video> node and assert the media_player changes do not force a full redraw. [known failure 2026-12-03: assert_damage_incremental: assert_damage_incremental: paint damage is empty — nothing was repainted: expected rects, got none]",
+  "description": "Call media_play, media_seek and media_pause on a <video> node and assert the media_player changes do not force a full redraw. [known failure 2026-12-03, E97: assert_damage_incremental: assert_damage_incremental: paint damage is empty — nothing was repainted: expected rects, got none]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

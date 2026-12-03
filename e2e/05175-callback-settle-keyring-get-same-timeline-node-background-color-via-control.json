@@ -2,7 +2,7 @@
   "_source_hash": "cca35c83a250e592",
   "_source": "[callback/settle] call CallbackInfo::keyring_get from a click callback and assert the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "keyring_get_callback_settles_zero_damage_box_cca35c83",
-  "description": "Call CallbackInfo::keyring_get from a callback, assert zero paint damage within 5 frames and 3 further idle frames, then recolour the box via set_node_css_override as a positive control that damage and pixels change. [known failure 2026-12-03: keyring_get: keyring_get: this run's keyring is the system's, not the scripted stand-in (a debug build, or the cargo feature test-hooks in a headless run); the ]",
+  "description": "Call CallbackInfo::keyring_get from a callback, assert zero paint damage within 5 frames and 3 further idle frames, then recolour the box via set_node_css_override as a positive control that damage and pixels change.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -82,6 +82,5 @@
       "vs": "ctl_before",
       "min_damage_rects": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

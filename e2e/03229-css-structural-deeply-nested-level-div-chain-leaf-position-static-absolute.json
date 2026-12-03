@@ -2,7 +2,7 @@
   "_source_hash": "2d9062c010ec2e6c",
   "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its position from static to absolute via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
   "name": "position_static_to_absolute_covers_changes_nested_chain_2d9062c0",
-  "description": "Mount a 12-level nested div chain with one leaf and a painted sibling, change the leaf from position static to absolute via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is allowed) and the window settles afterwards. [known failure 2026-12-03: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3600 px differ]",
+  "description": "Mount a 12-level nested div chain with one leaf and a painted sibling, change the leaf from position static to absolute via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is allowed) and the window settles afterwards. [known failure 2026-12-03, E97: assert_idle_stable: assert_idle_stable: frame N+1 differs from frame N with no input: expected identical pixels, got 3600 px differ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

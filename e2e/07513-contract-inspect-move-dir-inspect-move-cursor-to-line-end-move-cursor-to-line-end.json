@@ -1,0 +1,78 @@
+{
+  "_source_hash": "7102f83cf2127788",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0} and wait_frame, then call inspect_move_cursor_to_line_end on #ed and keep its result, then call move_cursor_to_line_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_cursor_to_line_end_matches_inspect_rtl_hebrew_7102f83c",
+  "description": "In an RTL contenteditable holding Hebrew, move_cursor_to_line_end lands on the cursor inspect_move_cursor_to_line_end predicted, on a grapheme boundary. [known failure 2026-12-03, E97: assert_response: assert_response: 'result.byte' differs: expected 8, got 0]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\" dir=\"rtl\">שלום</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_end",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 8
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 8
+    },
+    {
+      "op": "move_cursor_to_line_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 8
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 8
+    }
+  ],
+  "expect": "fail"
+}

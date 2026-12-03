@@ -1,0 +1,59 @@
+{
+  "_source_hash": "d9778651e41e10df",
+  "_source": "[callback/bounded] call CallbackInfo::find_scroll_parent from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "find_scroll_parent_bounded_work_scroller_d9778651",
+  "description": "Call CallbackInfo::find_scroll_parent on a node inside a scroll container and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"kid\"></div>",
+        "  <div id=\"kid2\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#kid { width: 150px; height: 150px; background: blue; flex-shrink: 0; }",
+        "#kid2 { width: 150px; height: 150px; background: red; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "find_scroll_parent",
+      "node_id": "#kid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#scroller"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

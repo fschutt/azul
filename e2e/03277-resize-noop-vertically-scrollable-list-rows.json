@@ -2,7 +2,7 @@
   "_source_hash": "238996ce83472fd4",
   "_source": "[resize/noop] window starts at 800x600 with a vertically scrollable list of 40 rows and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
   "name": "resize_same_size_noop_scroll_list_238996ce",
-  "description": "Window at 800x600 with a scrollable list of 40 rows is resized to the exact same 800x600: no event pass, zero layout passes, no paint damage and identical pixels; then a background-color override is a positive control that does produce damage and change pixels. [known failure 2026-12-03: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_c]",
+  "description": "Window at 800x600 with a scrollable list of 40 rows is resized to the exact same 800x600: no event pass, zero layout passes, no paint damage and identical pixels; then a background-color override is a positive control that does produce damage and change pixels. [known failure 2026-12-03, E97: assert_changed: assert_changed: damage was reported but NO pixel changed (the engine repainted to the same value — the stale-content signature): expected diff_count > 0, ]",
   "setup": {
     "window_width": 800,
     "window_height": 600,

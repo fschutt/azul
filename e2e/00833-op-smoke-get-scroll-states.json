@@ -1,0 +1,55 @@
+{
+  "_source_hash": "a92db3de1d3942fe",
+  "_source": "[op/smoke] drive the get_scroll_states debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_scroll_states_accepted_scroll_container_a92db3de",
+  "description": "Drive the get_scroll_states debug op against a mounted DOM with a scrollable container, assert the op is accepted, does not panic, and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r1\">One</div>",
+        "  <div class=\"row\" id=\"r2\">Two</div>",
+        "  <div class=\"row\" id=\"r3\">Three</div>",
+        "  <div class=\"row\" id=\"r4\">Four</div>",
+        "  <div class=\"row\" id=\"r5\">Five</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".row { width: 180px; height: 50px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "assert_response",
+      "type": "scroll_states"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 5
+    }
+  ]
+}

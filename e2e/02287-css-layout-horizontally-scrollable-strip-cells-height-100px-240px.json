@@ -1,0 +1,104 @@
+{
+  "_source_hash": "9725edcf9eff2304",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its height from 100px to 240px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "strip_height_override_damage_sound_scroll_strip_9725edcf",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its height from 100px to 240px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: auto; overflow-y: hidden; background: blue; }",
+        ".cell { width: 60px; height: 100%; flex-shrink: 0; background: red; border-right: 2px solid black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "_source_hash": "d7ff65ee42a0cf2c",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container hard enough that momentum keeps it moving, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "smooth_scroll_into_view_then_wheel_momentum_damage_identity_scroller_d7ff65ee",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container hard so momentum keeps it moving, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row c0\" id=\"r0\"></div>",
+        "<div class=\"row c1\" id=\"r1\"></div>",
+        "<div class=\"row c2\" id=\"r2\"></div>",
+        "<div class=\"row c3\" id=\"r3\"></div>",
+        "<div class=\"row c0\" id=\"r4\"></div>",
+        "<div class=\"row c1\" id=\"r5\"></div>",
+        "<div class=\"row c2\" id=\"target\"></div>",
+        "<div class=\"row c3\" id=\"r7\"></div>",
+        "<div class=\"row c0\" id=\"r8\"></div>",
+        "<div class=\"row c1\" id=\"r9\"></div>",
+        "<div class=\"row c2\" id=\"r10\"></div>",
+        "<div class=\"row c3\" id=\"r11\"></div>",
+        "<div class=\"row c0\" id=\"r12\"></div>",
+        "<div class=\"row c1\" id=\"r13\"></div>",
+        "<div class=\"row c2\" id=\"r14\"></div>",
+        "<div class=\"row c3\" id=\"r15\"></div>",
+        "<div class=\"row c0\" id=\"r16\"></div>",
+        "<div class=\"row c1\" id=\"r17\"></div>",
+        "<div class=\"row c2\" id=\"r18\"></div>",
+        "<div class=\"row c3\" id=\"r19\"></div>",
+        "<div class=\"row c0\" id=\"r20\"></div>",
+        "<div class=\"row c1\" id=\"r21\"></div>",
+        "<div class=\"row c2\" id=\"r22\"></div>",
+        "<div class=\"row c3\" id=\"r23\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: gray; }",
+        ".row { width: 280px; height: 100px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp0"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp1"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp2"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp3"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

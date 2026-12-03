@@ -2,7 +2,7 @@
   "_source_hash": "6bb86c1c040c2ef5",
   "_source": "[loop/bounded] trigger an idle tick that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "class_toggle_idle_tick_reaches_fixpoint_box_6bb86c1c",
-  "description": "Toggle a class on and then off again around an idle tick and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage on the last frame, with a recolour as positive control. [known failure 2026-12-03: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'ctl_before' - nothing the scenario d]",
+  "description": "Toggle a class on and then off again around an idle tick and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage on the last frame, with a recolour as positive control. [known failure 2026-12-03, E97: assert_changed: assert_changed: DEAD CONTROL (the test): nothing was repainted and a fresh render is identical to snapshot 'ctl_before' - nothing the scenario did changed]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

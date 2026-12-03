@@ -1,0 +1,71 @@
+{
+  "_source_hash": "9a06e89ce44f45d3",
+  "_source": "[css/layout] mount a red stretched flexbox filling the window and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_override_repaints_sound_flex_red_fill_9a06e89c",
+  "description": "Mount a red flex container filling the window, change align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left. [known failure 2026-12-03, E93: assert_damage_covers_changes: assert_damage_covers_changes: the damage set does NOT cover every changed pixel (under-paint → stale pixels on screen): expected 0 uncovered]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"col\">",
+        "    <div id=\"inner\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }",
+        "#col { width: 100px; background: blue; }",
+        "#inner { width: 50px; height: 40px; background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#root",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

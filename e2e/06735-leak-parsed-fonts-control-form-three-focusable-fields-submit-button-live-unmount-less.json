@@ -2,7 +2,7 @@
   "_source_hash": "3eb3c22504a7eb6f",
   "_source": "[leak/parsed_fonts-control] Mount a form with three focusable fields and a submit button, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
   "name": "unmount_releases_parsed_fonts_form_three_fields_3eb3c225",
-  "description": "Mount a form with three focusable fields and a submit button, snapshot resource counters while live, unmount and run 3 GC frames, then assert parsed_fonts is strictly less than the live snapshot. [known failure 2026-12-03: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 4, got 4]",
+  "description": "Mount a form with three focusable fields and a submit button, snapshot resource counters while live, unmount and run 3 GC frames, then assert parsed_fonts is strictly less than the live snapshot. [known failure 2026-12-03, E95: assert_resource_counts: assert_resource_counts: 'parsed_fonts' leaked / drifted from the baseline: expected lt 4, got 4]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

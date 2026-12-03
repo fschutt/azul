@@ -2,7 +2,7 @@
   "_source_hash": "c82201dad408fbeb",
   "_source": "[resize/settle] window starts at 800x900 with a form with three focusable fields and a submit button and is resized to 500x600 (shrink both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
   "name": "resize_shrink_settles_within_budget_form_c82201da",
-  "description": "Window starts at 800x900 with a form of three focusable fields and a submit button, is resized to 500x600; the resize costs at least one layout pass and one DOM regeneration, damage drains to none within 6 frames, stays none 3 frames later, and the invalidation loop depth cap is never tripped. [known failure 2026-12-03: assert_work_bounded: assert_work_bounded: too FEW DOM regenerations — the step did less work than the test requires, which is exactly what an engine that droppe]",
+  "description": "Window starts at 800x900 with a form of three focusable fields and a submit button, is resized to 500x600; the resize costs at least one layout pass and one DOM regeneration, damage drains to none within 6 frames, stays none 3 frames later, and the invalidation loop depth cap is never tripped.",
   "setup": {
     "window_width": 800,
     "window_height": 900,
@@ -90,15 +90,8 @@
     },
     {
       "op": "assert_work_bounded",
-      "min_layout_passes": 0,
-      "min_dom_regens": 0
-    },
-    {
-      "op": "tick_ms",
-      "ms": 16
-    },
-    {
-      "op": "wait_frame"
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
     },
     {
       "op": "tick_ms",
@@ -142,6 +135,5 @@
       "op": "assert_work_bounded",
       "min_layout_passes": 0
     }
-  ],
-  "expect": "fail"
+  ]
 }

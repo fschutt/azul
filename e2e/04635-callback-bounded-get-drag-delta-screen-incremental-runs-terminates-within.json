@@ -1,0 +1,81 @@
+{
+  "_source_hash": "c484e81e570aa825",
+  "_source": "[callback/bounded] call CallbackInfo::get_drag_delta_screen_incremental from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "get_drag_delta_screen_incremental_bounded_relayout_box_c484e81e",
+  "description": "Call CallbackInfo::get_drag_delta_screen_incremental from a callback during a drag and assert the event pass terminates within the relayout budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 110
+    },
+    {
+      "op": "get_drag_delta_screen_incremental"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_drag_delta_screen_incremental"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "cc077f0c18f2a8cc",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a 40-row vertical list, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "smooth_scroll_offset_matches_render_list_40_rows_cc077f0c",
-  "description": "Perform a smooth animated scroll on a 40-row vertical list, then assert the scroll offset and the rendered content agree and no stale row is left at the old offset. [known failure 2026-12-03: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "description": "Perform a smooth animated scroll on a 40-row vertical list, then assert the scroll offset and the rendered content agree and no stale row is left at the old offset. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,0 +1,114 @@
+{
+  "_source_hash": "1568fa79a0743c61",
+  "_source": "[dpi/damage] mount a 10x10 grid of coloured boxes and change the DPI scale from 1.0 to 2.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_forces_full_damage_grid_10x10_1568fa79",
+  "description": "Mount a 10x10 grid of coloured boxes, change the DPI from 96 (scale 1.0) to 192 (scale 2.0) via dpi_changed, assert at least one layout pass and DOM regeneration, FULL damage, then settle to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div></div>",
+        "<div class=\"row\"><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div></div>",
+        "<div class=\"row\"><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div></div>",
+        "<div class=\"row\"><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div></div>",
+        "<div class=\"row\"><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div></div>",
+        "<div class=\"row\"><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div></div>",
+        "<div class=\"row\"><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div></div>",
+        "<div class=\"row\"><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div></div>",
+        "<div class=\"row\"><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div></div>",
+        "<div class=\"row\"><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; }",
+        ".c { width: 30px; height: 24px; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }",
+        ".c5 { background: teal; }",
+        ".c6 { background: brown; }",
+        ".c7 { background: black; }",
+        ".c8 { background: gray; }",
+        ".c9 { background: navy; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 2.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

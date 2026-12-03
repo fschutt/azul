@@ -1,0 +1,156 @@
+{
+  "_source_hash": "53daf83299150612",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "pinch_then_drag_select_autoscroll_incremental_text_container_53daf832",
+  "description": "Pinch-zoom the content, press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure 2026-12-03, E97: assert_damage_incremental: assert_damage_incremental: paint damage is empty — nothing was repainted: expected rects, got none]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"box\">",
+        "<p class=\"l\">Line one of selectable text here</p>",
+        "<p class=\"l\">Line two of selectable text here</p>",
+        "<p class=\"l\">Line three of selectable text here</p>",
+        "<p class=\"l\">Line four of selectable text here</p>",
+        "<p class=\"l\">Line five of selectable text here</p>",
+        "<p class=\"l\">Line six of selectable text here</p>",
+        "<p class=\"l\">Line seven of selectable text here</p>",
+        "<p class=\"l\">Line eight of selectable text here</p>",
+        "<p class=\"l\">Line nine of selectable text here</p>",
+        "<p class=\"l\">Line ten of selectable text here</p>",
+        "<p class=\"l\">Line eleven of selectable text here</p>",
+        "<p class=\"l\">Line twelve of selectable text here</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 300px; height: 120px; overflow: auto; background: #eeeeee; }",
+        ".l { margin: 0; height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "start"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 60,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pinched"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "pinched",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "pinched",
+      "forbid_full": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "selected"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100,
+      "repeat": 5,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "selected",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 200,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

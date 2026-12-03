@@ -1,0 +1,125 @@
+{
+  "_source_hash": "8192dd861f5db396",
+  "_source": "[mut/seed/form] with a form with three focusable fields and a submit button mounted, run a click (the click delivered at x = inf, y = inf) on its focusable node while a timer mutates an unrelated subtree on every frame; HOSTILE VALUE: the click position, which the original line left at an ordinary value, is inf (written as the JSON string \"inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "click_inf_position_form_timer_survives_8192dd86",
+  "description": "Mount a form with three fields and a submit button, run a click at x=inf, y=inf while a timer mutates an unrelated subtree every frame, then assert the window still renders, answers finite rects, settles and takes a follow-up mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"other\"><span id=\"ticker\">0</span></div>",
+        "<div id=\"form\">",
+        "<input id=\"f1\" type=\"text\" />",
+        "<input id=\"f2\" type=\"text\" />",
+        "<input id=\"f3\" type=\"text\" />",
+        "<button id=\"submit\">Submit</button>",
+        "</div>"
+      ],
+      "css": [
+        "#other { width: 100px; height: 20px; background: #eeeeee; font-family: \"Azul Mock Mono\"; }",
+        "#form { display: flex; flex-direction: column; width: 200px; }",
+        "input { width: 150px; height: 24px; }",
+        "#submit { width: 80px; height: 30px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 16,
+      "node_id": 4,
+      "text": "tick"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "x": "inf",
+      "y": "inf",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 257
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

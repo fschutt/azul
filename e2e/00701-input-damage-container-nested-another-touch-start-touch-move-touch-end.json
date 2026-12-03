@@ -1,0 +1,164 @@
+{
+  "_source_hash": "caa39651954aa80f",
+  "_source": "[input/damage] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a touch_start / touch_move / touch_end sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "touch_scroll_nested_damage_sound_tight_40_rows_caa39651",
+  "description": "Mount a 40-row scroll container nested in a 40-row scroll container, deliver touch_start/touch_move/touch_end to the inner one, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a full redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir a\">Inner 1</div>",
+        "<div class=\"ir b\">Inner 2</div>",
+        "<div class=\"ir a\">Inner 3</div>",
+        "<div class=\"ir b\">Inner 4</div>",
+        "<div class=\"ir a\">Inner 5</div>",
+        "<div class=\"ir b\">Inner 6</div>",
+        "<div class=\"ir a\">Inner 7</div>",
+        "<div class=\"ir b\">Inner 8</div>",
+        "<div class=\"ir a\">Inner 9</div>",
+        "<div class=\"ir b\">Inner 10</div>",
+        "<div class=\"ir a\">Inner 11</div>",
+        "<div class=\"ir b\">Inner 12</div>",
+        "<div class=\"ir a\">Inner 13</div>",
+        "<div class=\"ir b\">Inner 14</div>",
+        "<div class=\"ir a\">Inner 15</div>",
+        "<div class=\"ir b\">Inner 16</div>",
+        "<div class=\"ir a\">Inner 17</div>",
+        "<div class=\"ir b\">Inner 18</div>",
+        "<div class=\"ir a\">Inner 19</div>",
+        "<div class=\"ir b\">Inner 20</div>",
+        "<div class=\"ir a\">Inner 21</div>",
+        "<div class=\"ir b\">Inner 22</div>",
+        "<div class=\"ir a\">Inner 23</div>",
+        "<div class=\"ir b\">Inner 24</div>",
+        "<div class=\"ir a\">Inner 25</div>",
+        "<div class=\"ir b\">Inner 26</div>",
+        "<div class=\"ir a\">Inner 27</div>",
+        "<div class=\"ir b\">Inner 28</div>",
+        "<div class=\"ir a\">Inner 29</div>",
+        "<div class=\"ir b\">Inner 30</div>",
+        "<div class=\"ir a\">Inner 31</div>",
+        "<div class=\"ir b\">Inner 32</div>",
+        "<div class=\"ir a\">Inner 33</div>",
+        "<div class=\"ir b\">Inner 34</div>",
+        "<div class=\"ir a\">Inner 35</div>",
+        "<div class=\"ir b\">Inner 36</div>",
+        "<div class=\"ir a\">Inner 37</div>",
+        "<div class=\"ir b\">Inner 38</div>",
+        "<div class=\"ir a\">Inner 39</div>",
+        "<div class=\"ir b\">Inner 40</div>",
+        "</div>",
+        "<div class=\"or b\">Outer 2</div>",
+        "<div class=\"or a\">Outer 3</div>",
+        "<div class=\"or b\">Outer 4</div>",
+        "<div class=\"or a\">Outer 5</div>",
+        "<div class=\"or b\">Outer 6</div>",
+        "<div class=\"or a\">Outer 7</div>",
+        "<div class=\"or b\">Outer 8</div>",
+        "<div class=\"or a\">Outer 9</div>",
+        "<div class=\"or b\">Outer 10</div>",
+        "<div class=\"or a\">Outer 11</div>",
+        "<div class=\"or b\">Outer 12</div>",
+        "<div class=\"or a\">Outer 13</div>",
+        "<div class=\"or b\">Outer 14</div>",
+        "<div class=\"or a\">Outer 15</div>",
+        "<div class=\"or b\">Outer 16</div>",
+        "<div class=\"or a\">Outer 17</div>",
+        "<div class=\"or b\">Outer 18</div>",
+        "<div class=\"or a\">Outer 19</div>",
+        "<div class=\"or b\">Outer 20</div>",
+        "<div class=\"or a\">Outer 21</div>",
+        "<div class=\"or b\">Outer 22</div>",
+        "<div class=\"or a\">Outer 23</div>",
+        "<div class=\"or b\">Outer 24</div>",
+        "<div class=\"or a\">Outer 25</div>",
+        "<div class=\"or b\">Outer 26</div>",
+        "<div class=\"or a\">Outer 27</div>",
+        "<div class=\"or b\">Outer 28</div>",
+        "<div class=\"or a\">Outer 29</div>",
+        "<div class=\"or b\">Outer 30</div>",
+        "<div class=\"or a\">Outer 31</div>",
+        "<div class=\"or b\">Outer 32</div>",
+        "<div class=\"or a\">Outer 33</div>",
+        "<div class=\"or b\">Outer 34</div>",
+        "<div class=\"or a\">Outer 35</div>",
+        "<div class=\"or b\">Outer 36</div>",
+        "<div class=\"or a\">Outer 37</div>",
+        "<div class=\"or b\">Outer 38</div>",
+        "<div class=\"or a\">Outer 39</div>",
+        "<div class=\"or b\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 200px; height: 120px; overflow: auto; background: white; }",
+        "#inner .ir { height: 24px; width: 180px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#outer .or { height: 24px; width: 380px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".a { background: #3366cc; color: white; }",
+        ".b { background: #ffcc33; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 0,
+      "x": 100,
+      "y": 100
+    },
+    {
+      "op": "touch_move",
+      "id": 0,
+      "x": 100,
+      "y": 70
+    },
+    {
+      "op": "touch_move",
+      "id": 0,
+      "x": 100,
+      "y": 40
+    },
+    {
+      "op": "touch_end",
+      "id": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

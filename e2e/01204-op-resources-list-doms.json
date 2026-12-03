@@ -1,0 +1,72 @@
+{
+  "_source_hash": "6766149ed603e89b",
+  "_source": "[op/resources] drive the list_doms debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "list_doms_resources_return_to_baseline_text_boxes_6766149e",
+  "description": "Drive the list_doms debug op against a mounted DOM, then assert every resource counter returns to its pre-op baseline after 3 GC frames. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"dom_count\":1,\"doms\":[{\"dom_id\":0,\"is_root\":true,\"node_count\":6,\"root_tag\":\"html\",\"r]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\" class=\"txt\">Hello list_doms</p>",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; background: white; }",
+        ".txt { font-family: MyFakeFamilyA, \"Azul Mock Mono\"; font-size: 14px; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "list_doms"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,79 @@
+{
+  "_source_hash": "1c6231dd8845c3f1",
+  "_source": "[css/layout] mount an image node inside a flex row and change its height from 100px to 240px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "image_height_override_repaints_flex_row_1c6231dd",
+  "description": "Mount an image node in a flex row, change its height from 100px to 240px via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div id=\"left\"></div>",
+        "    <img id=\"pic\" />",
+        "    <div id=\"right\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; align-items: flex-start; }",
+        "#left { width: 60px; height: 50px; background: green; flex-shrink: 0; }",
+        "#pic { width: 100px; height: 100px; background-color: red; flex-shrink: 0; }",
+        "#right { width: 60px; height: 50px; background: blue; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pic"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{
+  "_source_hash": "f1ed84b731db4570",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then wheel-scroll the container hard enough that momentum keeps it moving, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "tab_switch_wheel_momentum_rescroll_reaches_fixpoint_tabbed_panels_f1ed84b7",
+  "description": "Switch a tab so a whole subtree is replaced, wheel-scroll the container with momentum, switch again and re-run the wheel on the replacing subtree, then assert the stages were entered in order and everything settled to a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 1 of the expected stage(s) were never entered: expected damage_patch -> scroll_started -> scroll_animating, got missing [scroll_an]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"ta\"></div><div class=\"tab\" id=\"tb\"></div><div class=\"tab\" id=\"tc\"></div></div>",
+        "<div class=\"panel\" id=\"pa\"><div class=\"tall a\"></div></div>",
+        "<div class=\"panel off\" id=\"pb\"><div class=\"tall b\"></div></div>",
+        "<div class=\"panel off\" id=\"pc\"><div class=\"tall c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 60px; height: 40px; background: gray; }",
+        ".panel { width: 400px; height: 260px; overflow: auto; }",
+        ".off { display: none; }",
+        ".tall { width: 380px; height: 2000px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }",
+        ".c { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pa",
+      "classes": [
+        "panel",
+        "off"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pb",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pb",
+      "classes": [
+        "panel",
+        "off"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pc",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_patch",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

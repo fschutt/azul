@@ -1,0 +1,82 @@
+{
+  "_source_hash": "f99ef89146f059ed",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma delta epsilon\" so it wraps onto at least two visual lines, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 14} and wait_frame, then call inspect_move_cursor_down on #ed and keep its result, then call move_cursor_down {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_down predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "inspect_move_down_matches_move_cursor_down_contenteditable_wrapped_f99ef891",
+  "description": "In a wrapped 120px contenteditable div#ed with the caret at byte 14, the cursor inspect_move_cursor_down predicts must equal the cursor get_node_cursor_position reports after move_cursor_down.",
+  "pending": "assert_response cannot compare two step answers: it takes only literal expected values and cannot reference the earlier inspect_move_cursor_down result, so the equality (same byte, same affinity) is approximated by checking that both cursors are real and strictly below byte 14.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">alpha beta gamma delta epsilon</div>"
+      ],
+      "css": [
+        "#ed { width: 120px; font-size: 16px; font-family: \"Azul Mock Mono\"; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 14
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_down",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "at_least": 15
+    },
+    {
+      "op": "move_cursor_down",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "at_least": 15
+    }
+  ]
+}

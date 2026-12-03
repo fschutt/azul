@@ -1,0 +1,95 @@
+{
+  "_source_hash": "3dc4feeaeadd88dc",
+  "_source": "[cross/X10] run a text-selection drag across the node and abort it halfway with an Escape keypress, then assert invariant X10 still holds: no manager key refers to a node that no longer exists",
+  "name": "selection_drag_escape_abort_x10_text_block_3dc4feea",
+  "description": "Run a text-selection drag across a text node, abort it halfway with an Escape keypress, then assert cross-manager invariant X10 (no manager key refers to a nonexistent node) holds.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"para\" class=\"txt\">Hello selectable world of text for drag</p>",
+        "<p id=\"other\" class=\"txt\">Second paragraph of selectable text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".txt { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; margin: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#para"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 22,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 22
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 24
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 160,
+      "y": 24,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{
+  "_source_hash": "15e9bd45d84454e4",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert every resource counter returns to the pre-composition baseline",
+  "name": "smooth_scroll_into_view_then_thumb_drag_resources_return_baseline_15e9bd45",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div class=\"item\">Item 1</div>",
+        "  <div class=\"item\">Item 2</div>",
+        "  <div class=\"item\">Item 3</div>",
+        "  <div class=\"item\">Item 4</div>",
+        "  <div class=\"item\">Item 5</div>",
+        "  <div class=\"item\">Item 6</div>",
+        "  <div class=\"item\">Item 7</div>",
+        "  <div class=\"item\">Item 8</div>",
+        "  <div class=\"item\">Item 9</div>",
+        "  <div class=\"item\">Item 10</div>",
+        "  <div class=\"item\">Item 11</div>",
+        "  <div class=\"item\">Item 12</div>",
+        "  <div class=\"item\">Item 13</div>",
+        "  <div class=\"item\">Item 14</div>",
+        "  <div class=\"item\">Item 15</div>",
+        "  <div class=\"item\">Item 16</div>",
+        "  <div class=\"item\">Item 17</div>",
+        "  <div class=\"item\">Item 18</div>",
+        "  <div class=\"item\">Item 19</div>",
+        "  <div class=\"item\" id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".pic { width: 40px; height: 40px; }",
+        ".item { height: 40px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; border-bottom: 1px solid #889; }",
+        "#target { background: #e44; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "green"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 150,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

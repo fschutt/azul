@@ -2,7 +2,7 @@
   "_source_hash": "ed9c2ae51b7c41b3",
   "_source": "[cross/X10] run typing into the node until an undo stack is recorded against it to completion and assert invariant X10: no manager key refers to a node that no longer exists",
   "name": "x10_no_stale_manager_keys_after_typing_undo_contenteditable_ed9c2ae5",
-  "description": "Type into a focused contenteditable until an undo stack is recorded against it, then assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03: text_input: No focused node - text input requires focus on contenteditable]",
+  "description": "Type into a focused contenteditable until an undo stack is recorded against it, then assert cross-manager invariant X10: no manager key refers to a node that no longer exists. [known failure 2026-12-03, E97: text_input: No focused node - text input requires focus on contenteditable]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

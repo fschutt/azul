@@ -1,0 +1,71 @@
+{
+  "_source_hash": "adc97a3a0c585651",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaint_sound_selectable_text_adc97a3a",
+  "description": "Mount a flex paragraph of selectable text, switch flex-direction from row to column via set_node_css_override, and assert the change repaints and the damage covers every changed pixel with no stale under-paint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"flow\">",
+        "    <div class=\"w a\" id=\"w1\">Alpha text</div>",
+        "    <div class=\"w b\" id=\"w2\">Beta text</div>",
+        "    <div class=\"w c\" id=\"w3\">Gamma text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#flow { display: flex; flex-direction: row; }",
+        ".w { width: 100px; height: 40px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; user-select: text; }",
+        ".a { background: red; }",
+        ".b { background: green; }",
+        ".c { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#flow",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

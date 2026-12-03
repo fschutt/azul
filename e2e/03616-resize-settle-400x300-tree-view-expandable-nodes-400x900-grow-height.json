@@ -1,0 +1,114 @@
+{
+  "_source_hash": "c515e09298e2802e",
+  "_source": "[resize/settle] window starts at 400x300 with a tree view with expandable nodes and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_height_settles_tree_view_c515e092",
+  "description": "Resize a 400x300 window with an expandable tree view to 400x900 and assert the resize cost at least one layout pass and one DOM regeneration, that damage settles to none within 6 frames, stays at none 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <div class=\"label\" id=\"l1\">Root</div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\">",
+        "        <div class=\"label\" id=\"l2\">Folder A</div>",
+        "        <div class=\"children\" id=\"c2\">",
+        "          <div class=\"leaf\" id=\"f1\">File 1</div>",
+        "          <div class=\"leaf\" id=\"f2\">File 2</div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n3\">",
+        "        <div class=\"label\" id=\"l3\">Folder B</div>",
+        "        <div class=\"children\" id=\"c3\">",
+        "          <div class=\"leaf\" id=\"f3\">File 3</div>",
+        "          <div class=\"leaf\" id=\"f4\">File 4</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { display: flex; flex-direction: column; width: 400px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: column; }",
+        ".label { height: 24px; background: #dde; }",
+        ".children { display: flex; flex-direction: column; padding-left: 16px; }",
+        ".leaf { height: 20px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 400
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

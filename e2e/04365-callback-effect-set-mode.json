@@ -1,0 +1,70 @@
+{
+  "_source_hash": "2cadc2cdcc4f24c2",
+  "_source": "[callback/effect] call CallbackInfo::set_mode from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_mode_dark_refreshes_frame_media_box_2cadc2cd",
+  "description": "Call CallbackInfo::set_mode (dark) from a callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; background: #ff0000; }",
+        "@media (prefers-color-scheme: dark) {",
+        "  #frame { background: #202020; }",
+        "  #box { background: #0000ff; }",
+        "}"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_mode",
+      "mode": "light"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_mode",
+      "mode": "dark"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

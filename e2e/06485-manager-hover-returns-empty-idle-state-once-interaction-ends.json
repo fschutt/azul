@@ -2,7 +2,7 @@
   "_source_hash": "cf91a91dfcb3e3f9",
   "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it returns to an empty/idle state once the interaction ends",
   "name": "hover_manager_returns_idle_after_mouse_leaves_box_cf91a91d",
-  "description": "Move the mouse over a node so the hover manager tracks it, then move it away and assert the hover manager returns to an empty/idle state. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [] moved, got 'hover' moved but was not liste]",
+  "description": "Move the mouse over a node so the hover manager tracks it, then move it away and assert the hover manager returns to an empty/idle state. [known failure 2026-12-03, E97: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [] moved, got 'hover' moved but was not listed in 'chan]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

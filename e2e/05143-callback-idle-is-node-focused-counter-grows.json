@@ -2,7 +2,7 @@
   "_source_hash": "62317bb00d41e7cd",
   "_source": "[callback/idle] call CallbackInfo::is_node_focused on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "is_node_focused_idle_20_frames_no_damage_counters_flat_62317bb0",
-  "description": "Call CallbackInfo::is_node_focused on each of 20 idle frames and assert the window still reaches no damage and no work counter grows. [known failure 2026-12-03: assert_response: assert_response: the previous step returned NO response data (an op that answers `ok` with nothing is doing nothing — see the zombie-op catch-a]",
+  "description": "Call CallbackInfo::is_node_focused on each of 20 idle frames and assert the window still reaches no damage and no work counter grows.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -277,16 +277,16 @@
       "node_id": "#a"
     },
     {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
       "op": "tick_ms",
       "ms": 16
     },
     {
       "op": "wait_frame"
-    },
-    {
-      "op": "assert_response",
-      "path": "result",
-      "equals": true
     },
     {
       "op": "assert_damage",
@@ -312,6 +312,5 @@
       "font_hash_to_families": "eq",
       "font_chain_cache": "eq"
     }
-  ],
-  "expect": "fail"
+  ]
 }

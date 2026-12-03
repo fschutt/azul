@@ -2,7 +2,7 @@
   "_source_hash": "d88a36a74100b2af",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then pinch-zoom the content, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "caret_blink_then_pinch_pixel_identity_contenteditable_d88a36a7",
-  "description": "Focus a contenteditable node, blink the caret, then pinch-zoom the content, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure 2026-12-03: unsupported_callback_change: e2e runner: CallbackChange::InjectNativeGesture is not supported by the headless runner (no platform gesture source) — this scenari]",
+  "description": "Focus a contenteditable node, blink the caret, then pinch-zoom the content, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [pending 2026-12-03: the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -123,5 +123,5 @@
       "pixel_identity": true
     }
   ],
-  "expect": "fail"
+  "pending": "the headless runner cannot execute this scenario faithfully: it has no host for the change it makes (ledger E92): CallbackChange::InjectNativeGesture is not supported by the headless runner"
 }

@@ -1,0 +1,110 @@
+{
+  "_source_hash": "fe930305345547d2",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_longpress_menu_smooth_scroll_incremental_damage_fe930305",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, start a smooth scroll_into_view towards an off-screen node, let the scroll animation finish, and assert every repaint along the way was an incremental patch and never a full redraw. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"target\"></div>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"band a\"></div>",
+        "    <div class=\"band b\"></div>",
+        "    <div class=\"band c\"></div>",
+        "    <div class=\"band d\"></div>",
+        "    <div id=\"far\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#target { width: 100px; height: 50px; background: green; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".band { width: 280px; height: 200px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: orange; }",
+        ".c { background: purple; }",
+        ".d { background: teal; }",
+        "#far { width: 280px; height: 40px; background: red; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "long_press",
+      "x": 20,
+      "y": 20,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 60,
+      "frame_each": true
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 640,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

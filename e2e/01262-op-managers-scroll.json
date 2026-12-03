@@ -1,0 +1,97 @@
+{
+  "_source_hash": "053e5b50718c6c5e",
+  "_source": "[op/managers] drive the scroll debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "scroll_op_manager_invariants_scroll_container_053e5b50",
+  "description": "Drive the scroll debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r1\">One</div>",
+        "<div class=\"row\" id=\"r2\">Two</div>",
+        "<div class=\"row\" id=\"r3\">Three</div>",
+        "<div class=\"row\" id=\"r4\">Four</div>",
+        "<div class=\"row\" id=\"r5\">Five</div>",
+        "<div class=\"row\" id=\"r6\">Six</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".row { width: 180px; height: 50px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; background: lightgray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll",
+      "x": 100,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 60
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 40
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 100
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#list",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

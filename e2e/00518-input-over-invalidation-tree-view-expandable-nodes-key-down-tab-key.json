@@ -1,0 +1,102 @@
+{
+  "_source_hash": "b995650488a458cc",
+  "_source": "[input/over-invalidation] mount a tree view with expandable nodes and deliver a key_down of the Tab key to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "key_tab_no_over_invalidation_tree_view_b9956504",
+  "description": "Mount a tree view with expandable nodes, deliver a Tab key_down that changes nothing, assert no damage, identical pixels and no layout or DOM regeneration, then recolour a node as a positive control that must repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><span class=\"toggle\">+</span><span class=\"label\">src</span></div>",
+        "  <div class=\"children\" id=\"c1\">",
+        "    <div class=\"node leaf\" id=\"n2\"><span class=\"toggle\">-</span><span class=\"label\">main.rs</span></div>",
+        "    <div class=\"node leaf\" id=\"n3\"><span class=\"toggle\">-</span><span class=\"label\">lib.rs</span></div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n4\"><span class=\"toggle\">+</span><span class=\"label\">docs</span></div>",
+        "  <div class=\"node\" id=\"n5\"><span class=\"toggle\">+</span><span class=\"label\">tests</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { width: 300px; background: white; }",
+        "#tree { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: row; height: 24px; background: #dddddd; }",
+        ".leaf { background: #bbddbb; }",
+        ".children { padding-left: 20px; }",
+        ".toggle { width: 20px; color: black; }",
+        ".label { color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "Tab"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

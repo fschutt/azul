@@ -1,0 +1,105 @@
+{
+  "_source_hash": "04704321c72b103c",
+  "_source": "[op/interleave] drive the accessibility_action debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "a11y_action_during_smooth_scroll_settles_scroll_list_04704321",
+  "description": "Drive accessibility_action (focus a button) while a smooth scroll_into_view started earlier is still animating, then assert the scroll reaches its target, the focus landed, and the window settles. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 5000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<button id=\"btn\" tabindex=\"0\">Go</button>",
+        "<div id=\"list\">",
+        "<div class=\"item\" id=\"item-0\">0</div>",
+        "<div class=\"item\" id=\"item-1\">1</div>",
+        "<div class=\"item\" id=\"item-2\">2</div>",
+        "<div class=\"item\" id=\"item-3\">3</div>",
+        "<div class=\"item\" id=\"item-4\">4</div>",
+        "<div class=\"item\" id=\"item-5\">5</div>",
+        "<div class=\"item\" id=\"item-6\">6</div>",
+        "<div class=\"item\" id=\"item-7\">7</div>",
+        "<div class=\"item\" id=\"item-8\">8</div>",
+        "<div class=\"item\" id=\"item-9\">9</div>",
+        "<div class=\"item\" id=\"item-10\">10</div>",
+        "<div class=\"item\" id=\"item-11\">11</div>",
+        "<div class=\"item\" id=\"item-12\">12</div>",
+        "<div class=\"item\" id=\"item-13\">13</div>",
+        "<div class=\"item\" id=\"item-14\">14</div>",
+        "<div class=\"item\" id=\"item-15\">15</div>",
+        "<div class=\"item\" id=\"item-16\">16</div>",
+        "<div class=\"item\" id=\"item-17\">17</div>",
+        "<div class=\"item\" id=\"item-18\">18</div>",
+        "<div class=\"item\" id=\"item-19\">19</div>",
+        "<div class=\"item\" id=\"item-20\">20</div>",
+        "<div class=\"item\" id=\"item-21\">21</div>",
+        "<div class=\"item\" id=\"item-22\">22</div>",
+        "<div class=\"item\" id=\"item-23\">23</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 80px; height: 30px; background: green; }",
+        "#list { width: 300px; height: 100px; overflow: auto; background: gray; }",
+        ".item { width: 280px; height: 50px; background: blue; border: 0; margin: 0; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#item-20 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#item-20",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 30
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#btn",
+      "action": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 1000,
+      "tolerance": 2
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "btn"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

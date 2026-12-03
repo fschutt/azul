@@ -2,7 +2,7 @@
   "_source_hash": "38ff59f27893b424",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert no manager key points at a dead node at any checkpoint",
   "name": "focus_blink_then_smooth_scroll_manager_invariants_contenteditable_38ff59f2",
-  "description": "Focus a contenteditable node and blink its caret, then start a smooth scroll_into_view towards an off-screen node, and assert after each step that no manager key points at a dead node. [known failure 2026-12-03: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: after scroll_into_view, target (0, 6]",
+  "description": "Focus a contenteditable node and blink its caret, then start a smooth scroll_into_view towards an off-screen node, and assert after each step that no manager key points at a dead node. [known failure 2026-12-03, E97: assert_manager_invariants: assert_manager_invariants: 1 invariant violation(s): expected no dangling manager state, got X1: after scroll_into_view, target (0, 6) spans y ]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

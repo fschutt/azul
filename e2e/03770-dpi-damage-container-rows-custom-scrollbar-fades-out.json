@@ -1,0 +1,186 @@
+{
+  "_source_hash": "d15988640b9ffb0b",
+  "_source": "[dpi/damage] mount a container of 40 rows with a custom scrollbar that fades out and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_scrollbar_rows_d1598864",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, change DPI from 2.0 to 1.0, assert at least one layout pass and DOM regeneration, FULL damage, then settle to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\">Row 1</div>",
+        "  <div class=\"row\">Row 2</div>",
+        "  <div class=\"row\">Row 3</div>",
+        "  <div class=\"row\">Row 4</div>",
+        "  <div class=\"row\">Row 5</div>",
+        "  <div class=\"row\">Row 6</div>",
+        "  <div class=\"row\">Row 7</div>",
+        "  <div class=\"row\">Row 8</div>",
+        "  <div class=\"row\">Row 9</div>",
+        "  <div class=\"row\">Row 10</div>",
+        "  <div class=\"row\">Row 11</div>",
+        "  <div class=\"row\">Row 12</div>",
+        "  <div class=\"row\">Row 13</div>",
+        "  <div class=\"row\">Row 14</div>",
+        "  <div class=\"row\">Row 15</div>",
+        "  <div class=\"row\">Row 16</div>",
+        "  <div class=\"row\">Row 17</div>",
+        "  <div class=\"row\">Row 18</div>",
+        "  <div class=\"row\">Row 19</div>",
+        "  <div class=\"row\">Row 20</div>",
+        "  <div class=\"row\">Row 21</div>",
+        "  <div class=\"row\">Row 22</div>",
+        "  <div class=\"row\">Row 23</div>",
+        "  <div class=\"row\">Row 24</div>",
+        "  <div class=\"row\">Row 25</div>",
+        "  <div class=\"row\">Row 26</div>",
+        "  <div class=\"row\">Row 27</div>",
+        "  <div class=\"row\">Row 28</div>",
+        "  <div class=\"row\">Row 29</div>",
+        "  <div class=\"row\">Row 30</div>",
+        "  <div class=\"row\">Row 31</div>",
+        "  <div class=\"row\">Row 32</div>",
+        "  <div class=\"row\">Row 33</div>",
+        "  <div class=\"row\">Row 34</div>",
+        "  <div class=\"row\">Row 35</div>",
+        "  <div class=\"row\">Row 36</div>",
+        "  <div class=\"row\">Row 37</div>",
+        "  <div class=\"row\">Row 38</div>",
+        "  <div class=\"row\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; border-bottom: 1px solid #335; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "hidpi_factor",
+      "expected": 1.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

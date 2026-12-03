@@ -2,7 +2,7 @@
   "_source_hash": "4213f6d0447553fe",
   "_source": "[manager/permission] exercise the permission manager by requesting a permission from a callback, then assert it acquires state on the first relevant event",
   "name": "permission_manager_acquires_state_on_request_notification_4213f6d0",
-  "description": "Request the notification permission through a CallbackInfo method and assert the permission manager, empty before, holds state afterwards and is the only manager that changed. [known failure 2026-12-03: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [permission] moved, got 'permission' was list]",
+  "description": "Request the notification permission through a CallbackInfo method and assert the permission manager, empty before, holds state afterwards and is the only manager that changed. [known failure 2026-12-03, E97: assert_only_managers_changed: assert_only_managers_changed: 1 manager(s) disagree with 'changed': expected exactly [permission] moved, got 'permission' was listed in 'cha]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

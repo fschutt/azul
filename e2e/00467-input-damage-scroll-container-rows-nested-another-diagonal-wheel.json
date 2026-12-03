@@ -1,0 +1,178 @@
+{
+  "_source_hash": "d35a36c992359eb1",
+  "_source": "[input/damage] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "diagonal_wheel_nested_scroll_damage_sound_tight_d35a36c9",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, deliver a diagonal wheel scroll, and assert the repaint is sound and tight against the pre-event snapshot, matches the full-repaint oracle, and is a bounded patch. [known failure 2026-12-03, E93: assert_damage_sound: assert_damage_sound: UNDER-PAINT — the paint damage set does not cover every changed pixel, so those pixels are stale on a real screen: expected 0 un]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir c0\">I1</div>",
+        "<div class=\"ir c1\">I2</div>",
+        "<div class=\"ir c2\">I3</div>",
+        "<div class=\"ir c0\">I4</div>",
+        "<div class=\"ir c1\">I5</div>",
+        "<div class=\"ir c2\">I6</div>",
+        "<div class=\"ir c0\">I7</div>",
+        "<div class=\"ir c1\">I8</div>",
+        "<div class=\"ir c2\">I9</div>",
+        "<div class=\"ir c0\">I10</div>",
+        "<div class=\"ir c1\">I11</div>",
+        "<div class=\"ir c2\">I12</div>",
+        "<div class=\"ir c0\">I13</div>",
+        "<div class=\"ir c1\">I14</div>",
+        "<div class=\"ir c2\">I15</div>",
+        "<div class=\"ir c0\">I16</div>",
+        "<div class=\"ir c1\">I17</div>",
+        "<div class=\"ir c2\">I18</div>",
+        "<div class=\"ir c0\">I19</div>",
+        "<div class=\"ir c1\">I20</div>",
+        "<div class=\"ir c2\">I21</div>",
+        "<div class=\"ir c0\">I22</div>",
+        "<div class=\"ir c1\">I23</div>",
+        "<div class=\"ir c2\">I24</div>",
+        "<div class=\"ir c0\">I25</div>",
+        "<div class=\"ir c1\">I26</div>",
+        "<div class=\"ir c2\">I27</div>",
+        "<div class=\"ir c0\">I28</div>",
+        "<div class=\"ir c1\">I29</div>",
+        "<div class=\"ir c2\">I30</div>",
+        "<div class=\"ir c0\">I31</div>",
+        "<div class=\"ir c1\">I32</div>",
+        "<div class=\"ir c2\">I33</div>",
+        "<div class=\"ir c0\">I34</div>",
+        "<div class=\"ir c1\">I35</div>",
+        "<div class=\"ir c2\">I36</div>",
+        "<div class=\"ir c0\">I37</div>",
+        "<div class=\"ir c1\">I38</div>",
+        "<div class=\"ir c2\">I39</div>",
+        "<div class=\"ir c0\">I40</div>",
+        "</div>",
+        "<div class=\"or c0\">O1</div>",
+        "<div class=\"or c1\">O2</div>",
+        "<div class=\"or c2\">O3</div>",
+        "<div class=\"or c0\">O4</div>",
+        "<div class=\"or c1\">O5</div>",
+        "<div class=\"or c2\">O6</div>",
+        "<div class=\"or c0\">O7</div>",
+        "<div class=\"or c1\">O8</div>",
+        "<div class=\"or c2\">O9</div>",
+        "<div class=\"or c0\">O10</div>",
+        "<div class=\"or c1\">O11</div>",
+        "<div class=\"or c2\">O12</div>",
+        "<div class=\"or c0\">O13</div>",
+        "<div class=\"or c1\">O14</div>",
+        "<div class=\"or c2\">O15</div>",
+        "<div class=\"or c0\">O16</div>",
+        "<div class=\"or c1\">O17</div>",
+        "<div class=\"or c2\">O18</div>",
+        "<div class=\"or c0\">O19</div>",
+        "<div class=\"or c1\">O20</div>",
+        "<div class=\"or c2\">O21</div>",
+        "<div class=\"or c0\">O22</div>",
+        "<div class=\"or c1\">O23</div>",
+        "<div class=\"or c2\">O24</div>",
+        "<div class=\"or c0\">O25</div>",
+        "<div class=\"or c1\">O26</div>",
+        "<div class=\"or c2\">O27</div>",
+        "<div class=\"or c0\">O28</div>",
+        "<div class=\"or c1\">O29</div>",
+        "<div class=\"or c2\">O30</div>",
+        "<div class=\"or c0\">O31</div>",
+        "<div class=\"or c1\">O32</div>",
+        "<div class=\"or c2\">O33</div>",
+        "<div class=\"or c0\">O34</div>",
+        "<div class=\"or c1\">O35</div>",
+        "<div class=\"or c2\">O36</div>",
+        "<div class=\"or c0\">O37</div>",
+        "<div class=\"or c1\">O38</div>",
+        "<div class=\"or c2\">O39</div>",
+        "<div class=\"or c0\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 260px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 260px; height: 150px; overflow: auto; background: white; }",
+        "#inner .ir { width: 500px; height: 25px; flex-shrink: 0; }",
+        "#outer .or { width: 500px; height: 25px; flex-shrink: 0; }",
+        ".c0 { background: #cc3333; }",
+        ".c1 { background: #33aa33; }",
+        ".c2 { background: #3333cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 80,
+      "delta_x": -40,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#inner",
+      "y": 120
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

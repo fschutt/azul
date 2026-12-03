@@ -2,7 +2,7 @@
   "_source_hash": "5b43f2bfc3ce0b93",
   "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
   "name": "compose_scroll_then_drag_select_fixpoint_virtual_view_list_5b43f2bf",
-  "description": "Scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert the stages scroll_started, drag_active and selection_grew are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> drag_active -> selection_grew, got missing [dr]",
+  "description": "Scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert the stages scroll_started, drag_active and selection_grew are entered in that order and everything settles to a fixpoint. [known failure 2026-12-03, E97: assert_composition: assert_composition: 2 of the expected stage(s) were never entered: expected scroll_started -> drag_active -> selection_grew, got missing [drag_active,]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

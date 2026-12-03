@@ -1,0 +1,125 @@
+{
+  "_source_hash": "ca70ce3a6b8d65ca",
+  "_source": "[callback/leak] call CallbackInfo::get_all_children_nodes 500 times in a row from one click callback and assert every resource counter is back at the snapshot taken before the loop, sampling at iteration 1, 100 and 500 so a sawtooth cannot hide between two samples",
+  "name": "get_all_children_nodes_repeat_leaks_no_resources_text_and_image_ca70ce3a",
+  "description": "Call CallbackInfo::get_all_children_nodes 500 times in a row and assert every resource counter is back at the pre-loop snapshot, sampled after iteration 1, 100 and 500.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div id=\"a\" class=\"item\">Alpha</div>",
+        "  <div id=\"b\" class=\"item\">Beta</div>",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#list { display: flex; flex-direction: row; width: 400px; height: 100px; background: white; }",
+        ".item { font-family: \"Azul Mock Mono\"; font-size: 14px; width: 80px; height: 40px; background: blue; color: white; }",
+        ".pic { width: 40px; height: 40px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#list"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#list",
+      "repeat": 99
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#list",
+      "repeat": 400
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 3
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

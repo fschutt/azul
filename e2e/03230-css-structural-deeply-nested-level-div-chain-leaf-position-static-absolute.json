@@ -2,7 +2,7 @@
   "_source_hash": "b875f399de0cfb11",
   "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its position from static to absolute via set_node_css_override, assert every manager key still points at a live node afterwards",
   "name": "position_static_to_absolute_manager_keys_live_nested_chain_b875f399",
-  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's position from static to absolute via set_node_css_override, and assert every manager key still points at a live node. [known failure 2026-12-03: assert_css: assert_css: '#leaf' position mismatch: expected absolute, got Position(Exact(Absolute))]",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's position from static to absolute via set_node_css_override, and assert every manager key still points at a live node. [known failure 2026-12-03, E97: assert_css: assert_css: '#leaf' position mismatch: expected absolute, got Position(Exact(Absolute))]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

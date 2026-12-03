@@ -1,0 +1,105 @@
+{
+  "_source_hash": "8429351e358cb876",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its white-space from normal to nowrap via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "white_space_nowrap_repaint_damage_sound_scroll_list_8429351e",
+  "description": "Mount a vertically scrollable list of 40 rows, switch its white-space from normal to nowrap via set_node_css_override, and assert the change repaints, the damage covers every differing pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 01 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 02 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 03 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 04 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 05 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 06 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 07 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 08 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 09 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 10 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 11 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 12 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 13 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 14 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 15 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 16 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 17 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 18 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 19 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 20 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 21 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 22 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 23 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 24 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 25 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 26 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 27 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 28 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 29 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 30 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 31 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 32 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 33 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 34 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 35 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 36 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 37 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 38 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 39 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "<div class=\"row\">Row 40 lorem ipsum dolor sit amet consectetur adipiscing elit</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 300px; overflow-y: scroll; overflow-x: hidden; white-space: normal; background: #ddeeff; }",
+        ".row { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: #aaccee; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

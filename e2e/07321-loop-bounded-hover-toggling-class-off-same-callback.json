@@ -2,7 +2,7 @@
   "_source_hash": "7a83cfd032c00722",
   "_source": "[loop/bounded] trigger a hover that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "hover_class_toggle_reaches_fixpoint_box_7a83cfd0",
-  "description": "Hover a box whose :hover restyles it while its class is toggled on and off, and assert relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage. [known failure 2026-12-03: assert_idle_frames: assert_idle_frames: the window repainted by frame 18 of 20 (+288 ms) with no input: expected paint damage = none, present damage = none, got]",
+  "description": "Hover a box whose :hover restyles it while its class is toggled on and off, and assert relayouts stay under the cap, the depth cap is not hit, and the window settles to no damage. [known failure 2026-12-03, E97: assert_idle_frames: assert_idle_frames: the window repainted by frame 18 of 20 (+288 ms) with no input: expected paint damage = none, present damage = none, got paint rec]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

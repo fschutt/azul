@@ -1,0 +1,121 @@
+{
+  "_source_hash": "672093f24f56670d",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then switch a tab so a whole subtree is replaced, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "scroll_into_view_then_tab_switch_reaches_fixpoint_scroller_672093f2",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, switch a tab so a whole subtree is replaced, and assert the stages scroll_started, scroll_animating, damage_patch are entered in order and everything settles. [known failure 2026-12-03, E97: wait_settled: wait_settled: the window was still moving after 3000 ms of engine time: a scroll easing]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab-a\" class=\"tab\"></div>",
+        "    <div id=\"tab-b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"panel-a\" class=\"pane\">",
+        "    <div id=\"scroller\">",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div class=\"row r1\"></div>",
+        "      <div class=\"row r2\"></div>",
+        "      <div id=\"target\" class=\"row hot\"></div>",
+        "    </div>",
+        "  </div>",
+        "  <div id=\"panel-b\" class=\"pane hidden\">",
+        "    <div class=\"blk g1\"></div>",
+        "    <div class=\"blk g2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 150px; height: 40px; flex-shrink: 0; }",
+        ".r1 { background: blue; }",
+        ".r2 { background: green; }",
+        ".hot { background: red; }",
+        ".blk { width: 120px; height: 60px; }",
+        ".g1 { background: orange; }",
+        ".g2 { background: purple; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel-a",
+      "classes": [
+        "pane",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel-b",
+      "classes": [
+        "pane"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "damage_patch"
+      ]
+    }
+  ],
+  "expect": "fail"
+}

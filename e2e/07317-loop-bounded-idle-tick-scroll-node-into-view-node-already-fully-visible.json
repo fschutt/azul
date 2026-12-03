@@ -2,7 +2,7 @@
   "_source_hash": "437ebdc9d0ee8171",
   "_source": "[loop/bounded] trigger an idle tick that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
   "name": "scroll_into_view_visible_node_reaches_fixpoint_idle_tick_437ebdc9",
-  "description": "Trigger an idle tick that calls scroll_into_view on an already fully visible node, assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and no damage instead of redrawing forever. [known failure 2026-12-03: assert_scroll: assert_scroll: node '#list' is not scrollable or has no scroll state]",
+  "description": "Trigger an idle tick that calls scroll_into_view on an already fully visible node, assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and no damage instead of redrawing forever. [known failure 2026-12-03, E97: assert_scroll: assert_scroll: node '#list' is not scrollable or has no scroll state]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

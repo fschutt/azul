@@ -1,0 +1,65 @@
+{
+  "_source_hash": "4c3914561152b76a",
+  "_source": "[op/bounded] drive the set_theme debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "set_theme_bounded_relayouts_flex_row_4c391456",
+  "description": "Mount a DOM, switch the app theme with set_theme, and assert the op costs a bounded number of relayout iterations without tripping the event recursion depth cap. [known failure 2026-12-03, E97: assert_response: assert_response: the response has no 'result': expected result, got {\"theme\":\"flora\"}]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_theme",
+      "theme": "flora"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "flora"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_relayouts": 4
+    }
+  ],
+  "expect": "fail"
+}

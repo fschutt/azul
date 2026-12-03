@@ -1,0 +1,93 @@
+{
+  "_source_hash": "dd3859248892a3ef",
+  "_source": "[resize/damage] window starts at 400x300 with a sticky header above a scrolling body and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_width_grow_bounded_damage_sticky_header_scroll_body_dd385924",
+  "description": "Mount a sticky header above a scrolling body at 400x300, grow only the width to 1200x300 via a resize event, assert at least one layout pass and one DOM regeneration happen and that the repaint damage is a bounded patch rather than a full-window redraw. [known failure 2026-12-03, E96: assert_damage: assert_damage: paint damage area too large: expected <= 0.7000 of the window, got 0.8100]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 100%; height: 300px; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 40px; width: 100%; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#body { flex-grow: 1; height: 260px; width: 100%; overflow: auto; }",
+        ".row { width: 100%; height: 80px; flex-shrink: 0; }",
+        ".r1 { background: #cc3333; }",
+        ".r2 { background: #33cc33; }",
+        ".r3 { background: #3333cc; }",
+        ".r4 { background: #cccc33; }",
+        ".r5 { background: #33cccc; }",
+        ".r6 { background: #cc33cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#header"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1200
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.7
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.7
+    }
+  ],
+  "expect": "fail"
+}

@@ -1,0 +1,80 @@
+{
+  "_source_hash": "7c2fc53aa6103324",
+  "_source": "[input/bounded] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and deliver a touch_start / touch_move / touch_end sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "touch_drag_work_bounded_nested_scrollers_7c2fc53a",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, deliver touch_start/touch_move/touch_end, and assert exactly one event pass, zero DOM regenerations, at least one layout pass and the recursion depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\">i1</div><div class=\"irow\">i2</div><div class=\"irow\">i3</div><div class=\"irow\">i4</div><div class=\"irow\">i5</div>",
+        "    <div class=\"irow\">i6</div><div class=\"irow\">i7</div><div class=\"irow\">i8</div><div class=\"irow\">i9</div><div class=\"irow\">i10</div>",
+        "    <div class=\"irow\">i11</div><div class=\"irow\">i12</div><div class=\"irow\">i13</div><div class=\"irow\">i14</div><div class=\"irow\">i15</div>",
+        "    <div class=\"irow\">i16</div><div class=\"irow\">i17</div><div class=\"irow\">i18</div><div class=\"irow\">i19</div><div class=\"irow\">i20</div>",
+        "    <div class=\"irow\">i21</div><div class=\"irow\">i22</div><div class=\"irow\">i23</div><div class=\"irow\">i24</div><div class=\"irow\">i25</div>",
+        "    <div class=\"irow\">i26</div><div class=\"irow\">i27</div><div class=\"irow\">i28</div><div class=\"irow\">i29</div><div class=\"irow\">i30</div>",
+        "    <div class=\"irow\">i31</div><div class=\"irow\">i32</div><div class=\"irow\">i33</div><div class=\"irow\">i34</div><div class=\"irow\">i35</div>",
+        "    <div class=\"irow\">i36</div><div class=\"irow\">i37</div><div class=\"irow\">i38</div><div class=\"irow\">i39</div><div class=\"irow\">i40</div>",
+        "  </div>",
+        "  <div class=\"orow\">o1</div><div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div><div class=\"orow\">o5</div>",
+        "  <div class=\"orow\">o6</div><div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div><div class=\"orow\">o10</div>",
+        "  <div class=\"orow\">o11</div><div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div><div class=\"orow\">o15</div>",
+        "  <div class=\"orow\">o16</div><div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div><div class=\"orow\">o20</div>",
+        "  <div class=\"orow\">o21</div><div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div><div class=\"orow\">o25</div>",
+        "  <div class=\"orow\">o26</div><div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div><div class=\"orow\">o30</div>",
+        "  <div class=\"orow\">o31</div><div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div><div class=\"orow\">o35</div>",
+        "  <div class=\"orow\">o36</div><div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div><div class=\"orow\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#inner { width: 380px; height: 200px; overflow: auto; background: #dde; }",
+        ".irow { height: 20px; width: 360px; background: #aac; flex-shrink: 0; }",
+        ".orow { height: 20px; width: 380px; background: #cca; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 150
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}
