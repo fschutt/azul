@@ -596,7 +596,7 @@ def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
     [0, 48.8, 411.4, 866.3]); (2) a node's accessibility box divided by the density lies inside its layout node's BORDER box (the export is the content box inside it, inset by padding and
     border; a hit-slop grown box would lie outside it by the slop): the count of nodes that do not is the mixed-units count. -> {"root_bounds": [...] | None, "app_bounds": [...] | None,
     "root_matches_app": bool | None, "published_in_dp": bool, "compared": n, "outside": m, "outside_top": [...]}"""
-    out = {"root_bounds": None, "app_bounds": None, "root_matches_app": None, "published_in_dp": False, "compared": 0, "outside": 0, "outside_top": []}
+    out = {"root_bounds": None, "app_bounds": None, "root_matches_app": None, "published_in_dp": False, "compared": 0, "outside": 0, "outside_top": [], "dp_like": 0}
     by_id = {n.get("id"): n for n in a11y}
     roots = []
     for n in a11y:
@@ -622,8 +622,12 @@ def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
             continue
         out["compared"] += 1
         content = tuple(float(v) / scale for v in b)           # both are in SCREEN coordinates: the layout rects in dp (the body starts at y 48.8 under the status bar), the accessibility boxes in px
+        if scale > 1.01 and r["width"] >= 8 and r["height"] >= 8:
+            rw, rh = (content[2] - content[0]) / r["width"], (content[3] - content[1]) / r["height"]
+            if abs(rw - 1.0 / scale) < 0.06 and abs(rh - 1.0 / scale) < 0.06:
+                out["dp_like"] += 1                            # a box a density-th of its layout node's: published in dp, not in device pixels
         if not _inside(content, _rect_dp(r), slack=2.0):
-            outside.append(_entry(lay, a, content, f"accessibility box {[round(float(v), 1) for v in b]} px is not inside the layout box ({scale} px per dp)"))
+            outside.append(_entry(lay, a, content, f"accessibility box {[round(float(v), 1) for v in b]} px is larger than the layout node's box ({scale} px per dp)"))
     out["outside"] = len(outside)
     out["outside_top"] = outside[:8]
     return out
@@ -699,7 +703,8 @@ def report_markdown(audits, label=""):
             verdict = "matches" if au["root_matches_app"] else ("DOES NOT match" if au["root_matches_app"] is False else "cannot be compared with")
             out += [f"### Accessibility tree units (device pixels, the window's own density): the root group {au['root_bounds']} {verdict} the app bounds {au['app_bounds']}"
                     + ("; it is published in dp (width = the window's dp width)" if au["published_in_dp"] else "")
-                    + f"; {au['outside']} of {au['compared']} nodes have an accessibility box outside their layout box", ""]
+                    + f"; {au.get('dp_like', 0)} boxes are a density-th of their layout node's size (published in dp); {au['outside']} of {au['compared']} nodes have an accessibility box LARGER than their layout node "
+                    "(the grown 48 dp hit box of a small control, or the box of a composite widget's container)", ""]
             out += _table(au["outside_top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
         sw = a["sideways_scroll"]
         out += [f"### Scroll containers whose content is wider than the container: {sw['count']} of {sw['scrollers']} ({sw.get('page_level', sw['count'])} page-level: the page scrolls sideways; {sw.get('rows', 0)} rows by design)", ""]

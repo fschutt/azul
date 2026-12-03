@@ -441,8 +441,12 @@ def e2e_session(args):
         au = result.get("a11y_units") or {}
         s.check(f"{orient}: the accessibility tree's root group has the window's bounds in device pixels", au.get("root_matches_app") is True,
                 f"root {au.get('root_bounds')} against the app bounds {au.get('app_bounds')}" + ("; published in dp" if au.get("published_in_dp") else ""), required=False)
-        s.check(f"{orient}: every accessibility box lies inside its layout node's box (no mixed units)", au.get("outside", 0) == 0,
-                f"{au.get('outside')} of {au.get('compared')} do not", required=False)
+        s.check(f"{orient}: no accessibility box is published in dp (a box a density-th of its layout node's size)", au.get("dp_like", 0) == 0,
+                f"{au.get('dp_like')} of {au.get('compared')} are", required=False)
+        # 3 Dec 2026 (run 46999482836): 197 of 2247 boxes are LARGER than their layout node: the grown 48 dp hit box of a small control (a 15 x 15 dp checkbox is 48 x 48 in the tree) or a composite
+        # widget's container; WP-A11Y said the tree reports the control's own box: informational, the numbers go to its owner
+        s.check(f"{orient}: no accessibility box is larger than its layout node's box (no grown hit boxes)", au.get("outside", 0) == 0,
+                f"{au.get('outside')} of {au.get('compared')} are", required=False)
         sw = result["sideways_scroll"]
         pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
         s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
@@ -1342,10 +1346,19 @@ def e2e_session(args):
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
+            # the scroll states after each real swipe (run 46999482836: the swipe back did not change the picture: was the page scrolled at all?)
+            try:
+                dev.save_log("scroll-after-adb-swipe-up.json", json.dumps(srv.op("get_scroll_states", timeout=30)))
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"get_scroll_states after the swipe up: {str(ex)[:100]}")
             s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}", required=not short_sample)
             dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
+            try:
+                dev.save_log("scroll-after-adb-swipe-back.json", json.dumps(srv.op("get_scroll_states", timeout=30)))
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"get_scroll_states after the swipe back: {str(ex)[:100]}")
             s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}", required=not short_sample)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)

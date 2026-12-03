@@ -473,6 +473,7 @@ class A11yUnitsTests(unittest.TestCase):
         self.assertTrue(au["published_in_dp"])
         self.assertEqual(au["root_bounds"], [0.0, 48.8, 411.4, 866.3])
         self.assertGreaterEqual(au["outside"], 1)                     # the button's box divided by 2.625 is a fraction of its place
+        self.assertEqual(au["dp_like"], 2)                            # the root and the button: each a density-th of its layout node
         self.assertIn("DOES NOT match", la.report_markdown([r]))
         self.assertIn("published in dp", la.report_markdown([r]))
 
@@ -482,6 +483,7 @@ class A11yUnitsTests(unittest.TestCase):
         tree = [a11y(0, 0, "Group", None, 0, 48.76, 411.43, 817.52), a11y(1, 1, "Button", "x", 10, 90, 48, 48, clickable=True, parent=0)]
         r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
         self.assertEqual(r["a11y_units"]["outside"], 1)
+        self.assertEqual(r["a11y_units"]["dp_like"], 0)                # grown, not published in dp
 
 
 class WordsTests(unittest.TestCase):

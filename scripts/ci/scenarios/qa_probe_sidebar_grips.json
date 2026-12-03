@@ -33,6 +33,8 @@
       {"op": "take_screenshot"},
       {"op": "click", "selector": "#sidebar-sheet-open"},
       {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "scroll_into_view", "selector": "#sidebar-demo-frame", "block": "center", "behavior": "instant"},
+      {"op": "wait_frame"},
       {"op": "wait_frame"},
       {"op": "take_screenshot"}
     ]
