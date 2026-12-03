@@ -8561,6 +8561,12 @@ mod text_target_tests;
 #[path = "accessible_name_target_tests.rs"]
 mod accessible_name_target_tests;
 
+// ==== A named screenshot ====
+// `take_screenshot` with a `name`: the answer carries it, an unsafe one is refused. A child of this module, like the targets' tests.
+#[cfg(test)]
+#[path = "screenshot_name_tests.rs"]
+mod screenshot_name_tests;
+
 // ==== The on-screen keyboard over the debug server ====
 // `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of
 // this module: the tests read the scroll offset the finished `Runner` holds.
