@@ -573,8 +573,8 @@ fn a_cloud_listing_is_kept_and_read_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// X-AR5a-6 (the listing cache's writer): a kept listing goes in through `durable::replace_cache`
-/// - staged beside the file and renamed - so a second one replaces the first whole and nothing
+/// X-AR5a-6 (the listing cache's writer): a kept listing goes in through `durable::replace_cache` -
+/// staged beside the file and renamed - so a second one replaces the first whole and nothing
 /// but the file is left in the cache folder (no `.tmp` of a fixed name for two writers to share).
 #[test]
 fn x_ar5a_6_a_kept_listing_replaces_the_old_one_whole_and_leaves_no_temporary_file() {
@@ -614,7 +614,7 @@ fn stale_results_go_when_the_fresh_listing_has_not_got_them() {
     find.remove(&[String::from("Docs/a.txt")]);
     let keys: Vec<String> = find.shown().iter().map(|e| e.key.clone()).collect();
     assert_eq!(keys, vec!["Docs/b.txt"]);
-    assert!(find.entry("Docs/a.txt").is_none() && find.lines.get("Docs/a.txt").is_none());
+    assert!(find.entry("Docs/a.txt").is_none() && !find.lines.contains_key("Docs/a.txt"));
     assert!(find.entry("Docs/b.txt").is_some(), "the others keep their keys");
     assert_eq!(find.status_text().get("count"), Some(&Arg::Int(1)));
 }
@@ -778,9 +778,11 @@ fn a_saved_search_keeps_the_query_the_choices_and_the_place() {
         kind: KindRefine::Document,
         size: SizeRefine::Any,
     };
-    let mut settings = Settings::default();
-    settings.search_contents = true;
-    settings.search_subfolders = false;
+    let mut settings = Settings {
+        search_contents: true,
+        search_subfolders: false,
+        ..Settings::default()
+    };
     let saved = find::SavedSearch::of("  needle  ", &settings, refines, &Place::folder("home", "Find/"));
     assert_eq!((saved.name.as_str(), saved.query.as_str()), ("needle", "needle"));
     assert!(saved.contents && !saved.subfolders && saved.ignore_files);

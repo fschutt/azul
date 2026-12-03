@@ -15,8 +15,10 @@ use azul_appkit::l10n::{Phrase, Text};
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     /// The folder the view shows (the shell's working folder).
+    #[allow(dead_code)] // what an action may read of the window: the actions of today take their input from their arguments
     pub cwd: &'a Path,
     /// The branch of the repository holding it, when there is one.
+    #[allow(dead_code)] // as `cwd`
     pub branch: Option<&'a str>,
 }
 

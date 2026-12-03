@@ -6,8 +6,6 @@
 
 use std::fs;
 
-use azul::prelude::*;
-
 use super::{a_state::with_a, str_arg, with_harness, Answer, Args};
 use crate::DriveState;
 
@@ -63,10 +61,7 @@ pub(super) fn unlock(s: &mut DriveState, args: &Args) -> Answer {
 /// recovery code (`drive_recover`) puts the key back too.
 #[cfg(feature = "encryption")]
 fn reopen(s: &mut DriveState, args: &Args, locked: bool) -> Result<(), String> {
-    use azul_storage::{
-        crypto::device::{drive_key_entry, member_key_entry},
-        keyring::KeyringStore,
-    };
+    use azul_storage::crypto::device::{drive_key_entry, member_key_entry};
 
     let (name, remote, sharing, keyring) = with_harness(|h| {
         let d = h.device(args)?;

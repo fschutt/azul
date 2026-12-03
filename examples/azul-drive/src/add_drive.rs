@@ -216,6 +216,9 @@ pub(crate) const PAY_SURFACES: &[SurfaceKind] = &[
 ];
 
 /// The token server's payment options for Buy storage.
+// One of these lives in the open Add drive dialog and is replaced whole when the offer arrives; boxing the offer
+// would only put a pointer in front of every reader.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub(crate) enum OfferState {
     NotLoaded,
@@ -1002,6 +1005,7 @@ impl AddDialog {
 
     /// The details the chosen method's provider wants from the app (none where its own page
     /// asks, or the method needs nothing): the fields under the pills.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn asked_fields(&self) -> Vec<PayerField> {
         self.choice()

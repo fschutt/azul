@@ -924,7 +924,7 @@ extern "C" fn on_filter(mut data: RefAny, mut info: CallbackInfo, index: usize) 
 }
 
 extern "C" fn on_ok(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| confirm(info, app, s))
+    with_state(&mut data, &mut info, confirm)
 }
 
 extern "C" fn on_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update {

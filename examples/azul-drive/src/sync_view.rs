@@ -640,12 +640,6 @@ pub(crate) fn index_overlay_dom(s: &DriveState, entry: &Entry) -> Option<Dom> {
     )
 }
 
-/// The open folder's status line part: its pairing's status, in the window's language.
-pub(crate) fn status_for_place(s: &DriveState) -> Option<String> {
-    let (drive_id, _) = place_in_pair(s)?;
-    drive_status(s, &drive_id).map(|status| t_text(&status))
-}
-
 /// The status line of synced drive `drive_id`.
 pub(crate) fn drive_status(s: &DriveState, drive_id: &str) -> Option<Text> {
     let setup = setup_of(s, drive_id)?;
