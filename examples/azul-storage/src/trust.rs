@@ -40,11 +40,12 @@ pub const AZLIN_HOST_SUFFIXES: &[&str] = &[".azlin.io"];
 /// OWNER / OPS INPUT: EMPTY until the operator says which authorities issue the token server's
 /// edge certificate and the nodes' (ACME), and how they rotate - nothing is guessed here. Empty:
 /// the Azlin class trusts what the app trusts ([`TrustClass::Azlin`]'s pool follows the app's
-/// roots), exactly as before. A build that ships to the Azlin service needs at least two of them
-/// (the current and the next): that is a rule of the release procedure (the engine ledger, E89),
-/// not a test, because a test of it is red for as long as the operator has not named them. Filled
-/// in, the Azlin pool trusts these and nothing else, and a certificate from any other authority
-/// fails the handshake with a sentence that names the pin.
+/// roots), exactly as before. The release procedure is to run the test
+/// `release_the_azlin_authorities_are_pinned` (`cargo test -p azul-storage --lib --features
+/// release-gate -- release_`), which is red while the list is empty, and not to ship until it is
+/// green (it is ignored unless that feature is on: a test CI cannot carry red). Filled in, the
+/// Azlin pool trusts these and nothing else, and a certificate from any other authority fails the
+/// handshake with a sentence that names the pin.
 pub const AZLIN_TLS_ROOTS_PEM: &[&str] = &[];
 
 /// Whose traffic a transport carries.
@@ -316,6 +317,22 @@ mod class_tests {
                 "a pin that is no certificate"
             );
         }
+    }
+
+    /// THE RELEASE GATE of the pins (ENT27-M16): ignored unless the feature `release-gate` is on, because the list is the
+    /// operator's to name and is empty until then. The release procedure runs it (`cargo test -p
+    /// azul-storage --lib --features release-gate -- release_`) and does not ship while it fails: a build whose
+    /// Azlin pool follows the whole public PKI is not the build the service's trust model asks for.
+    #[test]
+    #[cfg_attr(not(feature = "release-gate"), ignore = "release gate: red until the operator has named the issuing authorities (AZLIN_TLS_ROOTS_PEM)")]
+    fn release_the_azlin_authorities_are_pinned() {
+        assert!(
+            AZLIN_TLS_ROOTS_PEM.len() >= 2,
+            "AZLIN_TLS_ROOTS_PEM names {} authorities: the operator names the CURRENT issuing \
+             authorities of the token server's and the nodes' certificates and the NEXT, so that a \
+             rotation locks no client out",
+            AZLIN_TLS_ROOTS_PEM.len()
+        );
     }
 }
 

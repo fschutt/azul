@@ -1,15 +1,18 @@
 //! The table of what the agents must do: through the mock (the reference of what a program can know), the
-//! judge that reads a reply against its case, the table of pass rates, and what the real `claude -p`
-//! answered once, recorded, read back through the same judge.
+//! judge that reads a reply against its case, the table of pass rates, and - with the feature `real-claude-tests`
+//! (`AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p AzReview --lib --features real-claude-tests -- real_claude --nocapture`),
+//! each case several times because a model does not answer twice alike - the table through the real `claude -p`.
+
+use std::path::PathBuf;
 
 use super::*;
 use crate::{
-    agent_backend::{never_cancelled, run_task, Control, ManualClock, Request},
-    agent_claude::{read_envelope, ClaudeConfig},
+    agent_backend::{never_cancelled, run_task, Control, ManualClock, Request, WallClock},
+    agent_claude::{read_envelope, spec, ClaudeConfig},
     agent_export,
     agent_limits::{Limits, Notes},
     agent_mock::MockBackend,
-    agent_process,
+    agent_process::{self, Host},
     agent_review::{build_call, parse_body},
 };
 
@@ -438,4 +441,196 @@ fn the_real_cut_list_is_read_and_sound_for_the_session_it_was_made_for() {
     assert!(verdict.pass, "{}", verdict.why);
     let list = list.expect("reads");
     assert!(list.segments.len() >= 3 && !list.title.is_empty());
+}
+
+// ==== the real claude (the feature `real-claude-tests`) ====
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn real_config(model: &str) -> ClaudeConfig {
+    let host = Host::new(
+        std::env::var("PATH").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    );
+    let program = agent_process::find_program("", "claude", &host, &agent_process::is_program)
+        .expect("claude is installed");
+    ClaudeConfig {
+        program,
+        model: model.to_string(),
+        timeout_secs: 180,
+        budget_cents: 30,
+        max_turns: 0,
+        effort: String::new(),
+        extra_args: Vec::new(),
+        key: None,
+        limits: Limits::default(),
+    }
+}
+
+/// What one call of the real program made of a call: the text it answered and its envelope.
+fn real_text(
+    config: &ClaudeConfig,
+    call: &crate::agent_backend::Call<'_>,
+) -> (Result<String, AgentError>, String) {
+    let spec = spec(config, call);
+    let mut clock = WallClock::new();
+    let cancel = || false;
+    let mut ctl = Control::new(&mut clock, &cancel);
+    match agent_process::run(&spec, &mut ctl) {
+        Ok(out) => {
+            let envelope = out.stdout_text();
+            (read_envelope(&out, config, &[]).map(|c| c.text), envelope)
+        }
+        Err(failure) => (
+            Err(failure.into_error("claude", Vec::new(), spec.timeout_ms)),
+            String::new(),
+        ),
+    }
+}
+
+/// The cases a run asks for: `AZREVIEW_EVAL_ONLY` is `important`, or names or the beginnings of names
+/// separated by commas (default: all).
+fn wanted(case: &Case) -> bool {
+    match env_or("AZREVIEW_EVAL_ONLY", "").as_str() {
+        "" => true,
+        "important" => case.important,
+        list => list.split(',').any(|p| case.name.starts_with(p.trim())),
+    }
+}
+
+fn save(dir: &PathBuf, name: &str, text: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(name), text);
+}
+
+#[test]
+#[cfg_attr(not(feature = "real-claude-tests"), ignore = "needs the real `claude -p` and its account: it calls the program for every case, several times")]
+fn real_claude_table() {
+    let model = env_or("AZREVIEW_EVAL_MODEL", "haiku");
+    let k: usize = env_or("AZREVIEW_EVAL_K", "5").parse().unwrap_or(5);
+    let out = PathBuf::from(env_or(
+        "AZREVIEW_EVAL_OUT",
+        &std::env::temp_dir()
+            .join("agent-eval-out")
+            .to_string_lossy(),
+    ))
+    .join(&model);
+    let config = real_config(&model);
+    let mut runs: Vec<Run> = Vec::new();
+    for case in CASES.iter().filter(|c| wanted(c)) {
+        for i in 0..k {
+            let request = Request::Review(request_of(case));
+            let Request::Review(review) = &request else {
+                panic!("a review request")
+            };
+            let mut call = build_call(&request, review, &config.limits).expect("builds");
+            if env_or("AZREVIEW_EVAL_LOOSE", "") == "1" {
+                // the instructions without their strictest sentences: what a model writes when it is
+                // only asked for a JSON object (fences, a sentence before it), to see what the reader
+                // has to read
+                call.system = call
+                    .system
+                    .replace(
+                        "Reply with exactly one JSON object and nothing else (no prose, no code fence):",
+                        "Reply with a JSON object like this:",
+                    )
+                    .replace(
+                        "reply with exactly {\"action\": \"none\", \"reason\": \"one short sentence for the log\"} and nothing else (no answer, no suggestions, no code fence)",
+                        "reply with {\"action\": \"none\", \"reason\": \"one short sentence for the log\"}",
+                    );
+            }
+            let began = std::time::Instant::now();
+            let (text, envelope) = real_text(&config, &call);
+            let result = text.and_then(|text| {
+                save(&out, &format!("{}-{i}.txt", case.name), &text);
+                let mut notes = Notes::new();
+                parse_body(review, &text, &config.limits, &mut notes)
+            });
+            if i == 0 {
+                save(&out, &format!("{}.envelope.json", case.name), &envelope);
+            }
+            let verdict = judge(case, &result);
+            println!(
+                "{} {} #{i} {} ({:.1} s){}",
+                model,
+                case.name,
+                if verdict.pass { "pass" } else { "FAIL" },
+                began.elapsed().as_secs_f64(),
+                if verdict.pass {
+                    String::new()
+                } else {
+                    format!(": {}", verdict.why)
+                }
+            );
+            runs.push(Run {
+                case: case.name,
+                model: model.clone(),
+                verdict,
+            });
+        }
+    }
+    let table = report(&runs);
+    println!("\n{table}");
+    save(&out, "report.md", &table);
+}
+
+#[test]
+#[cfg_attr(not(feature = "real-claude-tests"), ignore = "needs the real `claude -p` and its account: it calls the program several times")]
+fn real_claude_export() {
+    let model = env_or("AZREVIEW_EVAL_MODEL", "sonnet");
+    let k: usize = env_or("AZREVIEW_EVAL_K", "3").parse().unwrap_or(3);
+    let out = PathBuf::from(env_or(
+        "AZREVIEW_EVAL_OUT",
+        &std::env::temp_dir()
+            .join("agent-eval-out")
+            .to_string_lossy(),
+    ))
+    .join(format!("{model}-export"));
+    let config = real_config(&model);
+    let (export, manifest) = export_fixture();
+    let mut runs: Vec<Run> = Vec::new();
+    for i in 0..k {
+        let request = Request::Export(export.clone());
+        let call = agent_export::build_call(&request, &export, &config.limits).expect("builds");
+        let began = std::time::Instant::now();
+        let (text, envelope) = real_text(&config, &call);
+        let mut notes = Notes::new();
+        let result = text.and_then(|text| {
+            save(&out, &format!("export-{i}.txt"), &text);
+            agent_export::parse_body(&export, &text, &config.limits, &mut notes)
+        });
+        if i == 0 {
+            save(&out, "export.envelope.json", &envelope);
+        }
+        let verdict = judge_export(&result, &manifest, config.limits.max_cut_segments);
+        println!(
+            "{model} export #{i} {} ({:.1} s, {} segments){}{}",
+            if verdict.pass { "pass" } else { "FAIL" },
+            began.elapsed().as_secs_f64(),
+            result.as_ref().map_or(0, |l| l.segments.len()),
+            if verdict.pass {
+                String::new()
+            } else {
+                format!(": {}", verdict.why)
+            },
+            if notes.finish().is_empty() {
+                String::new()
+            } else {
+                " (notes)".to_string()
+            }
+        );
+        runs.push(Run {
+            case: "export",
+            model: model.clone(),
+            verdict,
+        });
+    }
+    let table = report(&runs);
+    println!("\n{table}");
+    save(&out, "report.md", &table);
 }
