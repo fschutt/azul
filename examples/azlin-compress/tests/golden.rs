@@ -6,14 +6,11 @@
 //! record (literal, Lepton, deflate, PNG IDAT, a Lepton record inside a deflate record) and both
 //! member-only codecs. Never edit or delete a vector; a new format version adds new ones.
 
-mod common;
-
 use std::path::PathBuf;
 
 use azlin_compress::{
     container::read_header, decode, decode_member, Options, TransformId, MEMBER_CONTAINER,
 };
-use common::Rng;
 
 /// One vector: its name, the BLAKE3 of its original, the transform its container names, and the
 /// codec bytes its segments use (for a member: the record's codec byte).
@@ -128,50 +125,4 @@ fn every_file_in_the_golden_folder_is_a_listed_vector() {
         .collect();
     found.sort();
     assert_eq!(found, listed);
-}
-
-/// The originals, made from fixed seeds and the committed fixtures.
-fn originals() -> Vec<(&'static str, Vec<u8>)> {
-    let mut rng = Rng::new(900);
-    let mut zstd_input = Vec::new();
-    for i in 0..3000u32 {
-        zstd_input.extend_from_slice(&(i % 97 * 13).to_le_bytes());
-        zstd_input.push(rng.below(4) as u8);
-    }
-    let docx_body = String::from_utf8(common::far_repeats(&mut rng, 34 * 1024, 2)).unwrap();
-    let docx_document = format!("<?xml version=\"1.0\"?><w:document><w:body>{docx_body}</w:body></w:document>");
-    let pdf_content = common::zlib(&common::far_repeats(&mut rng, 34 * 1024, 2), 6);
-    let embedded: &[u8] = include_bytes!("fixtures/embedded.jpg");
-    vec![
-        ("v1-stored", rng.bytes(3000)),
-        ("v1-zstd", zstd_input),
-        ("v1-brotli", common::text(&mut rng, 6000)),
-        ("v1-dictionary", br#"{"name": "settings", "version": "1.0.0", "private": true, "dependencies": {"left-pad": "^1.3.0"}, "scripts": {"test": "node test.js"}}"#.to_vec()),
-        ("v1-jpeg", include_bytes!("fixtures/baseline.jpg").to_vec()),
-        ("v1-gzip", common::gzip(&common::far_repeats(&mut rng, 34 * 1024, 2), 6)),
-        ("v1-png", common::png(&mut rng, 128, 100, 90, 8192)),
-        (
-            "v1-docx",
-            common::deflated_zip(
-                &[
-                    ("[Content_Types].xml", b"<?xml version=\"1.0\"?><Types/>"),
-                    ("word/document.xml", docx_document.as_bytes()),
-                    ("word/media/image1.jpeg", embedded),
-                ],
-                6,
-            ),
-        ),
-        (
-            "v1-pdf",
-            common::pdf(
-                &[
-                    ("/Filter /FlateDecode", &pdf_content),
-                    ("/Type /XObject /Subtype /Image /Width 560 /Height 420 /Filter /DCTDecode", embedded),
-                ],
-                40,
-            ),
-        ),
-        ("v1-member-dictionary", br#"{"id": 7, "name": "user7", "active": true, "score": 412, "tags": ["a", "b"]}"#.to_vec()),
-        ("v1-member-jpeg", include_bytes!("fixtures/progressive.jpg").to_vec()),
-    ]
 }

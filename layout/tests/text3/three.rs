@@ -412,8 +412,15 @@ fn test_get_glyph_positions() {
         logical_start_byte: 0,
         source_node_id: None,
     })];
+    // The block's own font is the style's (10px, ascent 8, descent 2, line-height 12px): the strut of every
+    // line box of a block is an inline box of that font and line-height, which the constraints carry. (Their
+    // default is a 16px font: its ascent of 12.8 would then be the line's.)
     let constraints = UnifiedConstraints {
         available_width: AvailableSpace::Definite(200.0),
+        line_height: LineHeight::Px(12.0),
+        strut_font_size: 10.0,
+        strut_ascent: 8.0,
+        strut_descent: 2.0,
         ..Default::default()
     };
     let logical_items = super::create_logical_items_compat(&content, &[]);

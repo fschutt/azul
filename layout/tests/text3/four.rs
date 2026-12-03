@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
-use azul_layout::text3::{cache::*, glyphs::get_glyph_positions};
+use azul_layout::text3::cache::*;
 
 use super::{create_mock_font_manager, default_style};
 

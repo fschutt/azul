@@ -204,8 +204,8 @@ container (`<name>.member` a member record). `tests/golden.rs` pins each origina
 transform and the codec bytes each container uses, and that the folder holds nothing else.
 
 The vectors of version 1 are committed, with their BLAKE3 lines and codec bytes in the test's table.
-The vectors of a new format version are written once, by encoding the originals of `tests/golden.rs`
-with the options that version names, and committed with the table.
+The vectors of a new format version are written once, by encoding an original (committed beside the
+container, as `<name>.orig`) with the options that version names, and are committed with the table.
 
 | vector | what it covers |
 |---|---|

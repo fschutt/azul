@@ -1053,33 +1053,3 @@ fn a_sleeping_display_and_a_lock_in_the_samples_do_what_their_calls_do() {
     r.rec.stop("user").unwrap();
     assert!(events_of(&started).contains(r#""k":"recorder.screen_gap""#));
 }
-
-// ---- what it costs: a measurement, not a check ----
-
-/// The CPU seconds this process has used (user and system) and the most memory it has held, in bytes:
-/// the system's own account of it, to price a stand-in session in the units of RECORDER.md section 9.
-#[cfg(target_os = "macos")]
-fn process_cost() -> (f64, u64) {
-    #[repr(C)]
-    struct TimeVal {
-        sec: i64,
-        usec: i32,
-    }
-    #[repr(C)]
-    struct RUsage {
-        utime: TimeVal,
-        stime: TimeVal,
-        maxrss: i64,
-        others: [i64; 13],
-    }
-    extern "C" {
-        fn getrusage(who: i32, usage: *mut RUsage) -> i32;
-    }
-    let mut u = RUsage { utime: TimeVal { sec: 0, usec: 0 }, stime: TimeVal { sec: 0, usec: 0 }, maxrss: 0, others: [0; 13] };
-    // SAFETY: `RUsage` is the layout of macOS's `struct rusage` (two timevals and fourteen longs), and
-    // `getrusage(RUSAGE_SELF = 0)` only writes into it.
-    let status = unsafe { getrusage(0, &mut u) };
-    assert_eq!(status, 0, "getrusage");
-    let secs = |t: &TimeVal| t.sec as f64 + f64::from(t.usec) / 1e6;
-    (secs(&u.utime) + secs(&u.stime), u.maxrss.max(0) as u64)
-}
