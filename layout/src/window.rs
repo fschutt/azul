@@ -30681,8 +30681,9 @@ impl LayoutWindow {
     ///
     /// The node is unlinked from its siblings, except as the FIRST child of a parent that has more: the flat hierarchy derives a
     /// node's first child as `id + 1`, so the parent's walk starts at the tombstone whatever its pointers say, and clearing its
-    /// `next_sibling` dropped every later sibling from the tree. That tombstone stays in the sibling chain as a placeholder,
-    /// `display: none` so that it paints and lays out nothing.
+    /// `next_sibling` dropped every later sibling from the tree. That tombstone stays in the sibling chain as a placeholder (no parent
+    /// of its own, so it is no node of the document: a selector does not find it, `get_parent_node` of it answers none), `display: none`
+    /// so that it paints and lays out nothing.
     pub fn delete_node(&mut self, dom_id: DomId, node_id: NodeId) -> bool {
         let placeholder = {
             let Some(layout_result) = self.layout_results.get_mut(&dom_id) else {
@@ -30743,10 +30744,10 @@ impl LayoutWindow {
             for &n in &doomed {
                 let item = &mut hierarchy.as_container_mut()[n];
                 item.last_child = 0;
-                if placeholder && n == node_id {
-                    continue; // keeps its parent and its place in the sibling chain
-                }
                 item.parent = 0;
+                if placeholder && n == node_id {
+                    continue; // keeps only its place in the sibling chain
+                }
                 item.previous_sibling = 0;
                 item.next_sibling = 0;
             }
