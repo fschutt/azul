@@ -16542,17 +16542,41 @@ fn resume_e2e_continuation_inner(
                         // against the state from before it, which is exactly the
                         // trap `has_pending_relayout_change` exists to avoid.
                         if frame_barrier || callback_info.has_pending_changes() {
-                            // Yield: save progress and return
+                            // Yield: save progress and return. The op's ANSWER is read first, as the step that does not yield reads
+                            // it: an op that changes something and answers (`delete_node`, `focus_node`, `click`, `get_state`) lost
+                            // its payload here (`assert_response` then found none) and, worse, a refusal of such an op went by
+                            // as a pass.
+                            let (status, error, response) = match step_rx.try_recv().map(DebugResponseData::into_ready) {
+                                Ok(DebugResponseData::Ok { data, .. }) => (
+                                    "pass",
+                                    None,
+                                    data.as_ref().and_then(|d| super::float_words::to_json_value(d).ok()),
+                                ),
+                                Ok(DebugResponseData::Err(msg)) if step.may_refuse => {
+                                    ("pass", None, Some(serde_json::json!({ "refused": msg })))
+                                }
+                                Ok(DebugResponseData::Err(msg)) => {
+                                    cont.current_test_failed = true;
+                                    ("fail", Some(msg), None)
+                                }
+                                _ => ("pass", None, None),
+                            };
                             cont.current_step_results.push(E2eStepResult {
                                 step_index,
                                 op: op.to_string(),
-                                status: "pass".into(),
+                                status: status.into(),
                                 duration_ms: step_start.elapsed().as_millis() as u64,
                                 logs: vec![format!("Executed: {} (yield for relayout)", op)],
                                 screenshot: None,
-                                error: None,
-                                response: None,
+                                error,
+                                response,
                             });
+                            if cont.current_test_failed && !continue_on_failure {
+                                cont.step_idx = test.steps.len();
+                                cont.app_data = app_data;
+                                session.pending = Some(cont);
+                                return needs_update;
+                            }
                             cont.step_idx = step_index + 1;
                             cont.app_data = app_data;
                             session.pending = Some(cont);

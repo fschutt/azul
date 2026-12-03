@@ -409,6 +409,18 @@ fn a_focus_the_app_sets_restyles_both_ends() {
 }
 
 #[test]
+fn an_op_that_changes_something_and_answers_keeps_its_answer() {
+    // `delete_node` answers (the node, `success`) AND leaves a change for the shell, so the runner yields after it: the answer was
+    // dropped on the way ("the previous step returned NO response data"), and so was the refusal of any such op.
+    let mut steps = mounted();
+    steps.extend([
+        serde_json::json!({ "op": "delete_node", "selector": "#b" }),
+        serde_json::json!({ "op": "assert_response", "type": "object" }),
+    ]);
+    assert_passes(&run("answer_of_a_yielding_op", false, steps));
+}
+
+#[test]
 fn insert_node_by_parent_selector_appends_under_that_parent() {
     let mut steps = mounted();
     steps.extend([
