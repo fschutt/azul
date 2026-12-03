@@ -477,6 +477,62 @@ fn overflow_hidden_item_shrinks_below_min_content() {
     );
 }
 
+/// The probe of the nested variants: a FRAME (`overflow: visible`, a flex item of the body) holds the scroll container (the strip
+/// of eight 120 px cells) and a 15 px spinner; a 120 px tail follows the frame; the window is 500 px wide. `frame_css` is what the
+/// frame adds to its style.
+fn nested_scroll_container_layout(frame_css: &str) -> (azul_core::geom::LogicalRect, azul_core::geom::LogicalRect, azul_core::geom::LogicalRect) {
+    let css = format!(
+        r#"
+        body {{ display: flex; flex-direction: row; margin: 0; }}
+        .frame {{ display: flex; flex-direction: row; flex-grow: 1; {frame_css} }}
+        .strip {{ display: flex; flex-direction: row; overflow: hidden; flex-grow: 1; }}
+        .cell {{ width: 120px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #ccc; }}
+        .spinner {{ width: 15px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #c77; }}
+        .tail {{ width: 120px; height: 40px; flex-grow: 0; flex-shrink: 0; background: #77c; }}
+    "#
+    );
+    let mut strip = Dom::create_div().with_ids_and_classes(class("strip"));
+    for _ in 0..8 {
+        strip = strip.with_child(Dom::create_div().with_ids_and_classes(class("cell")));
+    }
+    let frame = Dom::create_div()
+        .with_ids_and_classes(class("frame"))
+        .with_child(strip)
+        .with_child(Dom::create_div().with_ids_and_classes(class("spinner")));
+    let dom = Dom::create_body()
+        .with_child(frame)
+        .with_child(Dom::create_div().with_ids_and_classes(class("tail")));
+    let lw = layout_dom(dom, &css, 500.0, 100.0);
+    // 0 body, 1 frame, 2 strip, 3..=10 cells, 11 spinner, 12 tail
+    (
+        lw.get_node_layout_rect(node_id(1)).expect("frame rect"),
+        lw.get_node_layout_rect(node_id(2)).expect("strip rect"),
+        lw.get_node_layout_rect(node_id(12)).expect("tail rect"),
+    )
+}
+
+/// Nested variant: the flex item is a FRAME (overflow: visible) whose CHILD is the scroll container. The frame does NOT shrink: its
+/// automatic minimum is its min-content (8 x 120 + 15 = 975), and a scroll container inside it does not lower that - only a scroll
+/// container that IS the flex item has a zero minimum. Chrome 2026-12-03 (headless, the same page): frame 975, strip 960, tail at
+/// x = 975, beyond the 500 px window. (The test said the opposite until then, "browsers collapse the frame": they do not.)
+#[test]
+fn a_frame_around_a_scroll_container_keeps_its_min_content_as_in_chrome() {
+    let (frame, strip, tail) = nested_scroll_container_layout("");
+    assert!((frame.size.width - 975.0).abs() < 0.5, "the frame keeps its min-content: {frame:?}");
+    assert!((strip.size.width - 960.0).abs() < 0.5, "the strip is as wide as its eight cells: {strip:?}");
+    assert!((tail.origin.x - 975.0).abs() < 0.5, "the tail follows the frame, beyond the window: {tail:?}");
+}
+
+/// The rule of the web for the same page: the flex item that must shrink says `min-width: 0` itself. Chrome 2026-12-03: frame 380,
+/// strip 365, tail at x = 380 (it fits the 500 px window).
+#[test]
+fn a_frame_with_min_width_zero_around_a_scroll_container_shrinks_and_the_tail_fits() {
+    let (frame, strip, tail) = nested_scroll_container_layout("min-width: 0;");
+    assert!((frame.size.width - 380.0).abs() < 0.5, "the frame shrinks to what the tail leaves: {frame:?}");
+    assert!((strip.size.width - 365.0).abs() < 0.5, "the strip takes what the spinner leaves: {strip:?}");
+    assert!((tail.origin.x + tail.size.width - 500.0).abs() < 0.5, "the tail ends at the window's edge: {tail:?}");
+}
+
 /// Two adjacent TEXT children in an auto-width flex row (exactly what a
 /// resolved font icon + label produce in the live ribbon). If the engine
 /// merges them into one anonymous IFC and measures its max-content as
