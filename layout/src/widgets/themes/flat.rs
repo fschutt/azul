@@ -6500,6 +6500,7 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
         grid_line_bottom,
         no_line_right,
         no_line_bottom,
+        dot: decl::corner_dot(LIGHT_BD, DARK_BD),
         selected: decl::themed_fill(TILE_SELECTED_LIGHT, TILE_SELECTED_DARK).to_vec(),
         freeze_line: decl::themed_fill(LIGHT_BD3, DARK_BD3).to_vec(),
         outline,

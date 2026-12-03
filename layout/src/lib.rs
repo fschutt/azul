@@ -256,7 +256,7 @@ pub mod appenv;
 pub mod data_uri;
 /// The words of the engine's own widgets (the names of the window controls) in English and German, said when the app's
 /// resources have no message for the key.
-#[cfg(feature = "a11y")]
+#[cfg(any(feature = "a11y", feature = "fluent"))]
 pub(crate) mod engine_words;
 /// Built-in system dialogs (`SysDialogType`): report-a-problem, update
 /// checker with Markdown changelog, crash reporter. ALWAYS CPU-rendered.
@@ -696,6 +696,9 @@ pub mod window;
 /// Window state types (keyboard, mouse, DPI, focus).
 #[cfg(feature = "text_layout")]
 pub mod window_state;
+/// The window's tab content (a ribbon's band) folds away by itself in a window of compact height (a phone held sideways).
+#[cfg(feature = "text_layout")]
+pub mod tab_fold;
 /// XML and XHTML parsing for declarative UI definitions.
 #[cfg(feature = "xml")]
 // Scoped (was crate-wide): incremental parser-state assignments.

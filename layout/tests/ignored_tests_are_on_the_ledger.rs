@@ -254,6 +254,30 @@ const LEDGER: &[Row] = &[
         reason: "a measurement: cargo test -p azul-layout --lib -- --ignored --nocapture",
     },
     Row {
+        file: "layout/src/e2e/flex_item_ops_tests.rs",
+        test: "an_auto_height_column_in_a_wrapping_row_is_as_tall_as_its_items_not_as_their_flex_bases",
+        kind: Kind::Gap,
+        id: None,
+        owner: "layout/flex",
+        reason: "taffy 0.10 gap: an auto-height column is sized by the flex BASES of its items where the height available to it is definite (flexbox.rs `determine_container_main_size`), Chrome by their hypothetical sizes; the band of the AzWidgets Raw HTML card; after the website release (own commit, the golden corpus / WPT / reftest gate)",
+    },
+    Row {
+        file: "layout/src/e2e/flex_item_ops_tests.rs",
+        test: "an_empty_item_of_a_reversed_row_takes_the_basis_over_its_width",
+        kind: Kind::Gap,
+        id: None,
+        owner: "layout/flex",
+        reason: "an EMPTY flex item with its own width has a minimum of that width (the bridge answers the automatic-minimum query with the stored min-content, `content_width > 0.0` in `compute_non_flex_layout`), Chrome's is 0; changes every empty box with its own width in every flex row; after the website release",
+    },
+    Row {
+        file: "layout/src/e2e/flex_item_ops_tests.rs",
+        test: "an_empty_item_of_a_row_takes_the_basis_over_its_width",
+        kind: Kind::Gap,
+        id: None,
+        owner: "layout/flex",
+        reason: "the same as its reversed twin: `width: 200px; flex-basis: 50px` with no content is 200 wide, Chrome 50; after the website release",
+    },
+    Row {
         file: "layout/tests/a_rebuild_of_an_unchanged_page_costs_little.rs",
         test: "a_rebuild_of_an_unchanged_page_costs_little",
         kind: Kind::Diagnostic,
@@ -398,7 +422,8 @@ const LEDGER: &[Row] = &[
 const COUNTS: &[(Kind, usize)] = &[
     // LANE-AZ-1 (the one Red row: seed 25, frame 4) runs again: 1 -> 0, the total 30 -> 29.
     (Kind::Red, 0),
-    (Kind::Gap, 2),
+    // + the empty flex item with its own width (twice) and the auto-height column in a wrapping row (layout/src/e2e/flex_item_ops_tests.rs): 2 -> 5.
+    (Kind::Gap, 5),
     (Kind::Stale, 12),
     // + the halo dilation's timing (layout/src/cpurender/raster.rs): 4 -> 5.
     // + the CPU brush's timing, old against new (core/src/resources_brush_test.rs): 5 -> 6.

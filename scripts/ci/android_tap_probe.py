@@ -47,15 +47,17 @@ def swipe_for(y, width, height):
     """The real swipe that brings a node centred at `y` (px) to the middle of the screen, or None when it is in the band a finger can tap.
     A node that is not known at all (y is None) is somewhere further down the page: a swipe forward. -> (x1, y1, x2, y2, ms) | None"""
     x = width // 2
-    top, bottom = height * 0.14, height * 0.86
+    # The band is the lower middle of the screen: the page's own header (title, mode and theme rows) stays on top of what scrolls under it, and a
+    # tap there would press the header, not the control.
+    top, bottom, aim = height * 0.35, height * 0.80, height * 0.58
     if y is None:
         return (x, int(height * 0.78), x, int(height * 0.38), 700)
     if y > bottom:
-        dist = min(height * 0.40, y - height * 0.50)
+        dist = min(height * 0.40, y - aim)
         return (x, int(height * 0.80), x, int(height * 0.80 - dist), 700)
     if y < top:
-        dist = min(height * 0.40, height * 0.50 - y)
-        return (x, int(height * 0.30), x, int(height * 0.30 + dist), 700)
+        dist = min(height * 0.40, aim - y)
+        return (x, int(height * 0.45), x, int(height * 0.45 + dist), 700)
     return None
 
 
@@ -99,8 +101,16 @@ def tree_nodes(answer):
     out = []
     for n in (value or {}).get("nodes") or []:
         box = n.get("bounds")
-        if isinstance(box, list) and len(box) == 4:
-            out.append((str(n.get("name") or ""), bool(n.get("hidden")), tuple(float(v) for v in box)))
+        if not (isinstance(box, list) and len(box) == 4):
+            continue
+        # A control is named by its name; the text run inside it carries the same words as its value.
+        labels = []
+        for key in ("name", "value"):
+            label = str(n.get(key) or "")
+            if label and label not in labels:
+                labels.append(label)
+        for label in labels or [""]:
+            out.append((label, bool(n.get("hidden")), tuple(float(v) for v in box)))
     return out
 
 
@@ -147,10 +157,36 @@ def gone_after(is_there, diff):
     return not is_there or picture_changed(diff)
 
 
+def diagnosis(nodes, xml, wanted):
+    """Why a control was not found, in a line: how many nodes the engine's tree has (named ones, hidden ones) and the labels of both witnesses that hold
+    a word (of four letters or more) of what was looked for; case does not matter."""
+    words = [w for w in wanted[0].lower().replace("…", " ").replace(".", " ").split() if len(w) >= 4] if wanted else []
+    close = lambda label: any(w in label.lower() for w in words)  # noqa: E731
+    named = [n for n in nodes if n[0]]
+    near_tree = sorted({n[0] for n in named if close(n[0])})[:6]
+    near_dump = sorted({label for label, _x, _y in q.parse_bounds(xml) if close(label)})[:6]
+    return (f"tree {len(nodes)} rows, {len(named)} named, {sum(1 for n in nodes if n[1])} hidden, close to {words}: {near_tree}; "
+            f"dump {len(xml)} bytes, {len(q.parse_bounds(xml))} labels, close to it: {near_dump}")
+
+
 def engine_lines(log, limit=160):
     """The lines of a logcat read that are about touches and popups, newest last."""
     lines = [l for l in log.splitlines() if any(k in l.lower() for k in ENGINE_LINES)]
     return lines[-limit:]
+
+
+def debug_log_lines(answer, limit=200):
+    """The lines of the debug server's own log buffer (`get_logs`: data.logs = [{timestamp_us, level, category, message}]) that are about touches,
+    callbacks and popups, newest last. The buffer holds every record the engine wrote at `AZ_LOG=debug`; logcat's ring buffer may drop them."""
+    entries = q.find_key(answer, "logs") if isinstance(answer, (dict, list)) else None
+    out = []
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        text = f"{e.get('level')} {e.get('category')} {e.get('message')}"
+        if any(k in text.lower() for k in ENGINE_LINES) or str(e.get("category")).lower() in ("input", "callbacks"):
+            out.append(f"{e.get('timestamp_us')} {text}"[:400])
+    return out[-limit:]
 
 
 def main(argv):
@@ -239,6 +275,16 @@ def main(argv):
         (logs / f"{name}{tag}-raw.txt").write_text("\n".join(log.splitlines()[-400:]) + "\n", encoding="utf-8")
         dev.adb("logcat", "-c")
 
+    def debug_log(name=None):
+        """The debug server's log buffer since its last read (`get_logs` empties it); the lines about touches and popups into logs/<name>-debuglog.txt."""
+        try:
+            lines = debug_log_lines(srv.op("get_logs", timeout=30))
+        except Exception:  # noqa: BLE001 - no answer: no lines
+            return []
+        if name:
+            (logs / f"{name}{tag}-debuglog.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return lines
+
     def present(xml, nodes, wanted):
         """Is `wanted` on the screen: in uiautomator's dump or in the engine's tree (a node of the window). -> (bool, which witnesses said so)"""
         in_dump = has_label(xml, wanted)
@@ -249,13 +295,28 @@ def main(argv):
         """Where `wanted` is (label, x, y in device px): the engine's tree first (always answers), uiautomator when the tree does not name it."""
         return find_in_tree(tree(), wanted) or find_label(dump(name), wanted)
 
+    def engine_scroll(wanted):
+        """The page is moved to the control by the engine itself (the debug server's `scroll_into_view`, what the overlays scenarios do): the tap is what the
+        probe tests, not how long a page takes to scroll under a finger. A phone that does not know the op is not a failure here: the swipes follow."""
+        try:
+            srv.op("scroll_into_view", text=wanted[0], block="center", behavior="instant", timeout=30)
+        except Exception:  # noqa: BLE001
+            return
+        time.sleep(2.0)
+
     def scroll_to(wanted, name):
-        """Real swipes until a node of `wanted` is in the band a finger can tap. -> (label, x, y) | None"""
+        """The engine's scroll first, then real swipes until a node of `wanted` is in the band a finger can tap. -> (label, x, y) | None"""
+        engine_scroll(wanted)
         for turn in range(24):
             hit = locate(wanted, f"{name}-{turn}")
             move = swipe_for(hit[2] if hit else None, screen["w"], screen["h"])
             if hit and move is None:
-                return hit
+                # The page may still be flinging after the last swipe: the control counts when it stands in the band at the same place a moment later.
+                time.sleep(1.5)
+                again = locate(wanted, f"{name}-{turn}-again")
+                if again and abs(again[2] - hit[2]) <= 6 and abs(again[1] - hit[1]) <= 6 and swipe_for(again[2], screen["w"], screen["h"]) is None:
+                    return again
+                continue
             dev.swipe(*move)
             time.sleep(2.0)
         return None
@@ -289,6 +350,7 @@ def main(argv):
         before = shot(f"{name}-before")
         was_there, _how = present(dump(f"{name}-before"), tree(), wanted)
         dev.adb("logcat", "-c")
+        debug_log()
         action()
         now = engine_popups(f"{name}-right-after")
         time.sleep(3.0)
@@ -296,6 +358,7 @@ def main(argv):
         diff = differs(shot(name), before)
         xml, nodes = dump(name), tree(name)
         is_there, how = present(xml, nodes, wanted)
+        debug_log(name)
         keep_engine_log(name)
         return SimpleNamespace(now=now, later=later, was_there=was_there, is_there=is_there, how=how, diff=diff, xml=xml, nodes=nodes)
 
@@ -303,7 +366,9 @@ def main(argv):
         """Real swipes until `button` can be tapped, then a real tap on it. -> (node, look) or (None, None)"""
         hit = scroll_to(button, f"find-{what}")
         if not hit:
-            step(f"find-{what}", False, f"no {button[0]!r} named by the engine's tree or in the dump after 24 real swipes")
+            why = diagnosis(tree(f"find-{what}-failed"), dump(f"find-{what}-failed"), button)
+            shot(f"find-{what}-failed")
+            step(f"find-{what}", False, f"no {button[0]!r} named by the engine's tree or in the dump after the engine's scroll and 24 real swipes ({why})")
             return None, None
         step(f"find-{what}", True, f"{hit[0]!r} at {hit[1]},{hit[2]} (screen {screen['w']}x{screen['h']})")
         return hit, act_and_look(f"{what}-tapped", wanted, lambda: dev.tap(hit[1], hit[2]))

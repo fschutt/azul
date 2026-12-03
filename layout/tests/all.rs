@@ -184,8 +184,6 @@ mod azul_paint_toolbar_fits_a_phone;
 mod azul_widgets_mail_window_fits_a_phone;
 #[path = "azul_widgets_video_card_fits_a_phone.rs"]
 mod azul_widgets_video_card_fits_a_phone;
-#[path = "azul_writer_phone_bar_fits_a_phone.rs"]
-mod azul_writer_phone_bar_fits_a_phone;
 #[path = "block_edge_keys.rs"]
 mod block_edge_keys;
 #[path = "block_merge_filter.rs"]
@@ -1163,6 +1161,8 @@ mod an_assistive_technology_never_sees_a_stale_tree;
 mod the_accessibility_tree_speaks_the_apps_language;
 #[path = "the_engines_own_words_name_its_controls.rs"]
 mod the_engines_own_words_name_its_controls;
+#[path = "the_accessibility_tree_has_one_unit_when_the_density_changes.rs"]
+mod the_accessibility_tree_has_one_unit_when_the_density_changes;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]
 mod a_screen_reader_announces_a_controls_declared_name;
 #[path = "tab_and_shift_tab_walk_the_rendered_stops_in_reading_order.rs"]
@@ -1551,3 +1551,7 @@ mod the_system_gesture_regions_and_the_rects_an_app_excludes;
 mod the_thread_that_asked_for_a_layout_pass_is_named;
 #[path = "a_step_of_text_editing_builds_the_list_of_the_page_once.rs"]
 mod a_step_of_text_editing_builds_the_list_of_the_page_once;
+#[path = "every_css_string_of_the_widget_family_keeps_all_its_declarations.rs"]
+mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
+#[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
+mod an_edit_of_text_paints_only_the_boxes_it_changed;

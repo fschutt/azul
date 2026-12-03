@@ -9,7 +9,6 @@ azshow-presentation = Presentation
 azshow-presenter-title = Presenter View - AzShow
 azshow-saved = Saved { $path }
 azshow-not-saved = Not saved: { $why }
-azshow-exported-to = Exported to { $path }
 azshow-not-exported = Not exported: { $why }
 azshow-opened = Opened
 azshow-open-failed = Could not open the deck: { $why }
@@ -174,27 +173,12 @@ azshow-outline-title = Title
 azshow-outline-slide-title = Slide { $n } title
 azshow-outline-bullets = Bullets, one per line
 azshow-outline-slide-text = Slide { $n } text
-azshow-format-of = Format: { $name }
 azshow-size-position = Size & Position
 azshow-width = Width
 azshow-height = Height
 azshow-rotation = Rotation
 azshow-fill = Fill
-azshow-accent = Accent
-azshow-accent-2 = Accent 2
-azshow-accent-3 = Accent 3
-azshow-none = None
-azshow-objects-selected = { $count ->
-    [one] { $count } object selected
-   *[other] { $count } objects selected
- }
-azshow-format-background = Format Background
-azshow-ground-theme = Theme
-azshow-ground-soft = Soft
 azshow-gradient = Gradient
-azshow-transition = Transition
-azshow-animation-pane = Animation Pane
-azshow-no-animations = No animations on this slide.
 azshow-status-no-deck = NO PRESENTATION
 azshow-status-slide = SLIDE { $n } OF { $count }
 azshow-status-language = ENGLISH (UNITED STATES)
@@ -225,7 +209,6 @@ azshow-cut = Cut
 azshow-decrease-font-size = Decrease font size
 azshow-decrease-list-level = Decrease list level
 azshow-delete = Delete
-azshow-drawing = Drawing
 azshow-duplicate = Duplicate
 azshow-editing = Editing
 azshow-fill-2 = Fill 2
@@ -278,15 +261,11 @@ azshow-show = Show
 azshow-soft-ground = Soft Ground
 azshow-start-slide-show = Start Slide Show
 azshow-strikethrough = Strikethrough
-azshow-tab-animations = ANIMATIONS
 azshow-tab-design = DESIGN
 azshow-tab-file = FILE
 azshow-tab-format = FORMAT
 azshow-tab-home = HOME
 azshow-tab-insert = INSERT
-azshow-tab-slide-show = SLIDE SHOW
-azshow-tab-transitions = TRANSITIONS
-azshow-tab-view = VIEW
 azshow-table = Table
 azshow-tables = Tables
 azshow-text-box = Text Box
@@ -304,3 +283,54 @@ azshow-zoom = Zoom
 azshow-zoom-in = Zoom In
 azshow-zoom-out = Zoom Out
 azshow-apply-to-all = Apply To All
+
+## The window: the sidebar, the rail, the location, the sheet, the notes pane
+
+azshow-sidebar-label = Presentations and slides
+azshow-slide-untitled = Untitled slide
+azshow-slide-hidden = hidden
+azshow-slides-more = { $count ->
+    [one] { $count } more slide
+   *[other] { $count } more slides
+ }
+azshow-status-slides-label = Slides
+azshow-status-slides-detail = { $count ->
+    [one] The deck has { $count } slide.
+   *[other] The deck has { $count } slides.
+ }
+azshow-location-presentations = Presentations
+azshow-sheet-show = Show
+azshow-sheet-collab-on = Switch collaboration on
+azshow-sheet-collab-off = Switch collaboration off
+azshow-sheet-export-pdf = Export as PDF
+azshow-sheet-export-deck = Save a copy as .show
+azshow-sheet-close = Close
+azshow-pane-notes = Notes
+azshow-pane-find = Find and replace
+azshow-close-pane = Close the pane
+azshow-quick-next-layout = Next layout
+azshow-quick-next-theme = Next theme colour
+azshow-quick-play = Start the show
+azshow-tab-present = PRESENT
+azshow-shapes = Shapes
+azshow-preview-transition = Transition Preview
+azshow-preview-animation = Animation Preview
+azshow-animation-order = Order
+azshow-thumbnails = Thumbnails
+azshow-status-saving = SAVING
+azshow-shortcuts-view = View
+azshow-shortcut-notes = Show or hide the notes pane
+
+## Limits and files
+
+azshow-notes-too-long = The notes of a slide hold at most { $count } characters.
+azshow-title-cut = The title was cut to { $count } characters.
+azshow-title-blank = A title cannot be empty: the deck keeps its title.
+azshow-too-many-slides = A deck holds at most { $count } slides.
+azshow-open-file = Open a file...
+azshow-importing = Opening { $path }...
+azshow-imported = Opened { $name }
+azshow-import-failed = Could not open the file: { $why }
+azshow-show-files = AzShow presentations
+azshow-export-deck-about = Save a copy of the deck as a .show file in show/exports/: a file another AzShow opens (its pictures stay in the data folder).
+azshow-save-copy = Save a Copy as .show

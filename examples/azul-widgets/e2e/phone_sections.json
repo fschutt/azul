@@ -53,37 +53,49 @@
         "tolerance": 164.0
       },
       {
-        "op": "take_screenshot"
+        "op": "wait_frame"
       },
       {
-        "op": "scroll_into_view",
-        "selector": ".__azul-native-message-box",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "assert_layout",
-        "selector": ".__azul-native-message-box",
-        "property": "x",
-        "expected": 43.0,
-        "tolerance": 6.0
-      },
-      {
-        "op": "assert_layout",
-        "selector": ".__azul-native-message-box",
-        "property": "width",
-        "expected": 164.0,
-        "tolerance": 164.0
+        "op": "wait_frame"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "scroll_into_view",
+        "selector": ".__azul-native-message-box",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-message-box",
+        "property": "x",
+        "expected": 43.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-message-box",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
         "selector": ".__azul-native-about-dialog",
         "block": "center",
         "behavior": "instant"
@@ -153,6 +165,12 @@
         "property": "width",
         "expected": 164.0,
         "tolerance": 164.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "take_screenshot"
@@ -204,6 +222,12 @@
         "property": "width",
         "expected": 164.0,
         "tolerance": 164.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "take_screenshot"
@@ -224,6 +248,12 @@
         "property": "x",
         "expected": 42.0,
         "tolerance": 8.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "take_screenshot"

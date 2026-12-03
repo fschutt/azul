@@ -1275,6 +1275,24 @@ pub fn build_window_width_less_than(px: f32) -> Option<bool> {
     Some(answer)
 }
 
+/// Returns whether the scoped build window is shorter than `px` (logical px), or `None`
+/// outside a [`WindowSizeScope`].
+///
+/// The height twin of [`build_window_width_less_than`], recorded the same way for resize replay
+/// ([`LayoutCallbackInfo::window_height_less_than`]): a resize across `px` builds the DOM again.
+#[must_use]
+pub fn build_window_height_less_than(px: f32) -> Option<bool> {
+    let height = build_window_size()?.height;
+    let answer = height < px;
+    record_size_query(SizeQuery {
+        axis: SizeQueryAxis::Height,
+        op: SizeQueryOp::LessThan,
+        threshold_px: px,
+        answer,
+    });
+    Some(answer)
+}
+
 /// Returns `WindowFlags::tab_content_hidden` for the active build window (`false` outside a scope;
 /// toggling triggers a fresh layout directly rather than recording a resize query).
 #[must_use]
