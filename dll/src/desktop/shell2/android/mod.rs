@@ -2679,6 +2679,16 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 let ended = source == ScrollInputSource::TrackpadEnd;
                 if ended || dx.abs() > 0.01 || dy.abs() > 0.01 {
                     let now = Instant::from(std::time::Instant::now());
+                    // The node a pan ENDS on is found by the finger's own hit test: the mouse's was taken away where the pan
+                    // lifts (a cancelled mouse gesture), so the end of the gesture reached no node and the next pan began
+                    // into a gesture that never ended (QA: a real swipe up scrolled the page, the swipe down after it did not).
+                    let input = if ended {
+                        fingers
+                            .first()
+                            .map_or(InputPointId::Mouse, |(key, _)| InputPointId::Touch(*key))
+                    } else {
+                        InputPointId::Mouse
+                    };
                     if let Some(lw) = window.common.layout_window.as_mut() {
                         let _ = lw.scroll_manager.record_scroll_from_hit_test(
                             dx,
@@ -2686,7 +2696,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                             source,
                             ScrollInputDevice::Touchscreen,
                             &lw.hover_manager,
-                            &InputPointId::Mouse,
+                            &input,
                             now,
                         );
                     }

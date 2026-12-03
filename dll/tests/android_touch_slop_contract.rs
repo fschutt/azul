@@ -102,6 +102,10 @@ fn a_finger_has_a_hit_test_of_its_own_so_the_end_of_a_pan_finds_its_node() {
         code.contains("if!finger_gone{"),
         "a finger that left the screen publishes nothing new: the hit test of its last move stands for its end"
     );
+    assert!(
+        code.contains(".map_or(InputPointId::Mouse,|(key,_)|InputPointId::Touch(*key))"),
+        "the end of a pan is recorded against the finger's hit test (the mouse's is gone): the gesture ends, and the next pan is a new one"
+    );
     let forgotten = code
         .find("window.forget_touch_hit_tests(&keys)")
         .expect("the hit tests of the fingers that left are forgotten");
