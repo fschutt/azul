@@ -593,7 +593,7 @@ fn build(sheet: ActionSheet) -> Dom {
     )
     .with_ids_and_classes(classes(&[SHEET_PANEL_CLASS]))
     .with_accessibility_info(AccessibilityInfo::named(
-        if title.as_str().is_empty() { AzString::tr("azul-sheet-actions") } else { title.clone() },
+        if title.as_str().is_empty() { AzString::tr("azul-sheet-actions") } else { title },
         AccessibilityRole::Dialog,
     ));
 

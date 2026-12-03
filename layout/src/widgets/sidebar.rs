@@ -2780,7 +2780,7 @@ fn build(sb: Sidebar) -> Dom {
             foot.push(rail_foot_button(
                 &ctx,
                 "help",
-                help.clone(),
+                help,
                 SIDEBAR_HELP_CLASS,
                 event(SidebarEventKind::HelpClicked, state),
             ));
@@ -2873,7 +2873,7 @@ fn build(sb: Sidebar) -> Dom {
         foot.push(foot_row(
             &ctx,
             "help",
-            help.clone(),
+            help,
             SIDEBAR_HELP_CLASS,
             event(SidebarEventKind::HelpClicked, state),
         ));

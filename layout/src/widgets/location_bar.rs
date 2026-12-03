@@ -807,11 +807,10 @@ fn build(bar: LocationBar) -> Dom {
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-                     box-sizing: border-box; width: {s}; height: {s}; border-radius: 6px; cursor: pointer; \
+                     box-sizing: border-box; width: {button_box}; height: {button_box}; border-radius: 6px; cursor: pointer; \
                      color: system:secondary-text; :hover {{ background: rgba(127, 127, 127, 0.18); }} \
                      :active {{ background: rgba(127, 127, 127, 0.28); }} \
-                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
-                    s = button_box
+                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_PEN_CLASS]))
@@ -828,11 +827,10 @@ fn build(bar: LocationBar) -> Dom {
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-                     box-sizing: border-box; width: {s}; height: {s}; border-radius: 6px; cursor: pointer; \
+                     box-sizing: border-box; width: {button_box}; height: {button_box}; border-radius: 6px; cursor: pointer; \
                      color: system:secondary-text; :hover {{ background: rgba(127, 127, 127, 0.18); }} \
                      :active {{ background: rgba(127, 127, 127, 0.28); }} \
-                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
-                    s = button_box
+                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_MORE_CLASS]))
