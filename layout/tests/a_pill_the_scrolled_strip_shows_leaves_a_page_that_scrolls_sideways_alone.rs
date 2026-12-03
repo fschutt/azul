@@ -70,6 +70,10 @@ fn offset(lw: &LayoutWindow, index: usize) -> LogicalPosition {
 #[test]
 fn a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone() {
     let mut lw = window();
+    for i in [0usize, 1, 2, 3, 4, 5, 22] {
+        eprintln!("DEBUG node {i}: {:?}", lw.get_node_layout_rect(node(i)));
+    }
+    eprintln!("DEBUG strip scroll state: {:?}", lw.scroll_manager.get_scroll_state(DomId::ROOT_ID, NodeId::new(STRIP)));
     let page = lw.scroll_manager.get_scroll_state(DomId::ROOT_ID, NodeId::new(0)).expect("harness: the wide body makes the page scroll");
     assert!(page.content_rect.size.width > page.container_rect.size.width + 50.0, "harness: the page is wider than the window: {page:?}");
     assert!(lw.scroll_manager.get_scroll_state(DomId::ROOT_ID, NodeId::new(STRIP)).is_some(), "harness: the strip scrolls");
