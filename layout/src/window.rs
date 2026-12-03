@@ -30718,6 +30718,85 @@ impl LayoutWindow {
         crate::overlay::flatten_inline_content(content)
     }
 
+    /// `CallbackChange::ChangeNodeAccessibilityValue`: the app declares the accessibility value of the node `node_id` of
+    /// `dom_id` (what a screen reader reads as its value: the position of a slider, the text of a field the app mirrors).
+    /// Returns whether the value changed. ONE function for the shells' arm and the headless runner's: the value is
+    /// written onto the node in place, and the accessibility tree is told, so that the next update carries it
+    /// ([`Self::note_accessibility_declared`]).
+    pub fn set_node_accessibility_value(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        value: &AzString,
+    ) -> bool {
+        self.edit_node_accessibility(dom_id, node_id, |info| {
+            let value = azul_css::OptionString::Some(value.clone());
+            if info.accessibility_value == value {
+                return false;
+            }
+            info.accessibility_value = value;
+            true
+        })
+    }
+
+    /// `CallbackChange::ChangeNodeAccessibilityState`: the app declares the accessibility states of the node `node_id` of
+    /// `dom_id` (checked, expanded, selected, ...). As [`Self::set_node_accessibility_value`].
+    pub fn set_node_accessibility_states(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        states: &azul_core::a11y::AccessibilityStateVec,
+    ) -> bool {
+        self.edit_node_accessibility(dom_id, node_id, |info| {
+            if info.states == *states {
+                return false;
+            }
+            info.states = states.clone();
+            true
+        })
+    }
+
+    /// Writes the accessibility declaration of a node in place: `edit` changes a copy of it and says whether it did.
+    fn edit_node_accessibility(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        edit: impl FnOnce(&mut azul_core::a11y::AccessibilityInfo) -> bool,
+    ) -> bool {
+        let Some(layout_result) = self.layout_results.get_mut(&dom_id) else {
+            return false;
+        };
+        let mut nodes = layout_result.styled_dom.node_data.as_container_mut();
+        let Some(node) = nodes.get_mut(node_id) else {
+            return false;
+        };
+        let mut info = node
+            .accessibility
+            .as_ref()
+            .map_or_else(Default::default, |declared| (**declared).clone());
+        if !edit(&mut info) {
+            return false;
+        }
+        node.set_accessibility_info(info);
+        drop(nodes);
+        self.note_accessibility_declared(dom_id);
+        true
+    }
+
+    /// A node of `dom_id` declares something else to assistive technology than the accessibility tree last read: the tree
+    /// reads it again. The pass puts a DOM whose generation did not move back unread
+    /// ([`crate::managers::a11y::A11yManager::refresh`]), and a declaration written onto a node in place moves no
+    /// generation (no layout is owed), so the DOM is walked anew; then the pass is asked for.
+    fn note_accessibility_declared(&mut self, dom_id: DomId) {
+        #[cfg(feature = "a11y")]
+        {
+            self.a11y_manager.retained.doms.remove(&dom_id);
+            self.update_a11y_tree();
+        }
+        #[cfg(not(feature = "a11y"))]
+        let _ = dom_id;
+    }
+
     /// `CallbackChange::DeleteNode`: the node AND everything that hung below it leave the document of `dom_id`.
     /// Returns whether a node was deleted (the root and an id outside the document are not deletable).
     ///

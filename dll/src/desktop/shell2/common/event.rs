@@ -5814,27 +5814,12 @@ pub trait PlatformWindow {
             // === Content Modifications ===
             CallbackChange::ChangeNodeAccessibilityState { node_id, states } => {
                 // Update runtime accessibility states directly so toggles without DOM rebuilds notify screen readers.
-                let dom_id = node_id.dom;
                 let Some(nid) = node_id.node.into_crate_internal() else {
                     return ProcessEventResult::DoNothing;
                 };
-                let mut changed = false;
-                if let Some(lw) = self.get_layout_window_mut() {
-                    if let Some(lr) = lw.layout_results.get_mut(&dom_id) {
-                        let mut nodes = lr.styled_dom.node_data.as_container_mut();
-                        if let Some(node) = nodes.get_mut(nid) {
-                            let mut info = node
-                                .accessibility
-                                .as_ref()
-                                .map_or_else(Default::default, |b| (**b).clone());
-                            if info.states != *states {
-                                info.states = states.clone();
-                                node.set_accessibility_info(info);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
+                let changed = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.set_node_accessibility_states(node_id.dom, nid, states));
                 if changed {
                     // Tell the platform adapter to re-read: an update nobody is
                     // notified of is the same as no update at all.
@@ -5843,28 +5828,12 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
             CallbackChange::ChangeNodeAccessibilityValue { node_id, value } => {
-                let dom_id = node_id.dom;
                 let Some(nid) = node_id.node.into_crate_internal() else {
                     return ProcessEventResult::DoNothing;
                 };
-                let mut changed = false;
-                if let Some(lw) = self.get_layout_window_mut() {
-                    if let Some(lr) = lw.layout_results.get_mut(&dom_id) {
-                        let mut nodes = lr.styled_dom.node_data.as_container_mut();
-                        if let Some(node) = nodes.get_mut(nid) {
-                            let mut info = node
-                                .accessibility
-                                .as_ref()
-                                .map_or_else(Default::default, |b| (**b).clone());
-                            let new_val = azul_css::OptionString::Some(value.clone());
-                            if info.accessibility_value != new_val {
-                                info.accessibility_value = new_val;
-                                node.set_accessibility_info(info);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
+                let changed = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.set_node_accessibility_value(node_id.dom, nid, value));
                 if changed {
                     self.get_common_mut().a11y_dirty = true;
                 }
