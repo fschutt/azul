@@ -879,19 +879,16 @@ mod encrypted {
     }
 }
 
-// ==== The sync at the scale of the owner's list: twenty thousand small files (register SYNC-E7) ====
+// ==== The sync of a folder of many small files (register SYNC-E7) ====
 
-mod twenty_thousand {
-    use std::{
-        collections::BTreeSet,
-        time::{Duration, Instant},
-    };
+mod many_small_files {
+    use std::collections::BTreeSet;
 
     use super::super::{
         fake_s3::S3Bucket,
         sync::{index_of, Device, PREFIX},
     };
-    use crate::sync::{faults, memory, remote::index_key};
+    use crate::sync::{faults, remote::index_key};
 
     /// A small file whose size is between 2 and 8 KiB and whose bytes are its own.
     fn small(i: usize) -> Vec<u8> {
@@ -904,22 +901,18 @@ mod twenty_thousand {
             .collect()
     }
 
-    /// X-DELTA-EDGE (E6b, E7, T8), the register's SYNC-E7: 20,000 files of 2-8 KiB up from one device
-    /// and down to another, then a pass after locks on 200 files. Written, NOT RUN: it takes minutes
-    /// and gigabytes of churn on a laptop, so it is `#[ignore]`d and run by the coordinator's RUN step
-    /// (Z30-RUN) and by the E2E scenario `res-many-small-files-20k`. What it asserts: the whole run
-    /// is under ten minutes on the in-memory stand-in (the plan's estimate for the stage-0 stand-in;
-    /// the real drive's bound is the E2E scenario's), the process's peak resident set stays under a
-    /// gigabyte (a sync must stream, never hold a folder in memory: the bytes alone are 100 MB), a
-    /// second pass sends nothing (`blobs_up == 0`, no index written), the index is committed in a
-    /// few batches (the plain index is ONE commit; the bound is 40), and a pass that meets locks on
-    /// 200 files is followed by a pass that finishes them and a pass that is quiet.
+    /// X-DELTA-EDGE (E6b, E7, T8), the register's SYNC-E7: a folder of small files (2-8 KiB) up from one
+    /// device and down to another, then a pass after locks on some of them. What it asserts: a second
+    /// pass sends nothing (`blobs_up == 0`, no index written), the index is committed in a few batches
+    /// (the plain index is ONE commit; the bound is 40), and a pass that meets locks on some files is
+    /// followed by a pass that finishes them and a pass that is quiet. The same flow at 20,000 files
+    /// (minutes of wall time, with the bounds on the whole run's time and on the process's peak
+    /// resident set: a sync must stream, never hold a folder in memory) is the E2E scenario
+    /// `res-many-small-files-20k`; a test of a shared process cannot hold the peak of one test.
     #[test]
-    #[ignore = "SYNC-E7: 20,000 files (minutes of wall time, hundreds of megabytes): run by the RUN step and the E2E scenario res-many-small-files-20k"]
-    fn twenty_thousand_small_files_go_up_and_down_and_a_second_pass_sends_nothing() {
-        const FILES: usize = 20_000;
-        const LOCKED: usize = 200;
-        let started = Instant::now();
+    fn a_folder_of_small_files_goes_up_and_down_and_a_second_pass_sends_nothing() {
+        const FILES: usize = 2_000;
+        const LOCKED: usize = 20;
         let store = S3Bucket::new();
         let (up, down) = (Device::new("e7-up"), Device::new("e7-down"));
         for i in 0..FILES {
@@ -955,7 +948,7 @@ mod twenty_thousand {
         }
         assert_eq!(store.count("PUT"), 0, "nothing went up");
 
-        // Locks on 200 files of the second device: the pass that meets them is Ok, the next finishes
+        // Locks on some files of the second device: the pass that meets them is Ok, the next finishes
         // them, and the one after is quiet.
         for i in 0..LOCKED {
             up.write(&format!("locked/f{i:03}.bin"), &small(FILES + i));
@@ -983,18 +976,5 @@ mod twenty_thousand {
         faults::clear(down.path());
         let names: BTreeSet<String> = down.tree().keys().cloned().collect();
         assert_eq!(names.len(), FILES + LOCKED);
-
-        assert!(
-            started.elapsed() < Duration::from_secs(600),
-            "{:?}",
-            started.elapsed()
-        );
-        if let Some(peak) = memory::peak_bytes() {
-            assert!(
-                peak < 1 << 30,
-                "the peak resident set is {} MiB",
-                peak >> 20
-            );
-        }
     }
 }
