@@ -3378,8 +3378,15 @@ impl Runner {
                 self.update_hit_test_at(*position);
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::InjectNativeGesture { .. } => {
-                self.unsupported("InjectNativeGesture", "no platform gesture source")
+            // PORT of the DLL's arm (`common::event::apply_user_change`): the drag manager takes the
+            // gesture the platform would have reported, THEN the event pass runs at once so a latched
+            // gesture (a DoubleClick, a LongPress) dispatches before the next change. The gesture
+            // needs no platform here: the manager is the layout window's own.
+            CallbackChange::InjectNativeGesture { gesture } => {
+                self.layout_window
+                    .gesture_drag_manager
+                    .inject_native_gesture(*gesture);
+                self.process_window_events(0)
             }
 
             // Accessibility action, i.e. what a screen reader asks for.
