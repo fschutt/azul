@@ -54,7 +54,7 @@ use rust_fontconfig::FcFontCache;
 
 use super::{
     full::{
-        e2e_pump_continuation, process_debug_event, DebugEvent, DebugRequest, DebugResponseData,
+        e2e_pump_continuation, process_debug_event, DebugEvent, DebugRequest, DebugResponseData, TargetHints,
         E2eSession, E2eStepResult, E2eTest, E2eTestResult, ResponseData,
     },
 };
@@ -5212,7 +5212,7 @@ fn run_e2e_tests_in_one_window(
         window_id: None,
         wait_for_render: false,
         dom_id: None,
-        text_exact: false,
+        hints: TargetHints::default(),
         response_tx: tx,
         answered: Mutex::new(None),
     };
@@ -5792,7 +5792,7 @@ mod tests {
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
-                text_exact: false,
+                hints: TargetHints::default(),
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -5866,7 +5866,7 @@ mod tests {
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
-                text_exact: false,
+                hints: TargetHints::default(),
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -5974,7 +5974,7 @@ mod tests {
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
-                text_exact: false,
+                hints: TargetHints::default(),
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -8406,6 +8406,12 @@ mod tooling_tests;
 #[cfg(test)]
 #[path = "text_target_tests.rs"]
 mod text_target_tests;
+
+// ==== A node named by its accessible name ====
+// `accessible_name` and `index` on an op, and on `assert_exists` / `assert_not_exists`. A child of this module, like the text target's.
+#[cfg(test)]
+#[path = "accessible_name_target_tests.rs"]
+mod accessible_name_target_tests;
 
 // ==== The on-screen keyboard over the debug server ====
 // `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of
