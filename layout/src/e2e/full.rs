@@ -23186,6 +23186,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             ) else {
                 send_err(
                     request,
