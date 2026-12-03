@@ -103,7 +103,7 @@ Each command's `op` field selects one debug event variant. Categories overlap wi
 - **DOM mutation.** `insert_node`, `delete_node`, `set_node_text`, `set_node_classes`, `set_node_css_override`, `set_node_image`.
 - **Scrolling.** `get_scroll_states`, `get_scrollable_nodes`, `scroll_node_by`, `scroll_node_to`, `scroll_into_view`.
 - **Frame control.** `wait_frame`, `wait`, `relayout`, `redraw`.
-- **Screenshots.** `take_screenshot` (CPU compositor), `take_native_screenshot` (current framebuffer).
+- **Screenshots.** `take_screenshot` (CPU compositor; `{"op":"take_screenshot","name":"settings-stacked"}` names the picture: the name is part of its file name in the shot folder, `shot-001-settings-stacked.png`, and comes back in the answer, so a caption pairs with its picture by name and not by the order of the captures; a safe file stem of 1 to 64 letters, digits, `.`, `_` and `-`, anything else is refused with the reason), `take_native_screenshot` (current framebuffer).
 - **Component and library introspection.** `get_component_registry`, `get_libraries`, `get_library_components`, `get_function_pointers`.
 - **E2E.** `run_e2e_tests`.
 
