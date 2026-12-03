@@ -471,11 +471,18 @@ pub fn apply_edit_to_selection(
 /// after it. This mirrors the affinity handling in `insert_text` /
 /// `delete_backward` / `delete_forward`, and is what lets a select-all range
 /// (whose end cursor is `Trailing` on the last cluster) cover the whole text.
+///
+/// A cursor made for another text (a stale one, one an input method or a script named by a byte) may point into the
+/// middle of a character: the offset is then the start of the character it is in, never a byte a caller would slice
+/// or drain at and panic (`String::drain` and `text[csb..]` both do).
 pub(crate) fn cursor_byte_offset_in_run(text: &str, cursor: &TextCursor) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    let csb = cursor.cluster_id.start_byte_in_run as usize;
+    let mut csb = (cursor.cluster_id.start_byte_in_run as usize).min(text.len());
+    while !text.is_char_boundary(csb) {
+        csb -= 1;
+    }
     match cursor.affinity {
-        CursorAffinity::Leading => csb.min(text.len()),
+        CursorAffinity::Leading => csb,
         CursorAffinity::Trailing => {
             if csb >= text.len() {
                 text.len()
@@ -2686,6 +2693,39 @@ mod autotest_generated {
 #[cfg(test)]
 mod edit_outcome_tests {
     use super::*;
+
+    /// A cursor whose byte lies inside a character (a stale cursor, a hostile one) meant a slice or a drain in the
+    /// middle of it, which panics and, in a release build, aborts the host: the offset is the start of the character.
+    #[test]
+    fn a_cursor_inside_a_character_means_the_start_of_that_character() {
+        let text = "a\u{e9}b"; // the e with the acute accent is the bytes 1..3
+        for (byte, affinity, expected) in [
+            (2, CursorAffinity::Leading, 1),
+            (2, CursorAffinity::Trailing, 3),
+            (1, CursorAffinity::Leading, 1),
+            (3, CursorAffinity::Leading, 3),
+            (99, CursorAffinity::Leading, 4),
+            (99, CursorAffinity::Trailing, 4),
+        ] {
+            let cursor = TextCursor {
+                cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: byte },
+                affinity,
+            };
+            assert_eq!(cursor_byte_offset_in_run(text, &cursor), expected, "byte {byte}, {affinity:?}");
+        }
+        // The deletion the crash came from: a range whose ends lie inside the two-byte character.
+        let end = TextCursor {
+            cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 2 },
+            affinity: CursorAffinity::Leading,
+        };
+        let start = TextCursor {
+            cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
+            affinity: CursorAffinity::Leading,
+        };
+        let content = vec![run(text)];
+        let (after, _) = delete_range(&content, &SelectionRange { start, end });
+        assert_eq!(after.len(), 1, "the run stays");
+    }
 
     fn cursor0() -> Selection {
         Selection::Cursor(TextCursor {
