@@ -205,35 +205,3 @@ fn writer_options(name: &str) -> Options {
     }
     options
 }
-
-#[test]
-#[ignore = "X-EDGE-C-2: writes the golden vectors that are missing; run once per new format version"]
-fn write_missing_golden_vectors() {
-    if std::env::var_os("AZC_WRITE_GOLDEN").is_none() {
-        return;
-    }
-    std::fs::create_dir_all(dir()).unwrap();
-    for (name, original) in originals() {
-        let member = name.contains("member");
-        let out = dir().join(format!("{name}.{}", if member { "member" } else { "azc1" }));
-        if !out.exists() {
-            let options = writer_options(name);
-            let bytes = if member {
-                let m = encode_member(&original, &options).unwrap();
-                [&[m.codec][..], &m.data[..]].concat()
-            } else {
-                let encoded = encode(&original, &options).unwrap();
-                if name == "v1-brotli" {
-                    assert!(matches!(encoded.report.codec.first_choice, Some(Choice::Brotli(_))), "{:?}", encoded.report);
-                }
-                if name == "v1-dictionary" {
-                    assert_eq!(encoded.report.kind, Kind::Json);
-                }
-                encoded.bytes.to_vec()
-            };
-            std::fs::write(&out, bytes).unwrap();
-            std::fs::write(dir().join(format!("{name}.orig")), &original).unwrap();
-        }
-        println!("{name} {}", hex(blake3::hash(&original).as_bytes()));
-    }
-}

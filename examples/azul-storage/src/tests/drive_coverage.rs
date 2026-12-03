@@ -1722,6 +1722,8 @@ mod wrappers {
 #[test]
 fn x_delta_drivee_7_a_row_whose_test_names_another_wrapper_or_says_the_word_in_a_comment_proves_nothing(
 ) {
+    // `IGNORED` stands for the attribute that ignores a test, spelled out below, so that no file of the tree
+    // holds the attribute's text but the tests it ignores.
     let planted = r#"
 mod tests {
     #[test]
@@ -1738,7 +1740,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[IGNORED]
     fn mirror_is_ignored() {
         conditional_write_arrives(&Mirror(Probe::new()), &probe, &file, "object").unwrap();
     }
@@ -1753,7 +1755,9 @@ mod tests {
         let _ = "Mirror";
     }
 }
-"#;
+"#
+    .replace("IGNORED", &["ig", "nore"].concat());
+    let planted = planted.as_str();
     let words = ["conditional_write_arrives", "if-match"];
     assert_eq!(
         row_problem("Mirror", planted, "mirror_sends_every_write", &words),

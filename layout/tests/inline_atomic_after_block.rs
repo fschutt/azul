@@ -278,33 +278,6 @@ fn an_atomic_inline_sits_directly_below_the_paragraph_margin() {
     );
 }
 
-#[test]
-#[ignore = "diagnostic dump, run with --ignored when investigating"]
-fn dbg_dump_two_passes() {
-    let mut env = Env::new();
-    let mut cache = Env::fresh_cache();
-    for pass in 1..=2 {
-        env.layout(&mut cache, 400.0, 300.0);
-        let tree = cache.tree.as_ref().unwrap();
-        println!("=== pass {pass}");
-        for (i, n) in tree.nodes.iter().enumerate() {
-            let abs = cache.calculated_positions.get(i).copied();
-            let rel = tree
-                .warm(azul_layout::solver3::LayoutNodeId::new(i))
-                .and_then(|w| w.relative_position);
-            println!(
-                "  [{i}] dom={:?} parent={:?} fc={:?} size={:?} rel={:?} abs={:?}",
-                n.dom_node_id.map(|d| d.index()),
-                n.parent,
-                n.formatting_context,
-                n.used_size.map(|s| (s.width, s.height)),
-                rel.map(|p| (p.x, p.y)),
-                abs.map(|p| (p.x, p.y)),
-            );
-        }
-    }
-}
-
 /// An `inline-flex` button is exactly as tall as its label plus its own
 /// padding and border. It used to be 12 px taller — its padding counted twice,
 /// because `LayoutOutput::overflow_size` is a CONTENT-box extent for a block

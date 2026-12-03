@@ -62,25 +62,6 @@ fn a_plain_period_store_is_made_only_in_the_listed_files() {
     gate(ROOTS, ALLOWED).run();
 }
 
-/// Prints every site: `cargo test -p azul-srcgate --test vault_gate -- --ignored --nocapture
-/// print_reads`, to write the list above.
-#[test]
-#[ignore = "X-EDGE-C-1: prints the sites; the list above is written from it"]
-fn print_reads() {
-    let hits = azul_srcgate::hits(
-        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
-            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
-        &rules(),
-    );
-    let mut per_file: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for h in &hits {
-        *per_file.entry(h.rel.as_str()).or_default() += 1;
-    }
-    for (file, n) in per_file {
-        println!("{n:>3} {file}");
-    }
-}
-
 /// A tree on disk below a fresh base: (path below the base, text).
 fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let base =

@@ -1,5 +1,5 @@
-//! Tests builtin speech engine loading errors and status reporting (full engine tests live in
-//! `dll/tests/speech_builtin_engine.rs` and require weights from `scripts/fetch_whistle.sh`).
+//! Tests builtin speech engine loading errors and status reporting (the engine itself needs the
+//! weights from `scripts/fetch_whistle.sh` and is not run by the tests).
 
 use std::path::Path;
 

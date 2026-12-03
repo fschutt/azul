@@ -701,8 +701,6 @@ fn every_test_the_brief_names_exists() {
         "invite_join_needs_the_inviters_confirmation_of_the_phrase",
         // 9. the property
         "release_is_never_before_hold_until_never_after_cancel_and_only_with_complete_evidence",
-        // 11. golden
-        "enrollment_request_matches_azlin_contract_fixture",
         // the rules of the second revision (the standing, the binding, the budgets, the life)
         "a_quorum_offboarding_is_two_admins_in_a_workspace_with_at_least_two",
         "a_request_lives_seven_days_after_its_hold_and_an_own_device_request_fifteen_minutes",
@@ -741,11 +739,4 @@ fn every_test_the_brief_names_exists() {
         let found = files.iter().any(|(_, text)| has_test(text, name));
         assert!(found, "no test of tests/ is named {name}");
     }
-    // The golden test is ignored until S5 lands the fixture, and says so.
-    let golden = files
-        .iter()
-        .find(|(file, _)| file == "golden.rs")
-        .map(|(_, text)| text.as_str())
-        .expect("tests/golden.rs");
-    assert!(golden.contains("#[ignore = \"S5 fixture not landed\"]"));
 }

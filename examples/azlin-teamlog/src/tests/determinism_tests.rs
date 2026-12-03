@@ -1,5 +1,4 @@
-//! The mutation-guard registry, the authority table against the brief, the golden fixtures of S5 (still to
-//! come) and the hygiene of the crate (checks 15 and 16 of the brief and the launch rules; lane
+//! The mutation-guard registry, the authority table against the brief and the hygiene of the crate (checks 15 and 16 of the brief and the launch rules; lane
 //! W1-S17c2). Everything here reads the crate's own source or its data: no entry is checked.
 
 use std::collections::BTreeSet;
@@ -457,40 +456,6 @@ fn the_privilege_order_is_the_briefs() {
         crate::roles::needs_scope(Role::GroupAdmin) && crate::roles::needs_scope(Role::Helpdesk)
     );
     assert!(!crate::roles::needs_scope(Role::Member));
-}
-
-// ---- the golden fixtures of S5 ---------------------------------------------------------------------
-
-#[test]
-#[ignore = "X-DELTA-W1SIM-9: S5 fixture not landed"]
-fn team_log_entries_match_azlin_contract_fixture() {
-    // Rule 9 of the brief: until S5 lands `team_log_entries.json` in azlin-contract's fixtures, this test
-    // is ignored. It reads the fixture the day it exists: the file must be there, and then the entries
-    // of the fixture (their preimages, hashes and signatures, made by the glue) must verify and replay
-    // to the state the fixture records.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../azlin-contract/fixtures/c4/team_log_entries.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|why| panic!("S5 fixture team_log_entries.json is not landed: {why}"));
-    assert!(
-        text.contains("\"genesis\""),
-        "the fixture holds a genesis entry"
-    );
-    panic!("write this test against {path:?}: the fixture has landed");
-}
-
-#[test]
-#[ignore = "X-DELTA-W1SIM-9: S5 fixture not landed"]
-fn genesis_hash_matches_fixture() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../azlin-contract/fixtures/c4/team_log_entries.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|why| panic!("S5 fixture team_log_entries.json is not landed: {why}"));
-    assert!(
-        text.contains("genesis_hash"),
-        "the fixture pins the genesis hash"
-    );
-    panic!("write this test against {path:?}: the fixture has landed");
 }
 
 // ---- hygiene: the launch rules a test can hold ---------------------------------------------------

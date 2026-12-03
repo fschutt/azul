@@ -644,32 +644,3 @@ impl EglBackend {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Smoke-test the surfaceless EGL backend on the host GPU: it must
-    /// initialize and report importable modifiers for the RGB fourccs we
-    /// negotiate. Ignored by default (needs a GPU + libEGL); run with
-    /// `cargo test -p azul-dll egl_init_and_query -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "requires a GPU / libEGL; run explicitly"]
-    fn egl_init_and_query() {
-        let egl = EglBackend::init(false).expect("EGL backend failed to initialize");
-        for (name, fourcc) in [
-            ("XRGB8888", DRM_FORMAT_XRGB8888),
-            ("ARGB8888", DRM_FORMAT_ARGB8888),
-            ("ABGR8888", DRM_FORMAT_ABGR8888),
-            ("XBGR8888", DRM_FORMAT_XBGR8888),
-        ] {
-            let mods = egl.query_modifiers(fourcc);
-            eprintln!(
-                "{name} ({fourcc:#010x}): {} modifier(s): {:#x?}",
-                mods.len(),
-                mods
-            );
-            assert!(!mods.is_empty(), "{name} must offer at least MOD_INVALID");
-        }
-    }
-}

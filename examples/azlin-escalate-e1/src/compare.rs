@@ -32,9 +32,9 @@ use azlin_seams::{
 };
 use azlin_teamlog::{
     admit, apply, entry_hash, invite_hash, replay, verify_signatures, Admitted, AppName, AppSpec,
-    AssertionVerdict, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Op, OpName,
-    PolicyReason, PolicyScope, PublicKeys, RawEntry, Refusal, Signer, TeamState, TrustedKeys,
-    TEAM_LOG_DOMAIN,
+    AssertionVerdict, DecodedEntry, EntitlementState, EntitlementVersion, EscrowReason,
+    FakeDecoder, InviteSecret, Op, OpName, PolicyReason, PolicyScope, PublicKeys, RawEntry,
+    Refusal, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 
 use crate::gen::{gen_entry, pick_kind, pick_mode, Generated, Mode, NearMiss, Setup, Step};
@@ -64,6 +64,8 @@ pub fn class_of(r: &Refusal) -> Class {
     match r {
         Refusal::Chain(ChainRefusal::Corrupt) => Class::Signature,
         Refusal::Chain(_) => Class::Chain,
+        // an entry that claims a restore epoch above the chain's floor: only an announced restore moves it
+        Refusal::EpochNotAnnounced { .. } => Class::Chain,
         Refusal::BadSignature => Class::Signature,
         Refusal::SignerUnknown => Class::SignerNotActive,
         Refusal::SignerNotActive { .. } => Class::SignerNotActive,
@@ -412,7 +414,7 @@ fn trusted_keys() -> TrustedKeys {
 /// A divergence between the model and the production that is a registered finding of this lane (a row of
 /// `delta/W1S47A.tsv`): the entry is counted under the row's id and applied on NEITHER side, so the two
 /// states stay in step and the rest of the sequence keeps testing everything else. The list is data; an
-/// entry that matches is the finding's evidence, shown by its own `#[ignore]`d test.
+/// entry that matches is the finding's evidence.
 ///
 /// Implements planning/architecture.md section 12 E1 ("a failure counts as MAJOR"); Caller: `Rig::step`.
 pub fn known_finding(
@@ -480,6 +482,9 @@ pub struct Rig {
     /// The admitted entries with the stamps they were admitted at: what a new device replays.
     pub log: Vec<(RawEntry, Stamp)>,
     trusted: TrustedKeys,
+    /// What the signed bytes of every converted entry say, registered by `convert`: the seam that binds the
+    /// typed fields of an entry to the bytes its signatures cover (X-DELTA-W1S47A-1).
+    decoder: FakeDecoder,
 }
 
 impl Rig {
@@ -499,6 +504,7 @@ impl Rig {
             hashes: Vec::new(),
             log: Vec::new(),
             trusted: trusted_keys(),
+            decoder: FakeDecoder::new(),
         }
     }
 
@@ -603,7 +609,7 @@ impl Rig {
                 rp_ok: a.rp_ok,
             })
             .collect();
-        Ok(Some(RawEntry {
+        let raw = RawEntry {
             account: AccountId::from_bytes(account_bytes(account_number)),
             seq: ChainSeq::new(seq),
             prev,
@@ -617,12 +623,26 @@ impl Rig {
             assertions,
             preimage,
             sealed: None,
-        }))
+        };
+        // The signed bytes say what the typed fields say, as a decoder of the real codec would read them.
+        self.decoder.register(
+            canonical.into_bytes(),
+            DecodedEntry {
+                account: raw.account,
+                seq: raw.seq,
+                prev: raw.prev,
+                at: raw.at,
+                epoch: raw.epoch,
+                signer: raw.signer.clone(),
+                op: raw.op.clone(),
+            },
+        );
+        Ok(Some(raw))
     }
 
     /// The production's verdict on a converted entry at the leader's stamp, with the witness when it admits.
     fn prod_verdict(&self, raw: &RawEntry, now: Stamp) -> Result<Admitted, Refusal> {
-        let proposal = verify_signatures(&self.prod, raw, &FakeScheme, &self.trusted)?;
+        let proposal = verify_signatures(&self.prod, raw, &FakeScheme, &self.trusted, &self.decoder)?;
         admit(&self.prod, &proposal, now)
     }
 
@@ -653,7 +673,7 @@ impl Rig {
             AccountId::from_bytes(account_bytes(self.account)),
             account_kind(self.kind),
         );
-        match replay(start, entries, &FakeScheme, &self.trusted, stamps) {
+        match replay(start, entries, &FakeScheme, &self.trusted, &self.decoder, stamps) {
             Ok(state) => Ok(project_prod(&state.view())),
             Err((i, r)) => Err((i, class_of(&r))),
         }
@@ -725,6 +745,7 @@ impl Rig {
             std::slice::from_ref(&raw),
             &FakeScheme,
             &self.trusted,
+            &self.decoder,
             &[now],
         );
         let replay_state = match replayed {
@@ -822,7 +843,7 @@ impl Rig {
             AccountId::from_bytes(account_bytes(self.account)),
             account_kind(self.kind),
         );
-        match replay(start, &entries, &FakeScheme, &self.trusted, &stamps) {
+        match replay(start, &entries, &FakeScheme, &self.trusted, &self.decoder, &stamps) {
             Err((i, r)) => Err(format!(
                 "replay from the first entry stopped at entry {i}: {r:?}"
             )),
