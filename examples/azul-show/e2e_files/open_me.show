@@ -1,0 +1,131 @@
+{
+  "format": "azshow.deck",
+  "version": 1,
+  "id": "open-me",
+  "title": "Handed over by the system",
+  "size": "wide",
+  "theme": {
+    "name": "Office",
+    "colors": {
+      "name": "Office",
+      "background": "#ffffff",
+      "text": "#262626",
+      "title": "#1f1f1f",
+      "accent": "#2b579a",
+      "accent2": "#c55a11",
+      "accent3": "#70ad47"
+    },
+    "fonts": {
+      "name": "Office",
+      "heading": "Helvetica Neue, Arial, sans-serif",
+      "body": "Helvetica Neue, Arial, sans-serif"
+    }
+  },
+  "slides": [
+    {
+      "id": 1,
+      "layout": "title_slide",
+      "elements": [
+        {
+          "id": 2,
+          "frame": { "x": 120.0, "y": 300.0, "w": 1680.0, "h": 240.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "Handed over by the system" } ], "align": "center" }
+            ],
+            "size": 88.0,
+            "valign": "bottom",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 3,
+          "frame": { "x": 120.0, "y": 570.0, "w": 1680.0, "h": 160.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "A deck another app shared with AzShow" } ], "align": "center" }
+            ],
+            "size": 40.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-subtitle"
+          },
+          "placeholder": "subtitle"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "layout": "title_and_content",
+      "elements": [
+        {
+          "id": 5,
+          "frame": { "x": 120.0, "y": 60.0, "w": 1680.0, "h": 160.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "What arrived" } ] }
+            ],
+            "size": 60.0,
+            "valign": "middle",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 6,
+          "frame": { "x": 120.0, "y": 260.0, "w": 1680.0, "h": 740.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "The app reads the copy the system made" } ], "bullet": true },
+              { "runs": [ { "text": "The deck opens as one of its own" } ], "bullet": true },
+              { "runs": [ { "text": "The origin is never written back" } ], "bullet": true }
+            ],
+            "size": 36.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-text"
+          },
+          "placeholder": "body"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "layout": "section_header",
+      "elements": [
+        {
+          "id": 8,
+          "frame": { "x": 120.0, "y": 380.0, "w": 1680.0, "h": 220.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "Open with" } ] }
+            ],
+            "size": 80.0,
+            "valign": "bottom",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 9,
+          "frame": { "x": 120.0, "y": 620.0, "w": 1680.0, "h": 140.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "The share sheet, a file manager, a link in a message" } ] }
+            ],
+            "size": 36.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-subtitle"
+          },
+          "placeholder": "subtitle"
+        }
+      ]
+    }
+  ],
+  "next_id": 10
+}

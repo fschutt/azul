@@ -89,6 +89,61 @@ fn a_deck_is_exported_as_a_show_file_the_import_reads_back() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// What `file` says, `deck` (the model's own JSON of what it read) says too: an object's every key is in the model's, an array has the
+/// same items, a value is the same. `Err` names the place of the first thing the model dropped or changed.
+fn kept(file: &serde_json::Value, deck: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    match (file, deck) {
+        (Value::Object(file), Value::Object(deck)) => {
+            for (key, value) in file {
+                let held = deck.get(key).ok_or_else(|| format!("{key}: the model keeps no such field"))?;
+                kept(value, held).map_err(|at| format!("{key}.{at}"))?;
+            }
+            Ok(())
+        }
+        (Value::Array(file), Value::Array(deck)) => {
+            if file.len() != deck.len() {
+                return Err(format!("{} items became {}", file.len(), deck.len()));
+            }
+            for (at, (a, b)) in file.iter().zip(deck).enumerate() {
+                kept(a, b).map_err(|inner| format!("[{at}].{inner}"))?;
+            }
+            Ok(())
+        }
+        (a, b) if a == b => Ok(()),
+        (a, b) => Err(format!("{a} became {b}")),
+    }
+}
+
+/// `e2e_files/open_me.show` is the deck the scenario `show_open_with` has the system hand to the app (CallbackInfo::get_open_request): a
+/// deck the app reads, every id of it its own, and nothing in the file that the model would drop on reading (a misspelt field is not an
+/// error of serde, it is a default). When the model changes, this is the test that says the sample needs the change too.
+#[test]
+fn the_deck_the_open_with_scenario_hands_over_is_a_deck_the_model_keeps_whole() {
+    let root = temp_root("open-me");
+    let drive = local_drive(root.clone());
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("e2e_files").join("open_me.show");
+    let deck = imported(&drive, &file, "a-fresh-id").expect("the sample is a deck");
+    assert_eq!(deck.id, "a-fresh-id", "the deck takes the id the app gives it, not the file's");
+    assert_eq!(deck.title, "Handed over by the system");
+    let titles: Vec<String> = deck.slides.iter().map(crate::model::Slide::title).collect();
+    assert_eq!(titles, ["Handed over by the system", "What arrived", "Open with"]);
+    let mut ids: Vec<u64> = deck.slides.iter().flat_map(|s| std::iter::once(s.id).chain(s.elements.iter().map(|e| e.id))).collect();
+    let all = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "an id is a slide's or an element's, once");
+    assert!(ids.last().is_some_and(|last| *last < deck.next_id), "the next id the deck mints is a new one");
+
+    let text = std::fs::read_to_string(&file).expect("the sample");
+    let mut file_json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    // the deck's id is the one thing the app changes on purpose
+    file_json["id"] = serde_json::Value::from("a-fresh-id");
+    let kept_json = serde_json::to_value(&*deck).expect("the model's JSON");
+    assert_eq!(kept(&file_json, &kept_json), Ok(()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn the_answer_of_a_stored_picture_names_the_deck_it_went_to() {
     let root = temp_root("picture");
