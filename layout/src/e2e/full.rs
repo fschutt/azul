@@ -13125,16 +13125,26 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: multi_cursor ⇒ focus is set, live and the same node -----------
+    // ---- X6: an editing session needs a live focus ------------------------
+    //
+    // The session in `multi_cursor` is also how a selection of static text lives: a drag over
+    // a paragraph, Ctrl+A in a page and an app's `set_selection` on a label all open one, and
+    // none of them has a focus to hold (a browser keeps such a selection with the body as the
+    // active element). Only a session inside a contenteditable host belongs to a focus, and
+    // blur ends it. A focus on a node that is gone is wrong for either kind.
     if cross.iter().any(|c| c == "X6") {
         if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
             checked += 1;
+            let in_editing_host = lw
+                .find_contenteditable_host(mc.block.container_dom_node())
+                .is_some();
             match lw.focus_manager.focused_node {
-                None => violations.push(
-                    "X6: text_edit_manager.multi_cursor is Some but focus_manager.focused_node is \
-                     None — blur must clear both"
+                None if in_editing_host => violations.push(
+                    "X6: text_edit_manager.multi_cursor is Some in an editing host but \
+                     focus_manager.focused_node is None — blur must clear both"
                         .to_string(),
                 ),
+                None => {}
                 Some(f) if !dom_node_is_live(lw, f) => violations.push(
                     "X6: multi_cursor is Some and focus points at a node that no longer exists"
                         .to_string(),
