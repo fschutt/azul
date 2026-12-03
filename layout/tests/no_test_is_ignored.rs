@@ -124,7 +124,9 @@ fn the_reader_finds_the_attribute_and_not_the_talk_about_it() {
     assert!(ignores_a_test(&format!("{attribute}]")));
     assert!(ignores_a_test(&format!("    {attribute} = \"why\"]")));
     assert!(ignores_a_test("#[cfg_attr(windows, ignore)]"));
-    assert!(!ignores_a_test("#[cfg_attr(miri, ignore)] // Miri cannot dlopen"));
+    assert!(!ignores_a_test(
+        "#[cfg_attr(miri, ignore)] // Miri cannot dlopen"
+    ));
     assert!(!ignores_a_test(&format!("/// not {attribute}]")));
     assert!(!ignores_a_test(&format!("// {attribute}]")));
     assert!(!ignores_a_test(&format!("let s = \"{attribute}]\";")));

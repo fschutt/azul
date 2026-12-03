@@ -903,7 +903,7 @@ pub struct NearStats {
 /// A disagreement that a collecting run recorded and went on from (nothing was applied on either side, so the
 /// states are still in step).
 ///
-/// Implements planning/architecture.md section 12 E1; Caller: the triage test, the tests.
+/// Implements planning/architecture.md section 12 E1; Caller: the tests.
 #[derive(Clone, Debug)]
 pub struct Mismatch {
     /// The seed of the run.
@@ -919,7 +919,7 @@ pub struct Mismatch {
 impl Mismatch {
     /// A short key for grouping: the op, the model's classes and the production's verdict.
     ///
-    /// Implements planning/architecture.md section 12 E1; Caller: the triage test.
+    /// Implements planning/architecture.md section 12 E1; Caller: none now (the triage printout that called it is gone).
     pub fn signature(&self) -> String {
         let op = match self.step.entry.op.kind() {
             Some(k) => k.name().to_string(),
@@ -1290,7 +1290,7 @@ pub fn record(seed: u64, steps: usize) -> (AcctKind, u16, Vec<Step>) {
 /// `Stats::mismatches`), applies the entry on neither side and goes on, so one run shows every kind of
 /// disagreement (the triage view). A disagreement of the states, or of the final replay, still fails.
 ///
-/// Implements planning/architecture.md section 12 E1; Caller: the triage test.
+/// Implements planning/architecture.md section 12 E1; Caller: none now (the triage printout that called it is gone).
 pub fn differential_collect(seed: u64, steps: usize, plan: Plan) -> Outcome {
     let mut rng = Rng::new(seed);
     let kind = pick_kind(&mut rng);

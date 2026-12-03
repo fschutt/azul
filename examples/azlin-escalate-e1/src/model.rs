@@ -1037,6 +1037,24 @@ impl ModelState {
             .count()
     }
 
+    /// Whether moving `group` under `new_parent` loosens the policy of a group of its subtree: the policy that
+    /// would hold there after the move is not at least as tight as the one that holds now, in some field
+    /// ("subgroups inherit and may tighten, never loosen", planning/architecture.md 7.2; a move out from under
+    /// a restricted group is a policy change in disguise, X-DELTA-W1S47A-2).
+    pub fn move_loosens_policy(&self, group: Grp, new_parent: Grp) -> bool {
+        let mut moved = self.clone();
+        moved.groups.insert(group, Some(new_parent));
+        self.groups
+            .keys()
+            .filter(|g| self.in_subtree(**g, group))
+            .any(|g| match (self.effective_policy(*g), moved.effective_policy(*g)) {
+                (Some(now), Some(after)) => PField::ALL
+                    .iter()
+                    .any(|f| !after.tighter_or_equal(&now, *f)),
+                _ => false,
+            })
+    }
+
     /// Whether `g` lies in the subtree of `root` (`root` included), by walking up the parents.
     pub fn in_subtree(&self, g: Grp, root: Grp) -> bool {
         let mut current = g;
@@ -1868,7 +1886,7 @@ fn rule_group_member(c: &Ctx, group: Grp, member: Mem, present: bool, out: &mut 
 }
 
 /// `group_move`: "admin; group_admin with scope over BOTH the group and the new parent [v0]; no cycle; the
-/// root group never moves".
+/// root group never moves; a move that loosens a policy is a policy change".
 fn rule_group_move(c: &Ctx, group: Grp, new_parent: Grp, out: &mut Out) {
     gate(c, out, &[Role::Owner, Role::Admin, Role::GroupAdmin], false);
     let group_known = c.s.groups.contains_key(&group);
@@ -1900,6 +1918,19 @@ fn rule_group_move(c: &Ctx, group: Grp, new_parent: Grp, out: &mut Out) {
     ) && (!c.reach_group(group) || !c.reach_group(new_parent))
     {
         out.push(Class::RoleOrScope);
+    }
+    // A move that loosens the policy of a group it carries is a policy change: a group admin may not make it
+    // (an admin's cosignature does not help), an owner or an admin makes it with the quorum of a policy change.
+    if group_known
+        && parent_known
+        && !c.s.in_subtree(new_parent, group)
+        && c.s.move_loosens_policy(group, new_parent)
+    {
+        if matches!(c.role(), Some(Role::GroupAdmin)) {
+            out.push(Class::PolicyLoosens);
+        } else {
+            need_quorum(c, out);
+        }
     }
 }
 
