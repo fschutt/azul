@@ -325,6 +325,102 @@ fn what_hung_below_a_deleted_node_is_no_longer_in_the_document() {
 }
 
 #[test]
+fn the_counting_assertions_ignore_what_hung_below_a_deleted_node() {
+    // `assert_node_count`, `assert_exists` and `assert_not_exists` name the nodes of the DOCUMENT, as
+    // every op with a selector does: the children `delete_node` leaves pointing at the tombstone keep
+    // their ids and classes in the flat node list, but they are not on screen and not in the tree.
+    // (The corpus' `use_after_delete_*` family counted a deleted video as still there.)
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"list\"><p class=\"row\" id=\"first\">one</p><p class=\"row\">two</p></div>\
+             <p class=\"row\" id=\"keep\">three</p></body>"
+        ] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_node_count", "selector": ".row", "expected": 3 }),
+        serde_json::json!({ "op": "delete_node", "selector": "#list" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_node_count", "selector": ".row", "expected": 1 }),
+        serde_json::json!({ "op": "assert_node_count", "selector": "#first", "expected": 0 }),
+        serde_json::json!({ "op": "assert_not_exists", "selector": "#first" }),
+        serde_json::json!({ "op": "assert_exists", "selector": "#keep" }),
+    ];
+    assert_passes(&run("counts_ignore_deleted_subtrees", false, steps));
+}
+
+#[test]
+fn deleting_the_first_child_keeps_the_siblings_after_it_in_the_tree() {
+    // The flat hierarchy derives a parent's first child as `id + 1`, so the parent's walk starts at the tombstone of a deleted first
+    // child; with its `next_sibling` cleared every later sibling fell out of the tree (laid out nowhere, painted never). The tombstone
+    // stays in the chain as a `display: none` placeholder: `#b` moves up to where `#a` was, `#c` follows it.
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"a\"></div><div id=\"b\"></div><div id=\"c\"></div></body>"
+        ], "css": ["html, body { margin: 0; padding: 0; }", "div { width: 100px; height: 40px; }"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "delete_node", "selector": "#a" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "get_node_rect", "node_id": "#b" }),
+        serde_json::json!({ "op": "assert_response", "path": "result.y", "at_least": -0.5, "at_most": 0.5 }),
+        serde_json::json!({ "op": "assert_response", "path": "result.height", "at_least": 39.5, "at_most": 40.5 }),
+        serde_json::json!({ "op": "get_node_rect", "node_id": "#c" }),
+        serde_json::json!({ "op": "assert_response", "path": "result.y", "at_least": 39.5, "at_most": 40.5 }),
+    ];
+    assert_passes(&run("delete_first_child_keeps_siblings", false, steps));
+}
+
+#[test]
+fn deleting_a_node_clears_the_ids_of_everything_that_hung_below_it_at_once() {
+    // The tombstone is the node AND its subtree, and the next step reads the state after the change: node 3 is `#first`, a child of
+    // the deleted `#list`, and answers no `id` any more (`null`) - without a `wait_frame` in between.
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"list\"><p class=\"row\" id=\"first\">one</p><p class=\"row\">two</p></div>\
+             <p class=\"row\" id=\"keep\">three</p></body>"
+        ] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "delete_node", "selector": "#list" }),
+        serde_json::json!({ "op": "get_node_attribute", "node_id": 3, "attr_name": "id" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "type": "null" }),
+    ];
+    assert_passes(&run("delete_clears_the_subtree", false, steps));
+}
+
+#[test]
+fn a_focus_the_app_sets_restyles_both_ends() {
+    // `focus_node` goes through the `SetFocusTarget` change an app's `set_focus` pushes. The DLL's arm restyles the node that takes the
+    // focus (`:focus` begins) and the one that loses it (`:focus` ends); the runner's arm moved the focus and left both painted as
+    // before, so every callback that moves the focus was a dead control in a scenario.
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"a\" tabindex=\"0\" class=\"f\"></div><div id=\"b\" tabindex=\"0\" class=\"f\"></div></body>"
+        ], "css": ["html, body { margin: 0; padding: 0; }", ".f { width: 100px; height: 40px; background: #dddddd; }",
+                   ".f:focus { background: #ff0000; }"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "snapshot_frame", "as": "none_focused" }),
+        serde_json::json!({ "op": "focus_node", "selector": "#a" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_changed", "vs": "none_focused", "min_damage_rects": 1 }),
+        serde_json::json!({ "op": "snapshot_frame", "as": "a_focused" }),
+        serde_json::json!({ "op": "focus_node", "selector": "#b" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_changed", "vs": "a_focused", "min_damage_rects": 1 }),
+    ];
+    assert_passes(&run("focus_restyles_both_ends", false, steps));
+}
+
+#[test]
+fn an_op_that_changes_something_and_answers_keeps_its_answer() {
+    // `delete_node` answers (the node, `success`) AND leaves a change for the shell, so the runner yields after it: the answer was
+    // dropped on the way ("the previous step returned NO response data"), and so was the refusal of any such op.
+    let mut steps = mounted();
+    steps.extend([
+        serde_json::json!({ "op": "delete_node", "selector": "#b" }),
+        serde_json::json!({ "op": "assert_response", "type": "object" }),
+    ]);
+    assert_passes(&run("answer_of_a_yielding_op", false, steps));
+}
+
+#[test]
 fn insert_node_by_parent_selector_appends_under_that_parent() {
     let mut steps = mounted();
     steps.extend([
@@ -496,22 +592,33 @@ fn mouse_move_by_selector_refuses_a_node_without_a_box() {
 }
 
 #[test]
-fn a_selector_before_the_document_exists_says_to_wait_for_the_mount() {
-    // `mount` is applied at the next frame: the step right after it still sees no document.
+fn a_selector_before_any_document_exists_says_to_mount_and_wait() {
+    // Nothing mounted: there is no document to address, and the refusal says what to do.
+    let steps = vec![serde_json::json!({ "op": "set_node_css_override", "selector": "#a", "property": "width",
+                                         "value": "1px" })];
+    let result = run("selector_before_any_mount", true, steps);
+    let step = result
+        .steps
+        .iter()
+        .find(|s| s.step_index == 0)
+        .expect("step 0 ran");
+    assert_eq!(step.status, "fail", "{}", failures(&result));
+    let error = step.error.clone().unwrap_or_default();
+    assert!(error.contains("wait_frame"), "{error}");
+}
+
+#[test]
+fn the_step_right_after_a_mount_sees_the_document() {
+    // A step is a callback of its own, and what the callback before it queued reaches the window before it runs, as in a shell: the
+    // `mount` is applied before the next step reads the document. (The runner used to apply it only at the next frame, and the step
+    // right after a `mount` found no document.)
     let steps = vec![
         serde_json::json!({ "op": "mount", "html": [DOM], "css": css() }),
         serde_json::json!({ "op": "set_node_css_override", "selector": "#a", "property": "width",
                             "value": "1px" }),
+        serde_json::json!({ "op": "wait_frame" }),
     ];
-    let result = run("selector_before_mount_lands", true, steps);
-    let step = result
-        .steps
-        .iter()
-        .find(|s| s.step_index == 1)
-        .expect("step 1 ran");
-    assert_eq!(step.status, "fail", "{}", failures(&result));
-    let error = step.error.clone().unwrap_or_default();
-    assert!(error.contains("wait_frame"), "{error}");
+    assert_passes(&run("selector_right_after_mount", false, steps));
 }
 
 // ---------------------------------------------------------------------------
