@@ -2551,6 +2551,28 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
             inputs
         };
 
+        // An auto-height flex COLUMN is as tall as its content: the sum of its items' hypothetical main sizes (an item's flex
+        // base size, raised to its automatic minimum, which is its content), at whatever height the page has left. The height
+        // that is left is not a question the block axis answers: it decides no box's own height (only a flex line's wrap, in
+        // a column that has a height of its own). taffy's answer for a DEFINITE available main space is the sum of the flex
+        // BASES, cheaper and smaller: an item with `flex-basis: 260px` that holds 600 px of content made its column 260
+        // (`flex_item_ops_tests`), and with `align-content: stretch` the row around it spread the difference over its lines.
+        // So the available height of a column with no height of its own is asked as an unbounded one, as for min-content.
+        let inputs = if matches!(inputs.available_space.height, AvailableSpace::Definite(_))
+            && inputs.known_dimensions.height.is_none()
+            && self.is_flex_column_with_auto_height(node_idx)
+        {
+            LayoutInput {
+                available_space: Size {
+                    width: inputs.available_space.width,
+                    height: AvailableSpace::MaxContent,
+                },
+                ..inputs
+            }
+        } else {
+            inputs
+        };
+
         // DEBUG: Log the style being used for this child
         if self.ctx.debug_messages.is_some() {
             let style = self.get_taffy_style(node_idx);
@@ -3189,6 +3211,23 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .compact_cache
             .as_ref()
             .is_some_and(|cc| !cc.uses_viewport_units)
+    }
+
+    /// Whether `node_idx` is a flex container whose main axis is the column and whose height is `auto`: the box
+    /// whose own height is its content's, whatever height is available to it.
+    fn is_flex_column_with_auto_height(&self, node_idx: usize) -> bool {
+        let is_flex = self
+            .tree
+            .get(LayoutNodeId::new(node_idx))
+            .is_some_and(|n| n.formatting_context == FormattingContext::Flex);
+        if !is_flex {
+            return false;
+        }
+        let style = self.get_taffy_style(node_idx);
+        matches!(
+            style.flex_direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        ) && style.size.height == Dimension::auto()
     }
 
     /// Whether the width `node_idx` answers when asked how wide it is comes
