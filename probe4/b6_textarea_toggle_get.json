@@ -1,0 +1,56 @@
+{
+ "name": "probe_b6_textarea_toggle_get",
+ "description": "probe_b6_textarea_toggle_get",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<textarea id=\"t\">Hello World</textarea>"
+   ],
+   "css": [
+    "body { margin: 0; background: white; }",
+    "#t { width: 300px; height: 80px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "click",
+   "selector": "#t"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "toggle_text_format",
+   "host": "#t",
+   "format": "bold"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#t"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b6 textarea formats after toggle"
+  }
+ ]
+}

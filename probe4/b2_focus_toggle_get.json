@@ -1,0 +1,82 @@
+{
+ "name": "probe_b2_focus_toggle_get",
+ "description": "probe_b2_focus_toggle_get",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"ed\" contenteditable=\"true\">Hello World</div>"
+   ],
+   "css": [
+    "body { margin: 0; background: white; }",
+    "#ed { width: 300px; height: 40px; background: #eef; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "focus_node",
+   "selector": "#ed"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b2 formats after focus (before toggle)"
+  },
+  {
+   "op": "toggle_text_format",
+   "host": "#ed",
+   "format": "bold"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b2 formats after toggle"
+  },
+  {
+   "op": "toggle_text_format",
+   "host": "#ed",
+   "format": "italic"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b2 formats after italic"
+  }
+ ]
+}

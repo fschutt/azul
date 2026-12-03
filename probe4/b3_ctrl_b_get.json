@@ -1,0 +1,65 @@
+{
+ "name": "probe_b3_ctrl_b_get",
+ "description": "probe_b3_ctrl_b_get",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"ed\" contenteditable=\"true\">Hello World</div>"
+   ],
+   "css": [
+    "body { margin: 0; background: white; }",
+    "#ed { width: 300px; height: 40px; background: #eef; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "click",
+   "selector": "#ed"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "key_down",
+   "key": "b",
+   "modifiers": {
+    "primary": true
+   }
+  },
+  {
+   "op": "key_up",
+   "key": "b",
+   "modifiers": {
+    "primary": true
+   }
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_typing_formats",
+   "node": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ b3 formats after ctrl+b"
+  }
+ ]
+}

@@ -1,0 +1,96 @@
+{
+ "name": "probe_a5_host_align_items",
+ "description": "probe_a5_host_align_items",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"wrap\"><div id=\"list\"></div></div>"
+   ],
+   "css": [
+    "html, body { margin: 0; background: white; }",
+    "#wrap { width: 400px; height: 300px; }",
+    "#list { display: flex; align-items: stretch; width: 300px; height: 200px; overflow: auto; background: blue; }"
+   ],
+   "virtual_views": [
+    {
+     "selector": "#list",
+     "rows": 5000,
+     "row_height": 24,
+     "row_html": [
+      "<div class=\"label\">Row {n}</div>"
+     ],
+     "row_css": [
+      ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: #cde; }"
+     ]
+    }
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "wait_settled"
+  },
+  {
+   "op": "reset_frame_counters"
+  },
+  {
+   "op": "snapshot_frame",
+   "as": "before"
+  },
+  {
+   "op": "set_node_css_override",
+   "selector": "#list",
+   "property": "align-items",
+   "value": "center"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "get_frame_report"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ a5_host_align_items frame report"
+  },
+  {
+   "op": "assert_changed",
+   "vs": "before",
+   "min_damage_rects": 1
+  },
+  {
+   "op": "assert_damage_sound",
+   "vs": "before",
+   "pixel_identity": true
+  },
+  {
+   "op": "get_node_rect",
+   "node_id": "#list"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ a5_host_align_items list rect after"
+  }
+ ]
+}

@@ -1,0 +1,91 @@
+{
+ "name": "probe_c6_focus_then_click_other_ctrl_a",
+ "description": "probe_c6_focus_then_click_other_ctrl_a",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"root\"><div id=\"ed\" contenteditable=\"true\">Editable first line</div>",
+    "<p id=\"para\" contenteditable=\"true\">The quick brown fox jumps over the lazy dog. Second sentence of the paragraph.</p></div>"
+   ],
+   "css": [
+    "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+    "#ed { width: 300px; height: 40px; background: #eef; }",
+    "#para { width: 300px; height: 80px; background: #efe; margin-top: 20px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "focus_node",
+   "selector": "#ed"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "click",
+   "selector": "#para"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "key_down",
+   "key": "a",
+   "modifiers": {
+    "primary": true
+   }
+  },
+  {
+   "op": "key_up",
+   "key": "a",
+   "modifiers": {
+    "primary": true
+   }
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "get_node_selection_ranges",
+   "target": "#para"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ c6 para ranges after ctrl+a"
+  },
+  {
+   "op": "get_node_selection_ranges",
+   "target": "#ed"
+  },
+  {
+   "op": "assert_response",
+   "path": "result",
+   "equals": "__PROBE__ c6 ed ranges after ctrl+a"
+  },
+  {
+   "op": "get_selection_state"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ c6 selection state"
+  }
+ ]
+}

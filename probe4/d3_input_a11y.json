@@ -1,0 +1,76 @@
+{
+ "name": "probe_d3_input_a11y",
+ "description": "probe_d3_input_a11y",
+ "config": {
+  "continue_on_failure": true
+ },
+ "setup": {
+  "window_width": 400,
+  "window_height": 300,
+  "dpi": 96
+ },
+ "steps": [
+  {
+   "op": "mount",
+   "collapse_whitespace": true,
+   "html": [
+    "<div id=\"root\"><input id=\"i\" type=\"text\" value=\"abc\"/></div>"
+   ],
+   "css": [
+    "#root { width: 400px; height: 100px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+    "#i { width: 200px; height: 30px; }"
+   ]
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "get_node_accessibility",
+   "selector": "#i"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ d3 input before"
+  },
+  {
+   "op": "click",
+   "selector": "#i"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "text_input",
+   "text": "def"
+  },
+  {
+   "op": "wait_frame"
+  },
+  {
+   "op": "wait",
+   "ms": 100
+  },
+  {
+   "op": "get_node_accessibility",
+   "selector": "#i"
+  },
+  {
+   "op": "assert_response",
+   "path": "",
+   "equals": "__PROBE__ d3 input after typing"
+  },
+  {
+   "op": "get_accessibility_tree"
+  },
+  {
+   "op": "assert_response",
+   "path": "node_count",
+   "equals": "__PROBE__ d3 tree"
+  }
+ ]
+}
