@@ -19,7 +19,8 @@ pub(crate) fn parse_float_word(word: &str) -> Option<f64> {
         "nan" => Some(f64::NAN),
         "inf" | "+inf" | "infinity" | "+infinity" => Some(f64::INFINITY),
         "-inf" | "-infinity" => Some(f64::NEG_INFINITY),
-        _ => None,
+        // a number written as a string ("1e30") is still that number
+        other => other.trim().parse::<f64>().ok(),
     }
 }
 

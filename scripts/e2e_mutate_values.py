@@ -308,6 +308,10 @@ def scenario(body):
 def probe_node(pre):
     """The node whose rect the survival oracle reads: a named element the
     scenario does not delete, else the body."""
+    if re.search(r"unmount", pre):
+        # nothing is left to measure, so the oracle mounts its own probe first
+        return ("#probe, a div (50 x 50) the test mounts for it (mount, then wait_frame) once the "
+                "scenario is done")
     if not re.search(r"delete|unmount|remove|rebuild|replace the whole", pre):
         for m in re.finditer(r"#([a-z][\w-]*)", pre):
             if not re.fullmatch(r"[0-9a-fA-F]{3,8}", m.group(1)):
