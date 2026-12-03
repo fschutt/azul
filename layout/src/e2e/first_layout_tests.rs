@@ -23,7 +23,7 @@ use azul_layout::callbacks::{CallbackChange, ExternalSystemCallbacks};
 
 use super::Runner;
 use crate::e2e::{
-    create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData,
+    create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData, TargetHints,
 };
 
 /// One `div#go` holding the text "Go": the node a scenario that opens on the app's own DOM asserts.
@@ -66,7 +66,7 @@ fn a_timer_with_a_queued_scenario(
             window_id: Some(window_id.to_string()),
             wait_for_render: false,
             dom_id: None,
-            text_exact: false,
+            hints: TargetHints::default(),
             response_tx,
             answered: Mutex::new(None),
         })
