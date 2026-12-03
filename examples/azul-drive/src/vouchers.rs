@@ -24,7 +24,7 @@ pub(crate) fn open(s: &mut DriveState, drive_id: &str) {
 
 /// The dialog's Redeem.
 pub(crate) extern "C" fn on_redeem(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| redeem(info, app, s))
+    with_state(&mut data, &mut info, redeem)
 }
 
 fn redeem(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {

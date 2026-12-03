@@ -1,0 +1,1826 @@
+[
+  {
+    "name": "azdrive_starts_as_the_rail_and_the_toggle_opens_the_source_list",
+    "description": "AzDrive on the sidebar family: the window starts in Home with the sidebar as the icon rail, the location (the parents of the open place over the folder's name) in the File tab, the command line at the foot saying how the folder stands; the toggle at the foot of the rail opens the whole source list. There is no address row any more. The test leaves the source list open: the next ones use its rows.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azdrive_ribbon"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azdrive_command_bar"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-address-bar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-quick"
+      },
+      {
+        "op": "assert_node_count",
+        "selector": ".__azul-native-sidebar-quick-button",
+        "expected": 4
+      },
+      {
+        "op": "assert_text",
+        "selector": ".__azul-native-location-name",
+        "expected": "Home"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "7 items",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The window at rest, in Home: the sidebar is the icon rail, the location (Home, with its pen and the dots) is the File tab, the folder in the middle, the preview at the right, the command line with the folder's status at the foot"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-quick"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Favorites"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Locations"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The toggle opened the source list: Favorites, Locations and Cloud, the status pies at its foot"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_a_folder_row_of_the_sidebar_navigates_and_a_parent_of_the_location_goes_back",
+    "description": "A click on a folder of the source list opens it and the location names it; a click on the first parent of the location (This PC) goes up to the overview.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Documents"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": ".__azul-native-location-name",
+        "expected": "Documents"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "3 items",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A click on the Documents row opened the folder: the location names it, This PC and Home are its parents"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-crumb"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": ".__azul-native-location-name",
+        "expected": "This PC"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A click on the first parent of the location (This PC) went up to the overview"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_a_click_on_a_row_selects_it_and_the_preview_follows",
+    "description": "A click on a row of the folder selects it and the Preview at the right shows the file itself; a click on the next row moves both. The rows are in a document of their own whose DOM id changes with every layout, so they are clicked where they stand (the list's first row at 172 px, 25 px a row).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Documents"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "x": 330,
+        "y": 197
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "AzDrive sample notes",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A click on notes.txt selected it: the Preview shows the file itself"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 330,
+        "y": 222
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Quarterly report",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "AzDrive sample notes",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A click on report.md moved the selection and the Preview with it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_the_pen_edits_the_location_and_the_list_narrows",
+    "description": "The pen turns the folder's name into a live field: every key narrows the folder's rows to the names that hold the text (the command line counts them), Escape gives the edit up (the name and the whole folder are back), Enter goes to the folder the text names.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": ".__azul-native-location-name",
+        "expected": "Home"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "7 items",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "doc"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The pen turned the folder's name into a field: with doc typed the list shows only the names that hold it (one item)"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "1 item",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "7 items",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "documents"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": ".__azul-native-location-name",
+        "expected": "Documents"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Enter in the field went to the folder the text names: Documents"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_a_search_typed_in_the_command_line_opens_the_search_view",
+    "description": "A line that starts with ? in the command line searches the folder and everything below it as it is typed; Escape empties the query and a second Escape closes the search view: the folder shows again.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azdrive_command_bar_input"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "?notes"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "found",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT ?notes typed in the command line: the search view of the folder and everything below it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Escape emptied the query and a second Escape closed the search view: the folder and the command line at rest"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "7 items",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_the_preview_follows_the_selected_item",
+    "description": "The Preview at the window's right shows the selected item itself; what there is to say about it is behind its (?) button, nothing else is in the pane.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Documents"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "notes.txt"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-right"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azdrive_preview_text"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-help"
+      },
+      {
+        "op": "print",
+        "text": "SHOT notes.txt selected: the preview at the right shows the file itself, what there is to say about it is behind the (?) in its header"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "AzDrive sample notes",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "report.md"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT report.md selected: the preview follows the selection"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Quarterly report",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "AzDrive sample notes",
+        "dom_id": 0
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_the_previews_question_mark_opens_what_there_is_to_say_and_the_dark_mode_pictures",
+    "description": "The (?) in the Preview's header opens a popover with what there is to say about the item (its name, kind, size, date, where it is, Open and Copy link) - the pane itself holds nothing but the item; then the window in dark mode: the open source list, the rail, the Preview.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Documents"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "notes.txt"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-preview-help"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-popover"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Preview's (?) pressed: what there is to say about notes.txt (its name, kind, size and date, where it is, Open and Copy link) is behind it, in a popover that is a window of its own, which a scenario cannot picture"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Dark mode, Flora: the open source list, the location, the folder, the Preview with the file itself, the command line"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Dark mode: the sidebar closed to the icon rail"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_the_previews_banner_says_when_only_the_start_of_a_text_is_shown",
+    "description": "A text longer than the preview reads shows its start in the Preview, and the one line at the pane's top says so (its (?) has the file's size): the banner is there only when something needs saying.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "text": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": ".__azul-native-location-name",
+        "expected": "Home"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "big.txt"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT big.txt selected: the Preview shows the start of the text and a one-line banner at its top says so"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-banner"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Only the start of the file is shown"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-edit"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Archive"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-preview-banner"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  },
+  {
+    "name": "azdrive_a_status_pie_of_the_sidebar_opens_what_it_counts",
+    "description": "The status pies at the foot of the source list (the drive's space, the sync) open a popover that says in words what the pie counts; the data is the window's own, the pies are examples of what the sidebar can show.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1100,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-status"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first status pie of the source list pressed: the sentence of what it counts is in a popover that is a window of its own, which a scenario cannot picture"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  }
+]

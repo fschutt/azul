@@ -114,7 +114,9 @@ fn function_list(s: &CalcApp, app: &RefAny, look: Look) -> Dom {
             "{} width: 270px; flex-shrink: 0; margin-right: 8px;",
             look::PANEL
         ))
-        .with_accessibility_info(AccessibilityInfo::named(label("azcalculator-functions"), AccessibilityRole::List))
+        // a panel with a title row, two buttons and the rows of the functions: a group, not a List (the engine's a11y-nav lint takes a List for a composite
+        // that is ONE Tab stop with the arrow keys moving inside, and this one has the header's two buttons and a remove button per row)
+        .with_accessibility_info(AccessibilityInfo::named(label("azcalculator-functions"), AccessibilityRole::Grouping))
         .with_child(
             Dom::create_div()
                 .with_css(look::PANEL_TITLE)

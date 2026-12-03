@@ -23,20 +23,58 @@
         "#t    { font-size: 20px; color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_node_count", "selector": ".box", "expected": 2 },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "before_css" },
-    { "op": "set_node_css_override", "node_id": 7, "property": "background", "value": "red" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-    { "op": "get_frame_report" },
-    { "op": "capture_damage_png", "path": "target/e2e/op_partial_repaint_css.png" },
-
-    { "op": "assert_changed", "vs": "before_css", "min_damage_rects": 1 },
-    { "op": "assert_damage_covers_changes", "vs": "before_css" },
-    { "op": "assert_work_bounded", "max_relayouts": 4, "max_dom_regens": 4 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_css"
+    },
+    {
+      "op": "set_node_css_override",
+      "node_id": 7,
+      "property": "background",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "get_frame_report"
+    },
+    {
+      "op": "capture_damage_png",
+      "path": "target/e2e/op_partial_repaint_css.png"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_css",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before_css"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 4
+    }
   ]
 }

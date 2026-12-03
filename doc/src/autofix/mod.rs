@@ -97,7 +97,7 @@ fn preflight_syntax_check(project_root: &Path) -> Result<()> {
     }
 
     if !errors.is_empty() {
-        eprintln!("\n{}", "Preflight syntax check FAILED:".red().bold());
+        eprintln!("\n{}", "Preflight syntax check failed:".red().bold());
         for e in &errors {
             eprintln!("  {} {}", "ERROR".red(), e);
         }
@@ -1007,7 +1007,7 @@ pub fn autofix_api(
     if patch_count > 0 {
         println!(
             "\n{}: Apply patches immediately or they may become stale:",
-            "IMPORTANT".yellow().bold()
+            "important".yellow().bold()
         );
         println!(
             "  cargo run --bin azul-doc -- patch {}",
@@ -2850,7 +2850,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Add #[repr(C)] for FFI-safe struct layout.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::MultiFieldVariant {
             variant_name,
@@ -2872,7 +2872,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} FFI requires exactly ONE field per variant. Wrap in a struct.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::StdOptionInVariant {
             variant_name,
@@ -2892,7 +2892,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Use custom OptionXxx type from impl_option! macro instead.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::EnumWithDataMissingReprCU8 { current_repr } => {
             let repr_display = current_repr.as_deref().unwrap_or("none");
@@ -2906,7 +2906,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Add #[repr(C, u8)] for enums with data variants.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::StructFieldOrderMismatch {
             api_order,
@@ -2914,8 +2914,8 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             first_divergence,
         } => {
             println!(
-                "    {} {}: api.json struct_fields ORDER diverges from the Rust repr(C) order",
-                "FIELD ORDER".red().bold(),
+                "    {} {}: api.json struct_fields order diverges from the Rust repr(C) order",
+                "field order".red().bold(),
                 warning.type_name.red()
             );
             println!(
@@ -2928,7 +2928,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "      FIX: reorder the api.json struct_fields to match the Rust declaration (the \
                  transmute size guard cannot catch same-size swaps)."
             );
-            println!("      FILE: {}", warning.file_path);
+            println!("      file: {}", warning.file_path);
         }
         FfiSafetyWarningKind::EnumMissingReprC { current_repr } => {
             let repr_display = current_repr.as_deref().unwrap_or("none");
@@ -2942,7 +2942,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Add #[repr(C)] for enums without data variants.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::NonCReprEnum { current_repr } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -2953,14 +2953,14 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             );
             println!(
                 "    {} Explicit discriminant values (= 100, = 200) are not FFI-safe.",
-                "REASON:".magenta()
+                "reason:".magenta()
             );
             println!(
                 "    {} Use #[repr(C)] for enums without data, remove explicit discriminant \
                  values.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::DuplicateTypeName { other_files } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -2968,7 +2968,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Type name is duplicated in multiple files!",
                 "→".dimmed()
             );
-            println!("    {} Also defined in:", "ALSO:".magenta());
+            println!("    {} Also defined in:", "also:".magenta());
             for other in other_files {
                 println!("       - {}", other.yellow());
             }
@@ -2976,7 +2976,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Rename one of the types to avoid name collision in C API.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::BoxCVoidField { field_name } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -2987,13 +2987,13 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             );
             println!(
                 "    {} Box<T> requires T to be Sized, but c_void is not.",
-                "REASON:".magenta()
+                "reason:".magenta()
             );
             println!(
                 "    {} Use *mut c_void instead of Box<c_void>.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::ArrayTypeField {
             field_name,
@@ -3008,13 +3008,13 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             );
             println!(
                 "    {} Array types require special handling in C codegen.",
-                "NOTE:".magenta()
+                "note:".magenta()
             );
             println!(
                 "    {} Verify that extract_array_from_type() handles this type.",
-                "CHECK:".cyan()
+                "check:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::InvalidDocCharacter {
             location,
@@ -3030,12 +3030,12 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 char_code
             );
             println!("    {} Location: {}", "AT:".magenta(), location.yellow());
-            println!("    {} \"{}\"", "CONTEXT:".dimmed(), context.dimmed());
+            println!("    {} \"{}\"", "context:".dimmed(), context.dimmed());
             println!(
                 "    {} Use ASCII-only characters in documentation. Replace with text equivalent.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::ReservedKeyword {
             name_kind,
@@ -3053,11 +3053,11 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             );
             println!(
                 "    {} Language bindings will use alternative naming (e.g., '{}', '{}_').",
-                "NOTE:".magenta(),
+                "note:".magenta(),
                 format!("new_{}", name),
                 name
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::BadConstructorName { name, suggestion } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3067,7 +3067,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 name.yellow()
             );
             println!("    {} {}", "FIX:".cyan(), suggestion);
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::TupleStruct => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3079,7 +3079,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Convert `struct Foo(pub T)` to `struct Foo {{ inner: T }}`",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::UnitTypeInSignature {
             location,
@@ -3094,14 +3094,14 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             );
             println!(
                 "    {} The unit type '()' has zero size and cannot be used in FFI.",
-                "REASON:".magenta()
+                "reason:".magenta()
             );
             println!(
                 "    {} Use 'Void' instead. E.g., `Result<Void, Error>` instead of `Result<(), \
                  Error>`.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::BTreeMapOrHashMapField {
             field_name,
@@ -3118,7 +3118,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} BTreeMap/HashMap is not repr(C). Replace with Vec-based pair type.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::EmptyStructFields => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3130,7 +3130,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Add fields or remove the type from api.json.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::ResultTypeReference {
             location,
@@ -3147,7 +3147,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Result<T,E> is not repr(C). Create a custom ResultTE enum.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::TupleTypeReference {
             location,
@@ -3164,7 +3164,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Tuples have no stable ABI. Create a wrapper struct with named fields.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::AngleBracketInType { location, raw_type } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3179,7 +3179,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                  generic args in the 'generic_args' field.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::UndefinedTypeReference {
             location,
@@ -3197,7 +3197,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "FIX:".cyan(),
                 referenced_type
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::RawStrInSignature { location, raw_type } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3214,7 +3214,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                  `autofix add` writes these.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::BareObjectInFnBody { fn_body, receiver } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3230,7 +3230,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "FIX:".cyan(),
                 receiver
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::PrivateExternalPath {
             external,
@@ -3249,7 +3249,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "FIX:".cyan(),
                 private_module.rsplit("::").next().unwrap_or(private_module)
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::GenericTypeAlias {
             target,
@@ -3289,7 +3289,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                     );
                 }
             }
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::DuplicateReprAttribute { count, merged_repr } => {
             println!("  {} {}", "✗".red(), warning.type_name.white());
@@ -3303,7 +3303,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 "    {} Remove duplicate #[repr(...)] attributes. Only one is allowed per type.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::NonCCompatibleSourceType {
             type_expr,
@@ -3318,14 +3318,14 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
                 message.yellow()
             );
             if let Some(ref orig) = origin {
-                println!("    {} from: {}", "ORIGIN:".cyan(), orig.cyan());
+                println!("    {} from: {}", "origin:".cyan(), orig.cyan());
             }
             println!(
                 "    {} Replace with FFI-safe alternative (e.g., *const T + AtomicUsize ref \
                  counting).",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::EnumVariantMethodCollision {
             function_name,
@@ -3343,14 +3343,14 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             println!(
                 "    {} PHP refuses the duplicate method (case-insensitive); other languages \
                  produce ambiguous dispatch.",
-                "NOTE:".magenta()
+                "note:".magenta()
             );
             println!(
                 "    {} Either remove the explicit api.json `functions:` entry (the auto-emitted \
                  predicate already does the same job) or rename the function.",
                 "FIX:".cyan()
             );
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
         FfiSafetyWarningKind::SuboptimalFieldOrder {
             current_order,
@@ -3374,7 +3374,7 @@ fn print_single_warning(warning: &FfiSafetyWarning) {
             for (name, align) in optimal_order {
                 println!("       {} (align {})", name.cyan(), align);
             }
-            println!("    {} {}", "FILE:".dimmed(), warning.file_path.dimmed());
+            println!("    {} {}", "file:".dimmed(), warning.file_path.dimmed());
         }
     }
     println!();

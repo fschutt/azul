@@ -58,7 +58,7 @@ pub const HEADER_PX: f32 = 30.0;
 pub fn listed_name(name: &str, at_root: bool) -> bool {
     let temporary =
         name.starts_with('.') && name.contains(".azul-storage-") && name.ends_with(".tmp");
-    !temporary && !(at_root && azul_storage::names::Protected::is_bookkeeping(name))
+    !temporary && (!at_root || !azul_storage::names::Protected::is_bookkeeping(name))
 }
 
 /// The row of an entry the folder read gave (`azul_storage::dir_read`): known at once when the
@@ -169,15 +169,15 @@ pub fn lines_of(group_sizes: &[usize], open: &[bool], columns: usize, grouped: b
 }
 
 /// Where each line starts (px from the top) and how tall all of them are, a header
-/// [`HEADER_PX`] high and a line of items `line_px`.
+/// `header_px` high ([`HEADER_PX`] at the default text size) and a line of items `line_px`.
 #[must_use]
-pub fn line_tops(lines: &[Line], line_px: f32) -> (Vec<f32>, f32) {
+pub fn line_tops(lines: &[Line], line_px: f32, header_px: f32) -> (Vec<f32>, f32) {
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = 0.0;
     for line in lines {
         tops.push(y);
         y += match line {
-            Line::Header { .. } => HEADER_PX,
+            Line::Header { .. } => header_px,
             Line::Items { .. } => line_px,
         };
     }
@@ -201,7 +201,7 @@ fn line_at(tops: &[f32], total: f32, y: f32) -> usize {
 /// cut at the bottom too). Empty for no lines or no height.
 #[must_use]
 pub fn lines_in_view(tops: &[f32], total: f32, scroll_y: f32, viewport: f32) -> Range<usize> {
-    if tops.is_empty() || !(viewport > 0.0) || !scroll_y.is_finite() {
+    if tops.is_empty() || viewport.is_nan() || viewport <= 0.0 || !scroll_y.is_finite() {
         return 0..0;
     }
     // An offset kept from a longer listing may lie past this one's end: the last screen.
@@ -377,7 +377,7 @@ pub fn grouped_digits(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn a_virtual_view_builds_the_rows_in_view_and_a_screen_either_side() {
         let lines = lines_of(&[100_000], &[true], 1, false);
-        let (tops, total) = line_tops(&lines, 24.0);
+        let (tops, total) = line_tops(&lines, 24.0, HEADER_PX);
         assert_eq!(total, 2_400_000.0);
         assert_eq!(lines_in_view(&tops, total, 0.0, 480.0), 0..20);
         assert_eq!(lines_window(&tops, total, 0.0, 480.0), 0..40);
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn the_window_follows_lines_of_two_heights() {
         let lines = lines_of(&[10, 10], &[true, true], 1, true);
-        let (tops, total) = line_tops(&lines, 20.0);
+        let (tops, total) = line_tops(&lines, 20.0, HEADER_PX);
         assert_eq!(tops[0], 0.0);
         assert_eq!(tops[1], HEADER_PX);
         assert_eq!(tops[11], HEADER_PX + 200.0, "the second header");

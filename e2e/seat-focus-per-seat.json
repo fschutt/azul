@@ -19,32 +19,103 @@
         "#b { margin-top: 20px; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 100 },
-
-    { "op": "click", "x": 20, "y": 20 },
-    { "op": "wait_frame" },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "#a" },
-
-    { "op": "mouse_move", "x": 20, "y": 80, "seat": 7 },
-    { "op": "mouse_down", "x": 20, "y": 80, "seat": 7 },
-    { "op": "mouse_up", "x": 20, "y": 80, "seat": 7 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 50 },
-
-    { "op": "get_focus_state", "seat": 7 },
-    { "op": "assert_response", "contains": "#b" },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "#a" },
-
-    { "op": "mouse_move", "x": 350, "y": 250, "seat": 7 },
-    { "op": "mouse_down", "x": 350, "y": 250, "seat": 7 },
-    { "op": "mouse_up", "x": 350, "y": 250, "seat": 7 },
-    { "op": "wait_frame" },
-    { "op": "get_focus_state", "seat": 7 },
-    { "op": "assert_response", "contains": "\"has_focus\":false" },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "#a" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "x": 20,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "#a"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 80,
+      "seat": 7
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 80,
+      "seat": 7
+    },
+    {
+      "op": "mouse_up",
+      "x": 20,
+      "y": 80,
+      "seat": 7
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_focus_state",
+      "seat": 7
+    },
+    {
+      "op": "assert_response",
+      "contains": "#b"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "#a"
+    },
+    {
+      "op": "mouse_move",
+      "x": 350,
+      "y": 250,
+      "seat": 7
+    },
+    {
+      "op": "mouse_down",
+      "x": 350,
+      "y": 250,
+      "seat": 7
+    },
+    {
+      "op": "mouse_up",
+      "x": 350,
+      "y": 250,
+      "seat": 7
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state",
+      "seat": 7
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"has_focus\":false"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "#a"
+    }
   ]
 }

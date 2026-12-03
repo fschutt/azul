@@ -967,6 +967,26 @@ pub enum CallbackChange {
         text: AzString,
     },
 
+    // Input-method composition (for Debug API / E2E scenarios). The three
+    // steps an IME client reports, applied through the same `LayoutWindow`
+    // calls the platform shells make, so a scenario composes the way a user
+    // with a Japanese or Chinese keyboard does.
+    /// Show `text` as the uncommitted composition (preedit) at the caret. The
+    /// first one opens the composition, later ones replace it; empty text
+    /// cancels. `cursor_begin` / `cursor_end` are byte offsets inside `text`.
+    ImePreedit {
+        text: AzString,
+        cursor_begin: i32,
+        cursor_end: i32,
+    },
+    /// End the composition by committing `text`: the preedit goes away and
+    /// `text` is inserted as typed text is.
+    ImeCommit {
+        text: AzString,
+    },
+    /// End the composition without inserting anything.
+    ImeCancel,
+
     // Wheel Input (for Debug API / E2E scenarios)
     /// Feed a raw wheel / axis delta at the current cursor position through
     /// the SAME ingress every desktop shell uses for a hardware wheel event:

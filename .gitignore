@@ -49,7 +49,7 @@ LICENSE-WINDOWS.txt
 LICENSE-LINUX.txt
 LICENSE-MAC.txt
 *.lock
-
+APIKEY.txt
 # ...except cargo-vet's import lock. The blanket *.lock rule above silently
 # excluded it, `git add supply-chain/` skipped it without a word, and CI failed
 # with "Couldn't acquire the store" — which reads like an audit problem and is

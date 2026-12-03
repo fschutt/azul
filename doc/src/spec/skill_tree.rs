@@ -1239,7 +1239,7 @@ impl SkillTree {
                 continue;
             }
 
-            println!("TIER {} (Difficulty {})", difficulty, difficulty);
+            println!("tier {} (Difficulty {})", difficulty, difficulty);
             println!("{}", "-".repeat(80));
 
             for node in nodes {

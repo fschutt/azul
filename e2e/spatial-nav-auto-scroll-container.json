@@ -28,29 +28,81 @@
         "#out { left: 10px; top: 160px; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 200 },
-
-    { "op": "assert_exists", "selector": "#f1" },
-    { "op": "assert_exists", "selector": "#out" },
-
-    { "op": "key_down", "key": "tab" },
-    { "op": "key_up", "key": "tab" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "type": "focus_state" },
-    { "op": "assert_response", "contains": "f1" },
-
-    { "op": "key_down", "key": "down" },
-    { "op": "key_up", "key": "down" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "f2" },
-
-    { "op": "key_down", "key": "down" },
-    { "op": "key_up", "key": "down" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "out" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 200
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#f1"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#out"
+    },
+    {
+      "op": "key_down",
+      "key": "tab"
+    },
+    {
+      "op": "key_up",
+      "key": "tab"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "f1"
+    },
+    {
+      "op": "key_down",
+      "key": "down"
+    },
+    {
+      "op": "key_up",
+      "key": "down"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "f2"
+    },
+    {
+      "op": "key_down",
+      "key": "down"
+    },
+    {
+      "op": "key_up",
+      "key": "down"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "out"
+    }
   ]
 }

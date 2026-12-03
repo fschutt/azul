@@ -152,7 +152,7 @@ pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<MemberPublic>>
                 t_args("azdrive-contacts-bad-key", &[("name", Arg::from(name))])
             })?)
         };
-        if key.is_some() && keys.iter().any(|known| *known == key) {
+        if key.is_some() && keys.contains(&key) {
             return Err(t_args("azdrive-contacts-key-twice", &[("name", Arg::from(name))]));
         }
         keys.push(key);
@@ -1084,7 +1084,6 @@ pub(crate) enum ContactsDone {
     /// The code back, the lockdown pending until then, the drive (found by the lookup when the
     /// recovery started without one).
     Recovered {
-        drive_id: String,
         token_url: String,
         result: Result<(Zeroizing<String>, Option<u64>, String), String>,
     },
@@ -1205,11 +1204,7 @@ pub(crate) fn run(job: ContactsJob) -> ContactsDone {
                 let _ = forget_request_key(&keyring, request_name(&drive_id));
                 Ok((code.to_text(), until, drive))
             })();
-            ContactsDone::Recovered {
-                drive_id,
-                token_url,
-                result,
-            }
+            ContactsDone::Recovered { token_url, result }
         }
     }
 }
@@ -1349,9 +1344,7 @@ pub(crate) fn on_done(
                 }
             }
         }
-        ContactsDone::Recovered {
-            token_url, result, ..
-        } => match result {
+        ContactsDone::Recovered { token_url, result } => match result {
             Ok((code, until, drive_id)) => {
                 println!("AZDRIVE_CONTACTS_RECOVERED {drive_id}");
                 println!("AZDRIVE_RECOVERY_LOCKDOWN {drive_id}");

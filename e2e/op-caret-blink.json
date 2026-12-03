@@ -18,45 +18,139 @@
         "#ed { width: 300px; height: 60px; background: white; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 120 },
-
-    { "op": "focus_node", "selector": "#ed" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 50 },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"blink_timer_active\":true" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"is_visible\":true" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "phase_on" },
-    { "op": "tick_ms", "ms": 600 },
-    { "op": "wait_frame" },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"is_visible\":false" },
-    { "op": "assert_changed", "vs": "phase_on", "min_damage_rects": 1 },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "phase_off" },
-    { "op": "tick_ms", "ms": 600 },
-    { "op": "wait_frame" },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"is_visible\":true" },
-    { "op": "assert_changed", "vs": "phase_off", "min_damage_rects": 1 },
-
-    { "op": "key_down", "key": "escape" },
-    { "op": "key_up", "key": "escape" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 50 },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"has_cursor\":false" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "after_blur" },
-    { "op": "tick_ms", "ms": 600 },
-    { "op": "wait_frame" },
-    { "op": "tick_ms", "ms": 600 },
-    { "op": "wait_frame" },
-    { "op": "assert_damage", "which": "paint", "kind": "none" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 120
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"blink_timer_active\":true"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"is_visible\":true"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "phase_on"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"is_visible\":false"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "phase_on",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "phase_off"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"is_visible\":true"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "phase_off",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "key_down",
+      "key": "escape"
+    },
+    {
+      "op": "key_up",
+      "key": "escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"has_cursor\":false"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_blur"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "which": "paint",
+      "kind": "none"
+    }
   ]
 }

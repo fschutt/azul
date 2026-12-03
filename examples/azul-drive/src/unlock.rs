@@ -494,7 +494,7 @@ extern "C" fn on_unlock(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(mut app) = data.downcast_ref::<UnlockRef>().map(|r| r.app.clone()) else {
         return Update::DoNothing;
     };
-    with_state(&mut app, &mut info, |info, app, s| unlock_waiting(info, app, s))
+    with_state(&mut app, &mut info, unlock_waiting)
 }
 
 /// The bar over the content while drives wait for the user: which, and Unlock.

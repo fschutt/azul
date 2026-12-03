@@ -214,7 +214,7 @@ fn az_u20_copy_everything_run_again_resumes_instead_of_copying_everything_twice(
     let go = |expect_conflicts: usize| {
         let mut plan = plan_transfer(
             &drive,
-            &[everything.clone()],
+            std::slice::from_ref(&everything),
             &here,
             "Photos/",
             TransferKind::Download,
