@@ -25,8 +25,9 @@ pub fn ready(what: &str, st: &AppState) -> Option<bool> {
     match what {
         // The library was read and holds a book.
         "library" => Some(st.listed && !st.entries.is_empty()),
-        // A book is open and its chapter on screen is laid out for the window.
-        "chapter" => Some(st.screen == Screen::Reader && st.chapter.is_some() && st.pending.is_none()),
+        // A book is open and its chapter on screen is laid out for the window AS IT IS NOW: the type size, the system's text size and the page size the
+        // pages were made for are the ones on screen (a chapter of the old size is not ready: the pagination has not caught up with the change).
+        "chapter" => Some(st.screen == Screen::Reader && st.fresh_chapter().is_some() && st.pending.is_none()),
         // A job is done and said so (a copy of the book saved: it is read on a thread).
         "notice" => Some(!st.notice.is_empty()),
         _ => None,
