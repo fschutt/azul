@@ -40,6 +40,11 @@ const LISTED_NAMES: usize = 20;
 /// The most characters of a file's start a failing answer quotes.
 const QUOTED_CHARS: usize = 80;
 
+/// The value of `key` in the params of a step, `None` when it is not there or `null` (a step may spell an absent constraint as `null`).
+fn given<'a>(params: &'a Value, key: &str) -> Option<&'a Value> {
+    params.get(key).filter(|value| !value.is_null())
+}
+
 /// What a step asks of one file, as its params say it.
 struct Wanted<'a> {
     /// The path as the scenario wrote it (`data:exports/Tasks.ics`), for the answers.
@@ -75,19 +80,19 @@ impl<'a> Wanted<'a> {
                 "assert_file: 'path' must start with `data:` (the app's data folder), not {path:?}"
             ));
         };
-        let absent = match params.get("absent") {
-            None | Some(Value::Null) => false,
+        let absent = match given(params, "absent") {
+            None => false,
             Some(Value::Bool(absent)) => *absent,
             Some(other) => return Err(format!("assert_file: 'absent' must be true or false, not {other}")),
         };
-        let min_bytes = match params.get("min_bytes") {
-            None | Some(Value::Null) => None,
+        let min_bytes = match given(params, "min_bytes") {
+            None => None,
             Some(bytes) => Some(bytes.as_u64().ok_or_else(|| {
                 format!("assert_file: 'min_bytes' must be a whole number of bytes, not {bytes}")
             })?),
         };
-        let contains = match params.get("contains") {
-            None | Some(Value::Null) => None,
+        let contains = match given(params, "contains") {
+            None => None,
             Some(Value::String(text)) if text.is_empty() => {
                 return Err("assert_file: 'contains' is empty: it would hold for every file".to_string())
             }
@@ -144,7 +149,7 @@ fn locate(wanted: &Wanted<'_>, data_dir: Option<&Path>) -> Result<(PathBuf, Path
         ));
     }
     let mut file = root.clone();
-    file.extend(&parts);
+    file.extend(parts);
     ensure_inside(&root, &file, wanted.rel).map_err(refused)?;
     Ok((root, file))
 }

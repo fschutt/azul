@@ -62,8 +62,8 @@ pub struct E2eSettings {
     pub file_read_cap: Option<u64>,
 }
 
-/// The bytes of a file `assert_file` reads when `AZ_E2E_FILE_READ_CAP` says nothing: an export is a calendar, a
-/// contact list, a note, never this big; a file over it is searched in its first 16 MiB and the answer says so.
+/// The bytes of a file `assert_file` reads for a `contains` text when `AZ_E2E_FILE_READ_CAP` says nothing: 16 MiB,
+/// far more than any export is.
 pub const DEFAULT_FILE_READ_CAP: u64 = 16 * 1024 * 1024;
 
 impl E2eSettings {
