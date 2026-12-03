@@ -210,6 +210,43 @@ fn say_not_open(what: &str, why: &str) {
     }
 }
 
+/// Why a codec that waits for its own thread is not opened before the Android context exists.
+///
+/// An Android app's start runs in the library's constructor: `System.loadLibrary` runs it on the
+/// activity's main thread, inside `dlopen`, with the dynamic linker's lock held. A codec thread, and
+/// the platform's code under it (MediaCodec asks the linker for its format shaper while it
+/// configures), wait behind that lock for as long as the opener waits for the codec thread's answer:
+/// for ever, the app shows no frame and no crash. The context (`android_main` publishes it) exists
+/// once the constructor has returned.
+const OPEN_BEFORE_CONTEXT: &str = "the Android context is not ready: a video codec was opened \
+    before the app has a window (from the library's constructor, which holds the dynamic linker's \
+    lock, and the codec's own threads wait behind it for ever); open it after the window exists, \
+    from a callback such as the window's create callback or a button press";
+
+/// `Some(why)` when a codec that waits for its own thread may not be opened now; `context_ready` is
+/// whether the platform's context exists ([`context_ready`]).
+fn open_refusal(context_ready: bool) -> Option<&'static str> {
+    (!context_ready).then_some(OPEN_BEFORE_CONTEXT)
+}
+
+/// Whether the Android context (the JavaVM and the activity) exists. Always true off Android, and
+/// where the build has no NativeActivity glue to ask.
+fn context_ready() -> bool {
+    #[cfg(all(target_os = "android", feature = "android-activity"))]
+    {
+        !crate::desktop::shell2::android::activity_ptr().is_null()
+    }
+    #[cfg(not(all(target_os = "android", feature = "android-activity")))]
+    {
+        true
+    }
+}
+
+/// `Ok` when a codec that waits for its own thread may be opened now, else why not.
+fn require_context() -> Result<(), String> {
+    open_refusal(context_ready()).map_or(Ok(()), |why| Err(why.to_string()))
+}
+
 /// Returns a one-line diagnostic explaining why video decoding is unavailable on this build.
 fn decode_engine_missing_reason() -> String {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -259,29 +296,6 @@ enum JobQueue<J> {
     Unbounded(std::sync::mpsc::Sender<J>),
 }
 
-/// What an engine's codec thread needs from the dynamic loader, loaded by the thread that opens the
-/// engine (the `prepare` of [`CodecThread::spawn`]): the NDK's media library on Android.
-#[cfg(target_os = "android")]
-struct NativeLibrary(std::sync::Arc<mediacodec::MediaNdk>);
-
-/// What an engine's codec thread needs from the dynamic loader: nothing on this platform.
-#[cfg(not(target_os = "android"))]
-struct NativeLibrary;
-
-impl NativeLibrary {
-    /// Loads it, here: on the thread that asks (see [`CodecThread::spawn`]).
-    fn load() -> Result<NativeLibrary, String> {
-        #[cfg(target_os = "android")]
-        {
-            mediacodec::load_ndk().map(NativeLibrary)
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            Ok(NativeLibrary)
-        }
-    }
-}
-
 /// Dedicated thread owning a non-`Send` codec engine and processing queued jobs in FIFO order
 /// so UI threads never block on encoding, decoding, or pixel conversion.
 struct CodecThread<J: Send + 'static> {
@@ -294,29 +308,17 @@ struct CodecThread<J: Send + 'static> {
 impl<J: Send + 'static> CodecThread<J> {
     /// Spawns thread `name`, runs `open` on it before returning, and processes jobs with `run`.
     /// `bound` sets a bounded queue capacity, or `None` for unbounded.
-    ///
-    /// `prepare` runs first, on the CALLER's thread, before the codec thread exists; what it made goes
-    /// to `open`. What an engine needs from the dynamic loader (a library to `dlopen`) belongs there:
-    /// the caller waits for the codec thread's answer, and a caller inside a library constructor
-    /// (every Android app starts in one: `System.loadLibrary` runs it) holds the loader's lock for as
-    /// long as it waits, so a codec thread that asks the loader for a library never gets the lock and
-    /// the app never shows a frame. The lock is recursive on the thread that holds it: the same
-    /// `dlopen` on the caller's thread passes.
-    fn spawn<P, E, V, O, R>(
+    fn spawn<E, O, R>(
         name: &str,
         bound: Option<usize>,
-        prepare: V,
         open: O,
         mut run: R,
     ) -> Result<Self, String>
     where
-        P: Send + 'static,
         E: 'static,
-        V: FnOnce() -> Result<P, String>,
-        O: FnOnce(P) -> Result<E, String> + Send + 'static,
+        O: FnOnce() -> Result<E, String> + Send + 'static,
         R: FnMut(&mut E, J) + Send + 'static,
     {
-        let prepared = prepare()?;
         let (jobs, rx) = match bound {
             Some(n) => {
                 let (tx, rx) = std::sync::mpsc::sync_channel(n.max(1));
@@ -333,7 +335,7 @@ impl<J: Send + 'static> CodecThread<J> {
         let thread = std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
-                let mut engine = match open(prepared) {
+                let mut engine = match open() {
                     Ok(engine) => engine,
                     Err(why) => {
                         let _ = opened_tx.send(Err(why));
@@ -474,16 +476,8 @@ enum EncodeEngine {
 ))]
 impl EncodeEngine {
     /// A live `width` x `height` H.264 engine at `bitrate_kbps`, and whether
-    /// it said it runs in hardware; or why none opens here. Runs on the codec
-    /// thread; the `library` it needs from the dynamic loader was loaded by the
-    /// thread that opened the encoder ([`CodecThread::spawn`]).
-    #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
-    fn open(
-        library: NativeLibrary,
-        width: u32,
-        height: u32,
-        bitrate_kbps: u32,
-    ) -> Result<(EncodeEngine, bool), String> {
+    /// it said it runs in hardware; or why none opens here.
+    fn open(width: u32, height: u32, bitrate_kbps: u32) -> Result<(EncodeEngine, bool), String> {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "libloading"))]
         {
             let refused = || {
@@ -506,7 +500,7 @@ impl EncodeEngine {
         #[cfg(target_os = "android")]
         {
             // MediaCodec says by its codec's name whether it is hardware.
-            let encoder = mediacodec::MediaCodecEncoder::open(library.0, width, height, bitrate_kbps)?;
+            let encoder = mediacodec::MediaCodecEncoder::open(width, height, bitrate_kbps)?;
             let hardware = encoder.hardware();
             Ok((EncodeEngine::MediaCodec(encoder), hardware))
         }
@@ -625,11 +619,8 @@ impl EncoderInner {
             let thread = CodecThread::spawn(
                 "azul-video-encode",
                 Some(ENCODE_QUEUE_FRAMES),
-                // the library is loaded HERE, on the opener's thread: see `CodecThread::spawn`
-                NativeLibrary::load,
-                move |library: NativeLibrary| {
-                    let (engine, hardware) =
-                        EncodeEngine::open(library, width, height, bitrate_kbps)?;
+                move || {
+                    let (engine, hardware) = EncodeEngine::open(width, height, bitrate_kbps)?;
                     said.store(hardware, core::sync::atomic::Ordering::Release);
                     Ok(engine)
                 },
@@ -689,14 +680,11 @@ struct DecodeEngine {
 
 impl DecodeEngine {
     /// A live H.264 decode engine, or why none opens here. Only called once
-    /// [`decode_engine`] said this build has one. The `library` it needs from the
-    /// dynamic loader was loaded by the thread that opened the decoder
-    /// ([`CodecThread::spawn`]).
-    #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
-    fn open_h264(library: NativeLibrary) -> Result<DecodeEngine, String> {
+    /// [`decode_engine`] said this build has one.
+    fn open_h264() -> Result<DecodeEngine, String> {
         // MediaCodec says why it did not open; the others only that they did not.
         #[cfg(target_os = "android")]
-        let media_codec = mediacodec::MediaCodecDecoder::open_h264(library.0)?;
+        let media_codec = mediacodec::MediaCodecDecoder::open_h264()?;
         let engine = DecodeEngine {
             #[cfg(az_gpu_video)]
             vulkan: decode_vulkan::VulkanVideoDecoder::open_h264(),
@@ -889,8 +877,6 @@ impl DecoderInner {
             DecodeRunner::Thread(CodecThread::spawn(
                 "azul-video-decode",
                 None,
-                // the library is loaded HERE, on the opener's thread: see `CodecThread::spawn`
-                NativeLibrary::load,
                 DecodeEngine::open_h264,
                 move |engine: &mut DecodeEngine, job: DecodeJob| {
                     let chunk = matches!(job, DecodeJob::Chunk(_));
@@ -901,7 +887,7 @@ impl DecoderInner {
                 },
             )?)
         } else {
-            DecodeRunner::Here(DecodeEngine::open_h264(NativeLibrary::load()?)?)
+            DecodeRunner::Here(DecodeEngine::open_h264()?)
         };
         Ok(DecoderInner {
             frames_decoded: 0,
@@ -980,7 +966,9 @@ impl VideoEncoder {
         } else {
             encode_engine()
         };
-        let inner = match engine.and_then(|_| EncoderInner::open_h264(width, height, bitrate_kbps))
+        let inner = match engine
+            .and_then(|_| require_context())
+            .and_then(|()| EncoderInner::open_h264(width, height, bitrate_kbps))
         {
             Ok(inner) => Box::new(inner),
             Err(why) => {
@@ -1472,7 +1460,12 @@ impl VideoDecoder {
         } else {
             decode_engine()
         };
-        let inner = match engine.and_then(|_| DecoderInner::open_h264(threaded)) {
+        // an open that waits for a codec thread needs the context; one on the caller's thread does not
+        let ready = if threaded { require_context() } else { Ok(()) };
+        let inner = match engine
+            .and_then(|_| ready)
+            .and_then(|()| DecoderInner::open_h264(threaded))
+        {
             Ok(inner) => Box::new(inner),
             Err(why) => {
                 say_not_open("VideoDecoder::open", &why);
@@ -1893,8 +1886,7 @@ mod codec_thread_tests {
         let thread = CodecThread::spawn(
             "azul-test-codec",
             None,
-            || Ok(()),
-            move |()| {
+            move || {
                 *made.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(std::thread::current().id());
                 Ok(0_u32)
@@ -1937,8 +1929,7 @@ mod codec_thread_tests {
         let opened = CodecThread::<u32>::spawn(
             "azul-test-codec",
             None,
-            || Ok(()),
-            |()| Err::<u32, String>(String::from("no device")),
+            || Err::<u32, String>(String::from("no device")),
             |_: &mut u32, _: u32| {},
         );
         assert_eq!(opened.err().as_deref(), Some("no device"));
@@ -1954,7 +1945,6 @@ mod codec_thread_tests {
             "azul-test-codec",
             Some(1),
             || Ok(()),
-            |()| Ok(()),
             move |_: &mut (), _: u32| {
                 let _ = started_tx.send(());
                 // Held here until the gate opens (or closes).
@@ -1980,5 +1970,5 @@ mod codec_thread_tests {
 mod backlog_test;
 
 #[cfg(test)]
-#[path = "codec_thread_prepare_test.rs"]
-mod codec_thread_prepare_test;
+#[path = "open_context_test.rs"]
+mod open_context_test;

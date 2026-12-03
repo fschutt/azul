@@ -343,11 +343,11 @@ call that needs them, such as `IrohEndpoint::bind`, answers "the Android context
 once the window is up). The first frame waits for `start()`. So:
 
 - Do not wait for another thread that loads a library. A thread that calls `dlopen` (an NDK library opened on first use,
-  or anything that asks the linker for the loaded objects, such as a panic's unwinder) blocks until `start()` returns, and a
-  `start()` that waits for that thread never returns: the app shows no frame and no crash. The engine's own opens load what
-  they need on the thread that opens, where the lock is the caller's own (the codec threads of `VideoEncoder` and
-  `VideoDecoder` are handed the NDK's media library by the thread that opens them); keep your own spawn-and-wait code to the
-  same rule.
+  or anything that asks the linker for the loaded objects, such as a panic's unwinder, or the platform's own code under a
+  call: MediaCodec asks the linker for its format shaper while it configures) blocks until `start()` returns, and a `start()`
+  that waits for that thread never returns: the app shows no frame and no crash. `VideoEncoder::open` and `VideoDecoder::open`
+  wait for a codec thread, so they refuse before the window exists (the handle is invalid, the log says why); the same goes
+  for `IrohEndpoint::bind`. Keep your own spawn-and-wait code to the same rule.
 - Keep it short. Setup that opens codecs, probes the hardware or scans a data folder belongs in the window's create
   callback.
 

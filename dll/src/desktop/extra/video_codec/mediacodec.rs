@@ -602,15 +602,6 @@ pub(super) fn availability() -> Result<(), String> {
     MediaNdk::load().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// The NDK's media library, loaded NOW, on the thread that asks. A codec thread must not load it
-/// itself: the thread that opens the codec waits for the codec thread's answer, and when that thread
-/// is inside a library constructor (an Android app starts in one) it holds the dynamic loader's lock
-/// (recursive for it, not for the codec thread) for as long as it waits. The opener loads the library
-/// here and hands it over (`CodecThread::spawn`'s `prepare`).
-pub(super) fn load_ndk() -> Result<Arc<MediaNdk>, String> {
-    MediaNdk::load().map_err(|e| e.to_string())
-}
-
 /// Proof that a codec of the kind exists: makes one, names it, deletes it. The engine's label
 /// (`MediaCodec (c2.android.avc.decoder, software)`), or why none could be made.
 pub(super) fn prove(encoder: bool) -> Result<String, String> {
@@ -662,10 +653,10 @@ impl core::fmt::Debug for MediaCodecDecoder {
 }
 
 impl MediaCodecDecoder {
-    /// Makes a decoder on the NDK library `ndk` (loaded by the opener's thread, [`load_ndk`]): a
-    /// codec of the system's choice is created (and named), configured later, when the first SPS
-    /// says the size. `Err` says why there is none.
-    pub(super) fn open_h264(ndk: Arc<MediaNdk>) -> Result<MediaCodecDecoder, String> {
+    /// Makes a decoder: a codec of the system's choice is created (and named), configured later,
+    /// when the first SPS says the size. `Err` says why there is none.
+    pub(super) fn open_h264() -> Result<MediaCodecDecoder, String> {
+        let ndk = MediaNdk::load().map_err(|e| e.to_string())?;
         let codec = Codec::create(&ndk, false).map_err(|e| e.to_string())?;
         let name = codec.name();
         android_log(
@@ -1149,16 +1140,11 @@ impl core::fmt::Debug for MediaCodecEncoder {
 }
 
 impl MediaCodecEncoder {
-    /// Opens an encoder for `width` x `height` at `bitrate_kbps` on the NDK library `ndk` (loaded by
-    /// the opener's thread, [`load_ndk`]), trying supported input formats.
-    pub(super) fn open(
-        ndk: Arc<MediaNdk>,
-        width: u32,
-        height: u32,
-        bitrate_kbps: u32,
-    ) -> Result<MediaCodecEncoder, String> {
+    /// Opens an encoder for `width` x `height` at `bitrate_kbps`, trying supported input formats.
+    pub(super) fn open(width: u32, height: u32, bitrate_kbps: u32) -> Result<MediaCodecEncoder, String> {
         let config = plan::EncoderConfig::realtime(width, height, bitrate_kbps)
             .map_err(|e| e.to_string())?;
+        let ndk = MediaNdk::load().map_err(|e| e.to_string())?;
         let mut encoder = MediaCodecEncoder {
             ndk,
             codec: None,
