@@ -1980,8 +1980,17 @@ mod provision_tests {
 
     /// The running kernel reaches root (`safe = true`) on this machine, whose `/lib/modules` is read; a kernel with no
     /// module tree fails (`safe = false`).
+    ///
+    /// Ignored unless the feature `real-machine-tests` is on: the check names the driver of the storage controller behind `/`
+    /// from sysfs (`root_disk_driver`: the deepest PCI function of the root disk), and a machine that has none - a disk on
+    /// the Hyper-V bus, a container, a network root - skips it and calls every kernel safe (the hermetic `reboot_safety_of`
+    /// tests pin that down). A CI runner is one or the other by the VM it gets (six runners of `ubuntu-22.04`: three with an
+    /// NVMe disk on a PCI function, three with a SCSI disk on the Hyper-V bus), so this test is red on one run in two. Run it
+    /// on a real Linux desktop with
+    /// `cargo test -p azul-dll --lib --features real-machine-tests reboot_safety_passes_running_kernel -- --nocapture`.
     #[cfg(target_os = "linux")]
     #[test]
+    #[cfg_attr(not(feature = "real-machine-tests"), ignore = "needs a real Linux desktop: a root disk behind a PCI storage controller, which a CI runner has on one run in two")]
     fn reboot_safety_passes_running_kernel_fails_a_bare_one() {
         if let Some(kver) = capture("uname", &["-r"]) {
             let r = reboot_safety_check(&kver);
@@ -1997,8 +2006,14 @@ mod provision_tests {
     }
 
     /// On this machine (its `/lib/modules`, its apt) a broken kernel gets an apt/initramfs repair plan and the running kernel needs no repair.
+    ///
+    /// Ignored unless the feature `real-machine-tests` is on, for the reason of `reboot_safety_passes_running_kernel_fails_a_bare_one`:
+    /// a machine whose root disk has no PCI storage controller gives no verdict about a bare kernel, so no repair plan. Run it on a
+    /// real Linux desktop with
+    /// `cargo test -p azul-dll --lib --features real-machine-tests the_repair_plan_of_this_machine -- --nocapture`.
     #[cfg(target_os = "linux")]
     #[test]
+    #[cfg_attr(not(feature = "real-machine-tests"), ignore = "needs a real Linux desktop: a root disk behind a PCI storage controller, which a CI runner has on one run in two")]
     fn the_repair_plan_of_this_machine_leaves_its_running_kernel_alone_and_mends_a_bare_one() {
         if let Some(kver) = capture("uname", &["-r"]) {
             assert!(
