@@ -9,8 +9,11 @@ use crate::desktop::extra::iroh::{
 };
 
 fn config() -> IrohConfig {
+    // Local discovery is off by default since 2e3f7fe856 (the Local Network prompt comes with a user gesture): this
+    // test is about what the lookup does once it is asked for.
     IrohConfig::create(AzString::from_const_str("azul/iroh-bonjour-test/1"))
         .with_relay_mode(IrohRelayMode::Disabled)
+        .with_local_discovery(true)
 }
 
 #[test]
