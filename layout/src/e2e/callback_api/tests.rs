@@ -142,3 +142,29 @@ fn a_json_type_word_without_a_path_checks_the_response_value() {
     assert_eq!(failed[0].0, 5);
     assert!(failed[0].1.contains("wrong JSON type"), "{}", failed[0].1);
 }
+
+#[test]
+fn a_float_argument_takes_a_number_or_a_float_word() {
+    assert_eq!(super::float_arg(&json!(1.5), "scale", "zoom"), Ok(1.5));
+    assert_eq!(super::float_arg(&json!("-inf"), "scale", "zoom"), Ok(f64::NEG_INFINITY));
+    assert_eq!(super::float_arg(&json!("Inf"), "scale", "zoom"), Ok(f64::INFINITY));
+    assert!(super::float_arg(&json!("NaN"), "scale", "zoom").is_ok_and(f64::is_nan));
+    let err = super::float_arg(&json!("wide"), "scale", "zoom").expect_err("not a float");
+    assert!(err.contains("zoom") && err.contains("'scale'"), "{err}");
+}
+
+#[test]
+fn a_float_answer_writes_nan_and_infinity_as_words() {
+    use super::ToApiJson;
+    assert_eq!(f32::NAN.to_api_json(), json!("NaN"));
+    assert_eq!(f64::NEG_INFINITY.to_api_json(), json!("-inf"));
+    assert_eq!(2.5f32.to_api_json(), json!(2.5));
+    let rect = azul_core::geom::LogicalRect::new(
+        azul_core::geom::LogicalPosition::new(f32::INFINITY, 1.0),
+        azul_core::geom::LogicalSize::new(2.0, f32::NAN),
+    );
+    assert_eq!(
+        rect.to_api_json(),
+        json!({ "x": "inf", "y": 1.0, "width": 2.0, "height": "NaN" })
+    );
+}

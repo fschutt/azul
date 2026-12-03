@@ -37,6 +37,7 @@ SOURCE_DIRS = [("core/src", "azul_core"), ("layout/src", "crate"), ("css/src", "
 # step loop does). They get no second op; the table at the end of ops.rs says
 # which op to use.
 REACHED_BY = {
+    "set_accessibility_override": "set_system_accessibility",
     "get_drag_state": "get_drag_state",
     "get_drag_context": "get_drag_context",
     "commit_undo_snapshot": "commit_undo_snapshot",
@@ -148,7 +149,7 @@ SHAPES = [
     (r"^Option<(DomNodeId|NodeId)>$", '"<selector>", <node index> or null'),
     (r"^bool$", "true|false"),
     (r"^(u8|u16|u32|u64|usize|i16|i32|i64)$", "<integer>"),
-    (r"^(f32|f64)$", "<number>"),
+    (r"^(f32|f64)$", '<number> (or "NaN", "inf", "-inf")'),
     (r"^(AzString|String|&str|impl Into<AzString>)$", '"<text>"'),
     (r"^LogicalPosition$", "{x, y}"),
     (r"^LogicalSize$", "{width, height}"),
@@ -174,6 +175,7 @@ SHAPES = [
     (r"^SpatialNavigationSearchOptions$", "{candidates?: [<node>, ...], container?: <node>} or null"),
     (r"^TabIndex$", '"auto"|"none" or <integer>'),
     (r"^ImageRef$", '{width, height, color: "<css color>"} (a solid image)'),
+    (r"^ShareRequest$", '{items: [{kind: "file"|"text"|"url", value, mime?, name?}, ...], title?, anchor?: {x, y, width, height}, open_with?}'),
     (r"^Menu$", '["<item label>", ...]'),
     (r"^ClipboardContent$", '"<plain text>" or {plain_text, html?, link?, files?}'),
     (r"^KeyringNamespace$", '"<service>"'),

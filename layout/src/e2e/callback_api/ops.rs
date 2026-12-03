@@ -38,7 +38,7 @@ pub enum CallbackApiOp {
     #[cfg(feature = "std")]
     /// Records a named telemetry histogram observation with optional key/value labels.
     ///
-    /// JSON: `{"op": "record_histogram", "name": "<text>", "value": <number>, "labels": {"<key>": "<value>", ...}}`
+    /// JSON: `{"op": "record_histogram", "name": "<text>", "value": <number> (or "NaN", "inf", "-inf"), "labels": {"<key>": "<value>", ...}}`
     RecordHistogram {
         name: serde_json::Value,
         value: serde_json::Value,
@@ -47,7 +47,7 @@ pub enum CallbackApiOp {
     #[cfg(feature = "std")]
     /// Records a named telemetry gauge value with optional key/value labels.
     ///
-    /// JSON: `{"op": "record_gauge", "name": "<text>", "value": <number>, "labels": {"<key>": "<value>", ...}}`
+    /// JSON: `{"op": "record_gauge", "name": "<text>", "value": <number> (or "NaN", "inf", "-inf"), "labels": {"<key>": "<value>", ...}}`
     RecordGauge {
         name: serde_json::Value,
         value: serde_json::Value,
@@ -93,6 +93,18 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_resolved_mode"}`
     GetResolvedMode,
+    /// Returns the user's accessibility and display settings (text size, bold text, contrast, reduced motion, ...) as this window lays out under them.
+    ///
+    /// An option the platform does not report is `Unknown`, which the engine treats as the default look. When the system changes one, the window is restyled and `WindowEventFilter::SystemStyleChanged` is delivered; inside `layout()` use `LayoutCallbackInfo::get_accessibility_preferences`.
+    ///
+    /// JSON: `{"op": "get_accessibility_preferences"}`
+    GetAccessibilityPreferences,
+    /// Tells this window which language the system reports, whatever the platform says, so that it follows it live: the laid-out text is translated again in place, and `layout()` runs again only where it read the locale (`LayoutCallbackInfo::get_locale`). An empty `locale` puts back the platform's language, and a language the app chose with `set_locale` keeps outranking the system's.
+    ///
+    /// JSON: `{"op": "set_system_language_override", "locale": "<text>"}`
+    SetSystemLanguageOverride {
+        locale: serde_json::Value,
+    },
     /// Returns the node focused by seat `seat_id` (the primary focus for seat `0`), or `None` when unfocused.
     ///
     /// JSON: `{"op": "get_focused_node_for_seat", "seat_id": <integer>}`
@@ -281,7 +293,7 @@ pub enum CallbackApiOp {
     /// Move the playback position to `position_s` seconds, clamped into the
     /// known duration. Raises `TimeUpdate` when the position actually moves.
     ///
-    /// JSON: `{"op": "media_seek", "node": "<selector>" or <node index>, "position_s": <number>}`
+    /// JSON: `{"op": "media_seek", "node": "<selector>" or <node index>, "position_s": <number> (or "NaN", "inf", "-inf")}`
     MediaSeek {
         node: serde_json::Value,
         position_s: serde_json::Value,
@@ -289,7 +301,7 @@ pub enum CallbackApiOp {
     /// Set the output gain, clamped to `0.0..=1.0`. Raises `VolumeChange`
     /// only when the value actually changes.
     ///
-    /// JSON: `{"op": "media_set_volume", "node": "<selector>" or <node index>, "volume": <number>}`
+    /// JSON: `{"op": "media_set_volume", "node": "<selector>" or <node index>, "volume": <number> (or "NaN", "inf", "-inf")}`
     MediaSetVolume {
         node: serde_json::Value,
         volume: serde_json::Value,
@@ -304,14 +316,14 @@ pub enum CallbackApiOp {
     },
     /// Sets the media duration in seconds for `node` (`0.0` means unknown; `Ended` only fires when duration is known).
     ///
-    /// JSON: `{"op": "media_set_duration", "node": "<selector>" or <node index>, "duration_s": <number>}`
+    /// JSON: `{"op": "media_set_duration", "node": "<selector>" or <node index>, "duration_s": <number> (or "NaN", "inf", "-inf")}`
     MediaSetDuration {
         node: serde_json::Value,
         duration_s: serde_json::Value,
     },
     /// Advances the media playback clock for `node` by `dt_s` seconds, emitting throttled `TimeUpdate` events and `Ended` at the known duration.
     ///
-    /// JSON: `{"op": "media_advance", "node": "<selector>" or <node index>, "dt_s": <number>}`
+    /// JSON: `{"op": "media_advance", "node": "<selector>" or <node index>, "dt_s": <number> (or "NaN", "inf", "-inf")}`
     MediaAdvance {
         node: serde_json::Value,
         dt_s: serde_json::Value,
@@ -742,7 +754,7 @@ pub enum CallbackApiOp {
     },
     /// Add an additional selection range (multi-cursor editing).
     ///
-    /// Returns the SelectionId of the new selection.
+    /// Returns the `SelectionId` of the new selection.
     ///
     /// JSON: `{"op": "add_selection_range", "node_id": "<selector>" or <node index>, "range": {start: <cursor>, end: <cursor>}, a cursor being {byte, run?, affinity?: "leading"|"trailing"} or <byte>}`
     AddSelectionRange {
@@ -765,7 +777,7 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_primary_selection"}`
     GetPrimarySelection,
-    /// Get the number of active cursors/selections in the MultiCursorState.
+    /// Get the number of active cursors/selections in the `MultiCursorState`.
     ///
     /// JSON: `{"op": "get_selection_count"}`
     GetSelectionCount,
@@ -1402,6 +1414,31 @@ pub enum CallbackApiOp {
     PostNotification {
         notification: serde_json::Value,
     },
+    /// Hands files, a text or a link to another app through the system's share sheet.
+    ///
+    /// Android shows the chooser, iOS the activity view; with `request.open_with` the one file goes only to apps that can open it.
+    /// Call it from the callback of the person's tap. The answer is `Shown` when the sheet is up, `Unsupported` with the reason
+    /// where the platform has none, `Failed` when it could not be shown and `Refused` when the request is not valid (no item, too
+    /// many, a name or size over the limit). What the person then does in the sheet is not reported.
+    ///
+    /// Files are copied for the receiver under the names the request gives them; the copies are removed after a day.
+    ///
+    /// JSON: `{"op": "share", "request": {items: [{kind: "file"|"text"|"url", value, mime?, name?}, ...], title?, anchor?: {x, y, width, height}, open_with?}}`
+    Share {
+        request: serde_json::Value,
+    },
+    /// Returns a handle on the app's `Documents`: the files and folders the person owns, by locator.
+    ///
+    /// A locator is a path on a desktop, an Android `content://` URI or an iOS bookmarked folder. Failures say what to do next
+    /// (`Denied`: ask for the folder again, `NotFound`: forget it, `TimedOut`: retry). The handle is `Clone + Send + Sync`; every
+    /// call blocks until the platform answers, so take it here and call from a worker thread.
+    ///
+    /// JSON: `{"op": "documents"}`
+    Documents,
+    /// Returns whether this app can show a share sheet now; ask before a Share button is shown.
+    ///
+    /// JSON: `{"op": "can_share"}`
+    CanShare,
     /// Requests OS permission to post notifications; results arrive via `PermissionChanged` and `get_permission_status(Capability::Notifications)`.
     ///
     /// JSON: `{"op": "request_notification_permission"}`
@@ -1429,6 +1466,13 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_lifecycle_event"}`
     GetLifecycleEvent,
+    /// Returns what the system asks the app to open, inside the open handler; `None` in any other callback.
+    ///
+    /// The items are files (a working copy in the app's folder with the name, type and size the sender gave), links or texts;
+    /// `action` says what the sender wants done: `View`, `Edit` or `Send`.
+    ///
+    /// JSON: `{"op": "get_open_request"}`
+    GetOpenRequest,
     /// Returns the most recently observed `PermissionState` for `capability` (subscribed via probe nodes in the DOM).
     ///
     /// JSON: `{"op": "get_permission_status", "capability": "camera"|"microphone"|"screen_capture"|"geolocation"|"geolocation_background"|"biometric"|"motion"|"photo_library"|"photo_library_write"|"contacts"|"calendars"|"reminders"|"notifications"|"bluetooth"|"bluetooth_background"|"nearby_wifi"|"local_network"|"app_tracking_transparency"|"input_monitoring"}`
@@ -1610,6 +1654,14 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_keyboard_inset"}`
     GetKeyboardInset,
+    /// Returns whether the key event being handled is the system's BACK (Android's Back key or gesture, a pushed view's
+    /// back swipe, the e2e op `back`), which reaches the app as an Escape.
+    ///
+    /// A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK
+    /// alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it.
+    ///
+    /// JSON: `{"op": "is_system_back"}`
+    IsSystemBack,
     /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
     ///
     /// JSON: `{"op": "get_coalesced_touches"}`
@@ -1631,7 +1683,7 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_pen_tool_kind"}`
     GetPenToolKind,
-    /// Get current pen tilt angles (x_tilt, y_tilt) in degrees
+    /// Get current pen tilt angles (`x_tilt`, `y_tilt`) in degrees
     /// Returns None if no pen is active
     ///
     /// JSON: `{"op": "get_pen_tilt"}`
@@ -2180,6 +2232,16 @@ pub enum CallbackApiOp {
         target: serde_json::Value,
         extend_selection: serde_json::Value,
     },
+    /// Selects all the text of the editing host that contains `target` after the callback returns (Ctrl+A).
+    ///
+    /// Typing then replaces the text of an editable field. A `target` outside any editing host selects the
+    /// selectable text inside `target` itself. To open a field with its text selected, focus it first and select
+    /// in the same callback: the changes are applied in order.
+    ///
+    /// JSON: `{"op": "select_all_text", "target": "<selector>" or <node index>}`
+    SelectAllText {
+        target: serde_json::Value,
+    },
     /// Queues a backward character deletion (Backspace) on `target` after the callback returns.
     ///
     /// JSON: `{"op": "delete_backward", "target": "<selector>" or <node index>}`
@@ -2214,6 +2276,8 @@ impl CallbackApiOp {
             Self::SetLocale { .. } => "set_locale",
             Self::Translate { .. } => "translate",
             Self::GetResolvedMode => "get_resolved_mode",
+            Self::GetAccessibilityPreferences => "get_accessibility_preferences",
+            Self::SetSystemLanguageOverride { .. } => "set_system_language_override",
             Self::GetFocusedNodeForSeat { .. } => "get_focused_node_for_seat",
             Self::IsNodeFocusedForSeat { .. } => "is_node_focused_for_seat",
             Self::GetSpatialNavigationContainer { .. } => "get_spatial_navigation_container",
@@ -2447,11 +2511,15 @@ impl CallbackApiOp {
             Self::KeyringDeleteIn { .. } => "keyring_delete_in",
             Self::GetKeyringResult => "get_keyring_result",
             Self::PostNotification { .. } => "post_notification",
+            Self::Share { .. } => "share",
+            Self::Documents => "documents",
+            Self::CanShare => "can_share",
             Self::RequestNotificationPermission => "request_notification_permission",
             Self::WithdrawNotification { .. } => "withdraw_notification",
             Self::GetNotificationEvent => "get_notification_event",
             Self::GetTrayEvent => "get_tray_event",
             Self::GetLifecycleEvent => "get_lifecycle_event",
+            Self::GetOpenRequest => "get_open_request",
             Self::GetPermissionStatus { .. } => "get_permission_status",
             Self::OpenAppSettings { .. } => "open_app_settings",
             Self::GetCompositionText => "get_composition_text",
@@ -2486,6 +2554,7 @@ impl CallbackApiOp {
             Self::ClearSelectionOwnerColor { .. } => "clear_selection_owner_color",
             Self::RequestSoftKeyboard { .. } => "request_soft_keyboard",
             Self::GetKeyboardInset => "get_keyboard_inset",
+            Self::IsSystemBack => "is_system_back",
             Self::GetCoalescedTouches => "get_coalesced_touches",
             Self::GetPredictedTouches => "get_predicted_touches",
             Self::GetPenPressure => "get_pen_pressure",
@@ -2589,6 +2658,7 @@ impl CallbackApiOp {
             Self::MoveCursorToLineEnd { .. } => "move_cursor_to_line_end",
             Self::MoveCursorToDocumentStart { .. } => "move_cursor_to_document_start",
             Self::MoveCursorToDocumentEnd { .. } => "move_cursor_to_document_end",
+            Self::SelectAllText { .. } => "select_all_text",
             Self::DeleteBackward { .. } => "delete_backward",
             Self::DeleteForward { .. } => "delete_forward",
         }
@@ -2729,6 +2799,7 @@ impl CallbackApiOp {
             Self::MoveCursorToLineEnd { target, .. } => Some(target),
             Self::MoveCursorToDocumentStart { target, .. } => Some(target),
             Self::MoveCursorToDocumentEnd { target, .. } => Some(target),
+            Self::SelectAllText { target, .. } => Some(target),
             Self::DeleteBackward { target, .. } => Some(target),
             Self::DeleteForward { target, .. } => Some(target),
             _ => None,
@@ -2831,6 +2902,15 @@ pub(crate) fn dispatch(
         CallbackApiOp::GetResolvedMode => {
             let out = info.get_resolved_mode();
             Ok((&Out(&out)).api_json())
+        }
+        CallbackApiOp::GetAccessibilityPreferences => {
+            let out = info.get_accessibility_preferences();
+            Ok((&Out(&out)).api_json())
+        }
+        CallbackApiOp::SetSystemLanguageOverride { locale: f_locale } => {
+            let a0 = arg(f_locale, "locale", &ArgCtx { info: &*info, dom, op: name })?;
+            info.set_system_language_override(a0);
+            Ok(serde_json::Value::Null)
         }
         CallbackApiOp::GetFocusedNodeForSeat { seat_id: f_seat_id } => {
             let a0 = arg(f_seat_id, "seat_id", &ArgCtx { info: &*info, dom, op: name })?;
@@ -3926,6 +4006,19 @@ pub(crate) fn dispatch(
             info.post_notification(a0);
             Ok(serde_json::Value::Null)
         }
+        CallbackApiOp::Share { request: f_request } => {
+            let a0 = arg(f_request, "request", &ArgCtx { info: &*info, dom, op: name })?;
+            let out = info.share(a0);
+            Ok((&Out(&out)).api_json())
+        }
+        CallbackApiOp::Documents => {
+            let out = info.documents();
+            Ok((&Out(&out)).api_json())
+        }
+        CallbackApiOp::CanShare => {
+            let out = info.can_share();
+            Ok((&Out(&out)).api_json())
+        }
         CallbackApiOp::RequestNotificationPermission => {
             info.request_notification_permission();
             Ok(serde_json::Value::Null)
@@ -3945,6 +4038,10 @@ pub(crate) fn dispatch(
         }
         CallbackApiOp::GetLifecycleEvent => {
             let out = info.get_lifecycle_event();
+            Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
+        }
+        CallbackApiOp::GetOpenRequest => {
+            let out = info.get_open_request();
             Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
         }
         CallbackApiOp::GetPermissionStatus { capability: f_capability } => {
@@ -4098,6 +4195,10 @@ pub(crate) fn dispatch(
         }
         CallbackApiOp::GetKeyboardInset => {
             let out = info.get_keyboard_inset();
+            Ok((&Out(&out)).api_json())
+        }
+        CallbackApiOp::IsSystemBack => {
+            let out = info.is_system_back();
             Ok((&Out(&out)).api_json())
         }
         CallbackApiOp::GetCoalescedTouches => {
@@ -4579,6 +4680,11 @@ pub(crate) fn dispatch(
             info.move_cursor_to_document_end(a0, a1);
             Ok(serde_json::Value::Null)
         }
+        CallbackApiOp::SelectAllText { target: f_target } => {
+            let a0 = arg(f_target, "target", &ArgCtx { info: &*info, dom, op: name })?;
+            info.select_all_text(a0);
+            Ok(serde_json::Value::Null)
+        }
         CallbackApiOp::DeleteBackward { target: f_target } => {
             let a0 = arg(f_target, "target", &ArgCtx { info: &*info, dom, op: name })?;
             info.delete_backward(a0);
@@ -4761,6 +4867,8 @@ pub const OP_NAMES: &[&str] = &[
     "set_locale",
     "translate",
     "get_resolved_mode",
+    "get_accessibility_preferences",
+    "set_system_language_override",
     "get_focused_node_for_seat",
     "is_node_focused_for_seat",
     "get_spatial_navigation_container",
@@ -4994,11 +5102,15 @@ pub const OP_NAMES: &[&str] = &[
     "keyring_delete_in",
     "get_keyring_result",
     "post_notification",
+    "share",
+    "documents",
+    "can_share",
     "request_notification_permission",
     "withdraw_notification",
     "get_notification_event",
     "get_tray_event",
     "get_lifecycle_event",
+    "get_open_request",
     "get_permission_status",
     "open_app_settings",
     "get_composition_text",
@@ -5033,6 +5145,7 @@ pub const OP_NAMES: &[&str] = &[
     "clear_selection_owner_color",
     "request_soft_keyboard",
     "get_keyboard_inset",
+    "is_system_back",
     "get_coalesced_touches",
     "get_predicted_touches",
     "get_pen_pressure",
@@ -5136,6 +5249,7 @@ pub const OP_NAMES: &[&str] = &[
     "move_cursor_to_line_end",
     "move_cursor_to_document_start",
     "move_cursor_to_document_end",
+    "select_all_text",
     "delete_backward",
     "delete_forward",
 ];
@@ -5208,6 +5322,7 @@ pub const NOT_AN_OP: &[(&str, &str)] = &[
     ("render_screenshot", "driven by the `take_screenshot` op"),
     ("retry_global_hotkey", "use the global_hotkey / global_hotkey_answer ops"),
     ("scroll_node_into_view", "driven by the `scroll_into_view` op"),
+    ("set_accessibility_override", "driven by the `set_system_accessibility` op"),
     ("set_app_light", "takes a Light; no JSON form yet"),
     ("set_focus", "driven by the `focus_node` op"),
     ("set_frame_tap", "takes a RefAny, which JSON cannot carry"),
@@ -5215,6 +5330,7 @@ pub const NOT_AN_OP: &[(&str, &str)] = &[
     ("set_material_light", "takes a MaterialLight; no JSON form yet"),
     ("set_mode", "driven by the `set_mode` op"),
     ("set_node_ids_and_classes", "driven by the `set_node_classes` op"),
+    ("set_open_handler", "takes a RefAny, which JSON cannot carry"),
     ("set_theme", "driven by the `set_theme` op"),
     ("simulate_paste", "driven by the `paste` op"),
     ("start_http_server", "binds a real TCP port on the test machine"),

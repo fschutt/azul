@@ -24,6 +24,8 @@ use azul_core::{
 use azul_css::AzString;
 use serde_json::{json, Value};
 
+use super::float_words::{f32_json, f64_json, float_from_json, FLOAT_EXPECTED};
+
 pub use ops::{CallbackApiOp, NOT_AN_OP, OP_NAMES as CALLBACK_API_OPS};
 
 use crate::callbacks::CallbackInfo;
@@ -76,10 +78,35 @@ serde_arg!(
     i16 => "an integer",
     i32 => "an integer",
     i64 => "an integer",
-    f32 => "a number",
-    f64 => "a number",
-    String => "a string",
 );
+
+/// A float argument: a JSON number, or "NaN", "inf", "-inf" (and the other
+/// float words), since JSON cannot write those as numbers.
+fn float_arg(v: &Value, field: &str, op: &str) -> Result<f64, String> {
+    float_from_json(v).ok_or_else(|| format!("{op}: '{field}' must be {FLOAT_EXPECTED}, got {v}"))
+}
+
+impl FromApiArg for f32 {
+    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
+        float_arg(v, field, cx.op).map(|f| f as f32)
+    }
+}
+
+impl FromApiArg for f64 {
+    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
+        float_arg(v, field, cx.op)
+    }
+}
+
+/// A string argument, refused past the per-step text cap
+/// ([`super::limits::MAX_STEP_STRING_BYTES`]).
+impl FromApiArg for String {
+    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
+        let s = v.as_str().ok_or_else(|| wrong(cx, field, "a string", v))?;
+        super::limits::check_string_len(cx.op, field, s.len())?;
+        Ok(s.to_string())
+    }
+}
 
 impl FromApiArg for AzString {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
@@ -100,9 +127,17 @@ impl<T: FromApiArg> FromApiArg for Option<T> {
 impl FromApiArg for Vec<u8> {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         match v {
-            Value::String(s) => Ok(s.as_bytes().to_vec()),
-            _ => serde_json::from_value(v.clone())
-                .map_err(|_| wrong(cx, field, "a string or an array of bytes", v)),
+            Value::String(s) => {
+                super::limits::check_string_len(cx.op, field, s.len())?;
+                Ok(s.as_bytes().to_vec())
+            }
+            _ => {
+                if let Value::Array(items) = v {
+                    super::limits::check_array_len(cx.op, field, items.len())?;
+                }
+                serde_json::from_value(v.clone())
+                    .map_err(|_| wrong(cx, field, "a string or an array of bytes", v))
+            }
         }
     }
 }
@@ -205,10 +240,7 @@ fn node_list(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Vec<DomNodeId>, 
 // ---- geometry ---------------------------------------------------------------
 
 fn number(v: &Value, key: &str, field: &str, cx: &ArgCtx<'_>) -> Result<f32, String> {
-    member(v, key)
-        .as_f64()
-        .map(|n| n as f32)
-        .ok_or_else(|| format!("{}: '{field}.{key}' must be a number, got {}", cx.op, member(v, key)))
+    float_arg(member(v, key), &format!("{field}.{key}"), cx.op).map(|n| n as f32)
 }
 
 impl FromApiArg for LogicalPosition {
@@ -524,14 +556,18 @@ impl FromApiArg for azul_core::dom::TabIndex {
 
 impl FromApiArg for azul_core::resources::ImageRef {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        let side = |key: &str| member(v, key).as_u64().map(|n| n as u32);
+        // The sides stay u64: a value past u32::MAX is refused by the image
+        // caps, not wrapped into a small image.
+        let side = |key: &str| member(v, key).as_u64();
         let (Some(width), Some(height), Some(color)) =
             (side("width"), side("height"), member(v, "color").as_str())
         else {
             return Err(wrong(cx, field, "{width, height, color}", v));
         };
-        super::full::synthesize_solid_image(width, height, color)
-            .map_err(|e| format!("{}: '{field}': {e}", cx.op))
+        let what = format!("{}: '{field}'", cx.op);
+        super::limits::check_image_size(&what, "width x height", width, height)?;
+        super::full::synthesize_solid_image(&what, width, height, color)
+            .map_err(|e| format!("{what}: {e}"))
     }
 }
 
@@ -637,7 +673,7 @@ impl FromApiArg for azul_core::haptics::HapticTarget {
 impl FromApiArg for azul_core::haptics::HapticRequest {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         let mut request = Self::new(arg(member(v, "pattern"), field, cx)?, arg(member(v, "target"), field, cx)?);
-        if let Some(intensity) = member(v, "intensity").as_f64() {
+        if let Some(intensity) = float_from_json(member(v, "intensity")) {
             request.intensity = intensity as f32;
         }
         if let Some(ms) = member(v, "duration_ms").as_u64() {
@@ -657,6 +693,42 @@ impl FromApiArg for azul_core::notification::Notification {
         note.body = text("body").into();
         note.payload = text("payload").into();
         Ok(note)
+    }
+}
+
+impl FromApiArg for azul_core::share::ShareRequest {
+    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
+        use azul_core::share::ShareItem;
+        const SHAPE: &str = "{items: [{kind: \"file\"|\"text\"|\"url\", value, mime?, name?}, ...], \
+                             title?, anchor?, open_with?}";
+        let Some(items) = member(v, "items").as_array() else {
+            return Err(wrong(cx, field, SHAPE, v));
+        };
+        let text = |item: &Value, key: &str| {
+            AzString::from(member(item, key).as_str().unwrap_or_default().to_string())
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let value = text(item, "value");
+            let shared = match member(item, "kind").as_str() {
+                Some("file") => ShareItem::file(value),
+                Some("text") => ShareItem::text(value),
+                Some("url") => ShareItem::url(value),
+                _ => return Err(wrong(cx, field, SHAPE, v)),
+            };
+            out.push(shared.with_mime(text(item, "mime")).with_name(text(item, "name")));
+        }
+        let anchor = member(v, "anchor");
+        Ok(Self {
+            items: out.into(),
+            title: text(v, "title"),
+            anchor: if anchor.is_null() {
+                azul_core::geom::OptionLogicalRect::None
+            } else {
+                azul_core::geom::OptionLogicalRect::from_api_arg(anchor, field, cx)?
+            },
+            open_with: member(v, "open_with").as_bool().unwrap_or(false),
+        })
     }
 }
 
@@ -776,7 +848,20 @@ macro_rules! serde_out {
     )*};
 }
 
-serde_out!(bool, u8, u16, u32, u64, usize, i16, i32, i64, f32, f64, String, str);
+serde_out!(bool, u8, u16, u32, u64, usize, i16, i32, i64, String, str);
+
+// A NaN or infinity comes back as "NaN", "inf" or "-inf", not as null.
+impl ToApiJson for f32 {
+    fn to_api_json(&self) -> Value {
+        f32_json(*self)
+    }
+}
+
+impl ToApiJson for f64 {
+    fn to_api_json(&self) -> Value {
+        f64_json(*self)
+    }
+}
 
 impl ToApiJson for AzString {
     fn to_api_json(&self) -> Value {
@@ -891,25 +976,32 @@ impl ToApiJson for crate::callbacks::SelectAllResult {
     }
 }
 
+// The same object the gamepad ops answer with, so a reader's answer and an op's can be compared.
+impl ToApiJson for azul_core::gamepad::GamepadState {
+    fn to_api_json(&self) -> Value {
+        super::gamepad_ops::state_json(self)
+    }
+}
+
 impl ToApiJson for LogicalPosition {
     fn to_api_json(&self) -> Value {
-        json!({ "x": self.x, "y": self.y })
+        json!({ "x": f32_json(self.x), "y": f32_json(self.y) })
     }
 }
 
 impl ToApiJson for LogicalSize {
     fn to_api_json(&self) -> Value {
-        json!({ "width": self.width, "height": self.height })
+        json!({ "width": f32_json(self.width), "height": f32_json(self.height) })
     }
 }
 
 impl ToApiJson for LogicalRect {
     fn to_api_json(&self) -> Value {
         json!({
-            "x": self.origin.x,
-            "y": self.origin.y,
-            "width": self.size.width,
-            "height": self.size.height,
+            "x": f32_json(self.origin.x),
+            "y": f32_json(self.origin.y),
+            "width": f32_json(self.size.width),
+            "height": f32_json(self.size.height),
         })
     }
 }

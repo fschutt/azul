@@ -31683,6 +31683,45 @@ impl LayoutWindow {
         content.split_off(generated)
     }
 
+    /// An input method's preedit, as every shell's IME client sets it: the
+    /// manager records it (the first opens the composition, later ones update
+    /// it) and the edited node is reshaped with the preedit spliced in at the
+    /// caret. Empty text cancels the composition, as AppKit's empty
+    /// `setMarkedText:` does. The offsets are bytes inside `text`, stored as
+    /// given: an IME can send any, so the readers must cope.
+    pub fn ime_set_preedit(&mut self, text: String, cursor_begin: i32, cursor_end: i32) {
+        if text.is_empty() {
+            self.ime_cancel();
+            return;
+        }
+        self.text_edit_manager
+            .set_preedit(text, cursor_begin, cursor_end);
+        let editing = self
+            .text_edit_manager
+            .get_editing_dom_id()
+            .zip(self.text_edit_manager.get_editing_node_id());
+        if let Some((dom_id, node_id)) = editing {
+            self.apply_preedit_to_text_cache(dom_id, node_id);
+        }
+    }
+
+    /// An input method commits `text`: the composition ends with `text` as its
+    /// data and the composed glyphs are taken out again, so the caller can
+    /// insert `text` through the typed-text path (`CreateTextInput`) without
+    /// it landing beside them. Returns whether there is text to insert.
+    pub fn ime_commit(&mut self, text: &str) -> bool {
+        self.text_edit_manager.commit_composition(text.to_string());
+        self.end_preedit_shaping();
+        !text.is_empty()
+    }
+
+    /// An input method cancels its composition: the preedit and its glyphs
+    /// go away and nothing is inserted.
+    pub fn ime_cancel(&mut self) {
+        self.text_edit_manager.clear_preedit();
+        self.end_preedit_shaping();
+    }
+
     pub fn apply_preedit_to_text_cache(&mut self, dom_id: DomId, node_id: NodeId) {
         let has_preedit = self
             .text_edit_manager

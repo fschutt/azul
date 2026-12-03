@@ -23,6 +23,14 @@
 mod full;
 pub use full::*;
 
+// NaN and infinity as JSON: the strings an op takes for them and a response
+// writes for them, since JSON itself has no way to spell them.
+mod float_words;
+
+// The float words in ops, in responses and in `assert_response`'s `finite`.
+#[cfg(test)]
+mod float_words_tests;
+
 // One op per `CallbackInfo` method, named like the method (generated ops.rs).
 mod callback_api;
 pub use callback_api::{CallbackApiOp, CALLBACK_API_OPS, NOT_AN_OP};
@@ -38,6 +46,19 @@ mod project;
 // AzBuilder's quick exports ("Compile CSS to…", "Subtree → code",
 // "Component → code") and what Export > Code writes.
 mod export;
+
+// The caps on what one test may make the harness allocate, write or wait for:
+// a value past one is refused by name, never clamped.
+pub mod limits;
+
+// A window, image, string or wait past its cap is refused; one at the cap is not.
+#[cfg(test)]
+mod limits_tests;
+
+// The input-method ops: a committed composition lands in the focused field,
+// a cancelled one leaves nothing, and hostile offsets reach the engine.
+#[cfg(test)]
+mod ime_ops_tests;
 
 
 // The renderer a host without one does not have, as bookkeeping: the fonts and
@@ -57,6 +78,10 @@ pub use mount_views::{
 // The engine's own ops of the keyring and the biometric stand-in (`standin_user`, `keyring`,
 // `biometric_prompt`): a scenario drives a protected secret's whole flow on any host.
 mod standin_ops;
+
+// The scripted gamepad backend (`gamepad_connect`, `gamepad_disconnect`, `gamepad_button`,
+// `gamepad_axis`): parks controller snapshots where the platform's backend does.
+mod gamepad_ops;
 
 mod runner;
 pub use runner::{run_e2e_test, run_e2e_test_with_settings};

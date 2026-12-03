@@ -274,6 +274,9 @@ FAMILIES = OrderedDict([
     ("g4", "dangling NodeId under mutation"),
     ("g5", "incrementality (the repaint is a patch, never Full)"),
     ("h", "API contract (an op's answer agrees with what the engine then does)"),
+    ("i", "hostile input (boundary values and junk: no panic, finite results, the window settles)"),
+    ("j", "value mutation (an existing scenario with one value swapped for a boundary or junk value)"),
+    ("k", "hostile sequences (stale handles, double teardown, volume, interleaving)"),
 ])
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -738,7 +741,8 @@ LINE_OPS = {}
 
 
 def norm(s):
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s.lower())).strip()
+    # A sign and a decimal point keep their meaning: "-1e308" and "1e308" are different lines.
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 .-]", " ", s.lower())).strip()
 
 
 def _as_list(x):
@@ -1533,7 +1537,8 @@ MGR_TRIGGER = {
     "biometric": "requesting biometric auth from a callback",
     "keyring": "storing and reading a keyring secret from a callback",
     "sensors": "reading a sensor value from a callback",
-    "gamepad": "reading gamepad state from a callback",
+    "gamepad": "connecting a pad with gamepad_connect, pressing south with gamepad_button and "
+               "reading it back with get_gamepad_state",
     "device_events": "reading get_hid_devices and get_hid_reports from a callback",
     "eyedropper": "calling pick_screen_color and then get_picked_screen_color",
     "global_hotkey": "registering a global hotkey and firing it with the global_hotkey op",
@@ -2374,8 +2379,262 @@ for i, (ak, a) in enumerate(CHAIN_STEPS):
 # --------------------------------------------------------------------------
 # 4. WRITE + COVERAGE
 # --------------------------------------------------------------------------
-assert not COLLISIONS, "COLLISIONS: %d, e.g. %r" % (len(COLLISIONS), COLLISIONS[:3])
 
+# ─────────────────────────────────────────────────────────────────────────
+# RANK 65 — hostile input: boundary values and junk for every argument
+# ─────────────────────────────────────────────────────────────────────────
+# Every other family hands the engine values a careful caller would. These
+# hand each argument of each op the values a careless or hostile one does: the
+# extremes of its type, numbers past what an f32 holds, text that is empty,
+# huge or made of control and combining characters, a node that was deleted,
+# a cursor inside a character. The engine may refuse the value or clamp it;
+# what it may not do is panic, store something non-finite or out of range, or
+# leave the window unable to settle. One line per (op, argument, value), so a
+# red line names the exact input that broke it.
+
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import gen_callback_api_ops as _cbops  # noqa: E402  (the same parse ops.rs is made from)
+
+EDGE_FIXTURE = ("mount a div#root holding a contenteditable p#t with the text \"\u00e9\u6f22\U0001f642 hello\" "
+                "(a 2-byte, a 3-byte and a 4-byte character first) and an empty div#s after it")
+EDGE_SURVIVES = ("put `may_refuse` on that call: the engine may refuse the value or clamp it, never "
+                 "panic. Then wait_frame, and assert the window still works: get_node_text_content "
+                 "on #t still answers its text, get_node_rect on #t answers numbers (`type` number, "
+                 "between -1e7 and 1e7 for x, y, width and height), the window settles "
+                 "(assert_idle_stable after a few wait_frame steps) and assert_manager_invariants "
+                 "holds")
+
+U_MAX = {"u8": 255, "u16": 65535, "u32": 4294967295, "u64": 18446744073709551615,
+         "usize": 18446744073709551615}
+I_RANGE = {"i16": (-32768, 32767), "i32": (-2147483648, 2147483647),
+           "i64": (-9223372036854775808, 9223372036854775807)}
+EDGE_TEXT = [
+    ("\"\" (empty)", "empty"),
+    ("a run of 2000 'x' characters", "long"),
+    ("\"a\\u0000b\\r\\n\\t\" (NUL and control characters)", "control"),
+    ("\"e\" followed by 200 U+0301 combining accents", "combining"),
+    ("\"\\u202Eabc\" (a right-to-left override) followed by the family emoji "
+     "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466 (a ZWJ sequence)", "bidi-zwj"),
+]
+EDGE_NODE = [
+    ("the root `html` node (index 0)", "root"),
+    ("the index of #t's text node (a text node, not an element)", "text-node"),
+    ("the index #s had before a delete_node of #s two steps earlier (a deleted node)", "deleted"),
+]
+EDGE_POINT = [("{x: -1e9, y: -1e9}", "far-negative"), ("{x: 1e30, y: 1e30} (beyond f32 precision)", "huge"),
+              ("{x: 1e39, y: 0} (past f32::MAX: infinity once converted)", "overflow")]
+EDGE_RECT = [("{x: 0, y: 0, width: -50, height: -50} (negative size)", "negative"),
+             ("{x: 0, y: 0, width: 0, height: 0}", "empty"),
+             ("{x: 1e30, y: 1e30, width: 1e30, height: 1e30}", "huge")]
+EDGE_CURSOR = [("{byte: 1} (inside the 2-byte \u00e9)", "mid-char"),
+               ("{byte: 4} (inside the 3-byte \u6f22)", "mid-char3"),
+               ("{byte: 9999} (far past the end)", "past-end"),
+               ("{byte: 4294967295}", "u32-max")]
+EDGE_RANGE = [("start {byte: 10} after end {byte: 2} (reversed)", "reversed"),
+              ("start {byte: 8} and end {byte: 9}, both inside the 4-byte emoji", "mid-emoji"),
+              ("start {byte: 0} and end {byte: 9999} (end past the text)", "past-end")]
+
+
+def edge_values(ty):
+    """[(value text, slug)] for an argument of Rust type `ty`, or [] when the
+    type has no boundary worth probing (a bool, a closed enum)."""
+    inner = re.sub(r"^Option<(.*)>$", r"\1", ty.strip())
+    seg = _cbops.last_segment(inner)
+    if seg in U_MAX:
+        return [("0", "zero"), (str(U_MAX[seg]), "max")]
+    if seg in I_RANGE:
+        lo, hi = I_RANGE[seg]
+        return [(str(lo), "min"), ("-1", "minus-one"), (str(hi), "max")]
+    if seg == "f32":
+        return [("-1e30", "far-negative"), ("1e39 (past f32::MAX: infinity once converted)", "overflow"),
+                ("1e-45 (the smallest subnormal)", "subnormal"), ("-0.0", "negative-zero")]
+    if seg == "f64":
+        return [("1e308", "max"), ("-1e308", "min"), ("5e-324 (the smallest subnormal)", "subnormal")]
+    if seg in ("AzString", "String", "str", "impl Into<AzString>") or inner.endswith("str"):
+        return EDGE_TEXT
+    if seg in ("DomNodeId", "NodeId", "NodeHierarchyItemId"):
+        return EDGE_NODE
+    if seg == "LogicalPosition":
+        return EDGE_POINT
+    if seg in ("LogicalRect", "LayoutRect", "OptionLogicalRect"):
+        return EDGE_RECT
+    if seg == "LogicalSize":
+        return [("{width: -1, height: -1}", "negative"), ("{width: 1e30, height: 1e30}", "huge")]
+    if seg == "TextCursor":
+        return EDGE_CURSOR
+    if seg in ("SelectionRange", "Selection"):
+        return EDGE_RANGE + EDGE_CURSOR[:2]
+    if seg == "SelectionVec":
+        return [("[] (no ranges)", "empty"), ("two overlapping ranges, 0..6 and 2..9", "overlap")]
+    if seg == "ColorU":
+        return [("\"#zzzzzz\" (not a color)", "invalid"), ("\"rgba(300, -5, 0, 2)\" (out of range)", "range")]
+    if seg in ("CssProperty", "CssPropertyVec"):
+        return [("\"width: 1e+10px\"", "huge-length"), ("\"opacity: -1e39\"", "overflow"),
+                ("\"not-a-property: 5px\"", "unknown")]
+    if seg == "Css":
+        return [("\"#t { width: 10px\" (an unterminated rule)", "unterminated"),
+                ("a 2000-character selector", "long-selector"), ("\"@media {\" (no body)", "bare-at-rule")]
+    if seg == "StringVec":
+        return [("[] (empty)", "empty"), ("500 empty strings", "many-empty")]
+    if seg in ("StringPairVec", "FluentArgKVVec"):
+        return [("{} (no entries)", "empty"), ("a key of 2000 characters", "long-key")]
+    if seg in ("TimerId", "SelectionId", "GamepadId"):
+        return [("18446744073709551615 (an id never issued)", "unissued")]
+    if seg == "ImageRef":
+        return [("{width: 0, height: 0, color: \"red\"}", "empty"),
+                ("{width: 1, height: 100000, color: \"red\"}", "sliver")]
+    if seg == "Menu":
+        return [("[] (no items)", "empty"), ("one item labelled with 2000 characters", "long-label")]
+    if seg == "TabIndex":
+        return [("-2147483648", "min"), ("2147483647", "max")]
+    return []
+
+
+EDGE_API = 0
+_edge_ops, _, _ = _cbops.classify(_cbops.parse_methods())
+for _op in _edge_ops:
+    name = _op["name"]
+    if _cbops.STAND_IN_ONLY.match(name):
+        continue          # the scripted keyring has its own lines; no OS keyring is touched
+    for field in _op["fields"]:
+        if field is None:
+            continue
+        arg, ty, _shape = field
+        for value, slug in edge_values(ty):
+            emit("edge/api", "%s, then call `%s` with `%s` = %s and every other argument valid; %s"
+                 % (EDGE_FIXTURE, name, arg, value, EDGE_SURVIVES), cb=name, fam="i", rank=65)
+            EDGE_API += 1
+
+# The input ops, each parameter at its edges. These reach the app's callbacks
+# as event data, so after each the pointer and pen readers must still answer
+# sane values: a callback that trusts them is the junk-data case.
+EDGE_POINTER_READ = ("then call get_cursor_relative_to_viewport and assert it is null or numbers between "
+                     "-1e7 and 1e7")
+EDGE_INPUT = [
+    ("mouse_move", "x and y", ["-1e9", "1e30", "1e39"], EDGE_POINTER_READ),
+    ("mouse_down", "x and y", ["-1e9", "1e39"], EDGE_POINTER_READ),
+    ("click", "x and y", ["-0.5", "1e39"], EDGE_POINTER_READ),
+    ("wheel", "delta_y", ["1e9", "-1e9", "1e39", "1e-45"], "then call get_scroll_offset_for_node on #root "
+     "and assert it is null or numbers between -1e7 and 1e7"),
+    ("scroll", "delta_x", ["1e39", "-1e39"], "then assert get_scroll_states answers"),
+    ("key_down", "key", ["\"\" (empty)", "\"NotAKey\"", "a 200-character key name"], "then assert "
+     "get_current_keyboard_state answers"),
+    ("text_input", "text", [v for v, _ in EDGE_TEXT], "then assert get_node_text_content on #t "
+     "answers a string"),
+    ("paste", "text", ["\"\" (empty)", "a run of 2000 'x' characters"], "then assert "
+     "get_node_text_content on #t answers a string"),
+    ("paste", "html", ["\"<b><i>unclosed\"", "\"<script>x</script><div\" (a cut-off tag)"],
+     "then assert get_node_text_content on #t answers a string"),
+    ("touch_start", "id", ["18446744073709551615"], "then call touch_end with the same id"),
+    ("touch_start", "force", ["-1", "1e39"], "then call touch_end with the same id"),
+    ("touch_end", "id", ["7 (a touch that never started)"], "then assert get_state answers"),
+    ("touch_move", "id", ["9 (a touch that never started)"], "then assert get_state answers"),
+    ("pen_down", "pressure", ["-1", "2", "1e39"], "then call get_pen_pressure and assert it is null or "
+     "a number between 0 and 1"),
+    ("pen_down", "x_tilt", ["10000", "-10000"], "then call get_pen_tilt and assert it answers numbers "
+     "or null"),
+    ("pinch", "scale", ["0", "-1", "1e30"], "then assert get_state answers"),
+    ("rotate", "angle_radians", ["1e30", "-1e39"], "then assert get_state answers"),
+    ("long_press", "duration_ms", ["0", "18446744073709551615"], "then assert get_state answers"),
+    ("resize", "width and height", ["0 and 0", "1 and 1", "16384 and 16384"], "then resize back to "
+     "400 x 300 and assert the window renders"),
+    ("move", "x and y", ["-1e9", "1e39"], "then assert get_state answers"),
+    ("dpi_changed", "dpi", ["0", "1", "100000"], "then dpi_changed back to 96 and assert the window "
+     "renders"),
+    ("tick_animations", "dt_micros", ["0", "18446744073709551615"], "then assert get_animations answers"),
+    ("tick_ms", "ms", ["1000000000000000"], "then assert get_animations answers"),
+    ("scroll_node_by", "delta_x and delta_y", ["1e30", "-1e39"], "then call get_scroll_offset_for_node "
+     "on #root and assert it is null or numbers between -1e7 and 1e7"),
+    ("scroll_node_to", "x and y", ["-1e9", "1e39"], "then call get_scroll_offset_for_node on #root and "
+     "assert it is null or numbers between -1e7 and 1e7"),
+    ("set_node_text", "text", [v for v, _ in EDGE_TEXT], "then assert get_node_text_content on #t "
+     "answers a string"),
+    ("set_node_image", "width and height", ["0 and 0", "1 and 100000"], "then assert the window renders"),
+    ("set_node_classes", "classes", ["[] (none)", "500 class names"], "then assert get_dom answers"),
+    ("global_hotkey", "accelerator", ["\"\" (empty)", "\"Ctrl+Ctrl+Ctrl\"", "a 500-character "
+     "accelerator"], "then assert assert_global_hotkeys reports it not_registered or failed"),
+    ("simulate_webview_navigation", "url", ["\"\" (empty)", "\"javascript:alert(1)\"",
+     "a URL of 10 000 characters"], "then assert list_webviews answers"),
+    ("accessibility_action", "number", ["1e39", "-1e39"], "then assert get_accessibility_tree answers"),
+]
+EDGE_INPUT_N = 0
+for op, param, values, after in EDGE_INPUT:
+    assert op in DEBUG_OPS, "gen_e2e_cases: edge input op `%s` is not a usable debug op" % op
+    for value in values:
+        emit("edge/input", "%s, then send `%s` with %s = %s, putting `may_refuse` on it; %s; %s"
+             % (EDGE_FIXTURE, op, param, value, after,
+                EDGE_SURVIVES.split("never panic. ", 1)[1]),
+             op=op, fam="i", rank=65)
+        EDGE_INPUT_N += 1
+
+# Deep structure: recursion in the parser, the styler and layout.
+for depth in (200, 1000):
+    emit("edge/deep", "mount %d nested div elements, each the only child of the one before, the "
+         "innermost holding the text \"x\"; assert the engine neither panics nor overflows its stack: "
+         "wait_frame renders, get_node_text_content on the innermost answers \"x\", the window settles "
+         "(assert_idle_stable) and assert_manager_invariants holds" % depth, op="mount", fam="i", rank=65)
+emit("edge/deep", "mount a div holding 5000 sibling span elements each holding \"x\"; assert wait_frame "
+     "renders, assert_node_count on \"span\" is 5000 and the window settles (assert_idle_stable)",
+     op="mount", fam="i", rank=65)
+
+# Every CSS property at hostile values, both where the parser reads them (the
+# mounted stylesheet) and where an override is parsed on its own.
+_props_src = read(os.path.join(ROOT, "css/src/props/property.rs"))
+CSS_ALL_PROPS = sorted(set(re.findall(r"\(CssPropertyType::\w+,\s*\"([a-z-]+)\"\)", _props_src)))
+assert len(CSS_ALL_PROPS) > 150, "gen_e2e_cases: the CSS property table scan broke (%d)" % len(CSS_ALL_PROPS)
+CSS_EDGE_ANY = ["1e+10", "-1e+39", "calc(1e308px * 1e308)", "a run of 2000 'x' characters"]
+CSS_EDGE_LENGTH = ["1e+10px", "-1e+10px", "1e-45px", "99999999999999999999%"]
+CSS_EDGE_COLOR = ["rgb(1e10, -1e10, 0)", "#1234567", "hsl(1e30deg, 1e10%, -50%)"]
+CSS_EDGE_TRANSFORM = ["scale(1e10)", "rotate(1e30deg)", "translate(1e30px, -1e30px)",
+                      "matrix(1e30, 0, 0, 1e30, 0, 0)"]
+LENGTHY = re.compile(r"width|height|margin|padding|top|left|right|bottom|size|radius|spacing|gap|"
+                     r"indent|basis|offset|inset|blur|line-height|outline|column")
+
+
+def css_edge_values(prop):
+    out = list(CSS_EDGE_ANY)
+    if LENGTHY.search(prop):
+        out += CSS_EDGE_LENGTH
+    if "color" in prop:
+        out += CSS_EDGE_COLOR
+    if prop in ("transform", "filter", "backdrop-filter", "perspective-origin", "transform-origin"):
+        out += CSS_EDGE_TRANSFORM
+    return out
+
+
+CSS_EDGE_FIXTURE = ("a div#root (400 x 300) holding a div#t with the text \"hello\" and a child "
+                    "div#c (50 x 50)")
+CSS_EDGE_CHECK = ("assert the engine neither panics nor lays out anything non-finite: wait_frame "
+                  "renders, get_node_rect on #t and on #c answers numbers (`type` number, between "
+                  "-1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable) "
+                  "and assert_damage_sound holds against a snapshot taken before the change")
+EDGE_CSS_N = 0
+for prop in CSS_ALL_PROPS:
+    for value in css_edge_values(prop):
+        emit("edge/css-parse", "mount %s with `%s: %s` on #t in the mounted stylesheet; assert the "
+             "engine neither panics nor lays out anything non-finite: wait_frame renders, "
+             "get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for "
+             "x, y, width and height), and the window settles (assert_idle_stable)"
+             % (CSS_EDGE_FIXTURE, prop, value), op="mount", fam="i", rank=65)
+        emit("edge/css-override", "mount %s, snapshot_frame, then set_node_css_override `%s` to "
+             "`%s` on #t with `may_refuse` on that step; %s"
+             % (CSS_EDGE_FIXTURE, prop, value, CSS_EDGE_CHECK),
+             op="set_node_css_override", fam="i", rank=65)
+        EDGE_CSS_N += 2
+
+import e2e_mutate_values  # noqa: E402
+import e2e_mutate_sequences  # noqa: E402
+import e2e_fuzz_ime  # noqa: E402
+import e2e_fuzz_gamepad  # noqa: E402
+
+# Both derive from the careful lines above, so they run once those are all in.
+_careful = list(LINES)
+e2e_mutate_values.generate(_careful, emit)
+e2e_mutate_sequences.generate(_careful, emit)
+e2e_fuzz_ime.generate(_careful, emit)
+e2e_fuzz_gamepad.generate(_careful, emit)
+
+assert not COLLISIONS, "COLLISIONS: %d, e.g. %r" % (len(COLLISIONS), COLLISIONS[:3])
 LINES.sort(key=lambda t: (t[0], t[1]))
 _text = [l for _, _, l in LINES]
 
@@ -2471,7 +2730,7 @@ if "StartCursorBlinkTimer" in REFUSED_CHANGES:
                             "the runner has no timer driver, so the caret blink never fires"))
 # managers whose state is filled only by an OS facility the headless runner has
 # no mock for; a `manager/<x>` line for one of them cannot be driven at all.
-HOSTLESS_MANAGERS = {"biometric", "clipboard", "file_drop", "gamepad", "geolocation",
+HOSTLESS_MANAGERS = {"biometric", "clipboard", "file_drop", "geolocation",
                      "keyring", "permission", "sensors", "device_events", "eyedropper"}
 
 

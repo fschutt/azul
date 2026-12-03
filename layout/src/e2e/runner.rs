@@ -573,6 +573,16 @@ impl Runner {
         // the recorder, and what it (or a `simulate_webview_*` op) reported
         // runs the views' callbacks - the dll's web view pump, ported.
         result = result.max(self.pump_webviews());
+        // Gamepad snapshots the scripted backend parked (the `gamepad_*` ops):
+        // a shell folds them in at its next event pass, which in a scripted
+        // run is this one, so the pad's events and readers see them by the
+        // next step.
+        if !self.layout_window.app_services.gamepad.is_empty() {
+            // The window-state delta of this step was told by the pass its
+            // change ran; this pass is for the pad alone and must not tell it again.
+            self.previous_window_state = Some(self.window_state.clone());
+            result = result.max(self.process_window_events(0));
+        }
         // The ops above committed text through `apply_user_change` (a
         // `text_input` op is `CreateTextInput`), never through the event
         // pass - the post-commit notifications they owe are drained here.
@@ -1168,6 +1178,13 @@ impl Runner {
             return ProcessEventResult::DoNothing;
         }
 
+        // The gamepad half of the shells' capability pump, at the same point:
+        // the snapshots the controller backend parked are folded in before
+        // determination, so the events they raise fire in this pass.
+        if depth == 0 {
+            self.drain_gamepad_states();
+        }
+
         // ── 0. ESCAPE / AN OUTSIDE PRESS DISMISSES POPUPS (port of the DLL's
         // `dismiss_on_escape` / `dismiss_outside_on_press` in
         // `process_transient_dismissal`, which runs before determination).
@@ -1204,6 +1221,8 @@ impl Runner {
                 &lw.keyring_manager,
                 // The start and the end of a scroll gesture (`ScrollStart` / `ScrollEnd`).
                 &lw.scroll_manager,
+                // An input method's composition (`CompositionStart` / `Update` / `End`).
+                &lw.text_edit_manager,
                 &lw.media_session_manager,
                 // Media playback (11c) — the six media events fire from here.
                 &lw.media_player_manager,
@@ -1249,12 +1268,19 @@ impl Runner {
             lw.system_style_notice.clear_pending_event();
             lw.sensor_manager.clear_pending_event();
             lw.gamepad_manager.clear_pending_event();
+            // A connect or an unplug is one event each; left queued, it
+            // would fire again in every later pass (the shells drain it here too).
+            let _ = lw.gamepad_manager.take_pending_hotplug();
             lw.geolocation_manager.clear_pending_event();
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
             lw.keyring_manager.clear_pending_event();
             // One start and one end per gesture: `get_pending_events` takes `&self`.
             lw.scroll_manager.pending_scroll_phase.clear();
+            // One CompositionStart / Update / End per IME step, as in the DLL:
+            // a phase left queued would fire again on every later pass.
+            let _ = lw.text_edit_manager.take_pending_composition();
+            let _ = lw.text_edit_manager.take_pending_seat_compositions();
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();
@@ -1663,7 +1689,7 @@ impl Runner {
         // single Tab walked the focus ring MAX_EVENT_RECURSION_DEPTH times and
         // set `hit_depth_cap` on every key press (it only produced the right
         // answer because 7 steps over 3 focusables is a net +1).
-        let default_action_focus_changed = if !prevent_default
+        let mut default_action_focus_changed = if !prevent_default
             && synthetic_events
                 .iter()
                 .any(|e| e.event_type == azul_core::events::EventType::KeyDown)
@@ -1674,6 +1700,17 @@ impl Runner {
         } else {
             false
         };
+
+        // ── 5b. GAMEPAD D-PAD DEFAULT ACTION (spatial focus) ─────────────
+        // Port of the shells' arm: the buttons that went DOWN since the last
+        // pass are drained every pass, vetoed or not, so a press a callback
+        // prevented does not fire late in a later pass.
+        let gamepad_pressed = self.layout_window.gamepad_manager.take_pending_pressed();
+        if !prevent_default && gamepad_pressed != 0 {
+            let (r, changed) = self.run_gamepad_default_action(gamepad_pressed, old_focus);
+            result = result.max(r);
+            default_action_focus_changed |= changed;
+        }
 
         // ── 6. FOCUS EVENTS + RE-ENTRY ───────────────────────────────────
         if (default_action_focus_changed || mouse_click_focus_changed)
@@ -3868,6 +3905,38 @@ impl Runner {
                 result.max(landed.event_result())
             }
 
+            // An input method's composition: the DLL's arms, step for step.
+            // The `LayoutWindow` calls are the ones every shell's IME client
+            // makes; a commit inserts through the typed-text arm above, and
+            // the pass after it fires the Composition* event the step queued.
+            CallbackChange::ImePreedit {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                self.layout_window.ime_set_preedit(
+                    text.as_str().to_string(),
+                    *cursor_begin,
+                    *cursor_end,
+                );
+                self.process_window_events(0)
+                    .max(ProcessEventResult::ShouldReRenderCurrentWindow)
+            }
+            CallbackChange::ImeCommit { text } => {
+                let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
+                if self.layout_window.ime_commit(text.as_str()) {
+                    result = result.max(self.apply_user_change(&CallbackChange::CreateTextInput {
+                        text: text.clone(),
+                    }));
+                }
+                result.max(self.process_window_events(0))
+            }
+            CallbackChange::ImeCancel => {
+                self.layout_window.ime_cancel();
+                self.process_window_events(0)
+                    .max(ProcessEventResult::ShouldReRenderCurrentWindow)
+            }
+
             // The runner mounts XML documents; it never invokes a layout
             // callback, which is the only thing a route switch changes.
             CallbackChange::SwitchRoute { .. } => {
@@ -4408,6 +4477,46 @@ impl Runner {
             changed |= c;
         }
         (result, changed)
+    }
+
+    /// Fold the gamepad snapshots waiting in the app's queue into the manager, in arrival order,
+    /// as the shells' capability pump does. A scenario's backend is the `gamepad_*` ops, which park
+    /// their snapshots in that queue exactly where gilrs would.
+    fn drain_gamepad_states(&mut self) {
+        let lw = &mut self.layout_window;
+        for state in lw.app_services.gamepad.drain() {
+            lw.gamepad_manager.set_state(state);
+        }
+    }
+
+    /// The focus move a newly pressed D-pad button asks for (port of the shells' arm):
+    /// `pressed` is the EDGE mask of this pass, so a held button moves focus once. The move
+    /// shows the focus ring, as a D-pad is a keyboard-class navigation device; no node in that
+    /// direction keeps the current focus. Returns whether the primary focus changed.
+    fn run_gamepad_default_action(
+        &mut self,
+        pressed: u32,
+        focused: Option<DomNodeId>,
+    ) -> (ProcessEventResult, bool) {
+        use azul_layout::{
+            default_actions::{default_action_to_focus_target, determine_gamepad_default_action},
+            managers::focus_cursor::FocusResolution,
+        };
+
+        let action = determine_gamepad_default_action(pressed);
+        let Some(target) = default_action_to_focus_target(&action) else {
+            return (ProcessEventResult::DoNothing, false);
+        };
+        let Ok(FocusResolution::Resolved(new_focus)) = self
+            .layout_window
+            .resolve_focus_target_live(&target, focused)
+        else {
+            return (ProcessEventResult::DoNothing, false);
+        };
+        if Some(new_focus) == focused {
+            return (ProcessEventResult::DoNothing, false);
+        }
+        (self.set_focus(Some(new_focus), focused, true), true)
     }
 
     /// One seat's slice of [`Self::run_keyboard_default_action`]. The
@@ -5202,6 +5311,18 @@ fn run_e2e_tests_in_one_window(
     let mut session = E2eSession::new();
 
     let (w, h, dpi, animations) = match &test.setup {
+        // A setup past the window caps fails the test before its first step
+        // (`limits::check_test_config`); the window it names is never made, so
+        // the scenario's window starts at the default size instead.
+        Some(s)
+            if super::limits::check_test_config(
+                Some((s.window_width, s.window_height, s.dpi)),
+                0,
+            )
+            .is_err() =>
+        {
+            (800.0, 600.0, 96, s.animations)
+        }
         Some(s) => (
             s.window_width as f32,
             s.window_height as f32,
@@ -8534,6 +8655,13 @@ mod close_protocol_tests {
 #[cfg(test)]
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
+
+// ==== the scripted gamepad backend ====
+// A pad connected, pressed, read back and unplugged through the real op
+// dispatch. A child of this module so it can read the manager the scenario left.
+#[cfg(test)]
+#[path = "gamepad_ops_tests.rs"]
+mod gamepad_ops_tests;
 
 // ==== pointer events on the nodes of a `VirtualView`'s child document ====
 #[cfg(test)]

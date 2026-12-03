@@ -6954,6 +6954,44 @@ pub trait PlatformWindow {
                 result
             }
 
+            // An input method's composition, from a caller that holds only a
+            // `CallbackInfo` (the E2E ops). The same `LayoutWindow` calls the
+            // platform IME clients make; a commit inserts through the typed
+            // text arm above, and the pass after it fires the Composition*
+            // event the step queued.
+            CallbackChange::ImePreedit {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.ime_set_preedit(text.as_str().to_string(), *cursor_begin, *cursor_end);
+                }
+                self.process_window_events(0)
+                    .max(ProcessEventResult::ShouldReRenderCurrentWindow)
+            }
+            CallbackChange::ImeCommit { text } => {
+                let insert = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.ime_commit(text.as_str()));
+                let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
+                if insert {
+                    result = result.max(
+                        self.apply_user_change(&CallbackChange::CreateTextInput {
+                            text: text.clone(),
+                        }),
+                    );
+                }
+                result.max(self.process_window_events(0))
+            }
+            CallbackChange::ImeCancel => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.ime_cancel();
+                }
+                self.process_window_events(0)
+                    .max(ProcessEventResult::ShouldReRenderCurrentWindow)
+            }
+
             // === Window Move ===
             CallbackChange::BeginInteractiveMove => {
                 self.hand_drag_to_window_manager();

@@ -529,6 +529,13 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("global_hotkey",             None),
     ("global_hotkey_answer",      None),
     ("global_hotkey_settle",      None),
+    // Gamepads: the scripted controller backend parks pad snapshots where
+    // the platform's backend does, and the engine's own event pass folds
+    // them in. Deterministic input, like key_down.
+    ("gamepad_connect",           None),
+    ("gamepad_disconnect",        None),
+    ("gamepad_button",            None),
+    ("gamepad_axis",              None),
     // `<webview>`: the scenario plays the browser - the headless backend and
     // the in-crate runner share one recording backend - and lists the views
     // the engine keeps. Deterministic input, like key_down.
@@ -566,6 +573,13 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // focused node's Paste callbacks, then the engine's paste. Deterministic
     // input, like text_input; it errors by name without a focused node.
     ("paste",                     None),
+    // An input method's composition (preedit, commit, cancel) through the
+    // LayoutWindow calls every shell's IME client makes. Deterministic input,
+    // like text_input; the callback API's get_composition_text /
+    // get_composition_cursor / is_composing read it back.
+    ("ime_composition_update",    None),
+    ("ime_composition_commit",    None),
+    ("ime_composition_cancel",    None),
     ("touch_start",               None),
     ("touch_move",                None),
     ("touch_end",                 None),
@@ -1363,7 +1377,7 @@ const CALLBACK_API_INTRO: &str = "\n### CALLBACK API OPS (one per `CallbackInfo`
     `result[0]` for an element; `len` is a COMPARISON key beside `path` \
     (`{\"path\": \"result\", \"len\": 3}`), never a path; `equals: null` or \
     `type: \"null\"` for an absent value (`type` also takes bool, number, string, array, \
-    object). A node comes back as `{dom?, node, selector}`: compare `result.selector` with \
+    object, finite). A node comes back as `{dom?, node, selector}`: compare `result.selector` with \
     `contains` (e.g. `\"#b\"`), never a node index you counted. A cursor comes back as \
     `{run, byte, affinity, offset}`: `offset` is the byte position in the node's text it \
     stands at (compare that one). A text range is `{start, end}` (two cursors), a rect \
@@ -1508,12 +1522,14 @@ Concretely:
 - If the described behaviour cannot be expressed with the ops above, write the
   closest HONEST test and let it fail — do NOT substitute a weaker property that
   happens to hold.
-- REPETITION IS NOT UNROLLED. When the line asks for an op, a mount/unmount cycle or a click
-  to happen more than 20 times ("500 times", "200 times in a row"), do not write 200 or 500
-  copies: that costs thousands of output tokens and still does not test what the line says. Write
-  the SAME timeline with at most 5 repetitions, sample at the first and the last repetition, and
-  add the top-level key "pending": "needs <N> iterations: <the count the line asked for> are
-  not unrolled". Likewise a line about `CallbackInfo::<method>` called INSIDE a callback: no op
+- REPETITION IS ONE STEP. When the line asks for one op to happen many times ("500 times", "200
+  times in a row"), write that step ONCE with `"repeat": <N>` (at most 10000; a test unrolls to
+  at most 25000 steps). Add `"frame_each": true` when the line wants a frame rendered after every
+  repetition; without it all repetitions run before the next frame. Never write the copies out.
+  A cycle of SEVERAL steps repeated more than 20 times (mount then unmount, click then type):
+  write it at most 5 times, sample at the first and the last, and add the top-level key
+  "pending": "needs <N> iterations: <the count the line asked for> are not unrolled".
+  Likewise a line about `CallbackInfo::<method>` called INSIDE a callback: no op
   attaches a callback or runs code inside one, so write the closest observable timeline (the
   click that fires the callback, then the assertions) with a "pending": "no op calls
   CallbackInfo::<method> from a callback". Never invent an op for it.
@@ -1609,6 +1625,13 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
    `key_down {{"key": "z", "modifiers": {{"primary": true}} }}` then the same `key_up`
    (add `"shift": true` for ctrl+shift+z). `modifiers` is an OBJECT of booleans
    (`shift`, `ctrl`, `alt`, `meta`, `primary`), never a string or a list.
+   A HOSTILE VALUE MAY BE REFUSED. When the line hands an op a boundary or junk value
+   ("[edge/...]" lines), put `"may_refuse": true` on THAT step: an error answer then
+   passes it and reads back as `{{"refused": "<error>"}}`. A panic still fails. Never
+   put it on any other step, and still assert everything after it the line asks for.
+   JSON has no NaN or infinity, so write them as the strings `"NaN"`, `"inf"` and `"-inf"`
+   wherever an op takes a number; an answer writes them the same way. Check a value
+   that must stay finite with `{{"type": "finite"}}`.
 5. `wait_frame` + `wait` (and `tick_ms` for anything time-driven: momentum,
    fade, blink, animation — `tick_ms` advances the engine clock WITHOUT sleeping).
    A window of "identical frames" must not overlap time-driven state: take the first
@@ -2261,6 +2284,9 @@ fn engine_reading(
     }
     let mut cmd = step.clone();
     cmd.remove("screenshot");
+    cmd.remove("may_refuse");
+    cmd.remove("repeat");
+    cmd.remove("frame_each");
     cmd.remove("dom_id");
     parse_debug_event(serde_json::Value::Object(cmd))
         .map(Some)
@@ -2377,6 +2403,25 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
         {
             for key in s.keys() {
                 if key == "op" || key == "screenshot" {
+                    continue;
+                }
+                if key == "repeat" || key == "frame_each" {
+                    // step-level: the harness unrolls the step, the op never sees these
+                    let cap = azul_layout::e2e::limits::MAX_STEP_REPEAT;
+                    match s.get("repeat").and_then(serde_json::Value::as_u64) {
+                        Some(n) if (1..=cap).contains(&n) => {}
+                        _ => bail!("step {i}: `repeat` must be a whole number from 1 to {cap}"),
+                    }
+                    if key == "frame_each" && !s["frame_each"].is_boolean() {
+                        bail!("step {i}: `frame_each` is true or false");
+                    }
+                    continue;
+                }
+                if key == "may_refuse" {
+                    // a refusal can pass an op, never an assertion
+                    if op.starts_with("assert_") {
+                        bail!("step {i}: `may_refuse` is for an op handed a hostile value, not for `{op}`");
+                    }
                     continue;
                 }
                 if !def.params.iter().any(|(p, _)| p == key) {
@@ -5852,6 +5897,9 @@ mod tests {
             "key_down",
             "key_up",
             "text_input",
+            "ime_composition_update",
+            "ime_composition_commit",
+            "ime_composition_cancel",
             "scroll",
             "touch_start",
             "touch_move",
