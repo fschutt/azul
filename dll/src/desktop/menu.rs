@@ -273,12 +273,6 @@ pub(crate) fn menu_placement_of(options: &WindowCreateOptions) -> Option<Floatin
     Some(placement)
 }
 
-/// The screens with their numbers taken as they are, for a menu placed in desktop
-/// coordinates ([`calculate_menu_position`]).
-fn desktop_screens_as_is() -> Vec<ScreenRects> {
-    WindowToScreen::new(ScreenPoint::new(0.0, 0.0), 1.0).screens(&desktop_screens())
-}
-
 /// [`menu_frame`] against an explicit list of screens.
 fn frame_among(
     placement: &FloatingPlacement,
@@ -289,29 +283,6 @@ fn frame_among(
         Some(work_area) => floating_frame(placement, size, work_area),
         None => LogicalRect::new(placement.preferred_origin(size), size),
     }
-}
-
-/// Calculate the menu position for a `MenuPopupPosition` strategy, in desktop
-/// coordinates: [`menu_placement`] against the screens as they are. `cursor_pos` is on
-/// the screen, `trigger_rect` in the parent window at `parent_window_pos`.
-pub(crate) fn calculate_menu_position(
-    position_strategy: MenuPopupPosition,
-    cursor_pos: Option<LogicalPosition>,
-    trigger_rect: Option<LogicalRect>,
-    menu_size: LogicalSize,
-    parent_window_pos: LogicalPosition,
-) -> LogicalPosition {
-    let trigger_abs = trigger_rect.map(|r| {
-        LogicalRect::new(
-            LogicalPosition::new(
-                parent_window_pos.x + r.origin.x,
-                parent_window_pos.y + r.origin.y,
-            ),
-            r.size,
-        )
-    });
-    let placement = menu_placement(position_strategy, cursor_pos, trigger_abs, parent_window_pos);
-    frame_among(&placement, menu_size, &desktop_screens_as_is()).origin
 }
 
 /// Re-places a window-drawn menu after layout using its measured size (in logical px), flipping
@@ -451,125 +422,6 @@ pub fn show_menu(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // NOTE: These tests require the main thread on macOS and real display hardware
-    // because calculate_menu_position reads the display list.
-    // They are marked as #[ignore] for regular unit testing.
-
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_menu_position_auto_cursor_default() {
-        let cursor_pos = LogicalPosition::new(100.0, 100.0);
-        let menu_size = LogicalSize::new(150.0, 200.0);
-        let parent_pos = LogicalPosition::new(0.0, 0.0);
-
-        let pos = calculate_menu_position(
-            MenuPopupPosition::AutoCursor,
-            Some(cursor_pos),
-            None,
-            menu_size,
-            parent_pos,
-        );
-
-        // Should be at cursor position (right-bottom default)
-        assert_eq!(pos.x, 100.0);
-        assert_eq!(pos.y, 100.0);
-    }
-
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_menu_position_auto_hit_rect_default() {
-        let trigger_rect = LogicalRect::new(
-            LogicalPosition::new(100.0, 100.0),
-            LogicalSize::new(200.0, 30.0),
-        );
-        let menu_size = LogicalSize::new(150.0, 200.0);
-        let parent_pos = LogicalPosition::new(0.0, 0.0);
-
-        let pos = calculate_menu_position(
-            MenuPopupPosition::AutoHitRect,
-            None,
-            Some(trigger_rect),
-            menu_size,
-            parent_pos,
-        );
-
-        // Should be at right-bottom of trigger
-        assert_eq!(pos.x, 300.0); // 100 + 200
-        assert_eq!(pos.y, 130.0); // 100 + 30
-    }
-
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_menu_position_overflow_right() {
-        let trigger_rect = LogicalRect::new(
-            LogicalPosition::new(1800.0, 100.0),
-            LogicalSize::new(100.0, 30.0),
-        );
-        let menu_size = LogicalSize::new(150.0, 200.0);
-        let parent_pos = LogicalPosition::new(0.0, 0.0);
-
-        let pos = calculate_menu_position(
-            MenuPopupPosition::AutoHitRect,
-            None,
-            Some(trigger_rect),
-            menu_size,
-            parent_pos,
-        );
-
-        // Should flip to left side (exact value depends on display bounds)
-        assert!(pos.x < 1800.0);
-    }
-
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_menu_position_overflow_bottom() {
-        let trigger_rect = LogicalRect::new(
-            LogicalPosition::new(100.0, 1000.0),
-            LogicalSize::new(100.0, 30.0),
-        );
-        let menu_size = LogicalSize::new(150.0, 200.0);
-        let parent_pos = LogicalPosition::new(0.0, 0.0);
-
-        let pos = calculate_menu_position(
-            MenuPopupPosition::AutoHitRect,
-            None,
-            Some(trigger_rect),
-            menu_size,
-            parent_pos,
-        );
-
-        // Should flip to top (exact value depends on display bounds)
-        assert!(pos.y < 1000.0);
-    }
-
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_submenu_positioning_right() {
-        let trigger_rect = LogicalRect::new(
-            LogicalPosition::new(100.0, 50.0),
-            LogicalSize::new(200.0, 30.0),
-        );
-        let menu_size = LogicalSize::new(150.0, 200.0);
-        let parent_pos = LogicalPosition::new(0.0, 0.0);
-
-        let pos = calculate_menu_position(
-            MenuPopupPosition::RightOfHitRect,
-            None,
-            Some(trigger_rect),
-            menu_size,
-            parent_pos,
-        );
-
-        // Should be to the right of the menu item
-        assert_eq!(pos.x, 300.0); // 100 + 200
-        assert_eq!(pos.y, 50.0); // Aligned with menu item top
-    }
-}
-
 /// The placement laws a menu obeys on every backend that places its own popup
 /// (X11, Windows' and macOS' fallback menus). Pure geometry: an explicit work
 /// area, no display query, so these run headless.
@@ -593,6 +445,56 @@ mod placement_tests {
     ) -> LogicalPosition {
         let placement = menu_placement(strategy, None, Some(control), LogicalPosition::zero());
         floating_frame(&placement, size, work_area()).origin
+    }
+
+    /// Where a menu of `size` opened at the pointer `cursor` (no control) opens on the one 1920x1080 screen.
+    fn cursor_origin(strategy: MenuPopupPosition, cursor: LogicalPosition, size: LogicalSize) -> LogicalPosition {
+        let placement = menu_placement(strategy, Some(cursor), None, LogicalPosition::zero());
+        floating_frame(&placement, size, work_area()).origin
+    }
+
+    /// A menu opened by a click on no control (a context menu) opens with its corner at the pointer.
+    #[test]
+    fn a_menu_opened_on_no_control_opens_at_the_pointer() {
+        let pos = cursor_origin(
+            MenuPopupPosition::AutoCursor,
+            LogicalPosition::new(100.0, 100.0),
+            LogicalSize::new(150.0, 200.0),
+        );
+        assert_eq!((pos.x, pos.y), (100.0, 100.0));
+    }
+
+    /// A menu anchored to a control close to the right edge lines its right edge up with the control's
+    /// right edge instead of leaving the screen, and still opens below the control.
+    #[test]
+    fn a_menu_that_would_leave_the_right_edge_lines_up_with_the_right_edge_of_its_control() {
+        let pos = menu_origin(
+            MenuPopupPosition::AutoHitRect,
+            LogicalRect::new(
+                LogicalPosition::new(1800.0, 100.0),
+                LogicalSize::new(100.0, 30.0),
+            ),
+            LogicalSize::new(150.0, 200.0),
+        );
+        assert_eq!(
+            (pos.x, pos.y),
+            (1750.0, 130.0),
+            "the control spans 1800 .. 1900 and the menu is 150 wide: its right edge belongs on 1900"
+        );
+    }
+
+    /// A submenu with room on its right opens beside its item, level with the item's top.
+    #[test]
+    fn a_submenu_with_room_opens_to_the_right_of_its_item_level_with_its_top() {
+        let pos = menu_origin(
+            MenuPopupPosition::RightOfHitRect,
+            LogicalRect::new(
+                LogicalPosition::new(100.0, 50.0),
+                LogicalSize::new(200.0, 30.0),
+            ),
+            LogicalSize::new(150.0, 200.0),
+        );
+        assert_eq!((pos.x, pos.y), (300.0, 50.0));
     }
 
     /// Verifies control-anchored menus align with the control's left edge below it (matching `<select>`).

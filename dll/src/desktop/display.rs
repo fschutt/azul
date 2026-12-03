@@ -189,7 +189,12 @@ pub fn desktop_screens() -> Vec<DesktopScreen> {
 ///
 /// Returns None if the point is not on any display.
 pub fn get_display_at_point(point: ScreenPoint) -> Option<DisplayInfo> {
-    get_displays()
+    display_at_point(get_displays(), point)
+}
+
+/// The first of `displays` whose bounds contain `point`.
+fn display_at_point(displays: Vec<DisplayInfo>, point: ScreenPoint) -> Option<DisplayInfo> {
+    displays
         .into_iter()
         .find(|display| display.bounds.contains(point))
 }
@@ -381,9 +386,12 @@ pub(crate) fn x11_monitor_work_area(bounds: ScreenRect, published: &X11WorkAreas
 
 /// Get the primary display
 pub fn get_primary_display() -> Option<DisplayInfo> {
-    get_displays()
-        .into_iter()
-        .find(|display| display.is_primary)
+    primary_display(get_displays())
+}
+
+/// The first of `displays` that says it is the primary one.
+fn primary_display(displays: Vec<DisplayInfo>) -> Option<DisplayInfo> {
+    displays.into_iter().find(|display| display.is_primary)
 }
 
 #[cfg(target_os = "windows")]
@@ -1988,55 +1996,59 @@ mod x11_work_area_tests {
 mod tests {
     use super::*;
 
-    // Requires the main thread on macOS and real display hardware; marked #[ignore] for CI.
-
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_get_displays() {
-        let displays = get_displays();
-        assert!(!displays.is_empty(), "Should have at least one display");
-
-        // Should have exactly one primary display
-        let primary_count = displays.iter().filter(|d| d.is_primary).count();
-        assert_eq!(primary_count, 1, "Should have exactly one primary display");
-
-        // All displays should have valid dimensions
-        for display in &displays {
-            assert!(display.bounds.size.width > 0.0);
-            assert!(display.bounds.size.height > 0.0);
-            assert!(display.scale_factor > 0.0);
+    fn display(name: &str, x: f32, y: f32, w: f32, h: f32, is_primary: bool) -> DisplayInfo {
+        let bounds = ScreenRect::new(ScreenPoint::new(x, y), ScreenSize::new(w, h));
+        DisplayInfo {
+            name: name.to_string(),
+            bounds,
+            work_area: bounds,
+            scale_factor: 1.0,
+            is_primary,
+            video_modes: Vec::new(),
         }
     }
 
-    #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_get_primary_display() {
-        let primary = get_primary_display();
-        assert!(primary.is_some(), "Should have a primary display");
-
-        if let Some(display) = primary {
-            assert!(display.is_primary);
-            assert!(display.bounds.size.width > 0.0);
-            assert!(display.bounds.size.height > 0.0);
-        }
+    /// A 1920 x 1080 primary monitor with a second monitor to the left of it, so that the second one
+    /// has negative coordinates, as a desktop of two monitors does.
+    fn two_monitors() -> Vec<DisplayInfo> {
+        vec![
+            display("left", -1280.0, 0.0, 1280.0, 1024.0, false),
+            display("main", 0.0, 0.0, 1920.0, 1080.0, true),
+        ]
     }
 
+    /// The monitor under a point is the one whose bounds hold it, with negative coordinates too; a point
+    /// outside every monitor (below the shorter one, or beyond the right edge) is on none.
     #[test]
-    #[ignore = "Requires main thread and real display hardware"]
-    fn test_get_display_at_point() {
-        let displays = get_displays();
-        if displays.is_empty() {
-            return;
-        }
+    fn a_point_is_on_the_monitor_whose_bounds_hold_it_and_on_none_outside_them() {
+        let named = |x: f32, y: f32| {
+            display_at_point(two_monitors(), ScreenPoint::new(x, y)).map(|display| display.name)
+        };
+        assert_eq!(named(960.0, 540.0).as_deref(), Some("main"), "the centre of the main monitor");
+        assert_eq!(named(-640.0, 512.0).as_deref(), Some("left"), "the centre of the left monitor");
+        assert_eq!(named(0.0, 0.0).as_deref(), Some("main"), "the corner the monitors share belongs to the one it starts");
+        assert_eq!(named(-1280.0, 0.0).as_deref(), Some("left"), "the first pixel of the left monitor");
+        assert_eq!(named(-640.0, 1050.0), None, "below the left monitor, which is shorter than the main one");
+        assert_eq!(named(1920.0, 100.0), None, "the first pixel past the right edge");
+        assert_eq!(named(-1281.0, 100.0), None, "the first pixel past the left edge");
+        assert!(display_at_point(Vec::new(), ScreenPoint::new(0.0, 0.0)).is_none(), "no monitors, no display");
+    }
 
-        // Test point in the middle of the first display
-        let first = &displays[0];
-        let center = ScreenPoint::new(
-            first.bounds.origin.x + first.bounds.size.width / 2.0,
-            first.bounds.origin.y + first.bounds.size.height / 2.0,
-        );
-
-        let found = get_display_at_point(center);
-        assert!(found.is_some(), "Should find display at center point");
+    /// The primary display is the one that says so, wherever it stands in the list, and a list in which none
+    /// does has none (the caller decides what to do then, not this lookup).
+    #[test]
+    fn the_primary_display_is_the_one_that_says_so_wherever_it_stands() {
+        let primary = primary_display(two_monitors()).expect("a primary monitor");
+        assert_eq!(primary.name, "main");
+        assert!(primary.is_primary);
+        let mut first = two_monitors();
+        first.reverse();
+        assert_eq!(primary_display(first).map(|d| d.name).as_deref(), Some("main"));
+        let none: Vec<DisplayInfo> = two_monitors()
+            .into_iter()
+            .map(|display| DisplayInfo { is_primary: false, ..display })
+            .collect();
+        assert!(primary_display(none).is_none());
+        assert!(primary_display(Vec::new()).is_none());
     }
 }
