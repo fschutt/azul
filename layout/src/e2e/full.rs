@@ -12718,16 +12718,14 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
 
 /// The verdict of invariant X6 for an open session.
 ///
-/// `editable`: the session sits in editable text. `focus_is_live`: `None` without a focus, else
-/// whether the focused node exists. `None` back means the invariant holds.
-pub(crate) const fn x6_violation(editable: bool, focus_is_live: Option<bool>) -> Option<&'static str> {
+/// `focus_is_live`: `None` without a focus, else whether the focused node exists. `None` back means the invariant holds.
+///
+/// A session needs no focus. A click on static text places one, an app places one with `move_cursor` or `set_selection`
+/// in a host that never took the focus, and the window may blur. The selection of a browser lives the same way.
+pub(crate) const fn x6_violation(focus_is_live: Option<bool>) -> Option<&'static str> {
     match focus_is_live {
-        None if editable => Some(
-            "X6: an editing session is open in editable text but focus_manager.focused_node is \
-             None - blur must end the session",
-        ),
-        None | Some(true) => None,
         Some(false) => Some("X6: multi_cursor is Some and focus points at a node that no longer exists"),
+        Some(true) | None => None,
     }
 }
 
@@ -13153,17 +13151,11 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: an editing session has a live focus; a static selection needs none ----
-    //
-    // A caret or a range over static text is a selection, not an editing
-    // session: a click on a paragraph places one, no element takes the focus,
-    // and the selection of a browser lives the same way. Only a session in
-    // editable text ends with the focus (`handle_focus_change_for_cursor_blink`).
-    // A focus that is set must name a node that exists.
+    // ---- X6: a session does not need a focus, but a focus must exist ---------
     if cross.iter().any(|c| c == "X6") && lw.text_edit_manager.multi_cursor.is_some() {
         checked += 1;
         let focus_is_live = lw.focus_manager.focused_node.map(|f| dom_node_is_live(lw, f));
-        if let Some(why) = x6_violation(lw.session_is_editable(), focus_is_live) {
+        if let Some(why) = x6_violation(focus_is_live) {
             violations.push(why.to_string());
         }
     }

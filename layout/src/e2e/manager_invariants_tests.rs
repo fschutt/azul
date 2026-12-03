@@ -1,6 +1,11 @@
-//! The invariant X6 of `assert_manager_invariants`: an editing session in editable text has a live focus, and a selection
-//! over static text needs none. A click on a paragraph places a caret, no element takes the focus, and a browser's selection
-//! lives the same way.
+//! The invariants of `assert_manager_invariants` that the corpus found broken by an ordinary interaction.
+//!
+//! X6: a text session needs no focus, and a focus that is set names a node that exists. A click on a paragraph places a caret
+//! and focuses nothing. An app that calls `move_cursor` on a host that never took the focus has a session there. The
+//! selection of a browser lives the same way.
+//!
+//! X10 for the GPU state: a virtual view whose host lays out no box (hidden, or deleted in place) loses its child DOM, and the
+//! state the window keeps for that DOM goes with it.
 
 use super::{full::x6_violation, run_e2e_test, E2eTest, E2eTestResult};
 
@@ -62,24 +67,90 @@ fn a_click_into_an_editing_host_leaves_a_session_with_its_focus() {
     );
 }
 
+/// An app that moves the caret of a host that never took the focus has a session there, and no focus anywhere.
 #[test]
-fn an_editing_session_without_a_focus_is_a_violation() {
-    assert!(x6_violation(true, None).is_some_and(|why| why.starts_with("X6")));
+fn a_caret_an_app_placed_in_an_unfocused_editing_host_needs_no_focus() {
+    let result = run(serde_json::json!([
+        {
+            "op": "mount",
+            "html": ["<div id=\"target\" contenteditable=\"true\">Editable text</div>"],
+            "css": ["#target { width: 300px; height: 40px; font-size: 16px; }"],
+        },
+        { "op": "wait_frame" },
+        { "op": "move_cursor", "node_id": "#target", "cursor": 3 },
+        { "op": "wait_frame" },
+        { "op": "assert_manager_invariants", "cross": ["X6"], "managers": ["text_edit", "focus"], "min_checked": 1 },
+    ]));
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "X6 held a programmatic session to a focus:\n{}",
+        failures(&result)
+    );
 }
 
 #[test]
-fn a_selection_over_static_text_without_a_focus_holds() {
-    assert_eq!(x6_violation(false, None), None);
+fn a_session_without_a_focus_holds() {
+    assert_eq!(x6_violation(None), None);
 }
 
 #[test]
-fn a_live_focus_holds_for_either_kind_of_session() {
-    assert_eq!(x6_violation(true, Some(true)), None);
-    assert_eq!(x6_violation(false, Some(true)), None);
+fn a_live_focus_holds() {
+    assert_eq!(x6_violation(Some(true)), None);
 }
 
 #[test]
-fn a_focus_on_a_node_that_is_gone_is_a_violation_for_either_kind_of_session() {
-    assert!(x6_violation(true, Some(false)).is_some_and(|why| why.contains("no longer exists")));
-    assert!(x6_violation(false, Some(false)).is_some_and(|why| why.contains("no longer exists")));
+fn a_focus_on_a_node_that_is_gone_is_a_violation() {
+    assert!(x6_violation(Some(false)).is_some_and(|why| why.contains("no longer exists")));
+}
+
+/// A page with one virtual-view list in `#list` inside `#frame`, then `steps` after the first frame.
+fn list_page_then(steps: &[serde_json::Value]) -> E2eTestResult {
+    let mut all = vec![
+        serde_json::json!({
+            "op": "mount",
+            "collapse_whitespace": true,
+            "html": ["<div id=\"frame\"><div id=\"list\"></div></div>"],
+            "css": [
+                "#frame { width: 400px; height: 300px; background: white; }",
+                "#list { display: block; width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+            ],
+            "virtual_views": [{
+                "selector": "#list",
+                "rows": 500,
+                "row_height": 24,
+                "row_html": ["<div class=\"label\">Row {n}</div>"],
+                "row_css": [".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"],
+            }],
+        }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wait", "ms": 100 }),
+        serde_json::json!({ "op": "assert_manager_invariants", "managers": ["gpu_state"] }),
+    ];
+    all.extend(steps.iter().cloned());
+    all.push(serde_json::json!({ "op": "wait_frame" }));
+    all.push(serde_json::json!({ "op": "wait", "ms": 100 }));
+    all.push(serde_json::json!({ "op": "assert_manager_invariants", "managers": ["gpu_state"], "min_checked": 1 }));
+    run(serde_json::Value::Array(all))
+}
+
+#[test]
+fn hiding_the_host_of_a_virtual_view_lets_go_of_the_gpu_state_of_its_child_dom() {
+    let result = list_page_then(&[serde_json::json!({
+        "op": "set_node_css_override", "selector": "#list", "property": "display", "value": "none",
+    })]);
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "the hidden view's child DOM left its GPU cache behind:\n{}",
+        failures(&result)
+    );
+}
+
+#[test]
+fn deleting_the_host_of_a_virtual_view_lets_go_of_the_gpu_state_of_its_child_dom() {
+    let result = list_page_then(&[serde_json::json!({ "op": "delete_node", "selector": "#list" })]);
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "the deleted view's child DOM left its GPU cache behind:\n{}",
+        failures(&result)
+    );
 }
