@@ -46,7 +46,9 @@ comrak = { version = "0.48.0", default-features = false }
 # `e2e-server` pulls in the ported debug-server op dispatcher + headless runner
 # (azul_layout::e2e) that backs `azul-doc e2e <dir>`. It is NOT in azul-layout's
 # default features, so the published/lean crate and the DLL are unaffected.
-azul-layout = { version = "0.0.21", path = "../layout", default-features = false, features = ["std", "xml", "text_layout", "text_layout_hyphenation", "font_loading", "font_async_registry", "cpurender", "a11y", "e2e-server"]}
+# `probe` is the resident-memory reader `assert_memory_growth` needs: without it the op refuses to pass (it would measure nothing), and the
+# ~60 scenarios of the corpus that bound a gesture's memory growth could only fail.
+azul-layout = { version = "0.0.21", path = "../layout", default-features = false, features = ["std", "xml", "text_layout", "text_layout_hyphenation", "font_loading", "font_async_registry", "cpurender", "a11y", "e2e-server", "probe"]}
 azul-core = { version = "0.0.21", path = "../core", default-features = false, features = ["std"]}
 azul-css = { version = "0.0.21", path = "../css", default-features = false, features = ["parser"]}
 chrono = "0.4.40"
