@@ -7821,7 +7821,7 @@ pub struct AssertionResult {
 
 #[cfg(feature = "std")]
 impl AssertionResult {
-    fn pass(message: impl Into<String>) -> Self {
+    pub(super) fn pass(message: impl Into<String>) -> Self {
         Self {
             passed: true,
             message: message.into(),
@@ -7829,7 +7829,7 @@ impl AssertionResult {
             expected: None,
         }
     }
-    fn fail(message: impl Into<String>) -> Self {
+    pub(super) fn fail(message: impl Into<String>) -> Self {
         Self {
             passed: false,
             message: message.into(),
@@ -7837,7 +7837,7 @@ impl AssertionResult {
             expected: None,
         }
     }
-    fn fail_with(
+    pub(super) fn fail_with(
         message: impl Into<String>,
         expected: impl Into<String>,
         actual: impl Into<String>,
@@ -7873,6 +7873,7 @@ impl AssertionResult {
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
 /// | `assert_above_keyboard` | `selector?` (the focused node), `tolerance?` |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
+/// | `assert_file`        | `path` (`data:<path>`), `contains?`, `min_bytes?`, `absent?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
 /// | `assert_manager_invariants`  | `managers?`, `cross?`                |
 /// | `assert_only_managers_changed` | `vs`, `changed`, `min_populated?`  |
@@ -7929,6 +7930,8 @@ pub fn evaluate_assertion(
         "assert_stderr" => eval_assert_stderr(params),
         // Resumable-API mock store (the `mock` op)
         "assert_saved_file" => eval_assert_saved_file(params),
+        // A file the app wrote under its data folder, as it lies on the disk
+        "assert_file" => eval_assert_file(params, callback_info),
         "assert_no_unmocked_requests" => eval_assert_no_unmocked_requests(params),
         "assert_unmocked_request" => eval_assert_unmocked_request(params),
         // Native notifications, as the headless backend recorded them
@@ -10131,6 +10134,29 @@ fn eval_assert_saved_file(params: &serde_json::Value) -> AssertionResult {
         file.bytes.len(),
         file.mime.as_str()
     ))
+}
+
+/// `assert_file`: a file the app wrote under its data folder (`AZ_E2E_DATA_DIR`, the `data:` of `path`), as it lies on the disk. Params:
+/// `path` (`data:<path>`, confined to the folder), `contains` (text), `min_bytes`, `absent` (the file must not exist). The answer carries the size.
+/// See `file_assert`.
+///
+/// ```json
+/// { "op": "assert_file", "path": "data:exports/Tasks.ics", "contains": "BEGIN:VCALENDAR", "min_bytes": 100 }
+/// ```
+#[cfg(feature = "std")]
+fn eval_assert_file(
+    params: &serde_json::Value,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+) -> AssertionResult {
+    if let Some(bad) = reject_unknown_params(
+        "assert_file",
+        params,
+        &["path", "contains", "min_bytes", "absent"],
+    ) {
+        return bad;
+    }
+    let e2e = &callback_info.get_layout_window().settings.e2e;
+    super::file_assert::assert_file(params, e2e.data_dir.as_deref(), e2e.file_read_limit())
 }
 
 /// `assert_global_hotkeys`: what the window's App manager holds, owners

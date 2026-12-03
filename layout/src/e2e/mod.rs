@@ -36,6 +36,10 @@ mod project;
 mod export;
 
 
+// `assert_file`: a file the app wrote under its data folder (`AZ_E2E_DATA_DIR`), looked at on the disk, every
+// path confined to that folder.
+mod file_assert;
+
 // The renderer a host without one does not have, as bookkeeping: the fonts and
 // images the display lists draw, for the renderer-side counters of
 // `assert_resource_counts` (E2E-R8).
@@ -280,6 +284,11 @@ mod cpu_view_values_tests;
 // thread that encodes it, and to none when the window has no folder.
 #[cfg(test)]
 mod shot_dir_tests;
+
+// `assert_file`: what a file under the data folder must hold, the paths that could leave the folder, the read cap,
+// and the step through the real dispatcher on a headless window.
+#[cfg(test)]
+mod file_assert_tests;
 
 pub mod hooks {
     //! Dependency-injection seam for the three host-coupled call sites in
