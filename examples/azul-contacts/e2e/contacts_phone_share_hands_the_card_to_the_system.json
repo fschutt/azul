@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_phone_share_in_a_contacts_sheet_hands_the_card_as_a_vcf_file_to_the_system",
-    "description": "A contact's quick-action sheet has a Share row where the platform has a share sheet (a scripted run has one that records what it is given): the row writes the contact's card as 'Amelie Becker.vcf' into the exports folder and hands that one file to the system's sheet, titled with the contact's name; the sheet closes and nothing is said in the status line (the system's sheet says the rest).",
+    "description": "A contact's quick-action sheet has a Share row where the platform has a share sheet (a scripted run has one that records what it is given): the row writes the contact's card as 'Amelie Becker.vcf' into the exports folder and hands that one file to the system's sheet, titled with the contact's name; the sheet closes and nothing is said in the status line (the system's sheet says the rest). (The row is tapped by its place in the 411 x 760 window: a sheet's rows have no node selector of their own, and the first node named Share is the tab pill.)",
     "only_on": [
       "linux",
       "windows",
@@ -102,7 +102,8 @@
       },
       {
         "op": "click",
-        "text": "Share"
+        "x": 200,
+        "y": 581
       },
       {
         "op": "wait_frame"

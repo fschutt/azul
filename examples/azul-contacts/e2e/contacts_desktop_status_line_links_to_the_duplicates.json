@@ -65,7 +65,7 @@
       },
       {
         "op": "click",
-        "text": "review"
+        "selector": "#__azcontacts_contacts-status .__azul-native-statusbar-segment:nth-child(2)"
       },
       {
         "op": "wait_frame"

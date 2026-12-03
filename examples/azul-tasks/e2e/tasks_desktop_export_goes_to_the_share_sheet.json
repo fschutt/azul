@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_desktop_an_export_is_handed_to_the_share_sheet_once_its_file_landed",
-    "description": "Export as iCalendar (from the command palette, Mod+K: File's ... is a native menu a headless host draws none of) writes the shown list into the data folder; where the platform has a share sheet (a scripted run has one that records what it is given) the file goes to it as soon as it landed, titled Tasks, and the status line keeps saying where the file is.",
+    "description": "Export as iCalendar (from the command palette, Mod+K, narrowed by the query iCal: File's ... is a native menu a headless host draws none of) writes the shown list into the data folder; where the platform has a share sheet (a scripted run has one that records what it is given) the file goes to it as soon as it landed, titled Tasks, and the status line keeps saying where the file is.",
     "only_on": [
       "linux",
       "windows",
@@ -95,6 +95,33 @@
         "op": "wait_frame"
       },
       {
+        "op": "click",
+        "selector": ".__azul-native-command-palette-input"
+      },
+      {
+        "op": "text_input",
+        "text": "iCal"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled",
         "timeout_ms": 3000
       },
@@ -111,7 +138,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The command palette (Mod+K) lists every command, Export as iCalendar among them"
+        "text": "SHOT The command palette (Mod+K) with the query iCal: Export as iCalendar is the row"
       },
       {
         "op": "take_screenshot"

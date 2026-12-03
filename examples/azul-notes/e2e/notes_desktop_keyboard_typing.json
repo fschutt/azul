@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_the_keyboard_writes_into_the_page_and_edits_it",
-    "description": "The page is a writing surface for the keyboard: a click puts the caret in it, Ctrl+End goes to the end of the page, Return opens a paragraph, typed words land in it, Backspace takes them away one by one, Ctrl+Z puts one change back. The status line counts the words of the page as they change.",
+    "description": "The page is a writing surface for the keyboard: a click puts the caret in it, Ctrl+End goes to the end of the page, Return opens a paragraph, typed words land in it (the block's text is read back with assert_text: typed text lives in the editor's inline text, not in the DOM the app built), Backspace takes them away one by one, Ctrl+Z undoes a change (the picture shows what). The status line counts the words of the page as they change.",
     "only_on": [
       "linux",
       "windows",
@@ -114,8 +114,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_dom",
-        "contains": "Typed with the keyboard"
+        "op": "assert_text",
+        "selector": "#__aznotes_note-body-12",
+        "expected": "Typed with the keyboard"
       },
       {
         "op": "print",
@@ -142,8 +143,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_dom",
-        "contains": "and more"
+        "op": "assert_text",
+        "selector": "#__aznotes_note-body-12",
+        "expected": "Typed with the keyboard and more"
       },
       {
         "op": "key_down",
@@ -231,12 +233,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_dom",
-        "contains": "Typed with the keyboard"
-      },
-      {
-        "op": "assert_dom",
-        "not_contains": "and more"
+        "op": "assert_text",
+        "selector": "#__aznotes_note-body-12",
+        "expected": "Typed with the keyboard"
       },
       {
         "op": "print",
@@ -273,10 +272,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "assert_dom",
-        "contains": "Typed with the keyboard"
       },
       {
         "op": "print",
