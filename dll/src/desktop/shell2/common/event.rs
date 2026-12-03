@@ -7158,49 +7158,10 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
+            // Tombstones the node and its whole subtree (`LayoutWindow::delete_node`, which the E2E runner's arm calls too).
             CallbackChange::DeleteNode { dom_id, node_id } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    if let Some(layout_result) = lw.layout_results.get_mut(dom_id) {
-                        let idx = node_id.index();
-                        let node_count = layout_result.styled_dom.node_data.as_ref().len();
-                        if idx < node_count && idx != 0 {
-                            // Tombstone: set node to empty Div and unlink from hierarchy
-                            layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                                .set_node_type(azul_core::dom::NodeType::Div);
-                            layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                                .set_ids_and_classes(Vec::new().into());
-                            layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                                .set_callbacks(Vec::new().into());
-
-                            // Unlink from hierarchy: connect prev sibling to next sibling
-                            let hierarchy = &mut layout_result.styled_dom.node_hierarchy;
-                            let prev_sib = hierarchy.as_container()[*node_id].previous_sibling_id();
-                            let next_sib = hierarchy.as_container()[*node_id].next_sibling_id();
-                            let parent = hierarchy.as_container()[*node_id].parent_id();
-
-                            // Connect prev → next
-                            if let Some(prev) = prev_sib {
-                                hierarchy.as_container_mut()[prev].next_sibling =
-                                    NodeId::into_raw(&next_sib);
-                            } else if let Some(p) = parent {
-                                // First-child deletion: parent first-child update needs hierarchy tombstoning.
-                            }
-                            if let Some(next) = next_sib {
-                                hierarchy.as_container_mut()[next].previous_sibling =
-                                    NodeId::into_raw(&prev_sib);
-                            } else if let Some(p) = parent {
-                                // This node was the last child — update parent's last_child
-                                hierarchy.as_container_mut()[p].last_child =
-                                    NodeId::into_raw(&prev_sib);
-                            }
-
-                            // Zero out the deleted node's hierarchy pointers
-                            hierarchy.as_container_mut()[*node_id].parent = 0;
-                            hierarchy.as_container_mut()[*node_id].previous_sibling = 0;
-                            hierarchy.as_container_mut()[*node_id].next_sibling = 0;
-                            hierarchy.as_container_mut()[*node_id].last_child = 0;
-                        }
-                    }
+                    lw.delete_node(*dom_id, *node_id);
                 }
                 ProcessEventResult::ShouldIncrementalRelayout
             }

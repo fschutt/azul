@@ -348,6 +348,44 @@ fn the_counting_assertions_ignore_what_hung_below_a_deleted_node() {
 }
 
 #[test]
+fn deleting_the_first_child_keeps_the_siblings_after_it_in_the_tree() {
+    // The flat hierarchy derives a parent's first child as `id + 1`, so the parent's walk starts at the tombstone of a deleted first
+    // child; with its `next_sibling` cleared every later sibling fell out of the tree (laid out nowhere, painted never). The tombstone
+    // stays in the chain as a `display: none` placeholder: `#b` moves up to where `#a` was, `#c` follows it.
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"a\"></div><div id=\"b\"></div><div id=\"c\"></div></body>"
+        ], "css": ["html, body { margin: 0; padding: 0; }", "div { width: 100px; height: 40px; }"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "delete_node", "selector": "#a" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "get_node_rect", "node_id": "#b" }),
+        serde_json::json!({ "op": "assert_response", "path": "result.y", "at_least": -0.5, "at_most": 0.5 }),
+        serde_json::json!({ "op": "assert_response", "path": "result.height", "at_least": 39.5, "at_most": 40.5 }),
+        serde_json::json!({ "op": "get_node_rect", "node_id": "#c" }),
+        serde_json::json!({ "op": "assert_response", "path": "result.y", "at_least": 39.5, "at_most": 40.5 }),
+    ];
+    assert_passes(&run("delete_first_child_keeps_siblings", false, steps));
+}
+
+#[test]
+fn deleting_a_node_clears_the_ids_of_everything_that_hung_below_it_at_once() {
+    // The tombstone is the node AND its subtree, and the next step reads the state after the change: node 3 is `#first`, a child of
+    // the deleted `#list`, and answers no `id` any more (`null`) - without a `wait_frame` in between.
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<body><div id=\"list\"><p class=\"row\" id=\"first\">one</p><p class=\"row\">two</p></div>\
+             <p class=\"row\" id=\"keep\">three</p></body>"
+        ] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "delete_node", "selector": "#list" }),
+        serde_json::json!({ "op": "get_node_attribute", "node_id": 3, "attr_name": "id" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "type": "null" }),
+    ];
+    assert_passes(&run("delete_clears_the_subtree", false, steps));
+}
+
+#[test]
 fn insert_node_by_parent_selector_appends_under_that_parent() {
     let mut steps = mounted();
     steps.extend([
