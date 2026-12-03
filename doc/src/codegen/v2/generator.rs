@@ -115,6 +115,7 @@ impl CodegenOptions {
         let mut rest = args.iter().copied();
         while let Some(arg) = rest.next() {
             match arg {
+                // allow-api-name: `all` is the word of the command line that names the default group (`codegen all`), not an item of the API
                 "all" => {}
                 "--only" => match rest.next() {
                     Some("rust") => options.rust_only = true,

@@ -46,6 +46,18 @@ fn only_rust_and_out_are_read_in_either_order() {
 }
 
 #[test]
+fn only_rust_alone_is_the_rust_group_into_the_default_folder_and_all_may_stand_before_it() {
+    let alone = CodegenOptions::parse(&["--only", "rust"]).expect("parses");
+    assert_eq!(alone, CodegenOptions { out: None, rust_only: true });
+    assert_eq!(alone.dir(Path::new("/repo")), PathBuf::from("/repo/target/codegen"));
+
+    // `all` is the command line's word for the default group: spelled out in front of a flag it changes nothing
+    assert_eq!(CodegenOptions::parse(&["all", "--only", "rust"]).expect("parses"), alone);
+    assert_eq!(CodegenOptions::parse(&["--only", "rust", "all"]).expect("parses"), alone);
+    assert_eq!(CodegenOptions::parse(&["all", "all"]).expect("parses"), CodegenOptions::default());
+}
+
+#[test]
 fn a_wrong_argument_is_refused_with_the_sentence_that_says_what_is_wrong() {
     let cases: [(&[&str], &str); 7] = [
         (&["c"], "does not know `c`"),
