@@ -78,12 +78,41 @@ pub const fn flow_gutter(phone: bool) -> f32 {
 /// The canvas's room beside a sheet, both sides together, px.
 const CANVAS_SIDES: f32 = 48.0;
 
+/// Whether a window `window_width` wide holds an A4 sheet at `zoom` (a phone's 411 dp are narrower than the 794 px of a sheet: it
+/// ran out of the screen and its text with it).
+#[must_use]
+pub fn holds_a_sheet(window_width: f32, zoom: f32) -> bool {
+    window_width >= paginate::A4_W * zoom + CANVAS_SIDES
+}
+
 /// Whether the document is shown as A4 sheets: the page layout was asked for AND the window holds a
-/// sheet (a phone's 411 dp are narrower than the 794 px of an A4 sheet: it ran out of the screen and its text
-/// with it). Everything else is the flow.
+/// sheet. Everything else is the flow.
 #[must_use]
 pub fn shows_pages(view: View, window_width: f32, zoom: f32) -> bool {
-    view == View::Pages && window_width >= paginate::A4_W * zoom + CANVAS_SIDES
+    view == View::Pages && holds_a_sheet(window_width, zoom)
+}
+
+/// The settings key of the view a person chose, kept per device: it is applied at the start, and written when a person chooses, only
+/// where the window holds a sheet (on a phone the two layouts are not a choice: the flow is all it can show).
+pub const VIEW_KEY: &str = "writer.view";
+
+/// The settings value of a view.
+#[must_use]
+pub const fn view_name(view: View) -> &'static str {
+    match view {
+        View::Flow => "flow",
+        View::Pages => "pages",
+    }
+}
+
+/// The view a settings value names; `None` when nothing is stored or the value is no view.
+#[must_use]
+pub fn view_named(value: Option<&str>) -> Option<View> {
+    match value? {
+        "flow" => Some(View::Flow),
+        "pages" => Some(View::Pages),
+        _ => None,
+    }
 }
 
 /// What the document area needs to know about its window.

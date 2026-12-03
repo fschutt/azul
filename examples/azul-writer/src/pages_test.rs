@@ -47,6 +47,23 @@ fn a_phones_flow_has_a_gutter_of_ten_and_a_desktops_keeps_the_kits_margin() {
 }
 
 #[test]
+fn the_view_a_person_chose_is_kept_by_name_and_only_a_window_that_holds_a_sheet_takes_or_keeps_it() {
+    use super::{holds_a_sheet, view_name, view_named, VIEW_KEY};
+    assert_eq!(VIEW_KEY, "writer.view");
+    for view in [View::Flow, View::Pages] {
+        assert_eq!(view_named(Some(view_name(view))), Some(view), "{view:?} comes back as it went");
+    }
+    assert_eq!(view_named(None), None, "nothing kept: the flow, the default, stays");
+    assert_eq!(view_named(Some("")), None);
+    assert_eq!(view_named(Some("Pages ")), None, "a value that is no view is none, never a crash");
+    assert!(holds_a_sheet(1280.0, 1.0));
+    assert!(holds_a_sheet(842.0, 1.0), "794 px of sheet and 48 of canvas");
+    assert!(!holds_a_sheet(841.0, 1.0));
+    assert!(!holds_a_sheet(412.0, 1.0), "a phone: the two layouts are no choice there");
+    assert!(!holds_a_sheet(1280.0, 1.6), "zoomed in, the same window no longer holds a sheet");
+}
+
+#[test]
 fn only_a_blank_document_says_where_to_write() {
     use super::shows_placeholder;
     assert!(shows_placeholder(0, 1), "a new document: no word, its one empty block");
