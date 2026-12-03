@@ -1533,10 +1533,10 @@ Concretely:
   A cycle of SEVERAL steps repeated more than 20 times (mount then unmount, click then type):
   write it at most 5 times, sample at the first and the last, and add the top-level key
   "pending": "needs <N> iterations: <the count the line asked for> are not unrolled".
-  Likewise a line about `CallbackInfo::<method>` called INSIDE a callback: no op
-  attaches a callback or runs code inside one, so write the closest observable timeline (the
-  click that fires the callback, then the assertions) with a "pending": "no op calls
-  CallbackInfo::<method> from a callback". Never invent an op for it.
+  A line about `CallbackInfo::<method>` called from a callback ("from a click callback"): the
+  `<method>` op (callback API section) runs that method on a real `CallbackInfo`, exactly as a
+  callback would, so call it at the point the line names. "pending" only when the method has
+  no op: "pending": "no op calls CallbackInfo::<method>". Never invent an op for it.
 - `"which": "present"` is for a control or a bound on boxes that are only MOVED by a blit. A
   change that repaints pixels in place (padding, border, overflow, clip, background, size of the
   painted box itself) is checked on PAINT damage: leave `which` out, and use

@@ -227,7 +227,10 @@ def sites_index(p):
 # Actions whose value the original line leaves implicit. The hostile value is
 # pinned onto the action with a short parenthetical.
 COORD_HOOKS = [
-    (r"\bclick(?: callback)?\b", "the click position", "(the click delivered at x = {v}, y = {v})"),
+    # "from a click callback" names how a CallbackInfo method is reached, not a click to aim:
+    # a hostile position there only misses the button, so those lines keep their click. Their
+    # method's own arguments get the hostile values in the [edge/api] lines.
+    (r"\bclick\b(?! callback)", "the click position", "(the click delivered at x = {v}, y = {v})"),
     (r"\b(?<!horizontal )wheel scroll\b", "the wheel delta_y", "(with delta_y = {v})"),
     (r"\bhorizontal wheel scroll\b", "the wheel delta_x", "(with delta_x = {v})"),
     (r"\bmouse_move\b", "the mouse_move position", "(to x = {v}, y = {v})"),
@@ -368,7 +371,10 @@ def generate(lines, emit):
     for t in lines:
         line = _line_text(t)
         tag = line[1:line.index("]")]
-        if tag.startswith(("edge/", "mut/")):
+        # A callback/ line's click only reaches its CallbackInfo method: a hostile position
+        # misses the button and tests nothing the [edge/input] lines do not. The method's own
+        # arguments get their hostile values in the [edge/api] lines.
+        if tag.startswith(("edge/", "mut/", "callback/")):
             continue
         tag, body, pre, picks = candidates(line)
         for k, (name, ss) in enumerate(picks):
