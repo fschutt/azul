@@ -6928,7 +6928,10 @@ jobs:
         yum install -y clang mesa-libGL-devel libX11-devel ||
         (apt-get update && apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev);
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.91.0 --profile minimal
-      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0'
+      # rustc was killed (SIGKILL, out of memory) on the generated python_api.rs (540,000 lines, 23,813 lint warnings) in both
+      # attempts of the website run 47031405971. The wheel needs no debug info, symbols or lint output, which are what the
+      # compiler holds in memory for a file of this size: line tables off, symbols stripped, lints capped.
+      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=true RUSTFLAGS="--cap-lints allow"'
       CIBW_TEST_COMMAND: >
         python -c "import azul; c = azul.ColorU.create(1, 2, 3, 4); del c;
         a = azul.AppConfig.create(); del a;
