@@ -651,9 +651,12 @@ mod tests {
 
     /// Smoke-test the surfaceless EGL backend on the host GPU: it must
     /// initialize and report importable modifiers for the RGB fourccs we
-    /// negotiate. Ignored by default (needs a GPU + libEGL); run with
-    /// `cargo test -p azul-dll egl_init_and_query -- --ignored --nocapture`.
+    /// negotiate. Ignored unless the feature `real-machine-tests` is on (it needs
+    /// a GPU's render node and libEGL: a CI runner has neither, and EGL does not
+    /// initialize there even with the Mesa packages installed); run with
+    /// `cargo test -p azul-dll --lib --features real-machine-tests egl_init_and_query -- --nocapture`.
     #[test]
+    #[cfg_attr(not(feature = "real-machine-tests"), ignore = "needs a GPU's render node and libEGL, which a CI runner has not")]
     fn egl_init_and_query() {
         let egl = EglBackend::init(false).expect("EGL backend failed to initialize");
         for (name, fourcc) in [
