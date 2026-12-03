@@ -603,13 +603,6 @@ fn test_bug3_rtl_glyph_reversal() {
 }
 
 #[test]
-#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
-            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
-            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
-            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
-            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
-            Kept ignored, not deleted, because the numbers are the only record of the old \
-            behaviour."]
 fn test_simple_line_break() {
     let manager = create_mock_font_manager();
     let content = vec![InlineContent::Text(StyledRun {
@@ -666,10 +659,12 @@ fn test_simple_line_break() {
         line1_items_count, 7,
         "Line 1 should have 7 items ('a a a a')"
     );
-    // Remaining content: " a a". cursor peeks " ". line gets " ".
-    // Then peeks "a a". Fits.
-    // " a a" has 4 items.
-    assert_eq!(line2_items_count, 4, "Line 2 should have 4 items (' a a')");
+    // Remaining content: " a a". The space at which line 1 broke is a collapsible space at the
+    // beginning of a line, and it is removed (CSS Text 3, 4.1.2): line 2 is "a a", 3 items.
+    assert_eq!(
+        line2_items_count, 3,
+        "Line 2 should have 3 items ('a a': the space that ended line 1 does not begin line 2)"
+    );
 }
 
 #[test]
