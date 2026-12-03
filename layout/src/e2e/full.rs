@@ -9782,6 +9782,11 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       nothing but record every request"),
     ("assert_no_sound", "sound?, class?, route?, suppressed_by?, played?, since?",
      "no requested sound matches the filters of `assert_sound` (none at all, without filters)"),
+    ("assert_above_keyboard", "selector?, tolerance?",
+     "a node is drawn above the on-screen keyboard: the bottom edge of the first node matching \
+      `selector` (else the focused node), with the scroll offsets over it, is not below the \
+      keyboard's top edge, within `tolerance` px (default 0.5). Fails while no keyboard is up: \
+      put one up with `set_keyboard_inset` first"),
     ("assert_shared", "title?, file?, files?, mime?, text?, open_with?, count?",
      "what `CallbackInfo::share` handed the system (headless recording, no sheet is shown): \
       every given param must hold for one recorded share. `title` the sheet's title, `file` a \
