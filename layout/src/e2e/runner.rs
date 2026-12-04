@@ -735,6 +735,25 @@ impl Runner {
         }
     }
 
+    /// Register the shared selection-drag autoscroll timer once.
+    fn start_autoscroll_timer(&mut self) -> ProcessEventResult {
+        use azul_core::task::DRAG_AUTOSCROLL_TIMER_ID;
+
+        if self.layout_window.timers.contains_key(&DRAG_AUTOSCROLL_TIMER_ID) {
+            return ProcessEventResult::DoNothing;
+        }
+        self.layout_window
+            .add_timer(DRAG_AUTOSCROLL_TIMER_ID, crate::drag_autoscroll::create_timer());
+        ProcessEventResult::ShouldReRenderCurrentWindow
+    }
+
+    /// Release the autoscroll driver when the pointer or drag ends.
+    fn stop_autoscroll_timer(&mut self) -> ProcessEventResult {
+        self.layout_window
+            .remove_timer(&azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
+        ProcessEventResult::DoNothing
+    }
+
     /// Arm the caret / selection tween driver if the display-list pass this
     /// frame ran left a tween in flight — port of the shared site at the tail
     /// of the DLL's `process_window_events`
@@ -805,6 +824,9 @@ impl Runner {
 
         let frame_start = self.now();
         let due: Vec<TimerId> = self.layout_window.tick_timers(frame_start.clone());
+        let drag_autoscroll_fired = due
+            .iter()
+            .any(|id| *id == azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
 
         let window_handle = RawWindowHandle::Unsupported;
         let gl_context = OptionGlContextPtr::None;
@@ -845,6 +867,29 @@ impl Runner {
             }
             if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
                 needs_dom_regeneration = true;
+            }
+        }
+
+        // A stationary pointer outside the box still extends the selection on
+        // each autoscroll tick, exactly as the shells' timer tail does.
+        if drag_autoscroll_fired {
+            let pointer = match self.window_state.mouse_state.cursor_position {
+                azul_core::window::CursorPosition::InWindow(p)
+                | azul_core::window::CursorPosition::OutOfWindow(p) => Some(p),
+                azul_core::window::CursorPosition::Uninitialized => None,
+            };
+            let held = self.window_state.mouse_state.left_down;
+            let node_dragging = self.layout_window.gesture_drag_manager.is_node_drag_active();
+            if held && !node_dragging {
+                if let Some(pointer) = pointer {
+                    if self
+                        .layout_window
+                        .process_mouse_drag_for_selection(pointer, pointer)
+                        .is_some()
+                    {
+                        result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                    }
+                }
             }
         }
 
@@ -1331,6 +1376,30 @@ impl Runner {
             .get_current(&azul_layout::managers::hover::InputPointId::Mouse)
             .cloned();
 
+        // The shells latch the press point before interpreting the event. The
+        // anchor, not the current pointer, identifies a selection drag and its
+        // autoscroll box; release clears it and any held selection handle.
+        {
+            let left_down = self.window_state.mouse_state.left_down;
+            let position = self.window_state.mouse_state.cursor_position.get_position();
+            let finger_down = crate::drag_autoscroll::finger_is_down(
+                self.window_state.touch_state.touch_points.as_ref(),
+            );
+            let lw = &mut self.layout_window;
+            if left_down && !lw.prev_left_down {
+                lw.text_selection_drag_anchor = crate::drag_autoscroll::selection_anchor_at_press(
+                    lw,
+                    hit_test_for_dispatch.as_ref(),
+                    position,
+                    finger_down,
+                );
+            } else if !left_down {
+                lw.text_selection_drag_anchor = None;
+                lw.end_selection_handle_drag();
+            }
+            lw.prev_left_down = left_down;
+        }
+
         // ── 2b. PRE-CALLBACK INPUT INTERPRETER ───────────────────────────
         //
         // Port of the DLL's `pre_filter` step (`event.rs`: build
@@ -1347,6 +1416,7 @@ impl Runner {
         // the same `apply_selection_op` the DLL's arm calls, and the click, the
         // drag, undo, redo and select-all the same way; the changes below that
         // arm that are not ported are listed where the match ends.
+        let pre_filter_system_changes;
         {
             use azul_core::events::{InputInterpreterInfo, InputInterpreterState, SystemChange};
             let pre_filter = {
@@ -1379,13 +1449,7 @@ impl Runner {
                             })
                             .unwrap_or(false),
                         click_count: 1,
-                        drag_start_position: if self.window_state.mouse_state.left_down
-                            && lw.text_edit_manager.has_active_editing()
-                        {
-                            self.window_state.mouse_state.cursor_position.get_position()
-                        } else {
-                            None
-                        },
+                        drag_start_position: lw.text_selection_drag_anchor,
                         has_selection: lw
                             .text_edit_manager
                             .multi_cursor
@@ -1505,13 +1569,18 @@ impl Runner {
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }
                     }
-                    // Still unported (dropped, as the whole set was before):
-                    // AddCursorAtClick (Cmd+click multi-cursor), the clipboard
-                    // trio (deferred post-callback in the DLL), auto-scroll
-                    // timer arms. Port them next to a scenario that needs them.
+                    SystemChange::StartAutoScrollTimer => {
+                        result = result.max(self.start_autoscroll_timer());
+                    }
+                    SystemChange::StopAutoScrollTimer => {
+                        result = result.max(self.stop_autoscroll_timer());
+                    }
+                    // Still unported: AddCursorAtClick (Cmd+click multi-cursor)
+                    // and the clipboard trio (deferred post-callback in the DLL).
                     _ => {}
                 }
             }
+            pre_filter_system_changes = pre_filter.system_changes;
         }
 
         // ── 3. USER CALLBACK DISPATCH (W3C capture → target → bubble) ────
@@ -1569,10 +1638,54 @@ impl Runner {
             let new_focus_now = self.layout_window.focus_manager.get_focused_node().copied();
             let post_changes = azul_core::events::post_callback_filter_system_changes(
                 prevent_default,
-                &[],
+                &pre_filter_system_changes,
                 old_focus,
                 new_focus_now,
             );
+            for change in &post_changes {
+                match change {
+                    SystemChange::StartAutoScrollTimer => {
+                        result = result.max(self.start_autoscroll_timer());
+                    }
+                    SystemChange::StopAutoScrollTimer => {
+                        result = result.max(self.stop_autoscroll_timer());
+                    }
+                    SystemChange::ScrollSelectionIntoView => {
+                        use azul_layout::managers::scroll_state::RevealRequest;
+
+                        let request = if let Some(_focused) =
+                            self.layout_window.focus_manager.focused_node
+                        {
+                            let has_range = self
+                                .layout_window
+                                .text_edit_manager
+                                .multi_cursor
+                                .as_ref()
+                                .is_some_and(|mc| {
+                                    mc.local_selections().any(|s| {
+                                        matches!(
+                                            &s.selection,
+                                            azul_core::selection::Selection::Range(_)
+                                        )
+                                    })
+                                });
+                            if has_range { RevealRequest::Selection } else { RevealRequest::Caret }
+                        } else {
+                            continue;
+                        };
+                        self.layout_window.reveal_for_input(request);
+                        result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                    }
+                    SystemChange::SetFocus {
+                        new_focus,
+                        old_focus,
+                        visible,
+                    } => {
+                        result = result.max(self.set_focus(*new_focus, *old_focus, *visible));
+                    }
+                    _ => {}
+                }
+            }
             if post_changes
                 .iter()
                 .any(|c| matches!(c, SystemChange::ApplyPendingTextInput))
@@ -8903,3 +9016,8 @@ mod scenario_state_tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 }
+
+// Text-selection press anchors and drag autoscroll through the real runner.
+#[cfg(test)]
+#[path = "selection_drag_tests.rs"]
+mod selection_drag_tests;
