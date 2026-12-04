@@ -3067,21 +3067,10 @@ impl Runner {
                 node_id,
                 text,
             } => {
-                use azul_layout::managers::text_input::TextInputSource;
-                let lw = &mut self.layout_window;
-                let dom_node_id = DomNodeId {
-                    dom: *dom_id,
-                    node: NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
-                };
-                let old_inline_content = lw.get_text_before_textinput(*dom_id, *node_id);
-                let old_text = lw.extract_text_from_inline_content(&old_inline_content);
-                lw.text_input_manager.record_input(
-                    dom_node_id,
-                    text.to_string(),
-                    old_text,
-                    TextInputSource::Programmatic,
-                );
-                ProcessEventResult::ShouldReRenderCurrentWindow
+                let landed = self
+                    .layout_window
+                    .insert_text_from_app(*dom_id, *node_id, text.as_str());
+                landed.event_result().max(ProcessEventResult::ShouldReRenderCurrentWindow)
             }
             CallbackChange::DeleteBackward { dom_id, node_id } => {
                 self.apply_capi_delete(*dom_id, *node_id, false)
