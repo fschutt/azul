@@ -11025,6 +11025,19 @@ fn eval_assert_unmocked_request(params: &serde_json::Value) -> AssertionResult {
 /// the conditions of a lint and asserts the lint stays quiet is a test that the
 /// underlying bug has not come back.
 fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
+    // The scope tag names the scenario that was running, not the finding.
+    // Scenario names contain words like `no_panic`, so matching a needle
+    // against the tagged line lets a scenario's own name satisfy another
+    // scenario's `not_contains: "panic"` - the diagnostics ring is
+    // process-global and the e2e corpus runs in parallel. Assertions are about
+    // what the engine said, never about which test said it.
+    fn diagnostic_body(recorded: &str) -> &str {
+        recorded
+            .strip_prefix("[test=")
+            .and_then(|rest| rest.split_once("] "))
+            .map_or(recorded, |(_, body)| body)
+    }
+
     const CONSTRAINTS: &[&str] = &["contains", "not_contains", "clear"];
 
     if let Some(bad) = reject_unknown_params("assert_stderr", params, CONSTRAINTS) {
@@ -11049,7 +11062,7 @@ fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
     let mut result = AssertionResult::pass("diagnostics match");
 
     if let Some(needle) = contains {
-        if !recorded.iter().any(|m| m.contains(needle)) {
+        if !recorded.iter().any(|m| diagnostic_body(m).contains(needle)) {
             result = AssertionResult::fail_with(
                 format!("no framework diagnostic contains {needle:?}"),
                 needle.to_string(),
@@ -11060,7 +11073,7 @@ fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
 
     if result.passed {
         if let Some(needle) = not_contains {
-            if let Some(hit) = recorded.iter().find(|m| m.contains(needle)) {
+            if let Some(hit) = recorded.iter().find(|m| diagnostic_body(m).contains(needle)) {
                 result = AssertionResult::fail_with(
                     format!(
                         "a framework diagnostic contains {needle:?}, which this scenario asserts \
@@ -27696,6 +27709,35 @@ mod assert_stderr_tests {
             clean.passed,
             "not_contains passes when the needle is absent"
         );
+
+        azul_core::diagnostics::clear();
+    }
+
+    /// A scenario name is metadata, not a finding: `not_contains: "panic"`
+    /// must not fire on `[test=..._no_panic_...]`.
+    #[test]
+    fn assert_stderr_matches_the_finding_not_the_scenario_tag() {
+        let _g = azul_core::diagnostics::test_lock().lock();
+        azul_core::diagnostics::clear();
+        azul_core::diagnostics::record(
+            "[test=find_scroll_parent_after_parent_deleted_no_panic_nested_1] \
+             [azul][a11y-shape] nodes need roles"
+                .to_string(),
+        );
+
+        let clean = eval_assert_stderr(&serde_json::json!({ "not_contains": "panic" }));
+        assert!(
+            clean.passed,
+            "the scenario tag is not a finding: {}",
+            clean.message
+        );
+
+        // The body still matches, or the assertion would be useless.
+        azul_core::diagnostics::record(
+            "[test=other] [azul] the engine panicked at node 7".to_string(),
+        );
+        let hit = eval_assert_stderr(&serde_json::json!({ "not_contains": "panic" }));
+        assert!(!hit.passed, "a finding body must still match");
 
         azul_core::diagnostics::clear();
     }
