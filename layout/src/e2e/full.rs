@@ -14960,18 +14960,33 @@ fn e2e_record_composition_sample(
                 ))
             })
             .collect(),
+        // A selection across blocks keeps its moving end in the cross-block
+        // selection, not in `multi_cursor`, whose block is the anchor.
         selection_focus_node: lw
             .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map(|mc| (mc.block.dom().inner, mc.block.container().index())),
-        text_selection_drag: matches!(
-            lw.gesture_drag_manager
-                .active_drag
-                .as_ref()
-                .map(|d| &d.drag_type),
-            Some(azul_core::drag::ActiveDragType::TextSelection(_))
-        ),
+            .get_cross_block_selection()
+            .map(|sel| {
+                (
+                    sel.focus.block.dom().inner,
+                    sel.focus.block.container().index(),
+                )
+            })
+            .or_else(|| {
+                lw.text_edit_manager
+                    .multi_cursor
+                    .as_ref()
+                    .map(|mc| (mc.block.dom().inner, mc.block.container().index()))
+            }),
+        // The engine has no text-selection gesture drag: a drag is a live
+        // range selection while the left button is held, which is the state
+        // the shells keep. A caret alone is not a drag.
+        text_selection_drag: lw.current_window_state.mouse_state.left_down
+            && (lw.text_edit_manager.get_cross_block_selection().is_some()
+                || lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
+                    mc.selections.iter().any(|s| {
+                        matches!(s.selection, azul_core::selection::Selection::Range(_))
+                    })
+                })),
     };
 
     let mut guard = scratch(callback_info);
