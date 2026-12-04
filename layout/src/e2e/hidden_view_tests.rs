@@ -3,45 +3,32 @@
 //! (its GPU values, its scrollbar fades, its textures), so no manager holds state for a DOM nobody lays out.
 //!
 //! Driven through the real dispatcher on a headless window: the view hides with `display: none` as a tab does, and
-//! its page counts the `AfterMount` callbacks of its nodes.
-
-use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+//! the test counts the mounts the window queued for the nodes of its page.
 
 use azul_core::{
     callbacks::{Update, VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
-    dom::{Dom, OptionDom},
-    events::{ComponentEventFilter, EventFilter},
+    dom::{Dom, DomId, OptionDom},
+    events::{ComponentEventFilter, EventFilter, EventType},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
     refany::RefAny,
     styled_dom::StyledDom,
 };
 
-use super::{runner::run_e2e_test_with_dom, E2eTest, E2eTestResult};
+use super::{run_e2e_test, run_e2e_test_keeping_runner, E2eTest, E2eTestResult};
 use crate::callbacks::CallbackInfo;
 
-/// What the page of the view and its nodes count together: how often a node of the view mounted.
-struct Mounts(Arc<AtomicUsize>);
-
-extern "C" fn counted_mount(mut data: RefAny, _info: CallbackInfo) -> Update {
-    if let Some(mounts) = data.downcast_ref::<Mounts>() {
-        mounts.0.fetch_add(1, Ordering::SeqCst);
-    }
+extern "C" fn on_mount(_data: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
 /// A page of 800 px under a view of 200 px: its first row hears its mount.
-extern "C" fn tall_page(mut data: RefAny, _info: VirtualViewCallbackInfo) -> VirtualViewReturn {
-    let counter = data
-        .downcast_ref::<Mounts>()
-        .map(|mounts| Arc::clone(&mounts.0))
-        .expect("the view's data");
+extern "C" fn tall_page(_data: RefAny, _info: VirtualViewCallbackInfo) -> VirtualViewReturn {
     let first = Dom::create_div()
         .with_css("width: 300px; height: 40px; background: #336699;")
         .with_callback(
             EventFilter::Component(ComponentEventFilter::AfterMount),
-            RefAny::new(Mounts(counter)),
-            counted_mount as usize,
+            RefAny::new(()),
+            on_mount as usize,
         );
     let mut page = Dom::create_body().with_css("margin: 0; padding: 0; width: 300px;").with_child(first);
     for _ in 1..20 {
@@ -55,14 +42,11 @@ extern "C" fn tall_page(mut data: RefAny, _info: VirtualViewCallbackInfo) -> Vir
     }
 }
 
-fn window_dom(mounts: &Arc<AtomicUsize>) -> StyledDom {
+fn window_dom() -> StyledDom {
     let mut dom = Dom::create_body().with_child(
-        Dom::create_virtual_view(
-            RefAny::new(Mounts(Arc::clone(mounts))),
-            VirtualViewCallback::create(tall_page),
-        )
-        .with_id("list".into())
-        .with_css("width: 300px; height: 200px; overflow: auto;"),
+        Dom::create_virtual_view(RefAny::new(()), VirtualViewCallback::create(tall_page))
+            .with_id("list".into())
+            .with_css("width: 300px; height: 200px; overflow: auto;"),
     );
     let (css, _) = azul_css::parser2::new_from_str(
         "* { margin: 0; padding: 0; } body { width: 400px; height: 300px; }",
@@ -80,9 +64,9 @@ fn failures(result: &E2eTestResult) -> String {
         .join("\n")
 }
 
-/// Scrolls the list, hides it for several frames, shows it again.
+/// Scrolls the list, hides it for several frames, shows it again. The mounts the window queued for the nodes of the list's
+/// document come back with the result: the headless runner has no host that drains them.
 fn hide_and_show_a_scrolled_list() -> (E2eTestResult, usize) {
-    let mounts = Arc::new(AtomicUsize::new(0));
     let test: E2eTest = serde_json::from_value(serde_json::json!({
         "name": "hidden_view",
         "config": { "continue_on_failure": true },
@@ -109,8 +93,14 @@ fn hide_and_show_a_scrolled_list() -> (E2eTestResult, usize) {
         ],
     }))
     .expect("the scenario literal is a valid E2eTest");
-    let result = run_e2e_test_with_dom(&test, Some(window_dom(&mounts)));
-    (result, mounts.load(Ordering::SeqCst))
+    let (result, runner) = run_e2e_test_keeping_runner(&test, Some(window_dom()));
+    let mounts = runner
+        .layout_window
+        .pending_lifecycle_events
+        .iter()
+        .filter(|e| e.event_type == EventType::Mount && e.target.dom != DomId::ROOT_ID)
+        .count();
+    (result, mounts)
 }
 
 #[test]
@@ -163,7 +153,7 @@ fn built_in_list_then(steps: &[serde_json::Value]) -> E2eTestResult {
         "steps": all,
     }))
     .expect("the scenario literal is a valid E2eTest");
-    super::run_e2e_test(&test)
+    run_e2e_test(&test)
 }
 
 #[test]
