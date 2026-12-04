@@ -274,8 +274,20 @@ extern "C" fn auto_scroll_timer_callback(
         }
     }
 
+    // Static text has no focus, and a drag past the window has no hovered
+    // node. The session itself is then the only reliable anchor for its box.
     let anchor_node = callback_info
-        .get_focused_node()
+        .get_layout_window()
+        .text_selection_drag_anchor
+        .and_then(|_| {
+            callback_info
+                .get_layout_window()
+                .text_edit_manager
+                .multi_cursor
+                .as_ref()
+                .map(|mc| mc.block.container_dom_node())
+        })
+        .or_else(|| callback_info.get_focused_node())
         .or_else(|| callback_info.get_deepest_hovered_node());
     let focused_node = match anchor_node {
         Some(node) => node,
