@@ -114,8 +114,17 @@ fn c22_crate_hygiene() {
     assert!(dev_keys.contains("test-support"), "{dev_keys}");
     assert!(section_keys(&manifest, "[build-dependencies]").is_empty());
     assert!(!root().join("build.rs").exists());
-    // No features: the manifest is final (R2), and the crate has none.
-    assert!(section_keys(&manifest, "[features]").is_empty());
+    // The only feature is the skeleton gate: the fuzz project has five of its
+    // seven pre-declared targets, and the seven-target test runs only once the
+    // last two lanes have landed. It must stay off by default.
+    assert_eq!(
+        section_keys(&manifest, "[features]"),
+        vec!["skeleton-seven-targets".to_string()]
+    );
+    assert!(
+        section_value(&manifest, "[features]", "default").is_none(),
+        "the skeleton gate must not be enabled by default"
+    );
 
     // Package facts: edition, Rust version, not published.
     assert_eq!(
