@@ -86,6 +86,10 @@ mod gamepad_ops;
 mod runner;
 pub use runner::{run_e2e_test, run_e2e_test_with_settings};
 
+// Process-wide RSS assertions run exclusively; other scenarios stay parallel.
+mod schedule;
+pub use schedule::ProcessRssScenarioGate;
+
 mod report;
 #[cfg(feature = "std")]
 pub use report::e2e_files;
