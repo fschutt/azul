@@ -478,7 +478,9 @@ impl PythonGenerator {
         builder.line("    unsafe_op_in_unsafe_fn,");
         builder.line(")]");
         builder.line("pub mod __python_generated {");
-        builder.indent();
+        // No indent: the generated file keeps its historical column-0 layout,
+        // which the doc tests and readers rely on. A module body does not need
+        // to be indented.
 
         // Generate inner DLL API module (C-API types for transmute)
         self.generate_inner_dll_module(&mut builder, ir, config)?;
@@ -510,7 +512,6 @@ impl PythonGenerator {
         // Module registration
         self.generate_module_registration(&mut builder, ir, config)?;
 
-        builder.dedent();
         builder.line("}");
         builder.blank();
         builder.line("pub use __python_generated::*;");
