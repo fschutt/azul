@@ -3182,10 +3182,12 @@ jobs:
         with:
           os: ${{ runner.os }}
 
-      # The prod-release build of azul-dll is ONE codegen unit with thin LTO, and this one adds the generated Python
-      # module (~250k lines): the Linux runner (16 GB) lost its connection to the server in the middle of the
-      # optimisation ('The hosted runner lost communication with the server', release run 45803150843, after 16
-      # minutes; the same job had passed in 32 minutes a day earlier). Swap keeps the peak from killing the runner.
+      # The Python extension adds the generated Python module (~540k lines) to
+      # azul-dll. The Linux runner (16 GB) once lost its connection to the
+      # server in the middle of the build ('The hosted runner lost
+      # communication with the server', run 45803150843). `pyext` compiles in
+      # 16 codegen units without LTO to cut the peak and the time; swap stays
+      # as a belt for the frontend's memory.
       - name: Add swap (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
         run: |
