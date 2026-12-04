@@ -4363,11 +4363,8 @@ pub trait PlatformWindow {
             return false;
         }
         let window = self.get_current_window_state().size.dimensions;
-        let anchor = anchor.unwrap_or_else(|| {
-            azul_core::geom::LogicalRect::new(at, azul_core::geom::LogicalSize::zero())
-        });
         if let Some(lw) = self.get_layout_window_mut() {
-            lw.open_menu_overlay(menu, anchor, window);
+            lw.open_menu_at(menu, at, anchor, window);
         }
         self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         true
@@ -8017,36 +8014,12 @@ pub trait PlatformWindow {
 
             // === Scroll ===
             SystemChange::ScrollSelectionIntoView => {
-                if let Some(layout_window) = self.get_layout_window_mut() {
-                    use azul_layout::managers::scroll_state::RevealRequest;
-
-                    let request =
-                        if let Some(_focused_node) = layout_window.focus_manager.focused_node {
-                            let has_range = layout_window
-                                .text_edit_manager
-                                .multi_cursor
-                                .as_ref()
-                                .map(|mc| {
-                                    // Check only the local user's ranges so peer selections do not enable Cut.
-                                    mc.local_selections().any(|s| {
-                                        matches!(
-                                            &s.selection,
-                                            azul_core::selection::Selection::Range(_)
-                                        )
-                                    })
-                                })
-                                .unwrap_or(false);
-                            if has_range {
-                                RevealRequest::Selection
-                            } else {
-                                RevealRequest::Caret
-                            }
-                        } else {
-                            return ProcessEventResult::DoNothing;
-                        };
-
-                    // Reveal the cursor/selection for this input now, consuming the pending request.
-                    layout_window.reveal_for_input(request);
+                // The reveal for this input, now, consuming the pending request: the body the
+                // headless runner applies too.
+                if self
+                    .get_layout_window_mut()
+                    .is_some_and(azul_layout::window::LayoutWindow::reveal_selection_for_input)
+                {
                     return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
                 }
                 ProcessEventResult::DoNothing
@@ -8078,27 +8051,21 @@ pub trait PlatformWindow {
 
             // === Auto-Scroll Timer ===
             SystemChange::StartAutoScrollTimer => {
-                if let Some(layout_window) = self.get_layout_window() {
-                    let timer_id = azul_core::task::DRAG_AUTOSCROLL_TIMER_ID;
-                    if !layout_window.timers.contains_key(&timer_id) {
-                        let timer = azul_layout::drag_autoscroll::create_timer();
-                        if let Some(layout_window) = self.get_layout_window_mut() {
-                            layout_window.add_timer(timer_id, timer.clone());
-                            self.start_timer(azul_core::task::DRAG_AUTOSCROLL_TIMER_ID.id, timer);
-                            return ProcessEventResult::ShouldReRenderCurrentWindow;
-                        }
+                if let Some(lw) = self.get_layout_window_mut() {
+                    if let Some(timer) = azul_layout::drag_autoscroll::arm_timer(lw) {
+                        self.start_timer(azul_core::task::DRAG_AUTOSCROLL_TIMER_ID.id, timer);
+                        return ProcessEventResult::ShouldReRenderCurrentWindow;
                     }
                 }
                 ProcessEventResult::DoNothing
             }
 
             SystemChange::StopAutoScrollTimer => {
-                let timer_id = azul_core::task::DRAG_AUTOSCROLL_TIMER_ID;
-                if let Some(layout_window) = self.get_layout_window_mut() {
-                    if layout_window.timers.contains_key(&timer_id) {
-                        layout_window.remove_timer(&timer_id);
-                        self.stop_timer(azul_core::task::DRAG_AUTOSCROLL_TIMER_ID.id);
-                    }
+                let stopped = self
+                    .get_layout_window_mut()
+                    .is_some_and(azul_layout::drag_autoscroll::disarm_timer);
+                if stopped {
+                    self.stop_timer(azul_core::task::DRAG_AUTOSCROLL_TIMER_ID.id);
                 }
                 ProcessEventResult::DoNothing
             }
@@ -8187,43 +8154,8 @@ pub trait PlatformWindow {
 
     /// Returns `true` if `target` or an ancestor declares `-azul-app-region: drag` (stopped by `no-drag` on a descendant).
     fn node_is_window_drag_region(&self, target: azul_core::dom::DomNodeId) -> bool {
-        use azul_css::props::style::transform::StyleAppRegion;
-
-        let Some(lw) = self.get_layout_window() else {
-            return false;
-        };
-        let Some(lr) = lw.layout_results.get(&target.dom) else {
-            return false;
-        };
-        let Some(mut node) = target.node.into_crate_internal() else {
-            return false;
-        };
-
-        let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-        let states = lr.styled_dom.styled_nodes.as_container();
-        for _ in 0..32 {
-            // Bounded: a title bar is never 32 levels deep, and an unbounded
-            // walk on a malformed tree would hang the event loop.
-            let Some(sn) = states.get(node) else { break };
-            match azul_layout::solver3::getters::get_app_region(
-                &lr.styled_dom,
-                node,
-                &sn.styled_node_state,
-            ) {
-                azul_layout::solver3::getters::MultiValue::Exact(StyleAppRegion::Drag) => {
-                    return true
-                }
-                azul_layout::solver3::getters::MultiValue::Exact(StyleAppRegion::NoDrag) => {
-                    return false
-                }
-                _ => {}
-            }
-            match hierarchy.get(node).and_then(|h| h.parent_id()) {
-                Some(parent) => node = parent,
-                None => break,
-            }
-        }
-        false
+        self.get_layout_window()
+            .is_some_and(|lw| azul_layout::drag_autoscroll::node_is_window_drag_region(lw, target))
     }
 
     fn dispatch_events_propagated(
@@ -10566,19 +10498,13 @@ pub trait PlatformWindow {
                 )
             };
             if let Some(lw) = self.get_layout_window_mut() {
-                if left_down && !lw.prev_left_down {
-                    lw.text_selection_drag_anchor =
-                        azul_layout::drag_autoscroll::selection_anchor_at_press(
-                            lw,
-                            hit_test_for_dispatch.as_ref(),
-                            pos,
-                            finger_down,
-                        );
-                } else if !left_down {
-                    lw.text_selection_drag_anchor = None;
-                    lw.end_selection_handle_drag();
-                }
-                lw.prev_left_down = left_down;
+                azul_layout::drag_autoscroll::latch_press_anchor(
+                    lw,
+                    left_down,
+                    pos,
+                    finger_down,
+                    hit_test_for_dispatch.as_ref(),
+                );
             }
         }
 
@@ -12258,33 +12184,15 @@ pub trait PlatformWindow {
         }
 
         if drag_autoscroll_fired {
-            // The pointer is the drag focus wherever it is — OutOfWindow
-            // coordinates are valid input here for the same reason the timer
-            // itself accepts them (dragging past the edge is the whole point).
-            let pointer = match &self.get_current_window_state().mouse_state.cursor_position {
-                azul_core::window::CursorPosition::InWindow(p)
-                | azul_core::window::CursorPosition::OutOfWindow(p) => Some(*p),
-                azul_core::window::CursorPosition::Uninitialized => None,
+            let (cursor, held) = {
+                let mouse = &self.get_current_window_state().mouse_state;
+                (mouse.cursor_position, mouse.left_down)
             };
-            let held = self.get_current_window_state().mouse_state.left_down;
-            // A node drag suppresses text selection — the same gate
-            // SystemChange::TextSelectionDrag applies.
-            let node_dragging = self
-                .get_layout_window()
-                .is_some_and(|lw| lw.gesture_drag_manager.is_node_drag_active());
-            if held && !node_dragging {
-                if let (Some(pointer), Some(lw)) = (pointer, self.get_layout_window_mut()) {
-                    // The anchor lives on the multi-cursor state, so the start
-                    // argument is unused; a missing editing session makes this
-                    // a no-op, which is what a node/file drag wants.
-                    if lw
-                        .process_mouse_drag_for_selection(pointer, pointer)
-                        .is_some()
-                    {
-                        changes_result = changes_result
-                            .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
-                    }
-                }
+            if self.get_layout_window_mut().is_some_and(|lw| {
+                azul_layout::drag_autoscroll::extend_selection_on_tick(lw, &cursor, held)
+            }) {
+                changes_result =
+                    changes_result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
             }
         }
 

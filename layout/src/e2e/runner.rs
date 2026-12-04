@@ -737,20 +737,16 @@ impl Runner {
 
     /// Register the shared selection-drag autoscroll timer once.
     fn start_autoscroll_timer(&mut self) -> ProcessEventResult {
-        use azul_core::task::DRAG_AUTOSCROLL_TIMER_ID;
-
-        if self.layout_window.timers.contains_key(&DRAG_AUTOSCROLL_TIMER_ID) {
-            return ProcessEventResult::DoNothing;
+        if crate::drag_autoscroll::arm_timer(&mut self.layout_window).is_some() {
+            ProcessEventResult::ShouldReRenderCurrentWindow
+        } else {
+            ProcessEventResult::DoNothing
         }
-        self.layout_window
-            .add_timer(DRAG_AUTOSCROLL_TIMER_ID, crate::drag_autoscroll::create_timer());
-        ProcessEventResult::ShouldReRenderCurrentWindow
     }
 
     /// Release the autoscroll driver when the pointer or drag ends.
     fn stop_autoscroll_timer(&mut self) -> ProcessEventResult {
-        self.layout_window
-            .remove_timer(&azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
+        crate::drag_autoscroll::disarm_timer(&mut self.layout_window);
         ProcessEventResult::DoNothing
     }
 
@@ -868,27 +864,16 @@ impl Runner {
             }
         }
 
-        // A stationary pointer outside the box still extends the selection on
-        // each autoscroll tick, exactly as the shells' timer tail does.
-        if drag_autoscroll_fired {
-            let pointer = match self.window_state.mouse_state.cursor_position {
-                azul_core::window::CursorPosition::InWindow(p)
-                | azul_core::window::CursorPosition::OutOfWindow(p) => Some(p),
-                azul_core::window::CursorPosition::Uninitialized => None,
-            };
-            let held = self.window_state.mouse_state.left_down;
-            let node_dragging = self.layout_window.gesture_drag_manager.is_node_drag_active();
-            if held && !node_dragging {
-                if let Some(pointer) = pointer {
-                    if self
-                        .layout_window
-                        .process_mouse_drag_for_selection(pointer, pointer)
-                        .is_some()
-                    {
-                        result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
-                    }
-                }
-            }
+        // A stationary pointer outside the box still extends the selection on each autoscroll
+        // tick, exactly as the shells' timer tail does.
+        if drag_autoscroll_fired
+            && crate::drag_autoscroll::extend_selection_on_tick(
+                &mut self.layout_window,
+                &self.window_state.mouse_state.cursor_position,
+                self.window_state.mouse_state.left_down,
+            )
+        {
+            result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
         }
 
         if needs_dom_regeneration {
@@ -1374,29 +1359,15 @@ impl Runner {
             .get_current(&azul_layout::managers::hover::InputPointId::Mouse)
             .cloned();
 
-        // The shells latch the press point before interpreting the event. The
-        // anchor, not the current pointer, identifies a selection drag and its
-        // autoscroll box; release clears it and any held selection handle.
-        {
-            let left_down = self.window_state.mouse_state.left_down;
-            let position = self.window_state.mouse_state.cursor_position.get_position();
-            let finger_down = crate::drag_autoscroll::finger_is_down(
-                self.window_state.touch_state.touch_points.as_ref(),
-            );
-            let lw = &mut self.layout_window;
-            if left_down && !lw.prev_left_down {
-                lw.text_selection_drag_anchor = crate::drag_autoscroll::selection_anchor_at_press(
-                    lw,
-                    hit_test_for_dispatch.as_ref(),
-                    position,
-                    finger_down,
-                );
-            } else if !left_down {
-                lw.text_selection_drag_anchor = None;
-                lw.end_selection_handle_drag();
-            }
-            lw.prev_left_down = left_down;
-        }
+        // The shells latch the press point before interpreting the event. The anchor, not the
+        // current pointer, identifies a selection drag and its autoscroll box.
+        crate::drag_autoscroll::latch_press_anchor(
+            &mut self.layout_window,
+            self.window_state.mouse_state.left_down,
+            self.window_state.mouse_state.cursor_position.get_position(),
+            crate::drag_autoscroll::finger_is_down(self.window_state.touch_state.touch_points.as_ref()),
+            hit_test_for_dispatch.as_ref(),
+        );
 
         // ── 2b. PRE-CALLBACK INPUT INTERPRETER ───────────────────────────
         //
@@ -1649,30 +1620,9 @@ impl Runner {
                         result = result.max(self.stop_autoscroll_timer());
                     }
                     SystemChange::ScrollSelectionIntoView => {
-                        use azul_layout::managers::scroll_state::RevealRequest;
-
-                        let request = if let Some(_focused) =
-                            self.layout_window.focus_manager.focused_node
-                        {
-                            let has_range = self
-                                .layout_window
-                                .text_edit_manager
-                                .multi_cursor
-                                .as_ref()
-                                .is_some_and(|mc| {
-                                    mc.local_selections().any(|s| {
-                                        matches!(
-                                            &s.selection,
-                                            azul_core::selection::Selection::Range(_)
-                                        )
-                                    })
-                                });
-                            if has_range { RevealRequest::Selection } else { RevealRequest::Caret }
-                        } else {
-                            continue;
-                        };
-                        self.layout_window.reveal_for_input(request);
-                        result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                        if self.layout_window.reveal_selection_for_input() {
+                            result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                        }
                     }
                     SystemChange::SetFocus {
                         new_focus,
@@ -3710,30 +3660,23 @@ impl Runner {
             CallbackChange::BeginInteractiveMove => {
                 self.unsupported("BeginInteractiveMove", "no window manager")
             }
-            // One surface, like the headless window: the menu is shown inside
-            // it by the next Dom pass, which is the desktop path for a phone
-            // or a window with `display_preset`. Without an anchor the popup
-            // hangs from the requested point or the cursor; with one it hangs
-            // from the control, so the position strategy has nothing to add.
+            // One surface, like the headless window: the menu is shown inside it by the next Dom
+            // pass, as the shells do for a phone or a window with `display_preset`. Placed and
+            // opened with the shells' own functions.
             CallbackChange::OpenMenu {
                 menu,
                 position,
                 anchor,
             } => {
-                let cursor = self
-                    .layout_window
-                    .current_window_state
-                    .mouse_state
-                    .cursor_position
-                    .get_position();
-                let anchor = (*anchor).unwrap_or_else(|| {
-                    let at = (*position)
-                        .or(cursor)
-                        .unwrap_or(LogicalPosition::new(0.0, 0.0));
-                    LogicalRect::new(at, LogicalSize::zero())
-                });
-                let window = self.layout_window.current_window_state.size.dimensions;
-                if self.layout_window.open_menu_overlay(menu, anchor, window) {
+                let cursor = self.window_state.mouse_state.cursor_position.get_position();
+                let at = crate::menu_overlay::resolve_open_menu_position(
+                    *position,
+                    menu.position,
+                    cursor,
+                    *anchor,
+                );
+                let window = self.window_state.size.dimensions;
+                if self.layout_window.open_menu_at(menu, at, *anchor, window) {
                     ProcessEventResult::ShouldRegenerateDomCurrentWindow
                 } else {
                     ProcessEventResult::DoNothing
@@ -8797,6 +8740,13 @@ mod close_protocol_tests {
 #[cfg(test)]
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
+
+// ==== the invariant X6 of `assert_manager_invariants` and the focus rule it rests on ====
+// A text session needs no focus, and an editing session ends with the focus of its host.
+// A child of this module for `run_e2e_test_keeping_runner`.
+#[cfg(test)]
+#[path = "manager_invariants_tests.rs"]
+mod manager_invariants_tests;
 
 // ==== the scripted gamepad backend ====
 // A pad connected, pressed, read back and unplugged through the real op

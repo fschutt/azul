@@ -6,7 +6,7 @@ use azul_core::{
     geom::{LogicalPosition, LogicalRect},
     refany::RefAny,
     styled_dom::NodeHierarchyItemId,
-    window::{TouchPoint, TouchToolType},
+    window::{CursorPosition, TouchPoint, TouchToolType},
 };
 
 use crate::{
@@ -39,8 +39,10 @@ pub const fn press_selection_anchor(
     }
 }
 
-/// Whether `target` or an ancestor makes its pointer drag move the window.
-fn node_is_window_drag_region(lw: &LayoutWindow, target: DomNodeId) -> bool {
+/// Whether `target` or an ancestor declares `-azul-app-region: drag`, so that a pointer drag on it moves the
+/// window (a `no-drag` on a descendant stops it). The shells classify a drag start with it too.
+#[must_use]
+pub fn node_is_window_drag_region(lw: &LayoutWindow, target: DomNodeId) -> bool {
     use azul_css::props::style::transform::StyleAppRegion;
 
     let Some(lr) = lw.layout_results.get(&target.dom) else {
@@ -51,6 +53,8 @@ fn node_is_window_drag_region(lw: &LayoutWindow, target: DomNodeId) -> bool {
     };
     let hierarchy = lr.styled_dom.node_hierarchy.as_container();
     let states = lr.styled_dom.styled_nodes.as_container();
+    // Bounded: a title bar is never 32 levels deep, and an unbounded walk on a malformed tree
+    // would hang the event loop.
     for _ in 0..32 {
         let Some(sn) = states.get(node) else { break };
         match crate::solver3::getters::get_app_region(&lr.styled_dom, node, &sn.styled_node_state) {
@@ -142,6 +146,76 @@ pub fn selection_anchor_at_press(
     press_selection_anchor(press_on_text, press_on_handle, finger_down, position)
 }
 
+/// Latches the press point of a text-selection drag when the left button goes down, and clears it
+/// (and any selection handle that was held) when it comes up. A move changes nothing. The shells and
+/// the headless runner run it before they interpret a pointer event.
+pub fn latch_press_anchor(
+    lw: &mut LayoutWindow,
+    left_down: bool,
+    position: Option<LogicalPosition>,
+    finger_down: bool,
+    hit_test: Option<&FullHitTest>,
+) {
+    if left_down && !lw.prev_left_down {
+        lw.text_selection_drag_anchor = selection_anchor_at_press(lw, hit_test, position, finger_down);
+    } else if !left_down {
+        lw.text_selection_drag_anchor = None;
+        lw.end_selection_handle_drag();
+    }
+    lw.prev_left_down = left_down;
+}
+
+/// Where the pointer of a drag is. Outside the window it still is: dragging past the edge is what
+/// autoscroll is for.
+#[must_use]
+pub const fn drag_pointer(cursor: &CursorPosition) -> Option<LogicalPosition> {
+    match cursor {
+        CursorPosition::InWindow(position) | CursorPosition::OutOfWindow(position) => Some(*position),
+        CursorPosition::Uninitialized => None,
+    }
+}
+
+/// Registers the autoscroll timer when the window has none. The caller starts the timer it gets
+/// where timers run on the OS; the headless runner ticks the window's own.
+pub fn arm_timer(lw: &mut LayoutWindow) -> Option<Timer> {
+    let id = azul_core::task::DRAG_AUTOSCROLL_TIMER_ID;
+    if lw.timers.contains_key(&id) {
+        return None;
+    }
+    let timer = create_timer();
+    lw.add_timer(id, timer.clone());
+    Some(timer)
+}
+
+/// Removes the autoscroll timer. `true` when the window had one, so the caller stops it on the OS.
+pub fn disarm_timer(lw: &mut LayoutWindow) -> bool {
+    let id = azul_core::task::DRAG_AUTOSCROLL_TIMER_ID;
+    if !lw.timers.contains_key(&id) {
+        return false;
+    }
+    lw.remove_timer(&id);
+    true
+}
+
+/// A tick of the autoscroll timer extends the selection to the pointer, though it stands still
+/// outside the box: the content moved under it. A node drag suppresses text selection, as it does
+/// for `SystemChange::TextSelectionDrag`. `true` when the selection changed, so the caller repaints.
+pub fn extend_selection_on_tick(
+    lw: &mut LayoutWindow,
+    cursor: &CursorPosition,
+    left_down: bool,
+) -> bool {
+    let Some(pointer) = drag_pointer(cursor) else {
+        return false;
+    };
+    if !left_down || lw.gesture_drag_manager.is_node_drag_active() {
+        return false;
+    }
+    // The anchor lives on the multi-cursor state, so the start argument is unused. Without an
+    // editing session this does nothing, which is what a node or file drag wants.
+    lw.process_mouse_drag_for_selection(pointer, pointer).is_some()
+}
+
 /// Width of the edge band in logical pixels.
 pub const AUTO_SCROLL_EDGE_THRESHOLD: f32 = 30.0;
 /// Maximum autoscroll speed in logical pixels per second.
@@ -207,6 +281,23 @@ pub fn auto_scroll_delta(
     )
 }
 
+/// The node whose scroll box a tick of the timer scrolls. The focused node holds a selection in a
+/// field. Static text has no focus, and a drag past the edge of the window hovers nothing, so a
+/// selection drag in flight is anchored on the block of its own session. A node or file drag
+/// hovers its way to the box it scrolls.
+#[must_use]
+pub fn autoscroll_anchor(
+    lw: &LayoutWindow,
+    focused: Option<DomNodeId>,
+    hovered: Option<DomNodeId>,
+) -> Option<DomNodeId> {
+    let session_block = lw
+        .text_selection_drag_anchor
+        .and(lw.text_edit_manager.multi_cursor.as_ref())
+        .map(|mc| mc.block.container_dom_node());
+    focused.or(session_block).or(hovered)
+}
+
 /// Scroll the active drag's box while the pointer is near or past its edge.
 extern "C" fn auto_scroll_timer_callback(
     mut data: RefAny,
@@ -236,12 +327,8 @@ extern "C" fn auto_scroll_timer_callback(
     if !dragging {
         return azul_core::callbacks::TimerCallbackReturn::terminate_unchanged();
     }
-    let mouse_position = match &full_window_state.mouse_state.cursor_position {
-        azul_core::window::CursorPosition::InWindow(pos)
-        | azul_core::window::CursorPosition::OutOfWindow(pos) => *pos,
-        azul_core::window::CursorPosition::Uninitialized => {
-            return azul_core::callbacks::TimerCallbackReturn::terminate_unchanged();
-        }
+    let Some(mouse_position) = drag_pointer(&full_window_state.mouse_state.cursor_position) else {
+        return azul_core::callbacks::TimerCallbackReturn::terminate_unchanged();
     };
 
     if full_window_state.mouse_state.left_down
@@ -268,9 +355,11 @@ extern "C" fn auto_scroll_timer_callback(
         }
     }
 
-    let anchor_node = callback_info
-        .get_focused_node()
-        .or_else(|| callback_info.get_deepest_hovered_node());
+    let anchor_node = autoscroll_anchor(
+        callback_info.get_layout_window(),
+        callback_info.get_focused_node(),
+        callback_info.get_deepest_hovered_node(),
+    );
     let Some(focused_node) = anchor_node else {
         return azul_core::callbacks::TimerCallbackReturn::continue_unchanged();
     };

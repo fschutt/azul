@@ -1,14 +1,15 @@
 //! Headless text-selection drag parity with the platform shells.
 
 use azul_core::{
-    dom::Dom,
+    dom::{Dom, DomId, DomNodeId, NodeId},
     geom::LogicalPosition,
-    styled_dom::StyledDom,
+    styled_dom::{NodeHierarchyItemId, StyledDom},
     task::DRAG_AUTOSCROLL_TIMER_ID,
     window::CursorPosition,
 };
 
 use super::{run_e2e_test_keeping_runner, CallbackChange, E2eTest, Runner};
+use crate::drag_autoscroll::autoscroll_anchor;
 
 fn mouse(runner: &mut Runner, x: f32, y: f32, left_down: bool) {
     let mut state = runner.window_state.clone();
@@ -77,4 +78,50 @@ fn the_selection_drag_autoscroll_scenario_runs_and_releases_its_timer() {
 
     // Pre-release X8 proves that the selection's own scroller moved; the timer
     // and anchor checks above prove that release completed the lifecycle.
+}
+
+/// A page of static paragraphs in a scroller of 300 x 100 px.
+fn static_text_runner() -> Runner {
+    let mut scroller = Dom::create_div().with_css(
+        "position: absolute; left: 0px; top: 0px; width: 300px; height: 100px; overflow: auto;",
+    );
+    for text in ["First paragraph", "Second paragraph", "Third paragraph", "Fourth paragraph"] {
+        scroller = scroller.with_child(Dom::create_p_with_text(text).with_css(
+            "margin: 0; height: 60px; font-family: 'Azul Mock Mono'; font-size: 16px; \
+             user-select: text;",
+        ));
+    }
+    let mut dom = Dom::create_body().with_child(scroller);
+    let (css, _) = azul_css::parser2::new_from_str("html, body { margin: 0; padding: 0; }");
+    let mut runner = Runner::new(400.0, 300.0, 96, false);
+    runner.layout(StyledDom::create(&mut dom, css), true);
+    runner
+}
+
+#[test]
+fn a_selection_drag_over_static_text_scrolls_its_own_box_with_no_focus_and_nothing_hovered() {
+    let mut runner = static_text_runner();
+    mouse(&mut runner, 20.0, 20.0, false);
+    mouse(&mut runner, 20.0, 20.0, true);
+    mouse(&mut runner, 60.0, 60.0, true);
+    let lw = &runner.layout_window;
+    let session = lw
+        .text_edit_manager
+        .get_editing_block()
+        .map(|block| block.container_dom_node())
+        .expect("premise: the press on the text opened a session");
+    assert!(lw.focus_manager.get_focused_node().is_none(), "premise: static text takes no focus");
+
+    // The pointer is past the edge of the window: no focus, nothing hovered.
+    assert_eq!(autoscroll_anchor(lw, None, None), Some(session));
+    // A field's focus and a node drag's hover still win over nothing, in that order.
+    let other = DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))) };
+    assert_eq!(autoscroll_anchor(lw, Some(other), None), Some(other));
+
+    mouse(&mut runner, 60.0, 60.0, false);
+    assert_eq!(
+        autoscroll_anchor(&runner.layout_window, None, None),
+        None,
+        "with the button up no drag is in flight and the session anchors nothing"
+    );
 }

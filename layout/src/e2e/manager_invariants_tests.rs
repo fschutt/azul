@@ -1,13 +1,11 @@
-//! The invariants of `assert_manager_invariants` that the corpus found broken by an ordinary interaction.
+//! The invariant X6 of `assert_manager_invariants`, and the focus rule it rests on.
 //!
 //! X6: a text session needs no focus, and a focus that is set names a node that exists. A click on a paragraph places a caret
 //! and focuses nothing. An app that calls `move_cursor` on a host that never took the focus has a session there. The
 //! selection of a browser lives the same way.
-//!
-//! X10 for the GPU state: a virtual view whose host lays out no box (hidden, or deleted in place) loses its child DOM, and the
-//! state the window keeps for that DOM goes with it.
 
-use super::{full::x6_violation, run_e2e_test, E2eTest, E2eTestResult};
+use super::{run_e2e_test, run_e2e_test_keeping_runner, E2eTest, E2eTestResult};
+use crate::e2e::full::x6_violation;
 
 fn run(steps: serde_json::Value) -> E2eTestResult {
     let test: E2eTest = serde_json::from_value(serde_json::json!({
@@ -103,54 +101,94 @@ fn a_focus_on_a_node_that_is_gone_is_a_violation() {
     assert!(x6_violation(Some(false)).is_some_and(|why| why.contains("no longer exists")));
 }
 
-/// A page with one virtual-view list in `#list` inside `#frame`, then `steps` after the first frame.
-fn list_page_then(steps: &[serde_json::Value]) -> E2eTestResult {
+/// The window after `steps` ran on a page of `html`, to read the managers.
+fn window_after(html: &[&str], steps: Vec<serde_json::Value>) -> crate::window::LayoutWindow {
     let mut all = vec![
         serde_json::json!({
             "op": "mount",
-            "collapse_whitespace": true,
-            "html": ["<div id=\"frame\"><div id=\"list\"></div></div>"],
+            "html": html,
             "css": [
-                "#frame { width: 400px; height: 300px; background: white; }",
-                "#list { display: block; width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+                "* { margin: 0; padding: 0; }",
+                "#target { width: 300px; height: 40px; font-size: 16px; user-select: text; }",
+                "#other { width: 100px; height: 40px; }",
             ],
-            "virtual_views": [{
-                "selector": "#list",
-                "rows": 500,
-                "row_height": 24,
-                "row_html": ["<div class=\"label\">Row {n}</div>"],
-                "row_css": [".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"],
-            }],
         }),
         serde_json::json!({ "op": "wait_frame" }),
-        serde_json::json!({ "op": "wait", "ms": 100 }),
-        serde_json::json!({ "op": "assert_manager_invariants", "managers": ["gpu_state"] }),
     ];
-    all.extend(steps.iter().cloned());
+    all.extend(steps);
     all.push(serde_json::json!({ "op": "wait_frame" }));
-    all.push(serde_json::json!({ "op": "wait", "ms": 100 }));
-    all.push(serde_json::json!({ "op": "assert_manager_invariants", "managers": ["gpu_state"], "min_checked": 1 }));
-    run(serde_json::Value::Array(all))
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "manager_invariants_focus_rule",
+        "setup": { "window_width": 400, "window_height": 200, "dpi": 96 },
+        "steps": all,
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let (result, runner) = run_e2e_test_keeping_runner(&test, None);
+    assert!(result.status == "pass" && result.steps_failed == 0, "{}", failures(&result));
+    runner.layout_window
 }
 
-#[test]
-fn hiding_the_host_of_a_virtual_view_lets_go_of_the_gpu_state_of_its_child_dom() {
-    let result = list_page_then(&[serde_json::json!({
-        "op": "set_node_css_override", "selector": "#list", "property": "display", "value": "none",
-    })]);
-    assert!(
-        result.status == "pass" && result.steps_failed == 0,
-        "the hidden view's child DOM left its GPU cache behind:\n{}",
-        failures(&result)
-    );
+fn has_session(lw: &crate::window::LayoutWindow) -> bool {
+    lw.text_edit_manager.multi_cursor.is_some()
 }
 
+fn has_range(lw: &crate::window::LayoutWindow) -> bool {
+    lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
+        mc.selections
+            .iter()
+            .any(|s| matches!(s.selection, azul_core::selection::Selection::Range(_)))
+    })
+}
+
+const EDITABLE_AND_ANOTHER_FOCUS: [&str; 2] = [
+    "<div id=\"target\" contenteditable=\"true\">Editable text</div>",
+    "<div id=\"other\" tabindex=\"0\">Another focus</div>",
+];
+
+/// The rule X6 rests on, premise: a click into an editing host opens a session in it.
 #[test]
-fn deleting_the_host_of_a_virtual_view_lets_go_of_the_gpu_state_of_its_child_dom() {
-    let result = list_page_then(&[serde_json::json!({ "op": "delete_node", "selector": "#list" })]);
-    assert!(
-        result.status == "pass" && result.steps_failed == 0,
-        "the deleted view's child DOM left its GPU cache behind:\n{}",
-        failures(&result)
+fn a_click_into_an_editing_host_opens_a_session() {
+    let lw = window_after(&EDITABLE_AND_ANOTHER_FOCUS, vec![serde_json::json!({ "op": "click", "selector": "#target" })]);
+    assert!(has_session(&lw), "the click opened no session");
+    assert!(lw.focus_manager.get_focused_node().is_some(), "the click focused nothing");
+}
+
+/// A session in an editing host ends when the host loses the focus: the blur clears it, so a caret nobody can type into
+/// does not stay. Without the clear of the focus handler the session outlives its focus and this test is red.
+#[test]
+fn a_session_in_an_editing_host_ends_when_the_host_loses_the_focus() {
+    let lw = window_after(
+        &EDITABLE_AND_ANOTHER_FOCUS,
+        vec![
+            serde_json::json!({ "op": "click", "selector": "#target" }),
+            serde_json::json!({ "op": "wait_frame" }),
+            serde_json::json!({ "op": "focus_node", "selector": "#other" }),
+        ],
     );
+    assert!(!has_session(&lw), "the session outlived the focus of its host");
+}
+
+/// A range over static text is a selection, not an editing session: the same focus change leaves it alone, as a click
+/// on a button leaves the selection of a browser.
+#[test]
+fn a_range_over_static_text_survives_a_focus_change() {
+    let steps = |focus: bool| {
+        let mut steps = vec![
+            serde_json::json!({ "op": "mouse_move", "x": 2, "y": 8 }),
+            serde_json::json!({ "op": "mouse_down", "x": 2, "y": 8, "button": "left" }),
+            serde_json::json!({ "op": "mouse_move", "x": 120, "y": 8 }),
+            serde_json::json!({ "op": "mouse_up", "x": 120, "y": 8, "button": "left" }),
+            serde_json::json!({ "op": "wait_frame" }),
+        ];
+        if focus {
+            steps.push(serde_json::json!({ "op": "focus_node", "selector": "#other" }));
+        }
+        steps
+    };
+    let page = [
+        "<p id=\"target\">Selectable text that nothing focuses, long enough to drag over.</p>",
+        "<div id=\"other\" tabindex=\"0\">Another focus</div>",
+    ];
+    assert!(has_range(&window_after(&page, steps(false))), "premise: the drag selected a range");
+    assert!(has_range(&window_after(&page, steps(true))), "the focus change took the selection away");
 }

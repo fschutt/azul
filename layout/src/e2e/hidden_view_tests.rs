@@ -128,3 +128,62 @@ fn a_list_hidden_and_shown_again_mounts_its_nodes_once() {
     let (_, mounts) = hide_and_show_a_scrolled_list();
     assert_eq!(mounts, 1, "the node mounted again when its list was shown");
 }
+
+/// A page with one virtual-view list in `#list` inside `#frame`, then `steps` after the first frame.
+fn built_in_list_then(steps: &[serde_json::Value]) -> E2eTestResult {
+    let mut all = vec![
+        serde_json::json!({
+            "op": "mount",
+            "collapse_whitespace": true,
+            "html": ["<div id=\"frame\"><div id=\"list\"></div></div>"],
+            "css": [
+                "#frame { width: 400px; height: 300px; background: white; }",
+                "#list { display: block; width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+            ],
+            "virtual_views": [{
+                "selector": "#list",
+                "rows": 500,
+                "row_height": 24,
+                "row_html": ["<div class=\"label\">Row {n}</div>"],
+                "row_css": [".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"],
+            }],
+        }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wait", "ms": 100 }),
+        serde_json::json!({ "op": "assert_manager_invariants", "managers": ["gpu_state"] }),
+    ];
+    all.extend(steps.iter().cloned());
+    all.push(serde_json::json!({ "op": "wait_frame" }));
+    all.push(serde_json::json!({ "op": "wait", "ms": 100 }));
+    all.push(serde_json::json!({ "op": "assert_manager_invariants", "managers": ["gpu_state"], "min_checked": 1 }));
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "hidden_built_in_list",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 400, "window_height": 300, "dpi": 96 },
+        "steps": all,
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    super::run_e2e_test(&test)
+}
+
+#[test]
+fn hiding_the_host_of_a_virtual_view_lets_go_of_the_gpu_state_of_its_child_dom() {
+    let result = built_in_list_then(&[serde_json::json!({
+        "op": "set_node_css_override", "selector": "#list", "property": "display", "value": "none",
+    })]);
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "the hidden view's child DOM left its GPU cache behind:\n{}",
+        failures(&result)
+    );
+}
+
+#[test]
+fn deleting_the_host_of_a_virtual_view_lets_go_of_the_gpu_state_of_its_child_dom() {
+    let result = built_in_list_then(&[serde_json::json!({ "op": "delete_node", "selector": "#list" })]);
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "the deleted view's child DOM left its GPU cache behind:\n{}",
+        failures(&result)
+    );
+}

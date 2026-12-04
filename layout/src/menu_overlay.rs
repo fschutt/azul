@@ -18,9 +18,9 @@
 use alloc::vec::Vec;
 
 use azul_core::{
-    geom::{LogicalRect, LogicalSize},
+    geom::{LogicalPosition, LogicalRect, LogicalSize},
     id::NodeId,
-    menu::Menu,
+    menu::{Menu, MenuPopupPosition},
     refany::{RefAny, RefAnyHolder},
     styled_dom::StyledDom,
 };
@@ -215,7 +215,55 @@ fn node_of_menu(styled: &StyledDom, id: u64) -> Option<NodeId> {
     })
 }
 
+/// Resolves the anchor point in window-local logical px when a callback opens a menu.
+///
+/// Uses `requested` if given (`open_menu_at`, `open_menu_for_node`); otherwise falls back by
+/// strategy (`*OfCursor` prefers `cursor` then `anchor`, `*OfHitRect` prefers `anchor` then `cursor`),
+/// defaulting to `(0, 0)` only if neither exists. The shells and the headless runner both place
+/// the menu of a callback with it.
+#[must_use]
+pub fn resolve_open_menu_position(
+    requested: Option<LogicalPosition>,
+    strategy: MenuPopupPosition,
+    cursor: Option<LogicalPosition>,
+    anchor: Option<LogicalRect>,
+) -> LogicalPosition {
+    if let Some(position) = requested {
+        return position;
+    }
+    let below_anchor =
+        anchor.map(|r| LogicalPosition::new(r.origin.x, r.origin.y + r.size.height));
+    let point = match strategy {
+        MenuPopupPosition::AutoHitRect
+        | MenuPopupPosition::BottomOfHitRect
+        | MenuPopupPosition::TopOfHitRect
+        | MenuPopupPosition::LeftOfHitRect
+        | MenuPopupPosition::RightOfHitRect => below_anchor.or(cursor),
+        MenuPopupPosition::AutoCursor
+        | MenuPopupPosition::BottomLeftOfCursor
+        | MenuPopupPosition::BottomRightOfCursor
+        | MenuPopupPosition::TopLeftOfCursor
+        | MenuPopupPosition::TopRightOfCursor => cursor.or(below_anchor),
+    };
+    point.unwrap_or(LogicalPosition::new(0.0, 0.0))
+}
+
 impl LayoutWindow {
+    /// [`Self::open_menu_overlay`] for the request of a callback (`CallbackChange::OpenMenu`):
+    /// the menu hangs from `anchor`, or from the point `at` that [`resolve_open_menu_position`]
+    /// found when the callback named no control. The one body the shells and the headless runner
+    /// apply for a window with one surface.
+    pub fn open_menu_at(
+        &mut self,
+        menu: &Menu,
+        at: LogicalPosition,
+        anchor: Option<LogicalRect>,
+        window: LogicalSize,
+    ) -> bool {
+        let anchor = anchor.unwrap_or_else(|| LogicalRect::new(at, LogicalSize::zero()));
+        self.open_menu_overlay(menu, anchor, window)
+    }
+
     /// A callback opened `menu` on a window with one surface: it hangs from `anchor` (the control's
     /// rect in window coordinates, or the point of a context menu as a rect with no size) in a
     /// window of `window` size. The menu is shown by the next page the Dom pass makes, so the

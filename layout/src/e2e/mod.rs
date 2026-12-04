@@ -184,10 +184,6 @@ mod popup_ops_tests;
 #[cfg(test)]
 mod select_all_ops_tests;
 
-// The invariant X6 of `assert_manager_invariants`: an editing session has a live focus, a selection over static text needs none.
-#[cfg(test)]
-mod manager_invariants_tests;
-
 // A virtual view that is hidden keeps its scroll offset and its mounted nodes, through the real dispatcher.
 #[cfg(test)]
 mod hidden_view_tests;

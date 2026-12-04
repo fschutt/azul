@@ -5673,10 +5673,11 @@ pub struct E2eScratch {
     /// Per-step composition history for cross-invariant X8.
     ///
     /// Reset by `e2e_reset_composition_trace` at each step boundary and appended
-    /// to as composition runs, so X8 can compare this step against the previous
-    /// one (`prev`/`prev2`) instead of against ambient state. `None` means no
-    /// step has begun yet, which is why X8 hard-fails rather than passing when
-    /// it finds none — an invariant with no subject must not report success.
+    /// to as composition runs, so X8 can compare this step against an earlier
+    /// one of the same drag (`prev`/`history`) instead of against ambient state.
+    /// `None` means no step has begun yet, which is why X8 hard-fails rather than
+    /// passing when it finds none — an invariant with no subject must not report
+    /// success.
     composition_trace: Option<CompositionTrace>,
     /// The `AzBuilder` document this window shows once the builder took it
     /// over, and the palette thumbnail cache (the `builder_*` ops and
@@ -13586,26 +13587,29 @@ fn check_x8_selection_autoscroll(
         guard
             .composition_trace
             .as_ref()
-            .and_then(CompositionTrace::x8_samples)
+            .map_or(X8Samples::NoHistory, CompositionTrace::x8_samples)
     };
-    let Some((prev, prev2)) = samples else {
-        out.push(
-            "X8 needs two steps of history and this scenario has fewer. The invariant is about \
-             what changed BETWEEN two frames of a drag; run the drag over at least two steps \
-             before asserting it."
-                .to_string(),
-        );
-        return out;
+    let (prev, prev2) = match samples {
+        X8Samples::Pair(prev, prev2) => (*prev, *prev2),
+        X8Samples::NoHistory => {
+            out.push(
+                "X8 needs two steps of the same drag and this scenario has fewer. The invariant is \
+                 about what changed BETWEEN two frames of a drag; run the drag over at least two \
+                 steps before asserting it."
+                    .to_string(),
+            );
+            return out;
+        }
+        X8Samples::NoDrag => {
+            out.push(
+                "X8 was requested but no TEXT-SELECTION drag was live at the previous step. The \
+                 invariant speaks only about selection autoscroll; with no selection drag it has no \
+                 subject."
+                    .to_string(),
+            );
+            return out;
+        }
     };
-    if !prev.text_selection_drag {
-        out.push(
-            "X8 was requested but no TEXT-SELECTION drag was live at the previous step. The \
-             invariant speaks only about selection autoscroll; with no selection drag it has no \
-             subject."
-                .to_string(),
-        );
-        return out;
-    }
 
     let mut moved: Vec<(usize, usize)> = Vec::new();
     for (key, now) in &prev.scroll_offsets {
@@ -14877,14 +14881,28 @@ struct CompositionTrace {
     samples: usize,
 }
 
+/// What X8 has to go on: the two samples it compares, or why it has none.
+#[cfg(feature = "std")]
+enum X8Samples {
+    /// No step has run, or the drag has no earlier sample than the current one.
+    NoHistory,
+    /// The current sample is not a text-selection drag: X8 has no subject.
+    NoDrag,
+    /// The current sample, and the earlier sample of the same drag to compare it with.
+    Pair(Box<CompositionSample>, Box<CompositionSample>),
+}
+
+#[cfg(feature = "std")]
 impl CompositionTrace {
     /// The current sample and the latest earlier sample in the SAME drag whose
     /// scroll offsets differ (or the newest one when nothing moved). Idle
     /// frames do not erase a real transition.
-    fn x8_samples(&self) -> Option<(CompositionSample, CompositionSample)> {
-        let current = self.prev.as_ref()?;
+    fn x8_samples(&self) -> X8Samples {
+        let Some(current) = self.prev.as_ref() else {
+            return X8Samples::NoHistory;
+        };
         if !current.text_selection_drag {
-            return None;
+            return X8Samples::NoDrag;
         }
         let same_drag = || {
             self.history
@@ -14892,10 +14910,13 @@ impl CompositionTrace {
                 .rev()
                 .take_while(|sample| sample.text_selection_drag)
         };
-        let previous = same_drag()
+        match same_drag()
             .find(|sample| sample.scroll_offsets != current.scroll_offsets)
-            .or_else(|| same_drag().next())?;
-        Some((current.clone(), previous.clone()))
+            .or_else(|| same_drag().next())
+        {
+            Some(previous) => X8Samples::Pair(Box::new(current.clone()), Box::new(previous.clone())),
+            None => X8Samples::NoHistory,
+        }
     }
 }
 
@@ -14990,6 +15011,10 @@ fn e2e_record_composition_sample(
         // range selection while the left button is held, which is the state
         // the shells keep. A caret alone is not a drag.
         text_selection_drag: callback_info.get_current_window_state().mouse_state.left_down
+            && !matches!(
+                lw.gesture_drag_manager.active_drag.as_ref().map(|d| &d.drag_type),
+                Some(azul_core::drag::ActiveDragType::ScrollbarThumb(_))
+            )
             && (lw.text_edit_manager.get_cross_block_selection().is_some()
                 || lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
                     mc.selections.iter().any(|s| {
@@ -15073,7 +15098,9 @@ mod composition_trace_tests {
             history: [sample(45, true), sample(90, true)].into_iter().collect(),
             ..CompositionTrace::default()
         };
-        let (current, previous) = trace.x8_samples().expect("the scroll transition is retained");
+        let X8Samples::Pair(current, previous) = trace.x8_samples() else {
+            panic!("the scroll transition is retained");
+        };
         assert_eq!(current.scroll_offsets[&(0, 3)], (0, 90));
         assert_eq!(previous.scroll_offsets[&(0, 3)], (0, 45));
     }
@@ -15085,7 +15112,22 @@ mod composition_trace_tests {
             history: [sample(0, true), sample(45, false)].into_iter().collect(),
             ..CompositionTrace::default()
         };
-        assert!(trace.x8_samples().is_none());
+        assert!(matches!(trace.x8_samples(), X8Samples::NoHistory));
+    }
+
+    #[test]
+    fn x8_says_no_drag_when_the_current_sample_is_none() {
+        let trace = CompositionTrace {
+            prev: Some(sample(90, false)),
+            history: [sample(45, true)].into_iter().collect(),
+            ..CompositionTrace::default()
+        };
+        assert!(matches!(trace.x8_samples(), X8Samples::NoDrag));
+    }
+
+    #[test]
+    fn x8_has_no_samples_before_the_first_step() {
+        assert!(matches!(CompositionTrace::default().x8_samples(), X8Samples::NoHistory));
     }
 }
 
