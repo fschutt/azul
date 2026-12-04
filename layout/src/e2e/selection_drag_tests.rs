@@ -67,18 +67,6 @@ fn the_selection_drag_autoscroll_scenario_runs_and_releases_its_timer() {
         .filter(|s| s.status != "pass")
         .map(|s| format!("step {} {}: {}", s.step_index, s.op, s.error.clone().unwrap_or_default()))
         .collect();
-    if result.status != "pass" {
-        eprintln!(
-            "selection state: anchor={:?}, runner_left={}, window_left={}, prev_left={}, multi_cursor={:?}, cross_block={:?}, timers={:?}",
-            runner.layout_window.text_selection_drag_anchor,
-            runner.window_state.mouse_state.left_down,
-            runner.layout_window.current_window_state.mouse_state.left_down,
-            runner.layout_window.prev_left_down,
-            runner.layout_window.text_edit_manager.multi_cursor,
-            runner.layout_window.text_edit_manager.get_cross_block_selection(),
-            runner.layout_window.timers.keys().collect::<Vec<_>>(),
-        );
-    }
     assert!(
         result.status == "pass" && result.steps_failed == 0,
         "selection autoscroll failed:\n{}",

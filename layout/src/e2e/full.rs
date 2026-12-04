@@ -13281,11 +13281,10 @@ fn eval_assert_manager_invariants(
 
     // ---- X8: selection autoscroll goes through the SELECTION's container ---
     //
-    // Frame-to-frame, which nothing retained until the composition trace grew a
-    // second sample. `(prev2, prev)` is the delta of the last step that did
-    // something (see `CompositionTrace::prev2`), so this compares the container
-    // offsets before and after the drag step and asks: of the containers that
-    // moved, is the selection focus node's own scroll container one of them?
+    // The trace retains recent samples, so an idle `wait_frame` between the
+    // autoscroll and this assertion does not hide the transition. X8 compares
+    // the current offsets with the latest earlier sample in the same drag whose
+    // offsets differ and asks whether the selection's own container moved.
     //
     // If it is not, the selection scrolled something else — which is the shape
     // of "the selection focus moved to a node that is not under the pointer"
@@ -13573,10 +13572,8 @@ fn check_x4_drag_view_agrees(d: &azul_core::drag::DragContext, checked: &mut usi
 /// X8's body: during a text-selection drag, the container that autoscrolled must
 /// be the selection focus node's OWN scroll container.
 ///
-/// Reads the two most recent composition samples, which is the only
-/// frame-to-frame history this crate keeps. `prev` is the state as of the start
-/// of the assertion step (i.e. after the last op that did something) and `prev2`
-/// is the state before that op — see [`CompositionTrace::prev2`].
+/// Reads the current composition sample and the latest earlier sample in the
+/// same drag with different scroll offsets. See [`CompositionTrace::x8_samples`].
 #[cfg(feature = "std")]
 fn check_x8_selection_autoscroll(
     lw: &azul_layout::window::LayoutWindow,
@@ -13589,10 +13586,7 @@ fn check_x8_selection_autoscroll(
         guard
             .composition_trace
             .as_ref()
-            .and_then(|t| match (t.prev.as_ref(), t.prev2.as_ref()) {
-                (Some(a), Some(b)) => Some((a.clone(), b.clone())),
-                _ => None,
-            })
+            .and_then(CompositionTrace::x8_samples)
     };
     let Some((prev, prev2)) = samples else {
         out.push(
@@ -14876,18 +14870,33 @@ struct CompositionSample {
 struct CompositionTrace {
     entered: BTreeMap<String, usize>,
     prev: Option<CompositionSample>,
-    /// The sample BEFORE `prev`.
-    ///
-    /// Samples are taken before every step, so when an assertion step is
-    /// running, `prev` is the state as of just before that assertion — i.e.
-    /// AFTER the last op that did something — and `prev2` is the state before
-    /// that op. `(prev2, prev)` is therefore the frame-to-frame delta of the
-    /// last real op, which is the only thing X8 ("selection focus and the
-    /// scrolled container must stay mutually consistent frame-to-frame") can be
-    /// asked about. Comparing live state against `prev` would compare an
-    /// assertion step against itself and always see zero.
-    prev2: Option<CompositionSample>,
+    /// Earlier samples, oldest first and bounded to the most recent 16.
+    /// X8 skips idle frames within the current drag to find the last real
+    /// scroll transition; a release ends that search.
+    history: std::collections::VecDeque<CompositionSample>,
     samples: usize,
+}
+
+impl CompositionTrace {
+    /// The current sample and the latest earlier sample in the SAME drag whose
+    /// scroll offsets differ (or the newest one when nothing moved). Idle
+    /// frames do not erase a real transition.
+    fn x8_samples(&self) -> Option<(CompositionSample, CompositionSample)> {
+        let current = self.prev.as_ref()?;
+        if !current.text_selection_drag {
+            return None;
+        }
+        let same_drag = || {
+            self.history
+                .iter()
+                .rev()
+                .take_while(|sample| sample.text_selection_drag)
+        };
+        let previous = same_drag()
+            .find(|sample| sample.scroll_offsets != current.scroll_offsets)
+            .or_else(|| same_drag().next())?;
+        Some((current.clone(), previous.clone()))
+    }
 }
 
 /// Every stage name `assert_composition` understands. An `expect` entry outside
@@ -15034,9 +15043,50 @@ fn e2e_record_composition_sample(
     for name in entered {
         trace.entered.entry(name.to_string()).or_insert(step_index);
     }
-    trace.prev2 = trace.prev.take();
+    const COMPOSITION_HISTORY: usize = 16;
+    if trace.history.len() == COMPOSITION_HISTORY {
+        trace.history.pop_front();
+    }
+    if let Some(previous) = trace.prev.take() {
+        trace.history.push_back(previous);
+    }
     trace.prev = Some(sample);
     trace.samples += 1;
+}
+
+#[cfg(test)]
+mod composition_trace_tests {
+    use super::*;
+
+    fn sample(y: i64, dragging: bool) -> CompositionSample {
+        CompositionSample {
+            scroll_offsets: BTreeMap::from([((0, 3), (0, y))]),
+            text_selection_drag: dragging,
+            ..CompositionSample::default()
+        }
+    }
+
+    #[test]
+    fn x8_skips_idle_samples_inside_the_same_drag() {
+        let trace = CompositionTrace {
+            prev: Some(sample(90, true)),
+            history: [sample(45, true), sample(90, true)].into_iter().collect(),
+            ..CompositionTrace::default()
+        };
+        let (current, previous) = trace.x8_samples().expect("the scroll transition is retained");
+        assert_eq!(current.scroll_offsets[&(0, 3)], (0, 90));
+        assert_eq!(previous.scroll_offsets[&(0, 3)], (0, 45));
+    }
+
+    #[test]
+    fn x8_does_not_borrow_a_transition_from_before_release() {
+        let trace = CompositionTrace {
+            prev: Some(sample(90, true)),
+            history: [sample(0, true), sample(45, false)].into_iter().collect(),
+            ..CompositionTrace::default()
+        };
+        assert!(trace.x8_samples().is_none());
+    }
 }
 
 /// `assert_composition` — `E2E_PLAN` §(g1), "the managers fire together, in order,

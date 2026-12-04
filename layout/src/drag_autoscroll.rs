@@ -230,12 +230,6 @@ extern "C" fn auto_scroll_timer_callback(
     };
     let callback_info = &timer_info.callback_info;
     let full_window_state = callback_info.get_current_window_state();
-    #[cfg(debug_assertions)]
-    eprintln!(
-        "[autoscroll-trace] enter tick={tick_secs}, left={}, anchor={:?}",
-        full_window_state.mouse_state.left_down,
-        callback_info.get_layout_window().text_selection_drag_anchor,
-    );
     let dragging = full_window_state.mouse_state.left_down
         || callback_info.is_drag_active()
         || callback_info.get_hovered_file().is_some();
@@ -274,20 +268,8 @@ extern "C" fn auto_scroll_timer_callback(
         }
     }
 
-    // Static text has no focus, and a drag past the window has no hovered
-    // node. The session itself is then the only reliable anchor for its box.
     let anchor_node = callback_info
-        .get_layout_window()
-        .text_selection_drag_anchor
-        .and_then(|_| {
-            callback_info
-                .get_layout_window()
-                .text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .map(|mc| mc.block.container_dom_node())
-        })
-        .or_else(|| callback_info.get_focused_node())
+        .get_focused_node()
         .or_else(|| callback_info.get_deepest_hovered_node());
     let focused_node = match anchor_node {
         Some(node) => node,
@@ -318,13 +300,6 @@ extern "C" fn auto_scroll_timer_callback(
         size: scroll_info.container_rect.size,
     };
     let delta = auto_scroll_delta(container, mouse_position, tick_secs);
-    #[cfg(debug_assertions)]
-    eprintln!(
-        "[autoscroll-trace] parent={scroll_parent:?}, mouse={mouse_position:?}, container={container:?}, offset={:?}, max=({}, {}), delta={delta:?}",
-        scroll_info.current_offset,
-        scroll_info.max_scroll_x,
-        scroll_info.max_scroll_y,
-    );
     if delta.x.abs() < 0.01 && delta.y.abs() < 0.01 {
         return azul_core::callbacks::TimerCallbackReturn::continue_unchanged();
     }
