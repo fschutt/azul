@@ -14873,7 +14873,7 @@ struct CompositionTrace {
     /// Earlier samples, oldest first and bounded to the most recent 16.
     /// X8 skips idle frames within the current drag to find the last real
     /// scroll transition; a release ends that search.
-    history: std::collections::VecDeque<CompositionSample>,
+    history: VecDeque<CompositionSample>,
     samples: usize,
 }
 

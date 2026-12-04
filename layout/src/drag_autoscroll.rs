@@ -328,9 +328,10 @@ pub fn create_timer() -> Timer {
     use azul_core::task::{Duration, SystemTimeDiff};
 
     const DEFAULT_REFRESH_RATE_HZ: u32 = 60;
+    let callback: TimerCallbackType = auto_scroll_timer_callback;
     let timer = Timer::create(
         RefAny::new(AutoScrollTimerState::default()),
-        auto_scroll_timer_callback as TimerCallbackType,
+        callback,
         ExternalSystemCallbacks::rust_internal().get_system_time_fn,
     );
     timer.with_interval(Duration::System(SystemTimeDiff {
