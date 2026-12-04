@@ -2,7 +2,7 @@
   "_source_hash": "c964a08acd6f0f2c",
   "_source": "[mut/resize/settle] window starts at 400x300 with a tab strip with three switchable panels and is resized to 16384x16384; HOSTILE VALUE: the window size `1200x300` is replaced by 16384x16384; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "resize_hostile_16384_settles_tab_strip_c964a08a",
-  "description": "A 400x300 window with a tab strip of three switchable panels is resized to 16384x16384 (may be refused or clamped, never a panic or hang); afterwards the window still renders, body rect answers finite numbers, it settles, manager invariants hold, and a mouse_move still renders a frame. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "A 400x300 window with a tab strip of three switchable panels is resized to 16384x16384 (may be refused or clamped, never a panic or hang); afterwards the window still renders, body rect answers finite numbers, it settles, manager invariants hold, and a mouse_move still renders a frame.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -143,6 +143,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

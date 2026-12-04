@@ -2,7 +2,7 @@
   "_source_hash": "6217a98b28c7cbc4",
   "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
   "name": "resize_drag_select_hover_manager_invariants_text_siblings_6217a98b",
-  "description": "In one timeline, resize the window, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting no manager key points at a dead node at every checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "In one timeline, resize the window, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting no manager key points at a dead node at every checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -114,6 +114,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

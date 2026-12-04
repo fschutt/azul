@@ -2,7 +2,7 @@
   "_source_hash": "072038db74d56b45",
   "_source": "[css/structural] mount a paragraph of selectable text and change its overflow from visible to hidden via set_node_css_override, assert every manager key still points at a live node afterwards",
   "name": "overflow_override_manager_invariants_selectable_paragraph_072038db",
-  "description": "Mount a paragraph of selectable text, change its overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Mount a paragraph of selectable text, change its overflow from visible to hidden via set_node_css_override, and assert every manager key still points at a live node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -68,6 +68,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

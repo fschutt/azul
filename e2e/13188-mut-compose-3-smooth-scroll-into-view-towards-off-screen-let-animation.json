@@ -2,7 +2,7 @@
   "_source_hash": "db0b6ab9b0fc5c56",
   "_source": "[mut/compose/3] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag (the drag's mouse_move going to x = -1e9, y = -1e9) to start a text selection, then let the scroll animation run to a stop; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -1e9; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "scroll_into_view_smooth_then_hostile_drag_selection_survives_db0b6ab9",
-  "description": "Start a smooth scroll_into_view toward an off-screen node, press and drag with the mouse_move going to (-1e9,-1e9) to start a text selection, let the scroll finish, then assert the window still works (body rect finite and sane, idle, manager invariants hold, a follow-up mouse_move renders). [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, press and drag with the mouse_move going to (-1e9,-1e9) to start a text selection, let the scroll finish, then assert the window still works (body rect finite and sane, idle, manager invariants hold, a follow-up mouse_move renders).",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -158,6 +158,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

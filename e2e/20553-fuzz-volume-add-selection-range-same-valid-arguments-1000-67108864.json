@@ -2,7 +2,7 @@
   "_source_hash": "3647a0f6cc0c8d8d",
   "_source": "[fuzz/volume] mount (collapse_whitespace true) a div#root (400 x 300) holding a div#p and, after it, a div#u with the text \"other\"; #p holds a contenteditable p#t with the text \"hello world\", a scrollable div#s (overflow: auto, 200 x 60) holding 30 p elements of one line of text each, the last one p#last, an img#i (40 x 40), a video#v and a webview#w (100 x 60), wait_frame, snapshot_resources as \"base\", then call `add_selection_range` on #t with the same valid arguments 1000 times with no wait_frame in between; put `may_refuse` on every call: the engine may refuse it, never panic, then assert_resource_counts against \"base\" reports fonts le, parsed_fonts le and images le, assert_memory_growth against \"base\" is at most 64 MiB (67108864 bytes). Then wait_frame, and assert the window still works: get_node_text_content on #u answers \"other\", get_node_rect on #u answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "add_selection_range_repeat_no_leak_contenteditable_mixed_3647a0f6",
-  "description": "Mount a mixed fixture, call add_selection_range on #t 1000 times without a frame, then assert resource counts and memory stay bounded and the window still works (text, rect, idle, manager invariants). [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Mount a mixed fixture, call add_selection_range on #t 1000 times without a frame, then assert resource counts and memory stay bounded and the window still works (text, rect, idle, manager invariants).",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -167,6 +167,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "844572350418bc79",
   "_source": "[fuzz/branch-delete] take this mutate/insert-prev-sibling scenario: «start a long-press gesture on the node, then insert a new PRECEDING sibling so every following NodeId is renumbered exactly one frame before mouse_up, assert nothing panics and every manager key still points at the same LOGICAL node it did before the mutation». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "long_press_prev_sibling_insert_then_delete_target_flex_column_84457235",
-  "description": "Fuzz/branch-delete variant: start a long-press on #target, insert a preceding sibling one frame before mouse_up, delete #target right before mouse_up (may be refused), then assert no panic, #target is gone, the root still has a finite rect, the window settles and manager invariants hold. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Fuzz/branch-delete variant: start a long-press on #target, insert a preceding sibling one frame before mouse_up, delete #target right before mouse_up (may be refused), then assert no panic, #target is gone, the root still has a finite rect, the window settles and manager invariants hold.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -149,6 +149,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

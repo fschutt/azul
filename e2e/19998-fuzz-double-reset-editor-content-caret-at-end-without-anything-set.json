@@ -2,7 +2,7 @@
   "_source_hash": "adb7342bf1cf47dc",
   "_source": "[fuzz/double] mount (collapse_whitespace true) a div#root (400 x 300) holding a div#p and, after it, a div#u with the text \"other\"; #p holds a contenteditable p#t with the text \"hello world\", a scrollable div#s (overflow: auto, 200 x 60) holding 30 p elements of one line of text each, the last one p#last, an img#i (40 x 40), a video#v and a webview#w (100 x 60), wait_frame, then call `reset_editor_content` on #t with caret_at_end true without anything set up first; put `may_refuse` on every one of those teardown steps: the engine may refuse it, never panic. Then wait_frame, and assert the window still works: get_node_text_content on #u answers \"other\", get_node_rect on #u answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "reset_editor_content_unprepared_survives_mixed_fixture_adb7342b",
-  "description": "Mount a root with an editable p, a scrollable list, an img, a video and a webview plus a trailing div#u, call reset_editor_content on #t with caret_at_end true without any setup, then assert the window still answers, settles and keeps its manager invariants. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Mount a root with an editable p, a scrollable list, an img, a video and a webview plus a trailing div#u, call reset_editor_content on #t with caret_at_end true without any setup, then assert the window still answers, settles and keeps its manager invariants.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -149,6 +149,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

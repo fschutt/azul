@@ -2,7 +2,7 @@
   "_source_hash": "240dd017b79c1b8f",
   "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
   "name": "dpi_change_drag_select_hover_manager_invariants_text_rows_240dd017",
-  "description": "Change the DPI, press and drag to start a text selection, hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Change the DPI, press and drag to start a text selection, hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -118,6 +118,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

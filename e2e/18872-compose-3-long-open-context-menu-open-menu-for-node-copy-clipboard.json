@@ -2,7 +2,7 @@
   "_source_hash": "33b5b8909ef404c2",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then press and drag to start a text selection, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
   "name": "long_press_menu_drag_copy_no_dead_manager_keys_text_row_33b5b890",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to select text, copy the selection, and assert at every checkpoint that no manager key points at a dead node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to select text, copy the selection, and assert at every checkpoint that no manager key points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -138,6 +138,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

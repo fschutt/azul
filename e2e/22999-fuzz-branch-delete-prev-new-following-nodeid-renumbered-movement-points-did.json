@@ -2,7 +2,7 @@
   "_source_hash": "0b83d539457addfb",
   "_source": "[fuzz/branch-delete] take this mutate/insert-prev-sibling scenario: «start a text-selection drag across the node, then insert a new PRECEDING sibling so every following NodeId is renumbered immediately after mouse_down, before any movement, assert nothing panics and every manager key still points at the same LOGICAL node it did before the mutation». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
   "name": "selection_drag_insert_prev_sibling_after_delete_text_block_0b83d539",
-  "description": "Fuzz variant: mouse_down starts a text-selection drag, then the parent of the text is deleted (hostile step, may be refused) right before a preceding sibling is inserted under it; the window must survive, the deleted node count is 0, and the window must stay consistent and settle. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Fuzz variant: mouse_down starts a text-selection drag, then the parent of the text is deleted (hostile step, may be refused) right before a preceding sibling is inserted under it; the window must survive, the deleted node count is 0, and the window must stay consistent and settle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -142,6 +142,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

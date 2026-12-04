@@ -2,7 +2,7 @@
   "_source_hash": "714f9f47499d9f57",
   "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
   "name": "resize_select_copy_manager_invariants_text_div_714f9f47",
-  "description": "In one timeline, resize the window, press and drag to start a text selection, copy the selection to the clipboard, and assert at every checkpoint that no manager key points at a dead node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "In one timeline, resize the window, press and drag to start a text selection, copy the selection to the clipboard, and assert at every checkpoint that no manager key points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -129,6 +129,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

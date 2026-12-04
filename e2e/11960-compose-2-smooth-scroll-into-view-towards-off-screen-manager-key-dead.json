@@ -2,7 +2,7 @@
   "_source_hash": "b066c87c58fc2eb4",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert no manager key points at a dead node at any checkpoint",
   "name": "smooth_scroll_into_view_then_drag_select_no_dead_node_scroller_list_b066c87c",
-  "description": "Start a smooth scroll_into_view towards an off-screen row, then press and drag to start a text selection, and assert at every checkpoint that no manager points at a dead node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Start a smooth scroll_into_view towards an off-screen row, then press and drag to start a text selection, and assert at every checkpoint that no manager points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -172,6 +172,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

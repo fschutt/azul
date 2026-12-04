@@ -2,7 +2,7 @@
   "_source_hash": "1835a61e95adcf32",
   "_source": "[mut/compose/2] in one timeline, switch a tab so a whole subtree is replaced, then start a smooth scroll (by delta_y = 1e30)_into_view towards an off-screen node; HOSTILE VALUE: the scroll delta, which the original line left at an ordinary value, is 1e30; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "scroll_hostile_delta_after_tab_swap_survives_tabbed_fixture_1835a61e",
-  "description": "Switch a tab so a whole subtree is replaced, then smooth-scroll toward an off-screen node with a hostile delta_y of 1e30; the engine may refuse or clamp but must not panic, and the window must still work afterwards. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Switch a tab so a whole subtree is replaced, then smooth-scroll toward an off-screen node with a hostile delta_y of 1e30; the engine may refuse or clamp but must not panic, and the window must still work afterwards.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -162,6 +162,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

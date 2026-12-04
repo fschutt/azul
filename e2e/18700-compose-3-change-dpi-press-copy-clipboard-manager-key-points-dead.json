@@ -2,7 +2,7 @@
   "_source_hash": "dbfef1f9ab0785dc",
   "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
   "name": "dpi_then_text_selection_copy_manager_invariants_text_block_dbfef1f9",
-  "description": "Change the DPI, press and drag across a text block to start a selection, copy it, and assert at each checkpoint that no manager key points at a dead node. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Change the DPI, press and drag across a text block to start a selection, copy it, and assert at each checkpoint that no manager key points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -115,6 +115,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }
