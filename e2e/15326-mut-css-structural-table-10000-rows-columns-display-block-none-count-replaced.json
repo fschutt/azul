@@ -129,6 +129,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

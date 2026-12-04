@@ -8654,6 +8654,12 @@ mod focus_across_virtual_view_tests;
 #[path = "manager_invariants_tests.rs"]
 mod manager_invariants_tests;
 
+// ==== a hidden virtual view keeps its scroll offset and its mounted nodes ====
+// A child of this module for `run_e2e_test_keeping_runner`: it reads the mounts the window queued.
+#[cfg(test)]
+#[path = "hidden_view_tests.rs"]
+mod hidden_view_tests;
+
 // ==== the scripted gamepad backend ====
 // A pad connected, pressed, read back and unplugged through the real op
 // dispatch. A child of this module so it can read the manager the scenario left.
