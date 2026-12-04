@@ -1280,7 +1280,8 @@ jobs:
       - name: Run azul-bridge tests
         run: |
           set -o pipefail
-          cargo test -p azul-bridge --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
+          # The bin is the entry point and has no tests; the lib is the test surface.
+          cargo test -p azul-bridge --lib --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-bridge-tests.txt
           cargo check -p azul-bridge --tests --no-default-features
           AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo test -p azul-bridge --features os-keyring --no-fail-fast 2>&1 | tee azul-bridge-os-keyring-tests.txt

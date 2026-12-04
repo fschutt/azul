@@ -2352,10 +2352,15 @@ run_one() {  # per-lang worker: re-exec --single under a timeout.
     # the leg reached the example's unbound identifier after that), and more than the 15 minutes
     # it was given on macos-15 (killed at 900 s, rc 143): 30 minutes, not a hang.
     racket) [ "$LANG_TIMEOUT" -lt 1800 ] && LANG_TIMEOUT=1800 ;;
-    # dune compiles the ~150 generated OCaml units and cabal the ~200
-    # generated Haskell modules from scratch on the first run: minutes, not
-    # a hang (each was one multi-megabyte file before the 2026-09 split).
-    ocaml|haskell) [ "$LANG_TIMEOUT" -lt 900 ] && LANG_TIMEOUT=900 ;;
+    # dune compiles the ~150 generated OCaml units from scratch on the first
+    # run: minutes, not a hang (each was one multi-megabyte file before the
+    # 2026-09 split).
+    ocaml) [ "$LANG_TIMEOUT" -lt 900 ] && LANG_TIMEOUT=900 ;;
+    # cabal compiles the ~200 generated Haskell modules on macos-15 in ~15
+    # minutes; 900 s left no time for the run and killed it after its
+    # assertions had passed (run 47303454653). 1200 s covers build + run and
+    # still leaves room for the shipped-binding retry inside the 60 min shard.
+    haskell) [ "$LANG_TIMEOUT" -lt 1200 ] && LANG_TIMEOUT=1200 ;;
     # gfortran compiles the ~165 generated modules (`make -j4`) and then the
     # example against them. The chain that cannot run in parallel is the
     # re-export modules: azul_ffi 408 s, azul 225 s, azul_types 184 s and

@@ -473,7 +473,23 @@ fn concurrent_writers_never_leave_a_mix_and_never_share_a_temporary_file() {
             let mut reads = 0u32;
             // At least one read, whenever the writers are done.
             loop {
-                let bytes = std::fs::read(&path).unwrap();
+                let bytes = loop {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => break bytes,
+                        // Windows can deny a concurrent open for a moment while
+                        // another thread's MoveFileEx replaces the file. That is
+                        // not a torn read; retry it. A real I/O error still fails.
+                        #[cfg(windows)]
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::PermissionDenied
+                                && !done.load(Ordering::Acquire) =>
+                        {
+                            std::thread::yield_now();
+                            continue;
+                        }
+                        Err(e) => panic!("the reader could not read {}: {e}", path.display()),
+                    }
+                };
                 assert_eq!(bytes.len(), 64 * 1024, "a reader saw a file of another length");
                 assert!(
                     bytes.iter().all(|b| *b == bytes[0]),
