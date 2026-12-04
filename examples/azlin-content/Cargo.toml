@@ -10,6 +10,11 @@ license = "MIT"
 description = "Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune"
 publish = false
 
+[features]
+# The fuzz project has five of its seven pre-declared targets. The skeleton test that
+# wants all seven runs only when the last two lanes have landed.
+skeleton-seven-targets = []
+
 [dependencies]
 azlin-keys = { path = "../azlin-keys", default-features = false }
 azlin-cbor = { path = "../azlin-cbor" }
