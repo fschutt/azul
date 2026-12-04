@@ -163,24 +163,23 @@ fn the_host_invoker_declarations_use_the_cross_platform_import_macro() {
     }
 }
 
-/// Every case calls `check(cond, what)`. The macro must be spelled the same
-/// way: a `CHECK` macro is not a `check` function. Clang off Linux reported
-/// the call as an implicit declaration and the c-cpp board failed on all
-/// three OSes (run 47303454653).
+/// Every case calls `check(cond, what)`. It is a real function, not a macro:
+/// a macro named `CHECK` and calls named `check` are not the same symbol, and
+/// the c-cpp board failed on all three OSes (run 47303454653).
 #[test]
-fn the_program_defines_the_check_macro_it_calls() {
+fn the_program_defines_the_check_it_calls() {
     let (_ir, _plan, program) = rendered();
     assert!(
-        program.contains("#define check(cond, what)"),
+        program.contains("static void check(int cond, const char* what)"),
         "the program calls `check` but does not define it"
     );
     assert!(
-        !program.contains("#define CHECK("),
-        "the macro is spelled `CHECK`, the calls are `check`"
+        !program.contains("#define CHECK(") && !program.contains("#define check("),
+        "`check` must be the function, not a macro"
     );
     assert!(
         program.contains("    check("),
-        "no `check` call was rendered to test the macro against"
+        "no `check` call was rendered to test the function against"
     );
 }
 

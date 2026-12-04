@@ -215,7 +215,11 @@ pub fn render(plan: &ConformancePlan) -> String {
          static long failures = 0;\n\
          static long reps = 1;\n\
          static int quiet = 0; // the leak re-runs of a case check nothing else\n\
-         #define check(cond, what) do {{ if (quiet) break; checks++; if (!(cond)) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }} }} while (0)\n\n\
+         static void check(int cond, const char* what) {{\n\
+             if (quiet) return;\n\
+             checks++;\n\
+             if (!cond) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }}\n\
+         }}\n\n\
          // What libazul holds (a DLL built with --features alloc-stats): net\n\
          // bytes allocated on this thread, and all bytes held process-wide.\n\
          extern DLLIMPORT int64_t AzDebug_threadLiveBytes(void);\n\
