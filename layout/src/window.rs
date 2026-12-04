@@ -20608,6 +20608,16 @@ impl LayoutWindow {
             dom: dom_id,
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         };
+        // The place the app named, as the engine names it: the end of a text is one place.
+        let new_cursor = self
+            .canonical_app_range(
+                named,
+                SelectionRange {
+                    start: new_cursor,
+                    end: new_cursor,
+                },
+            )
+            .start;
         if !self.names_session_block(named) {
             if let Some(block) = self.text_block_named_by(named) {
                 self.open_session(

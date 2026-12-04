@@ -760,23 +760,27 @@ impl UnifiedLayout {
     #[doc(hidden)] // pub for the dense-equivalence gate only
     #[must_use]
     pub fn grapheme_stops(&self) -> Vec<GraphemeClusterId> {
-        let mut stops: Vec<(GraphemeClusterId, &str)> = self
+        let mut stops: Vec<(GraphemeClusterId, &str, bool)> = self
             .items
             .iter()
             .filter_map(|it| {
-                it.item
-                    .as_cluster()
-                    .map(|c| (c.source_cluster_id, c.text()))
+                it.item.as_cluster().map(|c| {
+                    (
+                        c.source_cluster_id,
+                        c.text(),
+                        c.flags.has(ClusterFlags::GRAPHEME_CONTINUATION),
+                    )
+                })
             })
             .collect();
         stops.sort_by(|a, b| {
             (a.0.source_run, a.0.start_byte_in_run).cmp(&(b.0.source_run, b.0.start_byte_in_run))
         });
-        stops.dedup_by_key(|(id, _)| *id);
+        stops.dedup_by_key(|(id, _, _)| *id);
         stops
             .into_iter()
-            .filter(|(_, text)| !Self::cluster_is_grapheme_continuation(text))
-            .map(|(id, _)| id)
+            .filter(|(_, text, flagged)| !(*flagged || Self::cluster_is_grapheme_continuation(text)))
+            .map(|(id, _, _)| id)
             .collect()
     }
 

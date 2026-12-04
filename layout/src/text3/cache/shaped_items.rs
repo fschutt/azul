@@ -397,6 +397,26 @@ impl ClusterFlags {
         Self(bits)
     }
 
+    /// [`Self::classify`] for the cluster that starts at byte `start` of `item_text`. A cluster that
+    /// does not begin a grapheme of the whole text (UAX #29) is a continuation, though its own text
+    /// begins one: the emoji after a zero-width joiner, the second regional indicator of a flag and
+    /// the vowel of a Hangul syllable. The text of the cluster alone cannot say, the text before it can.
+    #[must_use]
+    pub fn classify_in(item_text: &str, start: usize, cluster_text: &str) -> Self {
+        let flags = Self::classify(cluster_text);
+        if flags.has(Self::GRAPHEME_CONTINUATION) || start == 0 || cluster_text.is_ascii() {
+            return flags;
+        }
+        let begins_a_grapheme = unicode_segmentation::GraphemeCursor::new(start, item_text.len(), true)
+            .is_boundary(item_text, 0)
+            .unwrap_or(true);
+        if begins_a_grapheme {
+            flags
+        } else {
+            Self(flags.0 | Self::GRAPHEME_CONTINUATION)
+        }
+    }
+
     #[must_use]
     pub const fn has(self, bit: u16) -> bool {
         self.0 & bit != 0
@@ -688,3 +708,7 @@ mod audit_a8_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "a_cluster_that_continues_its_grapheme_tests.rs"]
+mod a_cluster_that_continues_its_grapheme_tests;

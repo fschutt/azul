@@ -1783,7 +1783,7 @@ pub(super) fn shape_text_correctly<T: ParsedFontTrait>(
             let cluster_text = text.get(start..end).unwrap_or("");
 
             clusters.push(ShapedCluster {
-                flags: ClusterFlags::classify(cluster_text),
+                flags: ClusterFlags::classify_in(text, start, cluster_text),
                 // §3.2 3c: placeholder — the shaping loop stamps the real
                 // item Arc after the bidi re-base; the LENGTH is final now.
                 source_text: empty_arc_str(),
@@ -1845,7 +1845,7 @@ pub(super) fn shape_text_correctly<T: ParsedFontTrait>(
             .sum();
         let cluster_text = text.get(cluster_start_byte_in_text..).unwrap_or("");
         clusters.push(ShapedCluster {
-            flags: ClusterFlags::classify(cluster_text),
+            flags: ClusterFlags::classify_in(text, cluster_start_byte_in_text, cluster_text),
             // §3.2 3c: placeholder — stamped by the shaping loop (see above).
             source_text: empty_arc_str(),
             source_byte_len: u16::try_from(cluster_text.len()).unwrap_or(u16::MAX),
