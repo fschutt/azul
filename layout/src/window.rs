@@ -5248,11 +5248,19 @@ impl LayoutWindow {
         // unless its view builds the very same DOM again: the others' results
         // are set aside for this pass to take back.
         self.retired_child_results.clear();
-        let retired: Vec<DomId> = self
+        // Remember which children entered this pass. Whichever of them has no
+        // result by the end is dead, whether its result was retired here or a
+        // kept but hidden view dropped it below.
+        let child_doms_before_layout: Vec<DomId> = self
             .layout_results
             .keys()
             .copied()
-            .filter(|d| *d != DomId::ROOT_ID && !kept_doms.contains(d))
+            .filter(|d| *d != DomId::ROOT_ID)
+            .collect();
+        let retired: Vec<DomId> = child_doms_before_layout
+            .iter()
+            .copied()
+            .filter(|d| !kept_doms.contains(d))
             .collect();
         for dom_id in retired {
             if let Some(result) = self.layout_results.remove(&dom_id) {
@@ -5302,17 +5310,9 @@ impl LayoutWindow {
                 );
             }
         }
-        // A DOM that has no result after the pass has no generation (`DomGenerations`): one
-        // that comes back gets a new value from the clock.
-        self.dom_generations.forget_all_but(&self.layout_results);
-        self.font_resolutions.forget_all_but(&self.layout_results);
-        let live = &self.layout_results;
-        self.css_dirty_waiting.retain(|dom_id, _| live.contains_key(dom_id));
         // A kept view this pass never reached (its host laid out no box for
-        // it any more - hidden by a restyle) keeps nothing: its child result
-        // goes, as the clear above took it before views were kept, and the
-        // view renders afresh when its box comes back.
-        // The views inside such a child go with it.
+        // it any more - hidden by a restyle) keeps no layout result: the view
+        // renders afresh when its box comes back. Its nested views go with it.
         let mut unreached = self.virtual_view_manager.take_all_carried();
         while let Some((host, node)) = unreached.pop() {
             let _ = self.virtual_view_manager.force_reinvoke(host, node);
@@ -5327,6 +5327,21 @@ impl LayoutWindow {
                 }
             }
         }
+        // Result retirement and manager retirement are separate: the old arena
+        // stays available for rematerialization, but no manager may keep state
+        // for a DOM that is absent from the final results. Do this only after
+        // the traversal above, which still needs the nested-view manager state.
+        for dom in child_doms_before_layout {
+            if !self.layout_results.contains_key(&dom) {
+                self.drop_dead_dom_state(dom);
+            }
+        }
+        // A DOM without a final result also loses its generation and other
+        // DOM-keyed layout state. A later rematerialization starts afresh.
+        self.dom_generations.forget_all_but(&self.layout_results);
+        self.font_resolutions.forget_all_but(&self.layout_results);
+        let live = &self.layout_results;
+        self.css_dirty_waiting.retain(|dom_id, _| live.contains_key(dom_id));
         // Mirror AFTER the build: the marker describes THIS pass's DL build
         // (patched splice vs full emission), not the previous one.
         self.frame_report.last_dl_build_patched = self.layout_cache.last_build_was_patched;
@@ -36144,6 +36159,38 @@ impl LayoutWindow {
     }
 
     pub fn remap_node_ids(&mut self, dom: DomId, map: &crate::managers::NodeIdMap) {
+        // A notified edit still pending at a reconcile was not acknowledged by
+        // the app that rebuilt the DOM. Layout-time garbage collection is not a
+        // reconcile and must never reject an unrelated edit.
+        if self.document_edit_notified.is_some() {
+            if let Some(rejected) = self.pending_document_edit.take() {
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "[azul][document-edit] structural edit #{} dropped: the app re-rendered \
+                     without mark_document_edit_applied — treating the edit as rejected",
+                    rejected.id
+                );
+                #[cfg(not(debug_assertions))]
+                drop(rejected);
+                self.document_edit_notified = None;
+            }
+        }
+        self.remap_node_ids_inner(dom, map);
+    }
+
+    /// Drop manager and cache state for a DOM whose layout result has died.
+    /// Retained results and arenas stay available for rematerialization.
+    fn drop_dead_dom_state(&mut self, dom: DomId) {
+        self.remap_node_ids_inner(dom, &crate::managers::NodeIdMap::default());
+        self.gpu_state_manager.caches.remove(&dom);
+        self.gpu_state_manager.scrollbar_fade_left_ms.remove(&dom);
+        self.gpu_state_manager.scrollbar_fade_ends.remove(&dom);
+        self.gl_texture_cache.solved_textures.remove(&dom);
+        self.child_dom_fingerprints.remove(&dom);
+        self.child_layout_caches.remove(&dom);
+    }
+
+    fn remap_node_ids_inner(&mut self, dom: DomId, map: &crate::managers::NodeIdMap) {
         use crate::managers::NodeIdRemap;
 
         let Self {
@@ -36424,14 +36471,10 @@ impl LayoutWindow {
             // here would corrupt them.
             pending_lifecycle_events: _,
             pending_unmount_invocations: _,
-            // Handled below with drop-on-rejection semantics (A5.2), not remapped:
-            // its NodeIds are advisory (the resume point is generation-stable),
-            // and a changeset still pending AT a reconcile means the app
-            // re-rendered without acking it — a rejected edit.
-            pending_document_edit,
-            // Dropped together with the pending edit below (a notification id
-            // without its edit is meaningless).
-            document_edit_notified,
+            // Reconciliation handles rejection in the public wrapper; layout GC
+            // leaves an unrelated pending edit alone.
+            pending_document_edit: _,
+            document_edit_notified: _,
             // Plain monotonic counters, no NodeIds to remap; the overlay
             // entries CARRYING revisions are remapped as part of
             // `content_overlay`.
@@ -36460,31 +36503,6 @@ impl LayoutWindow {
             // popup node carries into every new build; no NodeIds of the arena it replaces.
             menu_overlays: _,
         } = self;
-
-        // Only a NOTIFIED edit can be rejected: an un-notified one cannot
-        // have been "re-rendered without acking" by an app that never heard
-        // of it. The gap is real and was hit in the field: the split's own
-        // PREVIEW relayout re-invokes the VirtualView, the fresh DOM
-        // reconciles here, and the edit died silently one pass before the
-        // DocumentEdit notification would have gone out — Enter in AzWriter
-        // did nothing, on every desktop shell, release builds only (the
-        // debug eprintln was the single witness). Same guard as the drop in
-        // `layout_and_generate_display_list`.
-        if document_edit_notified.is_some() {
-            if let Some(rejected) = pending_document_edit.take() {
-                #[cfg(debug_assertions)]
-                eprintln!(
-                    "[azul][document-edit] structural edit #{} dropped: the app re-rendered \
-                     without mark_document_edit_applied — treating the edit as rejected",
-                    rejected.id
-                );
-                #[cfg(not(debug_assertions))]
-                drop(rejected);
-                *document_edit_notified = None;
-            }
-        }
-        let _ = document_edit_notified;
-        let _ = pending_document_edit;
 
         // Tracks are seeded for the ROOT dom only (like the manager anim
         // bridge), so only a root remap touches them.
@@ -36660,25 +36678,10 @@ impl LayoutWindow {
             });
         }
 
-        // The child DOMs of the VirtualViews this rebuild unmounted go with
-        // their hosts: every manager drops what it held for them - this same
-        // driver, with every node of the child unmounted - and the state keyed
-        // by the DOM itself (its GPU value cache, its texture table) goes too.
-        // Only the thread owners heard about these DOMs before, so a page whose
-        // DOM shared nothing with the old one (a ProgressBar's child DOM under
-        // the e2e `mount`) kept the child's GPU cache forever.
-        let gone = crate::managers::NodeIdMap::default();
+        // Child DOMs whose VirtualView hosts unmounted follow the same
+        // teardown as children whose results disappear during layout.
         for child in dropped_child_doms {
-            self.remap_node_ids(child, &gone);
-            self.gpu_state_manager.caches.remove(&child);
-            self.gpu_state_manager.scrollbar_fade_left_ms.remove(&child);
-            self.gpu_state_manager.scrollbar_fade_ends.remove(&child);
-            self.gl_texture_cache.solved_textures.remove(&child);
-            // A9-04: and what is kept per child DOM: a remounted view gets a new nested
-            // `DomId`, so nothing reads these again (a 12.5k-node child: 200 KB of
-            // fingerprints and its whole layout cache, per unmount).
-            self.child_dom_fingerprints.remove(&child);
-            self.child_layout_caches.remove(&child);
+            self.drop_dead_dom_state(child);
         }
     }
 }

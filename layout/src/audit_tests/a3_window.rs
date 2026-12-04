@@ -195,8 +195,13 @@ fn a_view_rendered_again_by_a_new_generation_is_matched_against_its_retired_aren
 fn a_view_no_pass_rendered_again_leaves_its_arena_for_the_next_render() {
     let mut w = WatchedWindow::new();
     assert_eq!(w.take_view_mounts(), 1, "harness: the first render mounts the watched node");
+    let _ = w.lw.gpu_state_manager.get_or_create_cache(w.child);
     w.rebuild(false);
     assert_eq!(w.calls.load(Ordering::SeqCst), 1, "harness: a hidden view is not rendered");
+    assert!(
+        !w.lw.gpu_state_manager.caches.contains_key(&w.child),
+        "the hidden child's manager state is gone"
+    );
     let stashed = w
         .lw
         .previous_child_arenas
@@ -207,6 +212,11 @@ fn a_view_no_pass_rendered_again_leaves_its_arena_for_the_next_render() {
         "the arena of the child that was not rendered again is kept: {stashed:?}"
     );
     assert!(w.lw.retired_child_results.is_empty(), "the retired result went with the pass");
+
+    w.rebuild(true);
+    assert_eq!(w.calls.load(Ordering::SeqCst), 2, "showing the view renders it again");
+    assert!(w.lw.layout_results.contains_key(&w.child), "the child is live again");
+    assert_eq!(w.take_view_mounts(), 0, "the retained arena reconciles the returning child");
 }
 
 // -- A3-window-09: a pass that keeps the layout tree does not copy it --------------------------

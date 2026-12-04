@@ -90,35 +90,55 @@ fn a9_04_a_dropped_child_leaves_no_fingerprints_or_layout_cache() {
         subtree_len: Vec::new(),
         sheets: Vec::new(),
     };
+    let seed = |lw: &mut LayoutWindow, child, nodes| {
+        lw.child_dom_fingerprints.insert(child, fingerprints(nodes));
+        lw.child_layout_caches.insert(child, Default::default());
+        let _ = lw.gpu_state_manager.get_or_create_cache(child);
+        lw.gpu_state_manager.scrollbar_fade_left_ms.insert(child, 250);
+        lw.gpu_state_manager
+            .scrollbar_fade_ends
+            .insert(child, azul_core::task::Instant::now());
+        lw.gl_texture_cache.solved_textures.insert(child, Default::default());
+    };
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
     let host = NodeId::new(3);
     let child = lw
         .virtual_view_manager
         .get_or_create_nested_dom_id(DomId::ROOT_ID, host);
-    lw.child_dom_fingerprints.insert(child, fingerprints(12_500));
-    lw.child_layout_caches.insert(child, Default::default());
+    seed(&mut lw, child, 12_500);
 
     // A rebuild of the root that keeps the host keeps the child's state.
     lw.remap_node_ids(DomId::ROOT_ID, &NodeIdMap::from_pairs([(host, host)]));
     assert!(lw.child_dom_fingerprints.contains_key(&child));
     assert!(lw.child_layout_caches.contains_key(&child));
+    assert!(lw.gpu_state_manager.caches.contains_key(&child));
+    assert!(lw.gpu_state_manager.scrollbar_fade_left_ms.contains_key(&child));
+    assert!(lw.gpu_state_manager.scrollbar_fade_ends.contains_key(&child));
+    assert!(lw.gl_texture_cache.solved_textures.contains_key(&child));
 
-    // One that unmounts it drops it (mutant: without the two removes both stay).
+    // Unmounting the host drops every entry keyed by the dead child.
     lw.remap_node_ids(DomId::ROOT_ID, &NodeIdMap::default());
     assert!(!lw.child_dom_fingerprints.contains_key(&child), "fingerprints of a dead child");
     assert!(!lw.child_layout_caches.contains_key(&child), "layout cache of a dead child");
+    assert!(!lw.gpu_state_manager.caches.contains_key(&child), "GPU values of a dead child");
+    assert!(!lw.gpu_state_manager.scrollbar_fade_left_ms.contains_key(&child));
+    assert!(!lw.gpu_state_manager.scrollbar_fade_ends.contains_key(&child));
+    assert!(!lw.gl_texture_cache.solved_textures.contains_key(&child));
 
     // A hundred mounts and unmounts of the view leave nothing behind.
     for _ in 0..100 {
         let child = lw
             .virtual_view_manager
             .get_or_create_nested_dom_id(DomId::ROOT_ID, host);
-        lw.child_dom_fingerprints.insert(child, fingerprints(64));
-        lw.child_layout_caches.insert(child, Default::default());
+        seed(&mut lw, child, 64);
         lw.remap_node_ids(DomId::ROOT_ID, &NodeIdMap::default());
     }
     assert_eq!(lw.child_dom_fingerprints.len(), 0);
     assert_eq!(lw.child_layout_caches.len(), 0);
+    assert_eq!(lw.gpu_state_manager.caches.len(), 0);
+    assert_eq!(lw.gpu_state_manager.scrollbar_fade_left_ms.len(), 0);
+    assert_eq!(lw.gpu_state_manager.scrollbar_fade_ends.len(), 0);
+    assert_eq!(lw.gl_texture_cache.solved_textures.len(), 0);
 }
 
 /// A9-03: `WindowGpuValues::of_doms` (now inserting straight into the merged maps) gives what
