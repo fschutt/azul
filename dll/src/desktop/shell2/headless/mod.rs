@@ -8672,7 +8672,13 @@ mod tests {
             .into(),
         );
 
-        Dom::create_body().with_child(ribbon.dom()).with_child(doc)
+        // The viewport's scrollbar is overlay chrome: a tab click changes the
+        // page's scroll height, so its thumb would be damaged below the ribbon
+        // and this test would read window chrome as document damage.
+        Dom::create_body()
+            .with_css("overflow: hidden;")
+            .with_child(ribbon.dom())
+            .with_child(doc)
     }
 
     /// The phone's window of [`ribbon_band_layout`].
