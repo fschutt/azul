@@ -3605,16 +3605,28 @@ impl Runner {
             // The e2e `paste` op: the content is handed in, so no OS
             // clipboard is needed - the rest is the dll's paste.
             CallbackChange::Paste { content } => self.apply_paste(content),
+            // The runner's clipboard is the window's own copy content, not the
+            // OS one: `SetCopyContent` stores it and `PasteFromClipboard`
+            // hands it back to the same paste path a Ctrl+V takes. A scenario
+            // copies and pastes inside one window, so this is faithful.
             CallbackChange::PasteFromClipboard => {
-                self.unsupported("PasteFromClipboard", "no OS clipboard")
+                let Some(content) = self.layout_window.clipboard_manager.get_copy_content().cloned()
+                else {
+                    return ProcessEventResult::DoNothing;
+                };
+                self.apply_paste(&content)
             }
-
-            // No OS integration.
-            CallbackChange::SetCopyContent { .. } => {
-                self.unsupported("SetCopyContent", "no OS clipboard")
+            CallbackChange::SetCopyContent { target: _, content } => {
+                self.layout_window
+                    .clipboard_manager
+                    .set_copy_content(content.clone());
+                ProcessEventResult::DoNothing
             }
-            CallbackChange::SetCutContent { .. } => {
-                self.unsupported("SetCutContent", "no OS clipboard")
+            CallbackChange::SetCutContent { target: _, content } => {
+                self.layout_window
+                    .clipboard_manager
+                    .set_copy_content(content.clone());
+                ProcessEventResult::DoNothing
             }
             CallbackChange::CreateNewWindow { .. } => {
                 self.unsupported("CreateNewWindow", "single-window host")
@@ -3648,7 +3660,28 @@ impl Runner {
             CallbackChange::BeginInteractiveMove => {
                 self.unsupported("BeginInteractiveMove", "no window manager")
             }
-            CallbackChange::OpenMenu { .. } => self.unsupported("OpenMenu", "no native menu host"),
+            // One surface, like the headless window: the menu is shown inside it by the next Dom
+            // pass, as the shells do for a phone or a window with `display_preset`. Placed and
+            // opened with the shells' own functions.
+            CallbackChange::OpenMenu {
+                menu,
+                position,
+                anchor,
+            } => {
+                let cursor = self.window_state.mouse_state.cursor_position.get_position();
+                let at = crate::menu_overlay::resolve_open_menu_position(
+                    *position,
+                    menu.position,
+                    cursor,
+                    *anchor,
+                );
+                let window = self.window_state.size.dimensions;
+                if self.layout_window.open_menu_at(menu, at, *anchor, window) {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
             // Pointer capture is pure engine state: mirror the DLL arm.
             CallbackChange::CapturePointer { node, seat_id } => {
                 self.layout_window.pointer_capture = Some(crate::managers::hover::PointerCapture {

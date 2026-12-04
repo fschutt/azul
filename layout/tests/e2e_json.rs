@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 
 use azul_layout::e2e::{
     load_e2e_tests, render_report, run_e2e_test_with_settings, E2eTest, E2eTestResult,
+    ProcessRssScenarioGate,
 };
 
 /// The workspace root — `layout/`'s parent.
@@ -112,11 +113,11 @@ fn run_all_e2e_scenarios() {
     // are independent of directory-iteration order.
     tests.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // The scenarios run on all cores, like the CLI runner runs them: a scenario owns its `LayoutWindow`, its
-    // `E2eSession` and, since the test clock became thread-scoped, its own clock. The corpus has thousands of
-    // scenarios and this profile (debug assertions, overflow checks) runs them an order of magnitude slower than
-    // the release gate. Each result goes to the slot of its scenario, so the report keeps the sorted order; a
-    // scenario that panics fails the test, as it did when the run was serial.
+    // Ordinary scenarios run on all cores, like the CLI runner runs them: each owns its `LayoutWindow`, its
+    // `E2eSession` and, since the test clock became thread-scoped, its own clock. A scenario that measures
+    // process RSS instead takes the exclusive side of the gate for its whole run: allocations made by a
+    // concurrent scenario must not be charged to its budget. Indexed result slots keep the report sorted, and
+    // a scenario that panics fails the test as it did when the run was serial.
     //
     // The switches of the process (AZ_E2E_RECORD, AZ_PATCH_VERIFY, the traces, ...) are read HERE,
     // once, by the harness - azul-layout reads no environment - and every scenario's window runs
@@ -130,6 +131,7 @@ fn run_all_e2e_scenarios() {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let slots: Vec<std::sync::Mutex<Option<E2eTestResult>>> =
         tests.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let gate = ProcessRssScenarioGate::default();
     std::thread::scope(|scope| {
         for n in 0..workers {
             std::thread::Builder::new()
@@ -141,7 +143,7 @@ fn run_all_e2e_scenarios() {
                     let Some(test) = tests.get(i) else {
                         break;
                     };
-                    let result = run_e2e_test_with_settings(test, &settings);
+                    let result = gate.run(test, || run_e2e_test_with_settings(test, &settings));
                     if let Ok(mut slot) = slots[i].lock() {
                         *slot = Some(result);
                     }

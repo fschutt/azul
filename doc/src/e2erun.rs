@@ -17,7 +17,9 @@
 //! frame-report reset generation) and its own `E2eSession`, and it starts by
 //! resetting the E2E test clock, which is scoped to the running THREAD
 //! (`azul_core::task`). Rayon runs a scenario's closure start-to-finish on one
-//! worker, so `tick_ms` moves that scenario's clock and no other's.
+//! worker, so `tick_ms` moves that scenario's clock and no other's. A scenario
+//! asserting process-RSS growth is the exception: it runs exclusively, since a
+//! concurrent window's allocations would otherwise appear in its measurement.
 //!
 //! `AZ_E2E` itself is unchanged — this is an additional front-end over the same
 //! runner, not a replacement.
@@ -28,7 +30,7 @@ use anyhow::{bail, Context};
 use azul_layout::{
     e2e::{
         load_e2e_tests, render_report, run_e2e_test_with_settings, E2eStepResult, E2eTest,
-        E2eTestResult,
+        E2eTestResult, ProcessRssScenarioGate,
     },
     settings::LayoutSettings,
 };
@@ -154,12 +156,14 @@ pub fn run_tests_in_order(
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
     });
 
-    // Every scenario runs in parallel: each owns its `LayoutWindow` (mount
+    // Ordinary scenarios run in parallel: each owns its `LayoutWindow` (mount
     // override, E2E scratch, frame-report reset generation), its `E2eSession`
     // and - since the test clock became thread-scoped and `run_e2e_test` resets
-    // it - its own clock. Rayon never migrates a running closure, so a scenario
-    // stays on the worker whose clock it is ticking. `collect` on an indexed
+    // it - its own clock. Process-RSS scenarios take the exclusive gate, so no
+    // other scenario can allocate between their baseline and final assertion.
+    // Rayon never migrates a running closure, and `collect` on an indexed
     // parallel iterator keeps the input order.
+    let gate = ProcessRssScenarioGate::default();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .thread_name(|i| format!("e2e-{i}"))
@@ -168,7 +172,7 @@ pub fn run_tests_in_order(
     Ok(pool.install(|| {
         tests
             .par_iter()
-            .map(|test| run_caught(test, layout))
+            .map(|test| gate.run(test, || run_caught(test, layout)))
             .collect::<Vec<_>>()
     }))
 }
