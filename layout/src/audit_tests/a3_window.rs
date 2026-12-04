@@ -219,6 +219,38 @@ fn a_view_no_pass_rendered_again_leaves_its_arena_for_the_next_render() {
     assert_eq!(w.take_view_mounts(), 0, "the retained arena reconciles the returning child");
 }
 
+/// A view is hidden for more than one pass, as a tab is: it still returns to the arena it left, and no
+/// node of it mounts a second time.
+#[test]
+fn a_view_hidden_for_several_passes_returns_to_its_arena() {
+    let mut w = WatchedWindow::new();
+    assert_eq!(w.take_view_mounts(), 1, "harness: the first render mounts the watched node");
+    for _ in 0..3 {
+        w.rebuild(false);
+    }
+    assert_eq!(w.calls.load(Ordering::SeqCst), 1, "harness: a hidden view is not rendered");
+    assert!(
+        w.lw.previous_child_arenas.contains_key(&w.child),
+        "the arena of a view that is still hidden is kept"
+    );
+
+    w.rebuild(true);
+    assert_eq!(w.calls.load(Ordering::SeqCst), 2, "showing the view renders it again");
+    assert_eq!(w.take_view_mounts(), 0, "the returning child is the child it was");
+    assert!(w.lw.previous_child_arenas.is_empty(), "the arena went into the render that took it");
+}
+
+/// A host that unmounts while its view is hidden takes the arena of the view with it.
+#[test]
+fn a_hidden_view_whose_host_unmounts_leaves_no_arena_behind() {
+    let mut w = WatchedWindow::new();
+    w.rebuild(false);
+    assert!(w.lw.previous_child_arenas.contains_key(&w.child), "harness: the hidden view left its arena");
+
+    w.lw.remap_node_ids(w.host, &crate::managers::NodeIdMap::default());
+    assert!(w.lw.previous_child_arenas.is_empty(), "the unmounted host's arena is gone");
+}
+
 // -- A3-window-09: a pass that keeps the layout tree does not copy it --------------------------
 
 /// A view that shows a slice of a document longer than its box on both axes: a box of another
