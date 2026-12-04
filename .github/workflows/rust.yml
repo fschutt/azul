@@ -5100,7 +5100,7 @@ jobs:
     # (best-effort, continue-on-error, hours long): the demos workflow (demos.yml, run mode `demos`) builds every app now, and
     # a page must not wait for it or be blocked by it; the links to what it did not publish are pruned below
     # (scripts/prune_dead_release_links.py).
-    needs: [test_lib, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
+    needs: [test_lib, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
