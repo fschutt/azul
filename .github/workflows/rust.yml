@@ -6929,10 +6929,11 @@ jobs:
         yum install -y clang mesa-libGL-devel libX11-devel ||
         (apt-get update && apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev);
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.91.0 --profile minimal
-      # rustc was killed (SIGKILL, out of memory) on the generated python_api.rs (540,000 lines, 23,813 lint warnings) in both
-      # attempts of the website run 47031405971. The wheel needs no debug info, symbols or lint output, which are what the
-      # compiler holds in memory for a file of this size: line tables off, symbols stripped, lints capped.
-      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=true RUSTFLAGS="--cap-lints allow"'
+      # The generated python_api.rs is ~540,000 lines with ~24,000 lint warnings. The wheel
+      # builds prod-release, not release, so a CARGO_PROFILE_RELEASE_* override would not
+      # apply to it; prod-release already has debug = 0 and strip = "symbols". Only the lint
+      # output is capped here.
+      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0 RUSTFLAGS="--cap-lints allow"'
       CIBW_TEST_COMMAND: >
         python -c "import azul; c = azul.ColorU.create(1, 2, 3, 4); del c;
         a = azul.AppConfig.create(); del a;
@@ -6961,6 +6962,22 @@ jobs:
         uses: ./.github/actions/codegen-tree
         with:
           os: ${{ runner.os }}
+
+      # The same prod-release azul-dll as "Build Python extension": one codegen
+      # unit with thin LTO plus the generated Python module. That compile needs
+      # more than the runner's 16 GB, and rustc was SIGKILLed on it in both
+      # attempts of website run 47224297116. Swap is host-wide, so the
+      # cibuildwheel container spills to it exactly as the extension job does.
+      - name: Add swap (Linux)
+        run: |
+          set -x
+          free -h
+          df -h /mnt / | tail -2
+          sudo fallocate -l 12G /mnt/azul-swap
+          sudo chmod 600 /mnt/azul-swap
+          sudo mkswap /mnt/azul-swap
+          sudo swapon /mnt/azul-swap
+          free -h
 
       - name: Stage pyproject.toml at workspace root
         run: |
