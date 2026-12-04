@@ -148,3 +148,19 @@ fn the_select_all_shortcut_turns_the_caret_of_an_editable_block_into_one_range_o
         failures(&result)
     );
 }
+
+/// The menu/select-all corpus scenario promises a focused editable paragraph;
+/// run the fixture itself so it cannot silently lose the contenteditable flag.
+#[test]
+fn the_menu_select_all_scenario_selects_its_editable_paragraph() {
+    let test: E2eTest = serde_json::from_str(include_str!(
+        "../../../e2e/18900-compose-3-long-open-context-menu-open-menu-for-node-copy-clipboard.json"
+    ))
+    .expect("the menu/select-all fixture is valid");
+    let result = run_e2e_test(&test);
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "the paragraph was not focused and selected:\n{}",
+        failures(&result)
+    );
+}
