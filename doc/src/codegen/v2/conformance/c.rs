@@ -215,7 +215,7 @@ pub fn render(plan: &ConformancePlan) -> String {
          static long failures = 0;\n\
          static long reps = 1;\n\
          static int quiet = 0; // the leak re-runs of a case check nothing else\n\
-         #define CHECK(cond, what) do {{ if (quiet) break; checks++; if (!(cond)) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }} }} while (0)\n\n\
+         #define check(cond, what) do {{ if (quiet) break; checks++; if (!(cond)) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }} }} while (0)\n\n\
          // What libazul holds (a DLL built with --features alloc-stats): net\n\
          // bytes allocated on this thread, and all bytes held process-wide.\n\
          extern DLLIMPORT int64_t AzDebug_threadLiveBytes(void);\n\
@@ -323,7 +323,7 @@ pub fn render(plan: &ConformancePlan) -> String {
         o,
         "int main(void) {{\n    \
          const char* n_env = getenv(\"AZ_MEMTEST_N\");\n    \
-         reps = n_env ? strtol(n_env, null, 10) : 1;\n    \
+         reps = n_env ? strtol(n_env, NULL, 10) : 1;\n    \
          if (reps < 1) reps = 1;\n    \
          run_plan();\n    \
          printf(\"conformance c: %ld run(s) per case, %ld checks, %ld failure(s); {} types have no generic constructor\\n\", reps, checks, failures);\n    \

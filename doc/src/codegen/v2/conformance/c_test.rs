@@ -162,3 +162,39 @@ fn the_host_invoker_declarations_use_the_cross_platform_import_macro() {
         assert!(program.contains(&decl), "missing declaration: {decl}");
     }
 }
+
+/// Every case calls `check(cond, what)`. The macro must be spelled the same
+/// way: a `CHECK` macro is not a `check` function. Clang off Linux reported
+/// the call as an implicit declaration and the c-cpp board failed on all
+/// three OSes (run 47303454653).
+#[test]
+fn the_program_defines_the_check_macro_it_calls() {
+    let (_ir, _plan, program) = rendered();
+    assert!(
+        program.contains("#define check(cond, what)"),
+        "the program calls `check` but does not define it"
+    );
+    assert!(
+        !program.contains("#define CHECK("),
+        "the macro is spelled `CHECK`, the calls are `check`"
+    );
+    assert!(
+        program.contains("    check("),
+        "no `check` call was rendered to test the macro against"
+    );
+}
+
+/// `strtol`'s second argument is C's `NULL`. `null` is not a C identifier,
+/// and the generated program did not compile on Ubuntu (run 47303454653).
+#[test]
+fn the_repetition_parser_uses_the_c_null_pointer() {
+    let (_ir, _plan, program) = rendered();
+    assert!(
+        program.contains("strtol(n_env, NULL, 10)"),
+        "the repetition parser does not pass C's NULL"
+    );
+    assert!(
+        !program.contains("strtol(n_env, null, 10)"),
+        "`null` is not a C identifier"
+    );
+}
