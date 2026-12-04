@@ -14895,7 +14895,7 @@ enum X8Samples {
 #[cfg(feature = "std")]
 impl CompositionTrace {
     /// The current sample and the latest earlier sample in the SAME drag whose
-    /// scroll offsets differ (or the newest one when nothing moved). Idle
+    /// scroll offsets differ (or the newest one when no offset moved). Idle
     /// frames do not erase a real transition.
     fn x8_samples(&self) -> X8Samples {
         let Some(current) = self.prev.as_ref() else {

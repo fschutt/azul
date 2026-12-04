@@ -1,6 +1,6 @@
 {
   "name": "select_all_over_static_text_selects_the_page",
-  "description": "A click on a paragraph of selectable text places a caret and no focus. The select-all shortcut then selects the text of the page, as in a browser: one span per paragraph. [known failure, E111: with no focus the shortcut is not claimed and select_all_in_focus has no node to start from, so nothing is selected]",
+  "description": "A click on a paragraph of selectable text places a caret and no focus. The select-all shortcut then selects the text of the page, as in a browser: one span per paragraph. [known failure, E111: with no focus the shortcut is not claimed and select_all_in_focus has no node to start from, so no text is selected]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

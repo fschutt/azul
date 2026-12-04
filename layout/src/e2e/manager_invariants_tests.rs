@@ -1,7 +1,7 @@
 //! The invariant X6 of `assert_manager_invariants`, and the focus rule it rests on.
 //!
 //! X6: a text session needs no focus, and a focus that is set names a node that exists. A click on a paragraph places a caret
-//! and focuses nothing. An app that calls `move_cursor` on a host that never took the focus has a session there. The
+//! and takes no focus. An app that calls `move_cursor` on a host that never took the focus has a session there. The
 //! selection of a browser lives the same way.
 
 use super::{run_e2e_test, run_e2e_test_keeping_runner, E2eTest, E2eTestResult};
@@ -46,7 +46,7 @@ fn click_then_sweep(html: &str) -> E2eTestResult {
 /// The click on selectable text opens a session and sets no focus. Before X6 knew that, the sweep called it a dangling state.
 #[test]
 fn a_click_on_static_text_leaves_a_selection_that_needs_no_focus() {
-    let result = click_then_sweep("<p id=\"target\">Selectable text that nothing focuses.</p>");
+    let result = click_then_sweep("<p id=\"target\">Selectable text that takes no focus.</p>");
     assert!(
         result.status == "pass" && result.steps_failed == 0,
         "X6 held a selection over static text to a focus:\n{}",
@@ -150,7 +150,7 @@ const EDITABLE_AND_ANOTHER_FOCUS: [&str; 2] = [
 fn a_click_into_an_editing_host_opens_a_session() {
     let lw = window_after(&EDITABLE_AND_ANOTHER_FOCUS, vec![serde_json::json!({ "op": "click", "selector": "#target" })]);
     assert!(has_session(&lw), "the click opened no session");
-    assert!(lw.focus_manager.get_focused_node().is_some(), "the click focused nothing");
+    assert!(lw.focus_manager.get_focused_node().is_some(), "the click set no focus");
 }
 
 /// A session in an editing host ends when the host loses the focus: the blur clears it, so a caret nobody can type into
@@ -186,7 +186,7 @@ fn a_range_over_static_text_survives_a_focus_change() {
         steps
     };
     let page = [
-        "<p id=\"target\">Selectable text that nothing focuses, long enough to drag over.</p>",
+        "<p id=\"target\">Selectable text that takes no focus, long enough to drag over.</p>",
         "<div id=\"other\" tabindex=\"0\">Another focus</div>",
     ];
     assert!(has_range(&window_after(&page, steps(false))), "premise: the drag selected a range");

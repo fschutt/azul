@@ -99,7 +99,7 @@ fn static_text_runner() -> Runner {
 }
 
 #[test]
-fn a_selection_drag_over_static_text_scrolls_its_own_box_with_no_focus_and_nothing_hovered() {
+fn a_selection_drag_over_static_text_scrolls_its_own_box_with_no_focus_and_no_hovered_node() {
     let mut runner = static_text_runner();
     mouse(&mut runner, 20.0, 20.0, false);
     mouse(&mut runner, 20.0, 20.0, true);
@@ -112,9 +112,9 @@ fn a_selection_drag_over_static_text_scrolls_its_own_box_with_no_focus_and_nothi
         .expect("premise: the press on the text opened a session");
     assert!(lw.focus_manager.get_focused_node().is_none(), "premise: static text takes no focus");
 
-    // The pointer is past the edge of the window: no focus, nothing hovered.
+    // The pointer is past the edge of the window: no focus and no hovered node.
     assert_eq!(autoscroll_anchor(lw, None, None), Some(session));
-    // A field's focus and a node drag's hover still win over nothing, in that order.
+    // A field's focus and the hover of a node drag still serve as the anchor, in that order.
     let other = DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))) };
     assert_eq!(autoscroll_anchor(lw, Some(other), None), Some(other));
 
@@ -122,6 +122,6 @@ fn a_selection_drag_over_static_text_scrolls_its_own_box_with_no_focus_and_nothi
     assert_eq!(
         autoscroll_anchor(&runner.layout_window, None, None),
         None,
-        "with the button up no drag is in flight and the session anchors nothing"
+        "with the button up no drag is in flight and the session gives no anchor"
     );
 }

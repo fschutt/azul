@@ -5329,7 +5329,7 @@ impl LayoutWindow {
         }
         // A hidden child is not a dead one: its scroll offsets, selections, focus and
         // mounted nodes stay for the view's return. What it keeps only to draw goes
-        // now. A failed pass says nothing about which views are hidden.
+        // now. A failed pass does not tell which views are hidden.
         if result.is_ok() {
             for dom in child_doms_before_layout {
                 if !self.layout_results.contains_key(&dom) {
@@ -36724,7 +36724,7 @@ impl LayoutWindow {
     }
 
     /// What the window keeps for a child DOM only to draw it: its GPU value cache, its
-    /// scrollbar fades and its solved textures. A child nothing lays out draws nothing.
+    /// scrollbar fades and its solved textures. A child that no pass lays out draws no frame.
     fn release_child_render_state(&mut self, child: DomId) {
         self.gpu_state_manager.caches.remove(&child);
         self.gpu_state_manager.scrollbar_fade_left_ms.remove(&child);

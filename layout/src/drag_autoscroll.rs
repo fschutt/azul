@@ -147,7 +147,7 @@ pub fn selection_anchor_at_press(
 }
 
 /// Latches the press point of a text-selection drag when the left button goes down, and clears it
-/// (and any selection handle that was held) when it comes up. A move changes nothing. The shells and
+/// (and any selection handle that was held) when it comes up. A move leaves both as they are. The shells and
 /// the headless runner run it before they interpret a pointer event.
 pub fn latch_press_anchor(
     lw: &mut LayoutWindow,
@@ -212,7 +212,7 @@ pub fn extend_selection_on_tick(
         return false;
     }
     // The anchor lives on the multi-cursor state, so the start argument is unused. Without an
-    // editing session this does nothing, which is what a node or file drag wants.
+    // editing session this changes no selection, which is what a node or file drag wants.
     lw.process_mouse_drag_for_selection(pointer, pointer).is_some()
 }
 
@@ -282,7 +282,7 @@ pub fn auto_scroll_delta(
 }
 
 /// The node whose scroll box a tick of the timer scrolls. The focused node holds a selection in a
-/// field. Static text has no focus, and a drag past the edge of the window hovers nothing, so a
+/// field. Static text has no focus, and a drag past the edge of the window has no hovered node, so a
 /// selection drag in flight is anchored on the block of its own session. A node or file drag
 /// hovers its way to the box it scrolls.
 #[must_use]
