@@ -12,7 +12,7 @@
 #     `#[cfg(feature = "e2e-server")]` (layout/src/lib.rs). 19 tests, including
 #     the manager-accounting gates, vanish with no diagnostic.
 #   * `cargo test -p azul-layout` silently SKIPS `--test e2e_json`, because that
-#     target declares `required-features = ["e2e-server"]` and cargo skips an
+#     target declares `required-features = ["e2e-json"]` and cargo skips an
 #     unsatisfiable target with exit code 0 and no warning.
 #   * `cargo test -p azul-dll --lib` costs ~1m40s of build before the first
 #     assertion, so it is the one people drop from their loop — and it holds the
@@ -47,7 +47,7 @@ STAGES=(
   "unit-tests|fast|css+core+layout+webrender --lib, WITH the feature gates CI uses"
   "css-io|fast|--test test_system_style --features io (required-features gate)"
   "integration-tests|slow|css+core+layout+webrender --tests (93 targets; all.rs is 28m)"
-  "e2e-json|slow|--test e2e_json (required-features = e2e-server)"
+  "e2e-json|slow|--test e2e_json (required-features = e2e-json)"
   "dll-tests|slow|cargo test -p azul-dll --lib --features build-dll"
   "dll-default|slow|cd dll && cargo test (the ubuntu lint_and_check job)"
   "leak-regression|slow|--test leak_regression (macOS-only cfg)"
@@ -86,15 +86,15 @@ STAGES (measured warm, on an M-series Mac)
 
   slow tier (NOT in the default run; --slow or --only <name>):
     integration-tests same crates, `--tests` instead of `--lib`.            34m
-                      93 targets, but the time is three of them:
-                      layout/tests/all.rs 28m, e2e_json 3.6m,
-                      contenteditable_e2e 1m. Run before you push.
+                      93 targets, but the time is two of them:
+                      layout/tests/all.rs 28m, contenteditable_e2e 1m.
+                      Run before you push.
     e2e-json          cargo test -p azul-layout --test e2e_json
-                        --features e2e-server                               3.6m
+                        --features e2e-json                                 3.6m
                       Named explicitly so a removed feature ERRORS. A bare
                       `cargo test -p azul-layout` SKIPS this target in
                       silence, exit code 0, because it declares
-                      required-features = ["e2e-server"].
+                      required-features = ["e2e-json"].
     dll-tests         cargo test -p azul-dll --lib --features build-dll
                       ~1m40s of build before the first assertion, which is
                       why it is the stage people drop. It holds the 48
@@ -513,10 +513,10 @@ stage_css_io() {
 stage_integration_tests() {
   local log="$LOGDIR/integration-tests.raw"
   # `--tests`, i.e. everything under */tests/. 93 targets. Almost all of them
-  # finish in hundredths of a second; the cost is concentrated in three:
+  # finish in hundredths of a second; the cost is concentrated in two:
   #   layout/tests/all.rs             ~28 min
-  #   layout/tests/e2e_json.rs        ~3.6 min  (also its own stage, by name)
   #   layout/tests/contenteditable_e2e.rs ~1 min
+  # e2e_json is skipped here because `e2e-json` is off; its own stage runs it.
   # That is why this is the slow tier and not the fast one.
   AZ_REQUIRE_TEST_FONTS=1 \
   cargo test "${CI_TEST_PACKAGES[@]}" --tests \
@@ -532,7 +532,7 @@ stage_integration_tests() {
 
 stage_e2e_json() {
   local log="$LOGDIR/e2e-json.raw"
-  cargo test -p azul-layout --test e2e_json --features e2e-server 2>&1 | tee "$log"
+  cargo test -p azul-layout --test e2e_json --features e2e-json 2>&1 | tee "$log"
   local rc=${PIPESTATUS[0]}
   assert_ran_tests "$log" "e2e_json" || rc=1
   return $rc
@@ -540,9 +540,10 @@ stage_e2e_json() {
 
 stage_clippy() {
   cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings
-  # the second step of the CI's clippy job: the feature set the tests compile
+  # the second step of the CI's clippy job: the feature set the tests compile,
+  # plus `e2e-json` so the corpus target is linted as the dedicated step builds it
   cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets \
-    --features "$CI_TEST_FEATURES" -- -D warnings
+    --features "$CI_TEST_FEATURES,azul-layout/e2e-json" -- -D warnings
 }
 
 stage_dll_tests() {

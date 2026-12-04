@@ -2048,7 +2048,7 @@ jobs:
       - name: Run the JSON-driven E2E scenario target (required-features gate)
         run: |
           set -o pipefail
-          cargo test -p azul-layout --test e2e_json --features e2e-server 2>&1 \
+          cargo test -p azul-layout --test e2e_json --features e2e-json 2>&1 \
             | tee e2e-json.txt
           ./scripts/zero_test_guard.sh --strict e2e-json.txt
 
@@ -6385,8 +6385,8 @@ jobs:
           cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
 
       # The feature set the tests compile, linted as the step above lints the default features. The `--features` list
-      # is EQUAL to the one of the `test_lib` job's step "Run workspace lib + integration tests": code that a step
-      # compiles is code that a step lints (before this step about 1,250 findings sat unseen in it, 2026-11-26).
+      # is the UNION of the two test steps of the `test_lib` job, the workspace step and the corpus step: code that a
+      # step compiles is code that a step lints (before this step about 1,250 findings sat unseen in it, 2026-11-26).
       # It holds the E2E op-dispatch, the JSON scenario runner and AzBuilder's project and export code
       # (`azul-layout/e2e-server`, `json`: layout/src/e2e, layout/src/json.rs), the code generators (`e2e-server`
       # turns on azul-layout's `codegen`, which turns on the `codegen` features of azul-css and azul-core:
@@ -6398,7 +6398,7 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets \
-            --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater \
+            --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/e2e-json,azul-layout/updater \
             -- -D warnings 2>&1 | tee clippy-features.txt
 
       # azul-storage, azlin-compress and azlin-preflate deny the panic family outside tests

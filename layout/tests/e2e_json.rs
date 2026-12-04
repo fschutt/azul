@@ -37,7 +37,7 @@
 // legitimately marked as a known failure into a red test, and would report an
 // XPASS as green — the two cases the marker exists to distinguish.
 //
-// Requires the `e2e-server` feature (see the `[[test]]` entry in Cargo.toml).
+// Requires the `e2e-json` feature, which enables `e2e-server` (see the `[[test]]` entry in Cargo.toml).
 // Fixtures are stripped from the published crate by `exclude = ["tests", …]` in
 // `layout/Cargo.toml`; `e2e/` sits outside the crate directory entirely and is
 // therefore not packaged either.
