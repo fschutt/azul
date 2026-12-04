@@ -26,7 +26,7 @@ pub fn finger_is_down(contacts: &[TouchPoint]) -> bool {
 
 /// Handle presses always arm selection; text presses arm it for non-finger input.
 #[must_use]
-pub fn press_selection_anchor(
+pub const fn press_selection_anchor(
     press_on_text: bool,
     press_on_handle: bool,
     finger_down: bool,
@@ -58,7 +58,7 @@ fn node_is_window_drag_region(lw: &LayoutWindow, target: DomNodeId) -> bool {
             crate::solver3::getters::MultiValue::Exact(StyleAppRegion::NoDrag) => return false,
             _ => {}
         }
-        match hierarchy.get(node).and_then(|h| h.parent_id()) {
+        match hierarchy.get(node).and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id) {
             Some(parent) => node = parent,
             None => break,
         }
@@ -124,7 +124,7 @@ pub fn selection_anchor_at_press(
                             if seen > 64 {
                                 break;
                             }
-                            cur = hierarchy.get(n).and_then(|h| h.next_sibling_id());
+                            cur = hierarchy.get(n).and_then(azul_core::styled_dom::NodeHierarchyItem::next_sibling_id);
                         }
                         false
                     });
@@ -223,7 +223,7 @@ extern "C" fn auto_scroll_timer_callback(
                     frame_start.duration_since(last).as_nanos() as f32 / 1_000_000_000.0
                 }
             });
-            state.last_tick = Some(frame_start.clone());
+            state.last_tick = Some(frame_start);
             elapsed
         }
         None => timer_info.callback_info.get_layout_window().frame_step_s(),
@@ -271,22 +271,19 @@ extern "C" fn auto_scroll_timer_callback(
     let anchor_node = callback_info
         .get_focused_node()
         .or_else(|| callback_info.get_deepest_hovered_node());
-    let focused_node = match anchor_node {
-        Some(node) => node,
-        None => return azul_core::callbacks::TimerCallbackReturn::continue_unchanged(),
+    let Some(focused_node) = anchor_node else {
+        return azul_core::callbacks::TimerCallbackReturn::continue_unchanged();
     };
     let dom_id = focused_node.dom;
-    let scroll_parent = match callback_info
+    let Some(scroll_parent) = callback_info
         .get_layout_window()
         .drag_autoscroll_box(focused_node)
         .and_then(|n| n.node.into_crate_internal())
-    {
-        Some(parent_id) => parent_id,
-        None => return azul_core::callbacks::TimerCallbackReturn::continue_unchanged(),
+    else {
+        return azul_core::callbacks::TimerCallbackReturn::continue_unchanged();
     };
-    let scroll_info = match callback_info.get_scroll_node_info(dom_id, scroll_parent) {
-        Some(info) => info,
-        None => return azul_core::callbacks::TimerCallbackReturn::continue_unchanged(),
+    let Some(scroll_info) = callback_info.get_scroll_node_info(dom_id, scroll_parent) else {
+        return azul_core::callbacks::TimerCallbackReturn::continue_unchanged();
     };
     let ancestor_scroll = callback_info
         .get_layout_window()

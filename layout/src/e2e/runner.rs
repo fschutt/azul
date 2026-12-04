@@ -824,9 +824,7 @@ impl Runner {
 
         let frame_start = self.now();
         let due: Vec<TimerId> = self.layout_window.tick_timers(frame_start.clone());
-        let drag_autoscroll_fired = due
-            .iter()
-            .any(|id| *id == azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
+        let drag_autoscroll_fired = due.contains(&azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
 
         let window_handle = RawWindowHandle::Unsupported;
         let gl_context = OptionGlContextPtr::None;
