@@ -3110,8 +3110,10 @@ jobs:
     # Builds the python extension as a separate artifact. Symbols are resolved dynamically at import time.
     name: Build Python extension (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
-    # The macOS build had not finished after 120 minutes on a cold cache (run 45178260225).
-    timeout-minutes: 240
+    # prod-release (one codegen unit + thin LTO) took 137 minutes on the 3-core
+    # macOS runner (run 47245789631); the `pyext` profile compiles the same
+    # binding in parallel units. 120 minutes is the ceiling with a cold cache.
+    timeout-minutes: 120
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
@@ -3129,11 +3131,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/pyext/prod-release
-          key: build-pyext-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+            target/pyext/pyext
+          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
           restore-keys: |
-            build-pyext-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
-            build-pyext-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+            build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
+            build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
 
       - name: Validate build cache
         id: cache-valid
@@ -3198,7 +3200,7 @@ jobs:
 
       - name: Build Python extension
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --profile prod-release -p azul-dll --lib --features="python-extension" --target-dir target/pyext
+        run: cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext
 
       - name: Stage the Python extension
         shell: bash
@@ -3206,9 +3208,9 @@ jobs:
           set -e
           mkdir -p dist-pyext
           case "${{ matrix.os }}" in
-            windows-2022) cp target/pyext/prod-release/azul.dll     dist-pyext/azul.pyd ;;
-            macos-15)     cp target/pyext/prod-release/libazul.dylib dist-pyext/azul.so ;;
-            *)            cp target/pyext/prod-release/libazul.so    dist-pyext/azul.so ;;
+            windows-2022) cp target/pyext/pyext/azul.dll     dist-pyext/azul.pyd ;;
+            macos-15)     cp target/pyext/pyext/libazul.dylib dist-pyext/azul.so ;;
+            *)            cp target/pyext/pyext/libazul.so    dist-pyext/azul.so ;;
           esac
           ls -la dist-pyext
 
@@ -3743,7 +3745,11 @@ jobs:
   e2e_native:
     # AZ_E2E language board on Ubuntu. Sharded by language.
     name: AZ_E2E ${{ matrix.family.key }} (${{ matrix.os }})
-    needs: [build_dll_e2e, ffi_safety_tests, dll_windows_unit_tests, windows_storage_check]
+    # The board tests the DLL artifact; it does not need the unit-test gates.
+    # Waiting for ffi_safety_tests serialized it behind the slowest suite and
+    # skipped every shard when the macOS ribbon unit test failed (run
+    # 47245789631). deploy_pages still requires both gates.
+    needs: [build_dll_e2e, windows_storage_check]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: ${{ matrix.family.experimental }}

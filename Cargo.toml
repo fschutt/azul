@@ -308,6 +308,16 @@ strip = "symbols" # Strip symbols for smallest binary.
 # also runs `strip --strip-debug` on the `.a` as a belt (removes local symbols).
 debug = 0
 
+# CI's `build_pyext` job: the Python extension that goes into the release zip.
+# prod-release's single codegen unit plus thin LTO compiled the half-million-line
+# generated binding for 137 minutes on the 3-core macOS runner (run 47245789631);
+# this keeps the optimisation and abort-on-panic but compiles in parallel units
+# without LTO. The PyPI wheels are built by cibuildwheel and do not use this.
+[profile.pyext]
+inherits = "prod-release"
+lto = false
+codegen-units = 16
+
 # Minimum-size profile: smallest possible binary without losing functionality.
 #   cargo build --profile min-size -p azul-dll --features build-dll
 [profile.min-size]
