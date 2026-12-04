@@ -913,9 +913,10 @@ lang_deps_cleanup() {
       rm -rf "$REPO_ROOT/examples/ocaml/_build"
       ;;
     haskell)
-      rm -rf "$REPO_ROOT/examples/azul-haskell"
+      # Keep examples/azul-haskell and dist-newstyle: the workflow caches the
+      # compiled binding, keyed by the generated Haskell source and the DLL.
+      # Deleting them here threw the cache away after every run.
       rm -f "$REPO_ROOT/examples/haskell/$(basename "$LIB_PATH")"
-      rm -rf "$REPO_ROOT/examples/haskell/dist-newstyle"
       ;;
     pascal)
       rm -f "$REPO_ROOT/examples/pascal/hello-world" "$REPO_ROOT/examples/pascal/hello-world.o"
@@ -1853,14 +1854,19 @@ lang_haskell() {
   (
     set -x
     # Place the generated azul library package in the sibling dir the
-    # cabal.project expects. Clean any stale copy first.
-    rm -rf "$REPO_ROOT/examples/azul-haskell"
-    mkdir -p "$REPO_ROOT/examples/azul-haskell"
-    cp -R "$CODEGEN_DIR"/haskell/. "$REPO_ROOT/examples/azul-haskell/" 2>/dev/null || true
-    # The cbits C shim does `#include "azul.h"` with `include-dirs: cbits`, so
-    # the header must sit inside cbits/ (codegen ships it at target/codegen/azul.h).
-    cp "$CODEGEN_DIR/azul.h" "$REPO_ROOT/examples/azul-haskell/cbits/" 2>/dev/null || true
-    cp "$LIB_PATH" "$REPO_ROOT/examples/azul-haskell/" 2>/dev/null || true
+    # cabal.project expects. Clean any stale copy first, unless the workflow
+    # restored the compiled package from its cache (keyed by the generated
+    # source and the DLL): regenerating it would change every mtime and force
+    # GHC to rebuild the ~200 modules the cache exists to avoid.
+    if [ "${HASKELL_CACHE_HIT:-false}" != "true" ]; then
+      rm -rf "$REPO_ROOT/examples/azul-haskell"
+      mkdir -p "$REPO_ROOT/examples/azul-haskell"
+      cp -R "$CODEGEN_DIR"/haskell/. "$REPO_ROOT/examples/azul-haskell/" 2>/dev/null || true
+      # The cbits C shim does `#include "azul.h"` with `include-dirs: cbits`, so
+      # the header must sit inside cbits/ (codegen ships it at target/codegen/azul.h).
+      cp "$CODEGEN_DIR/azul.h" "$REPO_ROOT/examples/azul-haskell/cbits/" 2>/dev/null || true
+      cp "$LIB_PATH" "$REPO_ROOT/examples/azul-haskell/" 2>/dev/null || true
+    fi
     cp "$LIB_PATH" "$REPO_ROOT/examples/haskell/" 2>/dev/null || true
     cd "$REPO_ROOT/examples/haskell" || exit 1
     # Override the hardcoded extra-lib-dirs (points at a foreign checkout) so the

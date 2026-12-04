@@ -459,6 +459,15 @@ jobs:
         shell: bash
         run: bash scripts/check.sh --only binding-syntax
 
+      - name: Compile the generated C conformance program
+        # The conformance program is C, not a language binding, and this is its
+        # earliest compile. It would have caught the `check`/`CHECK` mismatch and
+        # the Rust-style `null` before the c-cpp board ran (run 47303454653).
+        shell: bash
+        run: |
+          CC="$(command -v clang || command -v gcc || command -v cc)"
+          "$CC" -std=c11 -fsyntax-only -I target/codegen target/codegen/conformance/c/conformance.c
+
   codegen_macos:
     name: Generate bindings (macOS)
     needs: [content_state_lint, documentation_paths]
@@ -2772,8 +2781,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
-      # One OS failing is enough to know the deploy is blocked; stop the other two.
-      fail-fast: true
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
@@ -3019,8 +3028,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
-      # One OS failing is enough to know the deploy is blocked; stop the other two.
-      fail-fast: true
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
@@ -3124,8 +3133,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
-      # One OS failing is enough to know the deploy is blocked; stop the other two.
-      fail-fast: true
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
@@ -3498,8 +3507,8 @@ jobs:
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
-      # One OS failing is enough to know the deploy is blocked; stop the other two.
-      fail-fast: true
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -4096,6 +4105,22 @@ jobs:
           rm -rf e2e-dll
           ls -la target/release/
 
+      - name: Cache the generated Haskell binding
+        # The board compiles the FULL generated binding (~200 modules), not the
+        # hello-world app; that is ~15 minutes on macos-15, while the app itself
+        # runs in under a second. Key the compiled package by the generated
+        # Haskell source and the DLL, so the website run after the branch run
+        # restores it. The first run after a codegen change is still cold.
+        id: haskell-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            examples/azul-haskell
+            examples/haskell/dist-newstyle
+          key: haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('target/codegen/haskell/**', 'target/codegen/azul.h', 'target/release/libazul.*', 'target/release/azul.dll') }}
+          restore-keys: |
+            haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+
       - name: Resolve dynamic library path
         shell: bash
         run: |
@@ -4113,6 +4138,8 @@ jobs:
 
       - name: Language binding board (AZ_E2E, gates shipped tier)
         shell: bash
+        env:
+          HASKELL_CACHE_HIT: ${{ steps.haskell-cache.outputs.cache-hit }}
         run: |
           set -o pipefail
           mkdir -p stats
@@ -4487,6 +4514,22 @@ jobs:
           rm -rf e2e-dll
           ls -la target/release/
 
+      - name: Cache the generated Haskell binding
+        # The board compiles the FULL generated binding (~200 modules), not the
+        # hello-world app; that is ~15 minutes on macos-15, while the app itself
+        # runs in under a second. Key the compiled package by the generated
+        # Haskell source and the DLL, so the website run after the branch run
+        # restores it. The first run after a codegen change is still cold.
+        id: haskell-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            examples/azul-haskell
+            examples/haskell/dist-newstyle
+          key: haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('target/codegen/haskell/**', 'target/codegen/azul.h', 'target/release/libazul.*', 'target/release/azul.dll') }}
+          restore-keys: |
+            haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+
       - name: Resolve dynamic library path
         shell: bash
         run: |
@@ -4504,6 +4547,8 @@ jobs:
 
       - name: Language binding board (AZ_E2E, gates shipped tier)
         shell: bash
+        env:
+          HASKELL_CACHE_HIT: ${{ steps.haskell-cache.outputs.cache-hit }}
         run: |
           set -o pipefail
           mkdir -p stats
@@ -6761,8 +6806,8 @@ jobs:
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     strategy:
-      # One OS failing is enough to know the deploy is blocked; stop the other two.
-      fail-fast: true
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
