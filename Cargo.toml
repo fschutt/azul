@@ -281,6 +281,19 @@ codegen-units = 256
 [profile.pyext-e2e.package.azul-dll]
 opt-level = 0
 
+# The libazul the AZ_E2E language board loads (CI's build_dll_e2e). The board measures
+# behavior, not speed; release's -O3 with line tables spent 74 minutes on the 3-core
+# macOS runner compiling the half-million-line generated binding. The engine keeps
+# release's -O3; the generated binding in azul-dll is -O0 (the same reason as
+# pyext-e2e), the line tables are gone, and the code compiles in many units.
+[profile.e2e-dll]
+inherits = "release"
+debug = false
+codegen-units = 256
+
+[profile.e2e-dll.package.azul-dll]
+opt-level = 0
+
 # An app's end-to-end build (AzDrive's sync scenarios, examples/azul-drive/scripts/e2e_sync.sh):
 # release speed, but the app's own panics unwind. A scenario crashes a sync pass at a named
 # point by unwinding it, and the app catches that and goes on as after a restart; under

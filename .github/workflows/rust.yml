@@ -1506,7 +1506,7 @@ jobs:
   dll_windows_unit_tests:
     # Runs Windows backend unit tests.
     name: azul-dll unit tests (Windows backend)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_windows]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
@@ -1619,7 +1619,7 @@ jobs:
   cross_compile_check:
     # Cross-compile cargo check for 32-bit and exotic targets.
     name: Cross-Compile Check (${{ matrix.target }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
       && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
@@ -1732,7 +1732,7 @@ jobs:
   cross_build_binaries:
     # Cross-builds binaries for additional architectures.
     name: Cross-Build (${{ matrix.target }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
@@ -2070,6 +2070,8 @@ jobs:
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
+    # The old runs finished in 35-43 minutes; 60 is the ceiling, not a target.
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2145,7 +2147,7 @@ jobs:
   # scripts/preflight_contracts.py enforces this.
   miri:
     name: Run Miri
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -2171,7 +2173,7 @@ jobs:
   test_heavy:
     # Runs Miri and Reftests.
     name: Run Heavy Tests (Miri + Reftests)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -2411,12 +2413,14 @@ jobs:
   coverage:
     # Code coverage.
     name: Code Coverage
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check]
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
       && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
           || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
+    # The old runs finished in ~82 minutes; 120 is the ceiling, not a target.
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2478,7 +2482,7 @@ jobs:
   ffi_safety_tests:
     # FFI safety and leak regression tests on Ubuntu and macOS.
     name: FFI Safety Tests (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
@@ -2642,7 +2646,7 @@ jobs:
   c_compile_check:
     # Checks if azul.h compiles and links with various C compilers.
     name: C FFI Compile (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
@@ -2719,7 +2723,7 @@ jobs:
   export_code_e2e:
     # Export code E2E tests for C/C++/Rust/Python.
     name: Export-Code E2E (rust/c/cpp/python)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -2762,12 +2766,13 @@ jobs:
   build_lib:
     # Builds the lean libazul.
     name: Build lean libazul (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
+      # One OS failing is enough to know the deploy is blocked; stop the other two.
+      fail-fast: true
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
@@ -3008,12 +3013,13 @@ jobs:
   build_azuldbg:
     # Builds the azuldbg swap-in library.
     name: Build azuldbg swap-in (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
+      # One OS failing is enough to know the deploy is blocked; stop the other two.
+      fail-fast: true
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
@@ -3109,7 +3115,7 @@ jobs:
   build_pyext:
     # Builds the python extension as a separate artifact. Symbols are resolved dynamically at import time.
     name: Build Python extension (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     # prod-release (one codegen unit + thin LTO) took 137 minutes on the 3-core
     # macOS runner (run 47245789631); the `pyext` profile compiles the same
     # binding in parallel units. 120 minutes is the ceiling with a cold cache.
@@ -3117,7 +3123,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
+      # One OS failing is enough to know the deploy is blocked; stop the other two.
+      fail-fast: true
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
@@ -3490,7 +3497,8 @@ jobs:
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
-      fail-fast: false
+      # One OS failing is enough to know the deploy is blocked; stop the other two.
+      fail-fast: true
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -3505,12 +3513,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/release
+            target/e2e-dll
             target/pyext-e2e/pyext-e2e
-          key: e2e-dll-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
           restore-keys: |
-            e2e-dll-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
-            e2e-dll-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+            e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-
+            e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
 
       - name: Validate build cache
         id: cache-valid
@@ -3522,16 +3530,16 @@ jobs:
           # The dll, and on Linux and macOS the Python extension too: a cache restored by a key
           # prefix may come from a run that kept the extension elsewhere.
           case "${{ matrix.os }}" in
-            ubuntu-22.04) F="target/release/libazul.so";    P="target/pyext-e2e/pyext-e2e/libazul.so" ;;
-            macos-15)     F="target/release/libazul.dylib"; P="target/pyext-e2e/pyext-e2e/libazul.dylib" ;;
-            windows-2022) F="target/release/azul.dll";      P="$F" ;;
+            ubuntu-22.04) F="target/e2e-dll/e2e-dll/libazul.so";    P="target/pyext-e2e/pyext-e2e/libazul.so" ;;
+            macos-15)     F="target/e2e-dll/e2e-dll/libazul.dylib"; P="target/pyext-e2e/pyext-e2e/libazul.dylib" ;;
+            windows-2022) F="target/e2e-dll/e2e-dll/azul.dll";      P="$F" ;;
           esac
           if [ -f "$F" ] && [ -f "$P" ]; then
             echo "Cache valid - $F and $P exist"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Cache restored but $F or $P missing - rebuilding"
-            rm -rf target/release target/pyext-e2e/pyext-e2e
+            rm -rf target/e2e-dll target/pyext-e2e/pyext-e2e
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -3560,20 +3568,22 @@ jobs:
         with:
           os: ${{ runner.os }}
 
-      - name: Build azul-dll (release, dynamic, debug-server)
+      - name: Build azul-dll (e2e-dll profile, dynamic, debug-server)
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --release -p azul-dll --features build-dll,debug-server,alloc-stats
+        # The e2e-dll profile (Cargo.toml): the board measures behavior, not speed.
+        # release's -O3 with line tables spent 74 minutes on the 3-core macOS runner.
+        run: cargo build --profile e2e-dll -p azul-dll --features build-dll,debug-server,alloc-stats --target-dir target/e2e-dll
 
       # The Python extension below is a second build of the whole tree in a folder of its own.
-      # The release build's intermediate files are not needed past here (only its library is):
+      # The e2e DLL's intermediate files are not needed past here (only its library is):
       # they go before it, and the step logs the disk around that.
-      - name: Free the release build's intermediate files
+      - name: Free the e2e DLL's intermediate files
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os != 'windows-2022'
         shell: bash
         run: |
           df -h .
-          du -sh target/release 2>/dev/null || true
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          du -sh target/e2e-dll 2>/dev/null || true
+          rm -rf target/e2e-dll/e2e-dll/deps target/e2e-dll/e2e-dll/build target/e2e-dll/e2e-dll/incremental target/e2e-dll/e2e-dll/.fingerprint
           df -h .
 
       # Same Python as the e2e leg's `Set up Python` (the extension is built
@@ -3617,13 +3627,13 @@ jobs:
               || cp target/pyext-e2e/pyext-e2e/libazul.so e2e-dll/release/azul-pyext.so
           fi
           if [ "${{ matrix.os }}" = "macos-15" ]; then
-            cp target/release/libazul.dylib e2e-dll/release/
+            cp target/e2e-dll/e2e-dll/libazul.dylib e2e-dll/release/
           elif [ "${{ matrix.os }}" = "windows-2022" ]; then
-            cp target/release/azul.dll        e2e-dll/release/
-            cp target/release/azul.dll.lib    e2e-dll/release/ 2>/dev/null || true
-            cp target/release/azul.dll.lib    e2e-dll/release/azul.lib 2>/dev/null || true
+            cp target/e2e-dll/e2e-dll/azul.dll        e2e-dll/release/
+            cp target/e2e-dll/e2e-dll/azul.dll.lib    e2e-dll/release/ 2>/dev/null || true
+            cp target/e2e-dll/e2e-dll/azul.dll.lib    e2e-dll/release/azul.lib 2>/dev/null || true
           else
-            cp target/release/libazul.so e2e-dll/release/
+            cp target/e2e-dll/e2e-dll/libazul.so e2e-dll/release/
           fi
           for f in e2e-dll/release/*.so e2e-dll/release/*.dylib; do
             [ -f "$f" ] && strip -S "$f" 2>/dev/null || true
@@ -3641,7 +3651,7 @@ jobs:
   e2e_headless:
     # Runs headless engine E2E JSON scenarios.
     name: E2E Headless (e2e/*.json)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     timeout-minutes: 30
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
@@ -4151,7 +4161,9 @@ jobs:
     # Runs the AZ_E2E language board on Windows and macOS. The scripting shards
     # are conditionally skipped on feature branches to save runner costs.
     name: AZ_E2E ${{ matrix.family.key }} (${{ matrix.os }})
-    needs: [e2e_native, build_dll_e2e]
+    # It reads its own OS artifact; waiting for the Ubuntu board serialized two
+    # hour-long boards. deploy_pages still requires both.
+    needs: [build_dll_e2e]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: ${{ matrix.family.experimental }}
@@ -4539,7 +4551,7 @@ jobs:
   build_mobile:
     # Builds mobile libazul for iOS and Android.
     name: Mobile libazul (${{ matrix.label }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos]
     timeout-minutes: 45
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
@@ -5011,7 +5023,7 @@ jobs:
   build_website_skeleton:
     # Builds the initial website skeleton with placeholder binaries.
     name: Build Website Skeleton
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -6748,7 +6760,8 @@ jobs:
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
+      # One OS failing is enough to know the deploy is blocked; stop the other two.
+      fail-fast: true
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     steps:
