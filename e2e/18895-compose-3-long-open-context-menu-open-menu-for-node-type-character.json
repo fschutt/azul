@@ -2,7 +2,7 @@
   "_source_hash": "5ec5ed9a001a5499",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_buffer_matches_oracle_longpress_menu_select_type_5ec5ed9a",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, click a text node to focus it, select all with ctrl+a, type a character, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, click a text node to focus it, select all with ctrl+a, type a character, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -163,6 +163,5 @@
       "vs": "s4",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }
