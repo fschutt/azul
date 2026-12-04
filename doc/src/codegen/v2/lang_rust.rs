@@ -5220,7 +5220,7 @@ impl RustGenerator {
         // Windows this was 12,852 warnings in a 12 MB log; no test issue was
         // behind them. The outer attribute covers the whole test module.
         builder.line("#[cfg(test)]");
-        builder.line("#[allow(unused_qualifications)]");
+        builder.line("#[allow(unused_qualifications, unreachable_pub)]");
         builder.line("mod generated_tests {");
         builder.indent();
         builder.line("use super::*;");
