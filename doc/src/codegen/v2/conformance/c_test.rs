@@ -132,3 +132,33 @@ fn the_process_wide_byte_count_is_read_after_a_quiet_longer_than_the_font_savers
         "the count must stay unchanged for 250 ms (five polls of the font saver), it is {quiet_ms} ms:\n{body}"
     );
 }
+
+/// The host-invoker declarations must use azul.h's `DLLIMPORT` macro. A bare
+/// `dllimport` is a Windows-only storage class; on Linux and macOS it is an
+/// unknown type name, and the conformance program did not compile there
+/// (AZ_E2E c-cpp, 2026-12-04).
+#[test]
+fn the_host_invoker_declarations_use_the_cross_platform_import_macro() {
+    let (_ir, plan, program) = rendered();
+    assert!(
+        !program.contains("extern dllimport "),
+        "a bare `dllimport` does not compile off Windows:\n{}",
+        program
+            .lines()
+            .filter(|line| line.contains("dllimport"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        !plan.callbacks.is_empty(),
+        "the plan has no callbacks to declare"
+    );
+    for c in &plan.callbacks {
+        let decl = format!(
+            "extern DLLIMPORT {} {}(uint64_t handle);",
+            c_type(&c.wrapper),
+            c.from_handle
+        );
+        assert!(program.contains(&decl), "missing declaration: {decl}");
+    }
+}

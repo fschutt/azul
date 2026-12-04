@@ -271,8 +271,10 @@ pub fn render(plan: &ConformancePlan) -> String {
     );
 
     // The host-invoker entry points libazul exports but azul.h does not declare.
+    // `DLLIMPORT` is azul.h's cross-platform macro (empty off Windows); a bare
+    // `dllimport` is a type name on every non-Windows compiler.
     for c in &plan.callbacks {
-        let _ = writeln!(o, "extern dllimport {} {}(uint64_t handle);", c_type(&c.wrapper), c.from_handle);
+        let _ = writeln!(o, "extern DLLIMPORT {} {}(uint64_t handle);", c_type(&c.wrapper), c.from_handle);
     }
     let _ = writeln!(o);
 
