@@ -116,6 +116,7 @@ pub mod find;
 pub mod flow_rules;
 pub mod follow;
 pub mod history;
+pub mod icons;
 pub mod insets;
 pub mod l10n_check;
 pub mod migrate;

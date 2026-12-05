@@ -418,21 +418,33 @@ pub fn trusted_roots_pem() -> Vec<String> {
     }
 }
 
-/// Adds the kit's icons to azul's Material ones. Without the `haiku-icons` feature there are
-/// none: every theme draws Material icons. With it, Haiku's icons (`azul_icons_haiku`) come
-/// before the Material ones while the app theme is flora. A theme switch in the settings page
-/// changes them at once. Under flat they are not used. [`app_config`] calls this. An app that
-/// builds its own `AppConfig` calls it too.
+/// Adds the kit's icons to azul's Material ones. These are its own vector icons for names the
+/// Material font lacks ([`crate::icons::KIT_SVG_ICONS`], `function` for fx), drawn under every
+/// theme in the ink of their node. With the `haiku-icons` feature Haiku's icons
+/// (`azul_icons_haiku`) come before the Material ones while the app theme is flora. A theme
+/// switch in the settings page changes them at once. Under flat they are not used.
+/// [`app_config`] calls this. An app that builds its own `AppConfig` calls it too.
 pub fn add_kit_icons(config: &mut AppConfig) {
+    use azul::{vec::U8VecRef, window::IconMeta};
+
+    for (name, svg) in crate::icons::KIT_SVG_ICONS {
+        let svg = svg.as_bytes();
+        if !config.icon_provider.register_svg_icon(
+            crate::icons::KIT_PACK,
+            *name,
+            U8VecRef::from(svg),
+            IconMeta::create_for_svg(U8VecRef::from(svg)),
+        ) {
+            eprintln!("[azul-appkit] the icon `{name}` did not register");
+        }
+    }
     #[cfg(feature = "haiku-icons")]
     azul_icons_haiku::register(&mut config.icon_provider);
-    #[cfg(not(feature = "haiku-icons"))]
-    let _ = config;
 }
 
-/// Takes the kit's icons out of `config` again: for an app whose design draws azul's
-/// monochrome Material icons under flora too. Without the `haiku-icons` feature there is
-/// nothing to take out.
+/// Takes Haiku's icons out of `config` again: for an app whose design draws azul's monochrome
+/// Material icons under flora too. Without the `haiku-icons` feature there is nothing to take
+/// out. The kit's own vector icons stay: no Material icon takes their place.
 pub fn remove_kit_icons(config: &mut AppConfig) {
     #[cfg(feature = "haiku-icons")]
     config.icon_provider.unregister_pack(azul_icons_haiku::PACK);

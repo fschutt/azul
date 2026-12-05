@@ -1,7 +1,8 @@
 //! Every icon an app asks for must be a Material icon that azul draws. A name the icon set
 //! lacks draws nothing and says nothing: an empty box where the picture belongs. This sweep
 //! reads the source of the kit and of every app. It checks each icon name it finds against the
-//! names azul registers (`material-icons`, the list azul-layout's `icons` feature registers).
+//! names azul registers (`material-icons`, the list azul-layout's `icons` feature registers)
+//! and the kit's own vector icons ([`crate::icons::KIT_SVG_ICONS`]).
 //!
 //! A string literal stands for an icon name when it is
 //!
@@ -596,7 +597,9 @@ fn every_icon_an_app_asks_for_is_a_material_icon_azul_draws() {
     let dom = fs::read_to_string(engine.join("core/src/dom.rs")).expect("core's dom.rs");
     collect_signatures(&code_of(&dom), &mut signatures);
 
-    let (checked, unknown) = unknown_icons(&apps, &signatures, &material_names());
+    let mut known = material_names();
+    known.extend(crate::icons::KIT_SVG_ICONS.iter().map(|(name, _)| *name));
+    let (checked, unknown) = unknown_icons(&apps, &signatures, &known);
     assert!(checked > 500, "only {checked} icon names found: the sweep has gone blind");
     assert!(
         unknown.is_empty(),
@@ -718,5 +721,31 @@ fn the_names_azul_registers_are_the_material_icons() {
     }
     for name in ["plus", "pies", "envelope_open", "Folder_mail"] {
         assert!(!known.contains(name), "`{name}` is not");
+    }
+}
+
+#[test]
+fn the_kit_draws_only_names_the_material_font_lacks() {
+    let material = material_names();
+    for (name, _) in crate::icons::KIT_SVG_ICONS {
+        assert!(!material.contains(name), "`{name}` is a Material icon: the kit's would shadow it");
+    }
+    assert!(
+        crate::icons::KIT_SVG_ICONS.iter().any(|(name, _)| *name == "function"),
+        "fx is the kit's `function`: the classic Material font has only the sigma, `functions`"
+    );
+    assert!(material.contains("functions"));
+}
+
+/// An icon of the kit is a Material-style document: the 24 unit grid, painted in
+/// `currentColor` only, so that it takes the ink of its node as a glyph does.
+#[test]
+fn a_kit_icon_is_a_24_unit_svg_in_current_color_alone() {
+    for (name, svg) in crate::icons::KIT_SVG_ICONS {
+        assert!(svg.contains("viewBox=\"0 0 24 24\""), "`{name}`: the 24 unit grid");
+        assert!(svg.contains("stroke=\"currentColor\""), "`{name}`: painted in currentColor");
+        assert!(svg.contains("fill=\"none\""), "`{name}`: a stroke, no fill");
+        assert!(!svg.contains('#'), "`{name}`: no colour of its own");
+        assert!(svg.contains("stroke-width=\"2\""), "`{name}`: the 2 unit stroke of the Material icons");
     }
 }
