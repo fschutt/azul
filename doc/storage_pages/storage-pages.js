@@ -23,6 +23,12 @@
     }
   }
 
+  // The dropdown of the C++ standards has no visible label of its own.
+  var standards = document.querySelectorAll('.sp-langbar select.dialect-select');
+  for (var k = 0; k < standards.length; k++) {
+    standards[k].setAttribute('aria-label', 'C++ standard');
+  }
+
   if (window.AzulLangPicker) {
     window.AzulLangPicker.onChange(show);
     show(window.AzulLangPicker.getLang());

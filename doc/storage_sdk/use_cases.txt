@@ -30,7 +30,7 @@ title Keep a folder in sync
 text Pair a local folder with a path in a space. Changes travel both ways.
 let client = StorageClient.connect("default")
 let space = client.open_space("notes")
-let folder = space.add_sync_folder("/home/ana/Notes", "notes", SyncMode.TwoWay)
+let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
 let status = folder.status()
 say "waiting: " status.pending ", conflicts: " status.conflicts
 end
