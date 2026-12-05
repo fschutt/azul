@@ -79,6 +79,7 @@
 //!   heading and what it does, two columns, sections, facts).
 //! - `docs_ui` (feature `azul`): the open documents as sidebar rows (sync pie, collaboration icon, the
 //!   "New or open" row) and the decoding of what the sidebar reports about them.
+//! - `command_line_rules`: what a search line's text asks for, a search or a `/command` the app registered
 //! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
 //!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
 //! - `shell` (feature `azul`): the window the document apps stand in, written once: the phone rule, the pads that keep the frame
@@ -107,6 +108,7 @@ pub mod args;
 pub mod arrive;
 pub mod azlin_config;
 pub mod client_health;
+pub mod command_line_rules;
 pub mod css;
 pub mod csv;
 pub mod data;
