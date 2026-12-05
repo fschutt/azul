@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -116,6 +117,29 @@ class Data(unittest.TestCase):
         self.assertEqual((scenes[0]["pixel_width"], scenes[0]["pixel_height"]), (80, 156))
         self.assertEqual((scenes[1]["pixel_width"], scenes[1]["pixel_height"]), (120, 70))
 
+    def test_a_filter_names_apps_platforms_and_scenes(self):
+        m = small()
+        self.assertIsNone(ss.parse_only(m, ""))
+        self.assertEqual(ss.parse_only(m, "docs"), {("docs", "mobile-1"), ("docs", "desktop-1"), ("docs", "desktop-2")})
+        self.assertEqual(ss.parse_only(m, "docs/desktop"), {("docs", "desktop-1"), ("docs", "desktop-2")})
+        self.assertEqual(ss.parse_only(m, "docs/mobile-1, docs/desktop-2"), {("docs", "mobile-1"), ("docs", "desktop-2")})
+        self.assertEqual([s["id"] for _, s in ss.scenes_of(m, ss.parse_only(m, "docs/desktop-2"))], ["desktop-2"])
+
+    def test_a_filter_that_names_nothing_is_refused(self):
+        m = small()
+        for text, message in (("sheets", "no app has the slug 'sheets'"), ("docs/mobile-9", "'docs/mobile-9' names no scene")):
+            with self.assertRaises(ss.DataError) as raised:
+                ss.parse_only(m, text)
+            self.assertIn(message, str(raised.exception))
+
+    def test_an_option_is_taken_from_the_arguments_or_the_environment(self):
+        argv = ["site_screens.py", "run", "--jobs", "3", "a"]
+        self.assertEqual(ss.take_option(argv, "--jobs"), "3")
+        self.assertEqual(argv, ["site_screens.py", "run", "a"])
+        with unittest.mock.patch.dict(os.environ, {"SITE_SCREENS_ONLY": "docs"}):
+            self.assertEqual(ss.take_option(argv, "--only", "SITE_SCREENS_ONLY"), "docs")
+        self.assertIsNone(ss.take_option(argv, "--only"))
+
     def assert_refused(self, text, message):
         with self.assertRaises(ss.DataError) as raised:
             small(text)
@@ -208,6 +232,14 @@ class Scenarios(unittest.TestCase):
         app = m["app"][0]
         self.assertEqual(ss.app_args(m, app, app["scene"][0]), ["--sample", "--size", "40x88", "--theme", "flora", "--mode", "light"])
         self.assertEqual(ss.app_args(m, app, app["scene"][2])[-2:], ["--screen", "normal"])
+
+    def test_only_the_named_scenes_get_a_scenario(self):
+        m = small()
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(m, d, ss.parse_only(m, "docs/desktop-2"))
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+            self.assertEqual([p["scene"] for p in plan], ["desktop-2"])
+            self.assertEqual(sorted(p.name for p in (pathlib.Path(d) / "docs").iterdir()), ["desktop-2.json"])
 
     def test_the_scenario_files_and_the_plan_are_written(self):
         m = small()
@@ -314,6 +346,31 @@ class Pictures(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("docs: ", err)
         self.assertIn("the budget of an app is 100", err)
+
+    def test_a_packed_folder_keeps_the_other_pictures_and_gets_its_manifest_when_complete(self):
+        self.put_all()
+        only = ss.parse_only(self.m, "docs/desktop")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ss.cmd_pack(self.m, self.shots, self.out, only), 0)
+        self.assertTrue((self.out / "docs" / "desktop-1.webp").is_file())
+        self.assertFalse((self.out / "docs" / "mobile-1.webp").exists())
+        self.assertFalse((self.out / "docs" / "screens.json").exists(), "no manifest while a picture is missing")
+        only = ss.parse_only(self.m, "docs/mobile-1")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ss.cmd_pack(self.m, self.shots, self.out, only), 0)
+        manifest = json.loads((self.out / "docs" / "screens.json").read_text())
+        self.assertEqual([e["id"] for e in manifest["screens"]], ["mobile-1", "desktop-1", "desktop-2"])
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_partial_check_holds_only_the_named_scenes(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        (self.out / "docs" / "desktop-2.webp").write_bytes(b"not a picture")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(ss.cmd_check(self.m, self.out, ss.parse_only(self.m, "docs/mobile")), 0)
+            self.assertEqual(ss.cmd_check(self.m, self.out, ss.parse_only(self.m, "docs/desktop-2")), 1)
+        self.assertIn("docs desktop-2 (Insert)", err.getvalue())
 
     def test_the_gate_names_what_the_manifest_gets_wrong(self):
         self.put_all()
@@ -428,6 +485,29 @@ class Runs(unittest.TestCase):
         # the pictures have the declared size, so they pack
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ss.cmd_pack(self.m, self.shots, self.tmp / "packed"), 0)
+
+    def test_scenes_run_at_the_same_time_and_report_in_the_order_of_the_plan(self):
+        self.app()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_run(self.m, self.bins, self.out, self.shots, jobs=3)
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertIn("3 scene(s)", out.getvalue())
+        self.assertIn("with 3 job(s)", out.getvalue())
+        for scene in ("mobile-1", "desktop-1", "desktop-2"):
+            self.assertEqual(len(list((self.shots / "docs" / scene).glob("*.png"))), 1)
+
+    def test_a_failing_scene_of_a_parallel_run_is_named(self):
+        self.m["app"][0]["scene"][1]["args"] = ["--fail"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        self.app()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_run(self.m, self.bins, self.out, self.shots, jobs=3)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue().count("FAIL docs"), 1)
+        self.assertIn("FAIL docs desktop-1: exit 3, 0 picture(s)", err.getvalue())
 
     def test_a_failing_scene_is_named_and_the_others_still_run(self):
         self.m["app"][0]["scene"][0]["args"] = ["--fail"]

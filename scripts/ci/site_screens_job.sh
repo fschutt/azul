@@ -10,6 +10,9 @@
 #   3. It writes one scenario per scene (scripts/site_screens.py scenarios) and runs each in its app on the headless backend.
 #   4. It packs the pictures as lossy WebP with one screens.json per app, and runs the gate on size, structure and bytes.
 #
+# For a try with a few scenes, set SITE_SCREENS_ONLY (for example docs,sheets/desktop,present/mobile-2) and
+# SITE_SCREENS_JOBS (scenes at the same time). The result of such a run is not for the site.
+#
 # The result is the folder SITE_SCREENS_OUT (default site-screens/): <slug>/<platform>-<n>.webp and <slug>/screens.json.
 # A failed scene fails the job, and the log names the scene.
 # The log has one line `PHASE <name> SECONDS: <n>` for each phase.
@@ -38,6 +41,9 @@ fi
 phase setup
 
 python3 scripts/site_screens.py check-data
+if [ -n "${SITE_SCREENS_ONLY:-}" ]; then
+  echo "site screens: a partial run (SITE_SCREENS_ONLY=$SITE_SCREENS_ONLY): its result is not for the site"
+fi
 
 rm -rf "$WORK" "$OUT"
 mkdir -p "$LINK" "$WORK/shots"
