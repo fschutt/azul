@@ -1399,6 +1399,8 @@ def e2e_session(args):
                 if args.platform == "android":
                     text = dev.adb("logcat", "-d", "-v", "threadtime", timeout=120)
                     dev.save_log(f"reconcile-{name}.txt", "\n".join(l for l in text.splitlines() if "[reconcile]" in l))
+                    # what the engine's keyring and the app say about the device key: the way back when an identity never loads
+                    dev.save_log(f"keyring-{name}.txt", "\n".join(l for l in text.splitlines() if "[keyring]" in l or "[azmeet]" in l))
             data = answer.get("data") if isinstance(answer, dict) else None
             results = (data or {}).get("results") if isinstance(data, dict) else None
             if results is None and isinstance(data, dict) and isinstance(data.get("value"), dict):
