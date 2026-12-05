@@ -103,7 +103,7 @@ external = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
-id = "storage-server"
+id = "storage"
 name = "Storage Server"
 accent = "pink"
 status = "planned"
@@ -113,14 +113,14 @@ beta = true
 title = "About"
 
 [[product.group.page]]
-id = "storage-server"
+id = "storage"
 title = "Overview"
-href = "/storage-server"
+href = "/storage"
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
-id = "storage-sdk"
-name = "Storage SDK"
+id = "sdk"
+name = "Sync SDK"
 accent = "red"
 status = "planned"
 beta = true
@@ -129,13 +129,13 @@ beta = true
 title = "About"
 
 [[product.group.page]]
-id = "storage-sdk"
+id = "sdk"
 title = "Overview"
-href = "/storage-sdk"
+href = "/sdk"
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
-id = "wasm-ci"
+id = "ci"
 name = "WASM CI"
 accent = "violet"
 status = "planned"
@@ -145,16 +145,12 @@ beta = true
 title = "About"
 
 [[product.group.page]]
-id = "wasm-ci"
+id = "ci"
 title = "Overview"
-href = "/wasm-ci"
+href = "/ci"
 
 # ---------------------------------------------------------------------------------------------
 # Old addresses. Each one stays alive and forwards to its new home.
-[[redirect]]
-from = "/os"
-to = "/storage-server"
-
 [[redirect]]
 from = "/ws"
 to = "/"

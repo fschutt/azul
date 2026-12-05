@@ -2977,7 +2977,7 @@ fn run(me: MeetState) {
         .with_theme(AzString::from(theme.name()))
         .with_mode(mode_option(mode.index()));
     crate::l10n::register(&mut config);
-    // The kit's icons: Haiku's under flora, Material under flat.
+    // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     kit::add_kit_icons(&mut config);
     // The rooms and the call a phone cannot be started with (no meeting server in a scenario): the
     // scenario files and the debug server load them through ops.
