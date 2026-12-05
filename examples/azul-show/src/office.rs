@@ -1,8 +1,8 @@
 //! The edge to PowerPoint: AzShow's [`Deck`] and the neutral `azoffice::pptx::Deck`, both ways.
 //!
-//! `azoffice` reads and writes the `.pptx` file; this module only maps. A slide unit is half a point (the slide is 1080 units
-//! tall, 7.5 inches of 540 points), so one unit is 6 350 EMU and a 16:9 deck is exactly PowerPoint's wide size. No azul types are
-//! used here: the mapping is tested without a window.
+//! `azoffice` reads and writes the `.pptx` file. This module only maps. A slide unit is half a point: the slide is 1080 units tall, which
+//! is 540 points or 7.5 inches. One unit is 6,350 EMU, so a 16:9 deck is exactly PowerPoint's wide size. The mapping uses no azul types
+//! and is tested without a window.
 
 use std::collections::HashMap;
 

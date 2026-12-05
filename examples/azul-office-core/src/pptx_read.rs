@@ -1,10 +1,10 @@
 //! PowerPoint files read into the small deck model of [`crate::pptx`].
 //!
-//! The package is checked first ([`crate::package::open`]). The viewer's parser then resolves what a presentation spreads over its
-//! masters, layouts, groups and themes into shapes with a place, a fill, an outline and runs; this module maps those: text boxes
-//! and placeholders, geometric shapes with text inside, pictures, tables of text, the notes, the background colour, the hidden flag
-//! and the three transitions both programs have. Charts, media, animations and the master itself are not read; [`crate::report`]
-//! counts them from the package, so the person is told.
+//! The package is checked first ([`crate::package::open`]). Then the viewer's parser resolves what a presentation spreads over its masters,
+//! layouts, groups and themes into shapes. Each shape has a place, a fill, an outline and runs. This module maps them: text boxes and
+//! placeholders, geometric shapes with text inside, pictures, tables of text, the notes, the background color, the hidden flag and the
+//! three transitions both programs have. Charts, media, animations and the master itself are not read. [`crate::report`] counts
+//! them from the package, so the person is told.
 
 use pptx_model::{Bullet, Fill, Presentation, SlideElement, TextBody as ModelBody, TextRun};
 

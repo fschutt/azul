@@ -1,0 +1,74 @@
+use std::io::{Cursor, Write};
+
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+use super::*;
+use crate::package::{open, read_part, STANDARD};
+
+fn zip_of(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in parts {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+const HEAD: &str = "<?xml version=\"1.0\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">";
+const FONTS: &str = "<fonts count=\"1\"><font><sz val=\"10\"/></font></fonts>";
+const FILLS: &str = "<fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills>";
+const BORDERS: &str = "<borders count=\"1\"><border/></borders>";
+const CELL_XFS: &str = "<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs>";
+
+fn text(file: &[u8], name: &str) -> String {
+    String::from_utf8(read_part(file, name, 1 << 20).unwrap()).unwrap()
+}
+
+#[test]
+fn a_style_sheet_that_leaves_collections_out_gets_them_in_the_schema_order() {
+    // a writer that leaves cellStyleXfs, cellStyles and dxfs out, and puts the colors after the xfs
+    let styles = format!("{HEAD}{FONTS}{FILLS}{BORDERS}{CELL_XFS}<colors><indexedColors/></colors></styleSheet>");
+    let file = zip_of(&[("xl/workbook.xml", "<workbook/>"), ("xl/styles.xml", &styles), ("xl/worksheets/sheet1.xml", "<worksheet/>")]);
+    let fixed = repair(&file).expect("a repair");
+    let xml = text(&fixed, "xl/styles.xml");
+    roxmltree::Document::parse(&xml).unwrap();
+    let at = |name: &str| xml.find(&format!("<{name}")).unwrap_or_else(|| panic!("{name} is missing in {xml}"));
+    let order = ["fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors"];
+    let positions: Vec<usize> = order.iter().map(|n| at(n)).collect();
+    let mut sorted = positions.clone();
+    sorted.sort_unstable();
+    assert_eq!(positions, sorted, "in the order of the schema: {xml}");
+    // what the file had is the file's own, and the other parts are as they were
+    assert!(xml.contains(FONTS) && xml.contains(CELL_XFS));
+    assert_eq!(text(&fixed, "xl/workbook.xml"), "<workbook/>");
+    assert_eq!(text(&fixed, "xl/worksheets/sheet1.xml"), "<worksheet/>");
+    assert!(open(&fixed, &STANDARD).is_ok());
+}
+
+#[test]
+fn a_style_sheet_that_is_whole_is_left_alone() {
+    let mut styles = String::from(HEAD);
+    for (name, _) in COLLECTIONS.iter() {
+        styles.push_str(&format!("<{name} count=\"0\"/>"));
+    }
+    styles.push_str("</styleSheet>");
+    assert!(repair(&zip_of(&[("xl/styles.xml", &styles)])).is_none());
+}
+
+#[test]
+fn files_the_repair_does_not_understand_come_back_as_none() {
+    assert!(repair(b"not a zip").is_none());
+    assert!(repair(&zip_of(&[("xl/workbook.xml", "<workbook/>")])).is_none(), "no style sheet: the importer says so itself");
+    assert!(repair(&zip_of(&[("xl/styles.xml", "<styleSheet/>")])).is_none(), "no closing tag to put anything before");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("xl/styles.xml", SimpleFileOptions::default()).unwrap();
+    zip.write_all(&[0xFF, 0xFE, 0x00]).unwrap();
+    assert!(repair(&zip.finish().unwrap().into_inner()).is_none(), "no UTF-8");
+}
+
+#[test]
+fn an_element_is_found_by_its_whole_name() {
+    assert_eq!(find_element("<cellStyleXfs count=\"1\"/>", "cellStyles"), None);
+    assert_eq!(find_element("<cellStyles count=\"1\"/>", "cellStyles"), Some(0));
+    assert_eq!(find_element("<a><cellXfs>", "cellXfs"), Some(3));
+}

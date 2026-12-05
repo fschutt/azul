@@ -1,8 +1,8 @@
 //! What a file has that the apps do not keep, as a list the app says in plain words.
 //!
-//! The report reads the package itself (which parts it holds, how often a marker occurs in the main part), not the model a
-//! library builds, so it is true whatever library read the file. A [`Feature`] is one thing a person would miss; the app has one
-//! sentence per feature (`kit-office-lost-<name>`, with the count).
+//! The report reads the package itself: which parts it holds and how often a marker occurs in the main part. It does not read the model
+//! a library builds, so it is true whatever library read the file. A [`Feature`] is one thing a person would miss. The kit has one
+//! sentence per feature, `kit-office-lost-<name>`, with the count.
 
 use crate::package::{count_marker, read_part, Package};
 

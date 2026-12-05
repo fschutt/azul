@@ -1,13 +1,12 @@
 //! A Word document as the small model AzWriter edits, and the writer that makes the `.docx` file from it.
 //!
-//! The model mirrors what the editor's `RichTextDoc` holds (headings, paragraphs, runs with their formats, lists, check items, quotes,
-//! code, rules, pictures, page breaks, tables of text) and nothing more, so the app maps between the two in a few lines and every
-//! feature of the model has a place in the file. Word features the model has no place for are named by `crate::report`, not
-//! guessed at here.
+//! The model mirrors what the editor's `RichTextDoc` holds: headings, paragraphs, runs with their formats, lists, check items, quotes,
+//! code, rules, pictures, page breaks and tables of text. It holds nothing more. The app maps between the two in a few lines, and every
+//! feature of the model has a place in the file. Word features the model has no place for are named by `crate::report`.
 //!
-//! The writer is ours: a zip of eight small parts with the parts' elements in the order the schema asks for (Word is strict about it,
-//! LibreOffice is not). It writes styles for the headings, the quote, the code block and the table grid, and the numbering for the
-//! bullets, the numbers and the check items.
+//! The writer is ours. It writes a zip of a few small parts. The elements of each part stand in the order the schema asks for, because
+//! Word is strict about it and LibreOffice is not. It writes styles for headings, quotes, code blocks and the table grid, and the
+//! numbering for bullets, numbers and check items.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write};

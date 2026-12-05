@@ -1,9 +1,11 @@
 //! A PowerPoint deck as the small model AzShow edits, and the writer that makes the `.pptx` file from it.
 //!
-//! The model is what a slide of AzShow holds: shapes with a place on the slide (text boxes and placeholders, geometric shapes with
-//! text inside, pictures, tables of text, groups), the speaker notes, a background colour and the hidden flag. Places are in EMU
-//! (914 400 to the inch, 12 700 to the point) as in the file; the app maps them to its own slide units. The writer is ours: a master,
-//! one layout and a theme that every slide uses, the slides with every shape placed by an explicit position, and the notes pages.
+//! The model is what a slide of AzShow holds. Shapes have a place on the slide: text boxes and placeholders, geometric shapes with text
+//! inside, pictures, tables of text and groups. A slide also has speaker notes, a background color and a hidden flag. Places are in EMU,
+//! as in the file: 914,400 to the inch and 12,700 to the point. The app maps them to its own slide units.
+//!
+//! The writer is ours. It writes one master, one layout and one theme that every slide uses, the slides with every shape at an explicit
+//! position, and the notes pages.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write};

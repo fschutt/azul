@@ -1,6 +1,6 @@
 use super::*;
 use crate::docx::{Image, ImageFormat};
-use crate::package::{open, read_part, Kind as PackageKind, STANDARD};
+use crate::package::{open, read_part, Kind as PackageKind, STANDARD as LIMITS};
 
 fn tiny_png() -> Vec<u8> {
     let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
@@ -45,6 +45,7 @@ fn sample() -> Deck {
                 notes: "Say this first.\nThen this & that.".into(),
                 background: Some([250, 250, 240]),
                 hidden: false,
+                transition: None,
             },
             Slide { hidden: true, transition: Some(Transition { kind: TransitionKind::Push, duration_ms: 800 }), ..Slide::default() },
         ],
@@ -59,7 +60,7 @@ fn part(file: &[u8], name: &str) -> String {
 #[test]
 fn the_written_file_is_a_package_of_well_formed_parts() {
     let file = write(&sample()).unwrap();
-    let package = open(&file, &STANDARD).unwrap();
+    let package = open(&file, &LIMITS).unwrap();
     assert_eq!(package.kind(), PackageKind::Pptx);
     for name in ["ppt/presentation.xml", "ppt/slideMasters/slideMaster1.xml", "ppt/slideLayouts/slideLayout1.xml", "ppt/theme/theme1.xml", "ppt/slides/slide1.xml", "ppt/slides/slide2.xml", "ppt/notesSlides/notesSlide1.xml", "ppt/notesMasters/notesMaster1.xml", "ppt/media/image1.png"] {
         assert!(package.has(name), "{name}");
@@ -75,7 +76,7 @@ fn the_written_file_is_a_package_of_well_formed_parts() {
 #[test]
 fn every_relationship_target_is_a_part_of_the_package() {
     let file = write(&sample()).unwrap();
-    let package = open(&file, &STANDARD).unwrap();
+    let package = open(&file, &LIMITS).unwrap();
     for entry in package.entries.iter().filter(|e| e.name.ends_with(".rels")) {
         let base = entry.name.replace("_rels/", "").trim_end_matches(".rels").to_string();
         let folder = base.rsplit_once('/').map_or("", |(f, _)| f).to_string();
@@ -160,7 +161,7 @@ fn the_notes_the_pictures_and_the_size_are_in_their_places() {
 #[test]
 fn an_empty_deck_and_a_missing_picture_still_make_a_file() {
     let file = write(&Deck::default()).unwrap();
-    assert!(open(&file, &STANDARD).is_ok());
+    assert!(open(&file, &LIMITS).is_ok());
     assert!(!part(&file, "ppt/presentation.xml").contains("sldIdLst"));
     let deck = Deck { slides: vec![Slide { shapes: vec![Shape::new(0, 0, 10, 10, ShapeKind::Picture { image: 5, alt: String::new() })], ..Slide::default() }], ..Deck::default() };
     let slide = part(&write(&deck).unwrap(), "ppt/slides/slide1.xml");

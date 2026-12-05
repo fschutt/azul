@@ -1,12 +1,12 @@
 //! Word files read into the small document model of [`crate::docx`].
 //!
-//! The package is checked first ([`crate::package::open`]: size, entries, bombs). `office_oxide` then reads it into its
-//! intermediate representation, which this module maps: headings, paragraphs and their runs, lists with their levels, tables of text,
-//! pictures, rules and page breaks. What the model has no place for (notes, comments, headers, text boxes, charts, equations) is not
-//! read; [`crate::report`] counts it from the package, so the person is told.
+//! The package is checked first, for size, entries and bombs ([`crate::package::open`]). Then `office_oxide` reads it into its
+//! intermediate representation, and this module maps that: headings, paragraphs and their runs, lists with their levels, tables of
+//! text, pictures, rules and page breaks. The model has no place for notes, comments, headers, text boxes, charts and equations. They are
+//! not read. [`crate::report`] counts them from the package, so the person is told.
 //!
-//! The runs keep a font or a size only where it differs from the body of the document (the font and the size most characters have), so
-//! a document in Calibri 11 is not frozen into Calibri 11 in the editor, and a heading takes the editor's heading look.
+//! A run keeps a font or a size only where it differs from the body of the document. The body is the font and size most characters
+//! have. A document in Calibri 11 is not frozen into Calibri 11 in the editor, and a heading takes the editor's heading look.
 
 use std::io::Cursor;
 

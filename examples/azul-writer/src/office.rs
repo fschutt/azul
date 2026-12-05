@@ -1,9 +1,8 @@
 //! The edge to Word: the editor's `RichTextDoc` and the neutral `azoffice::docx::Document`, both ways.
 //!
-//! `azoffice` reads and writes the `.docx` file; this module only maps. Every block kind, run format, font, colour, link, alignment,
-//! quote depth, table and picture the editor holds has a place in the Word model and the other way round, so a document that goes out
-//! and comes back is the same document (`office_test.rs` shows it). What Word has and the editor has not is named by
-//! `azoffice::report`, from the file itself.
+//! `azoffice` reads and writes the `.docx` file. This module only maps. Every block kind, run format, font, color, link, alignment,
+//! quote depth, table and picture of the editor has a place in the Word model, and the other way round. A document that goes out and
+//! comes back is the same document (`office_test.rs` shows it). What Word has and the editor has not is named by `azoffice::report`.
 
 use azoffice::docx as w;
 use azul::{

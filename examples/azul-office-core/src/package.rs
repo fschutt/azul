@@ -1,9 +1,9 @@
 //! What is inside an OOXML package, checked before anything reads it.
 //!
-//! A `.docx`, `.xlsx` or `.pptx` file is a zip of XML parts. A few kilobytes of zip can inflate to gigabytes (a bomb), claim a
-//! million entries, or lie in its headers about how big a part is. [`open`] inflates every part into a sink and counts the real
-//! bytes, so a file over a limit is refused with a [`Refusal`] the app turns into one plain sentence, and nothing past this check
-//! is ever allocated for a hostile file. The libraries that read the file after it have limits of their own; this one holds first.
+//! A `.docx`, `.xlsx` or `.pptx` file is a zip of XML parts. A few kilobytes of zip can inflate to gigabytes. It can claim a million
+//! entries. Its headers can lie about the size of a part. [`open`] inflates every part into a sink and counts the real bytes. A file
+//! over a limit is refused with a [`Refusal`], which the app turns into one plain sentence. The libraries that read the file later have
+//! limits of their own. This check comes first.
 
 use std::io::{Cursor, Read};
 
@@ -207,7 +207,7 @@ pub fn open(bytes: &[u8], limits: &Limits) -> Result<Package, Refusal> {
     let mut raw = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
         let part = zip.by_index_raw(i).map_err(|e| zip_refusal(&e))?;
-        let name = part.name().to_string();
+        let name = part.name().map_or_else(|_| String::from("?"), |n| n.to_string());
         let cap = part_cap(&name, limits);
         if part.size() > cap {
             return Err(Refusal::PartTooLarge { name, max: cap });

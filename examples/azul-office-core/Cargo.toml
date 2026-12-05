@@ -14,8 +14,8 @@ description = """
 publish = false
 
 [dependencies]
-# The package container. Deflate only, the same features IronCalc and azul-doc use (one zip in the lock file).
-zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# The package container. Deflate only, the same features azul-doc uses (one zip in the lock file).
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 # Word files in: office_oxide reads them into a semantic intermediate representation (headings, lists, tables, runs): MIT or Apache-2.0, on crates.io, bounded by
 # limits. Off by default; AzWriter turns it on.

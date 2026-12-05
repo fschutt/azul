@@ -16,7 +16,7 @@ LIBS = {  # feature: [(lib, format, ops)]
     "docxrust": [("docxrust_docx", "docx", ["read", "rt"])],
     "calamine": [("calamine_xlsx", "xlsx", ["read"])],
     "umya": [("umya_xlsx", "xlsx", ["read", "rt"])],
-    "ironcalc": [("ironcalc_xlsx", "xlsx", ["read", "rt"])],
+    "ironcalc": [("ironcalc_xlsx", "xlsx", ["read", "readfix", "rt"])],
     "ooxmlsdk": [("ooxmlsdk_docx", "docx", ["rt"]), ("ooxmlsdk_xlsx", "xlsx", ["rt"]), ("ooxmlsdk_pptx", "pptx", ["rt"])],
     "betteroffice": [("bo_docx", "docx", ["rt"]), ("bo_xlsx", "xlsx", ["rt"]), ("bo_pptx", "pptx", ["rt"])],
     "bo_pptx_parse": [("bo_pptx_parse", "pptx", ["rt"])],

@@ -135,6 +135,11 @@ fn run(lib: &str, op: &str, input: &str, bytes: &[u8], output: Option<&str>) -> 
         #[cfg(feature = "ironcalc")]
         ("ironcalc_xlsx", "rt") => ironcalc_probe::read(bytes, output),
         #[cfg(feature = "ironcalc")]
+        ("ironcalc_xlsx", "readfix") => match azoffice::xlsx::repair(bytes) {
+            Some(fixed) => ironcalc_probe::read(&fixed, None).map(|s| format!("repaired {s}")),
+            None => ironcalc_probe::read(bytes, None),
+        },
+        #[cfg(feature = "ironcalc")]
         ("ironcalc_xlsx", "sample") => ironcalc_probe::sample(output),
         #[cfg(feature = "ooxmlsdk")]
         ("ooxmlsdk_docx", "read" | "rt") => ooxmlsdk_probe::docx(input, output),
