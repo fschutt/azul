@@ -6,6 +6,8 @@
 //! - `azcal_load_sample`: the sample (a "Work" calendar and a week of events around today) into
 //!   the calendar, as `--sample` does into an empty one - but only in memory: nothing is written
 //!   into the data folder, so a scenario run on a desk never touches the user's calendar.
+//!   `{"scene": "showcase"}` loads a busier made-up week in four calendars (people, rooms, a room
+//!   link, events that overlap) for the pictures of the app.
 //! - `azcal_load_many` `{"count": 5000}`: that many plain events (at most 5000, the import's cap)
 //!   through the year around today, in memory only: what the views do with a busy calendar.
 //! - `azcal_reset`: the state of a start for the next test of a scenario file (one process runs
@@ -53,7 +55,7 @@ pub const OP_LOAD_MANY: &str = "azcal_load_many";
 
 /// The ops and what `list_app_ops` says of them.
 static OPS: [(&str, &str); 9] = [
-    (OP_LOAD_SAMPLE, "put the sample calendar (a Work calendar and a week of events around today) into the app"),
+    (OP_LOAD_SAMPLE, "put the sample calendar (a Work calendar and a week of events around today) into the app; {\"scene\": \"showcase\"} a busier made-up week in four calendars"),
     (OP_VIEW, "show a view: {\"view\": \"day|work-week|week|month|schedule|agenda\"}"),
     (OP_GOTO, "move the view to a day: {\"date\": \"YYYY-MM-DD\"}"),
     (OP_SELECT_EVENT, "select the first event with a title: {\"title\": \"...\"}"),
@@ -117,6 +119,20 @@ fn load_sample(events: &mut Vec<Event>, calendars: &mut Vec<Calendar>, today: Na
     let made = sample::sample_events(today, &work, event::new_event_id);
     let count = made.len();
     events.extend(made);
+    count
+}
+
+/// The showcase week and its calendars (`sample::showcase`), in memory only, into a calendar without
+/// events. Returns how many events were added.
+fn load_showcase(events: &mut Vec<Event>, calendars: &mut Vec<Calendar>, today: NaiveDate) -> usize {
+    if !events.is_empty() {
+        return 0;
+    }
+    let made = sample::showcase_calendars(crate::calendars::new_calendar_id);
+    let week = sample::showcase(today, &made, event::new_event_id);
+    calendars.extend(made);
+    let count = week.len();
+    events.extend(week);
     count
 }
 
@@ -184,7 +200,11 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     let result = match name.as_str() {
         OP_LOAD_SAMPLE => {
             let state = &mut *s;
-            let added = load_sample(&mut state.events, &mut state.calendars, state.today);
+            let added = if text("scene") == "showcase" {
+                load_showcase(&mut state.events, &mut state.calendars, state.today)
+            } else {
+                load_sample(&mut state.events, &mut state.calendars, state.today)
+            };
             answer(&serde_json::json!({ "success": true, "events": added, "total": state.events.len() }))
         }
         OP_LOAD_MANY => {

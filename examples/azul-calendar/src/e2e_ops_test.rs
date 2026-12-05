@@ -62,3 +62,26 @@ fn many_events_are_valid_spread_over_the_year_and_cut_at_the_import_cap() {
     assert!((last - first).num_days() < 366, "inside one year: {first} to {last}");
     assert!(sample::many_events(today, "cal", 0, event::new_event_id).is_empty());
 }
+
+#[test]
+fn the_showcase_week_is_valid_has_people_a_room_link_and_events_that_overlap() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let (mut events, mut calendars) = (Vec::new(), vec![Calendar::default_calendar()]);
+    let added = load_showcase(&mut events, &mut calendars, today);
+    assert!(added >= 15, "a busy week: {added}");
+    assert_eq!(calendars.len(), 5, "the default calendar and four more");
+    let names: Vec<&str> = calendars.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Calendar", "Work", "Product", "Events", "Family"]);
+    // every event is in a calendar that exists
+    assert!(events.iter().all(|e| e.calendar.is_empty() || calendars.iter().any(|c| c.id == e.calendar)));
+    assert!(events.iter().any(|e| e.attendees.len() >= 3), "meetings with people");
+    assert!(events.iter().all(|e| e.attendees.iter().all(|a| a.ends_with("@example.org"))), "made-up addresses only");
+    assert!(events.iter().any(|e| e.meeting.is_some()), "a room link");
+    assert!(events.iter().any(|e| e.all_day && e.span_days() > 1), "a several-day event");
+    // two events overlap on Monday afternoon
+    let monday = crate::week::week_start(today);
+    let on_monday: Vec<&Event> = events.iter().filter(|e| e.date == monday && !e.all_day).collect();
+    assert!(on_monday.iter().any(|a| on_monday.iter().any(|b| a.id != b.id && a.start < b.end && b.start < a.end)));
+    // a second load adds nothing
+    assert_eq!(load_showcase(&mut events, &mut calendars, today), 0);
+}

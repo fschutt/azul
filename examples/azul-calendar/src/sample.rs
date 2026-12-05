@@ -166,6 +166,122 @@ pub fn sample_events(today: NaiveDate, work: &str, mut ids: impl FnMut() -> Stri
     out
 }
 
+/// The calendars of [`showcase`], with ids drawn from `ids`: Work, Product, Events and Family.
+#[must_use]
+pub fn showcase_calendars(mut ids: impl FnMut() -> String) -> Vec<Calendar> {
+    [
+        ("Work", Colour::Green),
+        ("Product", Colour::Purple),
+        ("Events", Colour::Orange),
+        ("Family", Colour::Teal),
+    ]
+    .into_iter()
+    .map(|(name, colour)| Calendar {
+        id: ids(),
+        name: name.to_string(),
+        colour,
+    })
+    .collect()
+}
+
+/// A busy week around `today` in the four calendars of [`showcase_calendars`] (in that order), for the
+/// pictures of the app: people, rooms, a room link, events that overlap, all-day and several-day
+/// events, a reminder. Every name and address is made up (`example.org` is reserved for that).
+#[must_use]
+pub fn showcase(today: NaiveDate, calendars: &[Calendar], mut ids: impl FnMut() -> String) -> Vec<Event> {
+    let monday = week::week_start(today);
+    let day = |weekday: Weekday| monday + Duration::days(i64::from(weekday.num_days_from_monday()));
+    let calendar = |n: usize| calendars.get(n).map(|c| c.id.clone()).unwrap_or_default();
+    let people = |who: &[&str]| -> Vec<String> { who.iter().map(|n| format!("{n}@example.org")).collect() };
+    let mut out = Vec::new();
+    // (title, weekday, from, to, calendar index or none = the default calendar, place, who, notes)
+    let timed: [(&str, Weekday, (u32, u32), (u32, u32), Option<usize>, &str, &[&str], &str); 13] = [
+        ("Roadmap planning", Weekday::Mon, (10, 30), (12, 0), Some(1), "Room 2", &["anna.berger", "bernd.keller", "carla.novak"], "Q1 themes, the release train, what we drop."),
+        ("Design review", Weekday::Mon, (14, 0), (15, 0), Some(1), "Room 4", &["anna.berger", "dario.silva"], ""),
+        ("Interview: front-end role", Weekday::Mon, (14, 30), (15, 30), Some(0), "Room 1", &["carla.novak"], ""),
+        ("1:1 with Carla", Weekday::Tue, (11, 0), (11, 30), Some(0), "", &["carla.novak"], ""),
+        ("Workshop: Q1 goals", Weekday::Wed, (9, 0), (12, 30), Some(2), "Studio B", &["anna.berger", "bernd.keller", "carla.novak", "dario.silva"], "Bring your top three goals."),
+        ("Lunch with Ana", Weekday::Wed, (12, 30), (13, 30), None, "Corner cafe", &[], ""),
+        ("Release review", Weekday::Wed, (17, 30), (18, 30), Some(1), "Terminal 1", &["anna.berger", "bernd.keller"], ""),
+        ("Sprint review", Weekday::Thu, (10, 0), (11, 0), Some(0), "Room 4", &["anna.berger", "bernd.keller", "carla.novak", "dario.silva"], ""),
+        ("Dentist", Weekday::Thu, (16, 0), (16, 45), None, "", &[], ""),
+        ("Team demo", Weekday::Fri, (14, 0), (15, 0), Some(1), "Room 2", &["anna.berger", "bernd.keller", "carla.novak"], ""),
+        ("Birthday dinner for Bernd", Weekday::Fri, (19, 0), (22, 0), Some(3), "Trattoria Roma", &["bernd.keller"], ""),
+        ("Climbing", Weekday::Sat, (10, 0), (12, 0), Some(3), "The boulder hall", &["ana.mora"], ""),
+        ("Yoga", Weekday::Tue, (18, 0), (19, 0), None, "", &[], ""),
+    ];
+    for (title, weekday, from, to, cal, place, who, notes) in timed {
+        let Ok(mut e) = Event::create(&ids(), title, day(weekday), at(from.0, from.1), at(to.0, to.1), None) else {
+            continue;
+        };
+        e.calendar = cal.map(calendar).unwrap_or_default();
+        e.location = place.to_string();
+        e.attendees = people(who);
+        e.notes = notes.to_string();
+        if title == "Roadmap planning" {
+            e.reminder = Some(15);
+        }
+        if title == "Dentist" {
+            e.reminder = Some(60);
+        }
+        if title == "Yoga" {
+            e.repeat = Some(Rule::new(Freq::Weekly));
+        }
+        if let Ok(e) = e.check() {
+            out.push(e);
+        }
+    }
+    // the stand-up, every weekday, with the room link of the team's meeting
+    if let Ok(mut e) = Event::create(&ids(), "Team standup", day(Weekday::Mon), at(9, 30), at(9, 45), None) {
+        e.calendar = calendar(0);
+        e.attendees = people(&["anna.berger", "bernd.keller", "carla.novak"]);
+        e.repeat = Some(
+            Rule::new(Freq::Weekly).with_by_day(
+                [Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri]
+                    .into_iter()
+                    .map(ByDay::every)
+                    .collect(),
+            ),
+        );
+        if let Ok(e) = e.check() {
+            out.push(e);
+        }
+    }
+    // a customer call with a room of AzMeet
+    if let Ok(mut e) = Event::create(&ids(), "Customer call: Northwind", day(Weekday::Tue), at(15, 0), at(16, 0), None) {
+        e.calendar = calendar(0);
+        e.attendees = people(&["anna.berger", "dana.reyes"]);
+        e.meeting = Some(event::Meeting {
+            link: String::from("azlin://meet/a2h859hyqkfaa11nhzxfh3gd7f"),
+            server: String::from("https://meet.example.org"),
+            code: String::from("4k7-29q"),
+            expires: String::new(),
+            starts_at: String::new(),
+            ends_at: String::new(),
+            pending: false,
+        });
+        if let Ok(e) = e.check() {
+            out.push(e);
+        }
+    }
+    // all-day and several-day events
+    if let Ok(mut e) = Event::create_all_day(&ids(), "DevDays, Berlin", day(Weekday::Wed), day(Weekday::Fri)) {
+        e.calendar = calendar(2);
+        e.location = String::from("Berlin");
+        out.push(e);
+    }
+    if let Ok(mut e) = Event::create_all_day(&ids(), "Hiking day", day(Weekday::Sun), day(Weekday::Sun)) {
+        e.calendar = calendar(3);
+        out.push(e);
+    }
+    let first = today.with_day(1).unwrap_or(today);
+    if let Ok(mut e) = Event::create_all_day(&ids(), "Rent", first, first) {
+        e.repeat = Some(Rule::new(Freq::Monthly));
+        out.push(e);
+    }
+    out
+}
+
 /// Puts the sample into the data folder's drive unless it holds events already; answers how many
 /// events were written.
 // `DriveError` is azul-storage's type (168 bytes): boxing it here would change the storage crate's
