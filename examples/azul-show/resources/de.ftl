@@ -342,5 +342,4 @@ azshow-where = Folie { $n } von { $count }
 azshow-search-placeholder = Suchen oder /Befehl eingeben
 azshow-search-name = In den Folien suchen
 azshow-unknown-command = Es gibt keinen Befehl „/{ $name }“.
-azshow-page-info = Dateiseiten
 azshow-deck-title = Titel der Präsentation
