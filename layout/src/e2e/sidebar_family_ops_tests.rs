@@ -245,6 +245,26 @@ fn a_click_in_the_slop_beside_the_rail_is_the_buttons_and_one_past_it_is_not() {
 }
 
 #[test]
+fn a_phones_rail_is_29_wide_and_its_slop_reaches_47_so_a_finger_hits_the_button() {
+    // The phone's rail is the wireframe's proportion, 29 pt; the slop reaches 18 pt past it: the finger's 47.
+    let (result, told) = run(
+        "phone_slop_click",
+        PHONE,
+        PHONE_WINDOW,
+        &[
+            frame(),
+            layout_is(".__azul-native-sidebar-rail", "width", 29.0),
+            layout_is(".__azul-native-sidebar-slop", "width", 47.0),
+            serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-slop" }),
+            frame(),
+        ],
+    );
+    assert_passes(&result, &told);
+    let first = told.sidebar.first().copied().expect("the click in the slop reported a row");
+    assert_eq!((first.kind, first.index, first.tag), (SidebarEventKind::RowClicked, 0, 1), "{}", told_text(&told));
+}
+
+#[test]
 fn a_click_past_the_slop_is_the_main_views_and_reports_nothing() {
     // The first button's row is about y 22; the slop ends 18 px past the rail's edge (x 36): x 48 is the main view's.
     let (result, told) = run(
