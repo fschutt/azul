@@ -6,7 +6,8 @@
 // A flyover opens
 //   - on hover, after a short pause, so a pointer crossing the strip does not flash the cards;
 //   - on keyboard focus of its tab, and on ArrowDown or ArrowUp from the tab;
-//   - on the first tap on a touch screen. The second tap follows the link.
+//   - on the first tap on a touch screen. The second tap follows the link;
+//   - from the orb: the flyover of the current product opens on hover, focus and tap of the orb.
 // It closes on Escape, when focus leaves it, when the pointer has left it for a moment and on a
 // press outside. Arrow keys move between the links. Home and End jump to the first and the last.
 (function () {
@@ -124,6 +125,51 @@
       }
     });
   });
+
+  // ---- the orb --------------------------------------------------------------------------------
+  // On a desktop the orb is a link home. Hovering it, focusing it with the keyboard and tapping it
+  // open the flyover of the current product (the item marked data-orb: the product of the page, and
+  // the Workspace on a page of no product). The orb hangs over the flyover, so the pointer passes
+  // between the two without a gap, and the timers above bridge the rest. Below 900px the orb is the
+  // button of the drawer, and the link home is not shown.
+  var orb = nav.querySelector('.fl-orb-home');
+  var orbItem = nav.querySelector('.nav-item[data-orb]');
+  if (orb && orbItem) {
+    orb.addEventListener('pointerenter', function (e) {
+      if (e.pointerType !== 'mouse') return;
+      if (open) show(orbItem);
+      else later(function () { show(orbItem); }, OPEN_DELAY);
+    });
+    orb.addEventListener('pointerleave', function (e) {
+      if (e.pointerType !== 'mouse') return;
+      if (open === orbItem) later(function () { hide(orbItem); }, CLOSE_DELAY);
+      else window.clearTimeout(timer);
+    });
+    orb.addEventListener('focus', function () {
+      if (!quiet && keyboardFocus(orb)) show(orbItem);
+    });
+    orb.addEventListener('blur', function (e) {
+      if (open === orbItem && !(e.relatedTarget && orbItem.contains(e.relatedTarget))) hide(orbItem);
+    });
+    // A tap opens the flyover first. The second tap follows the link home.
+    orb.addEventListener('click', function (e) {
+      if (e.detail !== 0 && pointer !== 'mouse' && open !== orbItem) {
+        e.preventDefault();
+        show(orbItem);
+      }
+    });
+    orb.addEventListener('keydown', function (e) {
+      var links = linksOf(orbItem);
+      if (e.key === 'ArrowDown' && links.length) {
+        show(orbItem);
+        links[0].focus();
+        e.preventDefault();
+      } else if (e.key === 'Escape' && open === orbItem) {
+        hide(orbItem);
+        e.preventDefault();
+      }
+    });
+  }
 
   // The kind of pointer that pressed last. A mouse follows a link at once. A finger or a pen opens
   // the card first.
