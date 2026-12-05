@@ -74,7 +74,7 @@ pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
 
     let context = Dom::create_span_with_text(place).with_css(
         "font-family: monospace; font-size: 0.6875rem; color: system:secondary-text; white-space: nowrap; \
-         overflow: hidden; text-overflow: ellipsis; min-height: 1rem;",
+         overflow: hidden; text-overflow: ellipsis; min-height: 0.875rem;",
     );
     let line = Dom::create_span_with_text(big).with_css(
         "flex-grow: 1; min-width: 0px; font-size: 1.125rem; font-weight: bold; white-space: nowrap; \
@@ -107,7 +107,7 @@ pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: row; align-items: center; width: 100%; height: 100%; min-height: 0px; \
-             box-sizing: border-box; padding: 4px 4px 4px 12px; gap: 8px;",
+             box-sizing: border-box; padding: 2px 4px 2px 12px; gap: 8px;",
         )
         .with_child(left)
         .with_child(grid(app))
