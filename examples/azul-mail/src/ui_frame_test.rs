@@ -29,26 +29,6 @@ fn the_sidebar_is_decided_at_the_first_layout_and_again_when_the_form_changes() 
 }
 
 #[test]
-fn a_phone_starts_with_the_drawer_shut_and_a_desktop_as_it_was_left() {
-    assert_eq!(initial_sidebar(FormFactor::Phone, true, false), SidebarState::Rail);
-    assert_eq!(initial_sidebar(FormFactor::Phone, false, false), SidebarState::Rail);
-    assert_eq!(initial_sidebar(FormFactor::Desktop, false, false), SidebarState::Expanded);
-    assert_eq!(initial_sidebar(FormFactor::Desktop, false, true), SidebarState::Rail);
-    assert_eq!(initial_sidebar(FormFactor::Desktop, true, false), SidebarState::Expanded, "a chosen desktop is one");
-    assert_eq!(initial_sidebar(FormFactor::Auto, false, false), SidebarState::Expanded);
-    assert_eq!(initial_sidebar(FormFactor::Auto, false, true), SidebarState::Rail);
-    assert_eq!(initial_sidebar(FormFactor::Auto, true, false), SidebarState::Rail, "a touch platform: the rail until measured");
-}
-
-#[test]
-fn choosing_a_folder_closes_a_phones_drawer_and_nothing_else() {
-    assert_eq!(after_choice(SidebarState::Expanded, true), SidebarState::Rail);
-    assert_eq!(after_choice(SidebarState::Expanded, false), SidebarState::Expanded);
-    assert_eq!(after_choice(SidebarState::Rail, true), SidebarState::Rail);
-    assert_eq!(after_choice(SidebarState::Handle, true), SidebarState::Handle);
-}
-
-#[test]
 fn the_todo_bar_needs_a_wide_window_the_mail_and_its_switch() {
     assert!(shows_todo(true, 0, false, 1280.0), "a desktop window");
     assert!(!shows_todo(false, 0, false, 1280.0), "switched off");

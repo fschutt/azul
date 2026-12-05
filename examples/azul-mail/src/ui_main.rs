@@ -267,6 +267,7 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
     with_app(&mut data, |s, app| {
         // what the system asks the app to open (a `mailto:` link): once, here
         info.set_open_handler(app.clone(), crate::ui_open::on_open);
+        let for_the_first_message = app.clone();
         match s.screen {
             crate::args::Screen::Compose => {
                 ui_compose::open_compose(s, &mut info, app, ComposeKind::New);
@@ -295,7 +296,7 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
         let get_time = info.get_system_time_fn();
         info.add_timer(
             TimerId::unique(),
-            Timer::create(app, on_start_peek, get_time)
+            Timer::create(for_the_first_message, on_start_peek, get_time)
                 .with_interval(Duration::System(SystemTimeDiff::from_millis(START_PEEK_MS))),
         );
         Update::RefreshDom
