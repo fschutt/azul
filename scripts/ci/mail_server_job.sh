@@ -35,6 +35,20 @@ if [ "$setup" -ne 0 ]; then
 fi
 # shellcheck disable=SC1091
 . "$work/env.sh"
+if [ "${1:-}" = "--servers-only" ]; then
+  # A quick look that the servers and the fixture are there (a minute), without the compile.
+  python3 - "$work" <<'PY'
+import imaplib, sys
+imap = imaplib.IMAP4_SSL('127.0.0.1', 1993, ssl_context=__import__('ssl')._create_unverified_context())
+imap.login('t01', 'fixture-password')
+print('folders of t01:', [l.decode() for l in imap.list()[1]])
+print('INBOX:', imap.select('INBOX')[1], 'big user:', end=' ')
+imap.logout()
+imap = imaplib.IMAP4('127.0.0.1', 1143); imap.login('t20', 'fixture-password'); print(imap.select('INBOX')[1]); imap.logout()
+PY
+  echo "=== steps: servers $setup (servers only)"
+  exit 0
+fi
 
 echo "##### core: unit tests, then submission against aiosmtpd"
 cargo test -p azul-mail-core --lib --no-run 2>&1 | tail -3
