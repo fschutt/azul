@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 
 use serde_derive::Deserialize;
 
+use indexmap::IndexMap;
+
 use super::{
+    app_copy,
     product_page::{hero_html, shell},
     site_map::{Group, Page, SiteMap},
     UI_PATH,
 };
+use crate::api::AppCopy;
 use crate::dllgen::{
     demo_apps::{cell, columns_of, release_name, App, Cell, Manifest},
     deploy::asset_url,
@@ -340,9 +344,15 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
     shell("Apps - Azlin", ACCENT, "workspace-apps", &main)
 }
 
-/// `/apps/<slug>`: the app, its strip of pictures, its builds and, where there is one, its web
-/// version.
-pub fn app_html(map: &SiteMap, app: &App, version: &str, screens: &[Screen]) -> String {
+/// `/apps/<slug>`: the app, its description, its strip of pictures, its builds and, where there
+/// is one, its web version. The description is the copy of the app in api.json.
+pub fn app_html(
+    map: &SiteMap,
+    app: &App,
+    version: &str,
+    screens: &[Screen],
+    copy: Option<&AppCopy>,
+) -> String {
     let slug = slug(map, app);
     let name = short_name(app.display_name());
     let downloads = downloads_html(version, app);
@@ -360,9 +370,9 @@ pub fn app_html(map: &SiteMap, app: &App, version: &str, screens: &[Screen]) -> 
         })
         .unwrap_or_default();
     let body = format!(
-        "<p>{}</p>\n{}{downloads}{web}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
+        "{}{}{downloads}{web}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
-        esc(&app.description),
+        app_copy::description_html(copy),
         strip_html(name, &slug, screens),
     );
     let main = format!("{}{}", hero_html(name, &label_html(app)), section(&body));
@@ -374,14 +384,25 @@ pub fn app_html(map: &SiteMap, app: &App, version: &str, screens: &[Screen]) -> 
     )
 }
 
-/// `/apps/<slug>/releases`: the releases of the app. Today that is the demo builds of the current
-/// version.
-pub fn releases_html(map: &SiteMap, app: &App, version: &str) -> String {
+/// `/apps/<slug>/releases`: the builds of the current version, and the changelog of the app from
+/// api.json. `date` is the date of the current release.
+pub fn releases_html(
+    map: &SiteMap,
+    app: &App,
+    version: &str,
+    copy: Option<&AppCopy>,
+    date: &str,
+) -> String {
     let slug = slug(map, app);
+    let downloads = downloads_html(version, app);
+    let downloads = if downloads.is_empty() {
+        String::new()
+    } else {
+        format!("<h2>Downloads</h2>\n{downloads}")
+    };
     let body = format!(
-        "<h2>{}</h2>\n{}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
-        esc(version),
-        downloads_html(version, app),
+        "{downloads}{}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
+        app_copy::changelog_html(copy, version, date),
         esc(short_name(app.display_name()))
     );
     let main = format!(
@@ -397,15 +418,26 @@ pub fn releases_html(map: &SiteMap, app: &App, version: &str) -> String {
     )
 }
 
-/// `/apps/<slug>/docs`: the documentation of the app. It holds the README of the app's folder
-/// when there is one, and nothing else.
-pub fn docs_html(map: &SiteMap, app: &App, readme: Option<&str>) -> String {
+/// `/apps/<slug>/docs`: the documentation of the app. It holds the docs of the app from api.json.
+/// An app without them shows the README of its folder when there is one, and nothing else.
+pub fn docs_html(
+    map: &SiteMap,
+    app: &App,
+    readme: Option<&str>,
+    copy: Option<&AppCopy>,
+) -> String {
     let slug = slug(map, app);
-    let readme_html = readme
-        .map(|md| comrak::markdown_to_html(md, &comrak::Options::default()))
-        .unwrap_or_default();
+    let docs = app_copy::docs_html(copy);
+    let docs = if docs.is_empty() {
+        let readme_html = readme
+            .map(|md| comrak::markdown_to_html(md, &comrak::Options::default()))
+            .unwrap_or_default();
+        format!("<div class=\"app-readme\">\n{readme_html}</div>\n")
+    } else {
+        docs
+    };
     let body = format!(
-        "<div class=\"app-readme\">\n{readme_html}</div>\n<p><a href=\"/apps/{slug}\">{}</a></p>\n",
+        "{docs}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
         esc(short_name(app.display_name()))
     );
     let main = format!(
@@ -423,7 +455,14 @@ pub fn docs_html(map: &SiteMap, app: &App, readme: Option<&str>) -> String {
 
 /// Every page of the apps, as (path of the file under the site root, html). `repo` is the root
 /// of the repository, where the READMEs are. `screens` is the folder of the screenshot job.
-pub fn pages(version: &str, repo: &Path, screens: &Path) -> Vec<(String, String)> {
+/// `copy` is the text of the apps in api.json by package, and `date` the date of `version`.
+pub fn pages(
+    version: &str,
+    date: &str,
+    repo: &Path,
+    screens: &Path,
+    copy: &IndexMap<String, AppCopy>,
+) -> Vec<(String, String)> {
     let map = site_map();
     let manifest = Manifest::embedded();
     let mut out = vec![("apps".to_string(), index_html(&map, &manifest))];
@@ -435,15 +474,21 @@ pub fn pages(version: &str, repo: &Path, screens: &Path) -> Vec<(String, String)
             .find_map(|p| std::fs::read_to_string(p).ok());
         out.push((
             format!("apps/{slug}"),
-            app_html(&map, app, version, &screens_or_placeholders(screens, &slug)),
+            app_html(
+                &map,
+                app,
+                version,
+                &screens_or_placeholders(screens, &slug),
+                copy.get(&app.package),
+            ),
         ));
         out.push((
             format!("apps/{slug}/releases"),
-            releases_html(&map, app, version),
+            releases_html(&map, app, version, copy.get(&app.package), date),
         ));
         out.push((
             format!("apps/{slug}/docs"),
-            docs_html(&map, app, readme.as_deref()),
+            docs_html(&map, app, readme.as_deref(), copy.get(&app.package)),
         ));
     }
     out

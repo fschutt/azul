@@ -71,7 +71,7 @@ fn the_front_page_apps_are_apps_of_the_demo_list() {
 
 #[test]
 fn an_app_that_exists_only_as_a_qa_build_is_on_no_page() {
-    let all: String = pages("0.2.0", Path::new("."), Path::new("/nonexistent"))
+    let all: String = pages("0.2.0", "", Path::new("."), Path::new("/nonexistent"), &IndexMap::new())
         .into_iter()
         .map(|(_, h)| h)
         .collect();
@@ -109,11 +109,10 @@ fn the_page_of_an_app_has_its_name_label_description_and_its_builds() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
-    let html = app_html(&map, a, "0.2.0", &[]);
+    let html = app_html(&map, a, "0.2.0", &[], None);
     assert!(html.contains("<h1 id=\"hero-heading\">Review</h1>"));
     assert!(html.contains("<title>Review - Azlin</title>"));
     assert!(html.contains("<span class=\"app-label\">Demo</span>"));
-    assert!(html.contains(&esc(&a.description)));
     assert!(
         html.contains("<h4>Linux</h4><p class=\"docs-card-file\">AzReview-linux.tar.gz</p></a>"),
         "{html}"
@@ -142,9 +141,9 @@ fn a_page_links_only_builds_that_exist() {
 fn the_releases_page_lists_the_version_and_the_builds_and_no_other_text() {
     let map = site_map();
     let m = manifest();
-    let html = releases_html(&map, app(&m, "AzReview"), "0.2.0");
+    let html = releases_html(&map, app(&m, "AzReview"), "0.2.0", None, "");
     assert!(html.contains("<h1 id=\"hero-heading\">Review releases</h1>"));
-    assert!(html.contains("<h2>0.2.0</h2>"));
+    assert!(html.contains("<h2>Downloads</h2>"));
     assert!(html.contains("AzReview-linux"), "{html}");
 }
 
@@ -153,12 +152,12 @@ fn the_docs_page_holds_the_readme_when_there_is_one_and_nothing_invented() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
-    let with = docs_html(&map, a, Some("# Using it\n\nOpen a file."));
+    let with = docs_html(&map, a, Some("# Using it\n\nOpen a file."), None);
     assert!(
         with.contains("<h1>Using it</h1>") && with.contains("Open a file."),
         "{with}"
     );
-    let without = docs_html(&map, a, None);
+    let without = docs_html(&map, a, None, None);
     assert!(
         without.contains("<div class=\"app-readme\">\n</div>"),
         "{without}"
@@ -299,7 +298,7 @@ fn the_page_of_an_app_has_the_web_version_button_only_with_a_web_build() {
     let map = site_map();
     let m = manifest();
     for a in &m.apps {
-        let html = app_html(&map, a, "0.2.0", &[]);
+        let html = app_html(&map, a, "0.2.0", &[], None);
         assert_eq!(html.contains(">Web version</a>"), a.docker, "{}", a.package);
     }
 }
@@ -317,7 +316,7 @@ fn the_pages_show_a_name_without_the_az_and_keep_the_technical_names() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
-    let html = app_html(&map, a, "0.2.0", &[]);
+    let html = app_html(&map, a, "0.2.0", &[], None);
     assert!(
         html.contains("AzReview-linux.tar.gz"),
         "the name of the file is technical"
@@ -387,13 +386,13 @@ fn the_page_of_an_app_shows_the_placeholders_until_the_job_has_run() {
     let m = manifest();
     let a = app(&m, "AzReview");
     let screens = screens_or_placeholders(Path::new("/nonexistent"), "azreview");
-    let html = app_html(&map, a, "0.2.0", &screens);
+    let html = app_html(&map, a, "0.2.0", &screens, None);
     assert!(html.contains("placeholder-mobile.svg") && html.contains("placeholder-desktop.svg"));
 }
 
 #[test]
 fn every_page_has_the_navigation_once() {
-    for (path, html) in pages("0.2.0", Path::new("."), Path::new("/nonexistent"))
+    for (path, html) in pages("0.2.0", "", Path::new("."), Path::new("/nonexistent"), &IndexMap::new())
         .iter()
         .take(12)
     {
@@ -403,4 +402,82 @@ fn every_page_has_the_navigation_once() {
             "{path}"
         );
     }
+}
+
+// ---- the copy of the apps ---------------------------------------------------------------------
+
+fn copy() -> AppCopy {
+    AppCopy {
+        card: vec!["A card text.".to_string()],
+        description: vec!["A description of the app.".to_string(), "".to_string(), "- one thing it does".to_string()],
+        docs: vec!["## Getting started".to_string(), "Open a file.".to_string()],
+        changelog: vec![
+            crate::api::ChangelogEntry {
+                version: "0.2.0".to_string(),
+                date: None,
+                notes: vec!["- the first demo".to_string()],
+            },
+            crate::api::ChangelogEntry {
+                version: "0.1.0".to_string(),
+                date: Some("2026-01-02".to_string()),
+                notes: vec!["- older".to_string()],
+            },
+        ],
+    }
+}
+
+#[test]
+fn the_description_of_the_page_is_the_copy_of_the_app_and_stands_above_the_pictures() {
+    let map = site_map();
+    let m = manifest();
+    let c = copy();
+    let screens = screens_or_placeholders(Path::new("/nonexistent"), "azreview");
+    let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &screens, Some(&c));
+    let text = html.find("A description of the app.").expect("the description");
+    assert!(text < html.find("class=\"shots\"").unwrap(), "{html}");
+    assert!(html.contains("<li>one thing it does</li>"), "{html}");
+    let without = app_html(&map, app(&m, "AzReview"), "0.2.0", &screens, None);
+    assert!(!without.contains("app-description"), "no copy, no invented text: {without}");
+}
+
+#[test]
+fn the_card_of_the_front_page_shows_the_card_text_of_the_copy() {
+    let c = copy();
+    let html = cards(&|package| {
+        if package == "AzWriter" {
+            crate::docgen::app_copy::card_html(Some(&c))
+        } else {
+            String::new()
+        }
+    });
+    let entry = html
+        .split("<div class=\"app-entry\">")
+        .find(|e| e.contains("<h3>Azlin Docs</h3>"))
+        .unwrap();
+    assert!(entry.contains("<p>A card text.</p>"), "{entry}");
+}
+
+#[test]
+fn the_releases_page_has_the_changelog_of_the_copy_and_the_date_of_the_release() {
+    let map = site_map();
+    let m = manifest();
+    let c = copy();
+    let html = releases_html(&map, app(&m, "AzReview"), "0.2.0", Some(&c), "2026-12-05");
+    assert!(html.contains("<h2>0.2.0</h2>") && html.contains("<h2>0.1.0</h2>"), "{html}");
+    assert!(html.contains("<time datetime=\"2026-12-05\">2026-12-05</time>"), "{html}");
+    assert!(html.contains("<time datetime=\"2026-01-02\">2026-01-02</time>"), "{html}");
+    assert!(
+        html.find("<h2>Downloads</h2>").unwrap() < html.find("<h2>0.2.0</h2>").unwrap(),
+        "the builds come first: {html}"
+    );
+}
+
+#[test]
+fn the_docs_page_has_the_docs_of_the_copy_before_the_readme() {
+    let map = site_map();
+    let m = manifest();
+    let c = copy();
+    let html = docs_html(&map, app(&m, "AzReview"), Some("# Readme\n\nOld."), Some(&c));
+    assert!(html.contains("<h2>Getting started</h2>") && html.contains("Open a file."), "{html}");
+    assert!(!html.contains("Old."), "{html}");
 }

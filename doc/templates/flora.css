@@ -3978,6 +3978,12 @@ body.nav-open .fl-beta { visibility: hidden; }
 }
 .app-card h3 { margin: 0 0 10px; }
 .app-links { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+/* The text of the apps comes from api.json: a column of readable width. */
+.app-copy { max-width: 46em; }
+.app-copy ul { padding-left: 1.2em; }
+.app-card-text { margin: 0 0 14px; }
+.app-card-text p { margin: 0; }
+.app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
 /* The buttons of an app stand below its card. */
 .app-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
 
