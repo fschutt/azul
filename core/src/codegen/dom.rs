@@ -1346,7 +1346,7 @@ impl Lower<'_, '_> {
         // Instances of other widgets: the items of a list field, the value of a struct field.
         // A `<slot name="field">` holds them when two fields take the same kind of instance;
         // otherwise they are direct children.
-        for f in fields {
+        for (field_index, f) in fields.iter().enumerate() {
             let (class, many) = match &f.field_type {
                 ComponentFieldType::VecType(item) => match item.as_ref() {
                     ComponentFieldType::StructRef(elem) => (elem.as_str(), true),
@@ -1355,6 +1355,12 @@ impl Lower<'_, '_> {
                 ComponentFieldType::StructRef(class) => (class.as_str(), false),
                 _ => continue,
             };
+            // A later field of the same kind (a root, then its children) leaves the instances
+            // after the first one to that field.
+            let leaves_rest = !many
+                && fields[field_index + 1..].iter().any(|g| {
+                    matches!(&g.field_type, ComponentFieldType::StructRef(c) if c.as_str() == class)
+                });
             let slot = children.iter().enumerate().find_map(|(i, c)| match c {
                 XmlNodeChild::Element(el)
                     if el.node_type.as_str() == "slot"
@@ -1387,6 +1393,10 @@ impl Lower<'_, '_> {
             }
             if items.is_empty() {
                 continue;
+            }
+            if leaves_rest && base.is_none() {
+                items.truncate(1);
+                used.truncate(1);
             }
             match base {
                 Some(slot_index) => out.consumed.push(slot_index),
