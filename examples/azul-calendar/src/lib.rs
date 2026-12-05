@@ -1535,7 +1535,7 @@ pub fn start() {
             args::Mode::Dark => DarkLightMode::Dark,
         }));
     }
-    // The kit's icons: Haiku's under flora, Material under flat.
+    // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     azul_appkit::ui::add_kit_icons(&mut config);
     // AzCalendar's words and appkit's, the engine's locale deciding.
     l10n::register(&mut config);

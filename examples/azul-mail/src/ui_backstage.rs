@@ -405,9 +405,9 @@ fn help_page(s: &MailApp, app: &RefAny) -> Dom {
         note(&l10n::app_word("AzMail", "about-summary", about.summary)),
         section("kit-about-built-with"),
     ];
-    let credits: Vec<(String, String)> = ui_main::CREDITS
-        .iter()
-        .map(|(name, license)| ((*name).to_string(), (*license).to_string()))
+    let credits: Vec<(String, String)> = ui_main::credits()
+        .into_iter()
+        .map(|(name, license)| (name.to_string(), license.to_string()))
         .collect();
     right.push(facts(&credits));
     right.push(

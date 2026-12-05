@@ -2665,8 +2665,8 @@ pub fn start() {
     }
 
     // The app theme and the mode from settings.json (a --theme / --mode switch wins for this
-    // run), and the kit's icons (Haiku's under flora, azul-icons-haiku); the window: NoTitle
-    // (the app draws the title row), --size, a minimum size.
+    // run), and the kit's icons (Haiku's under flora only with `azul-appkit/haiku-icons`); the
+    // window: NoTitle (the app draws the title row), --size, a minimum size.
     let mut config = kit::app_config(&kit_ref);
     // AzMail's words and azcloud-kit's error table, in English and German (the engine's
     // locale decides).

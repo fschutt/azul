@@ -1041,6 +1041,10 @@ jobs:
           # shipped branch's tests are cfg'd out of this one).
           cargo test -p azul-appkit --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-test-hooks-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-test-hooks-tests.txt
+          # The optional icon pack: with `haiku-icons` the About rows credit Haiku's icons.
+          # Off in every build for users, so its branch is run here and nowhere else.
+          cargo test -p azul-appkit --features haiku-icons --no-fail-fast 2>&1 | tee azul-appkit-haiku-icons-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-haiku-icons-tests.txt
 
       - name: Run azul-pim tests
         run: |
