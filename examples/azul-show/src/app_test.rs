@@ -35,7 +35,7 @@ fn nothing_is_open_in_a_fresh_state() {
     assert_eq!(st.sync_of(0), DocSync::Saved, "no deck: nothing to say");
     assert!(st.can_open_more());
     assert!(!st.pane_shown(), "the notes pane is closed by default");
-    assert!(st.thumbs, "a desktop shows the thumbnails; the first layout of a phone hides them");
+    assert!(st.thumbs, "the thumbnails show at the start: beside the slide on a desktop, under it on a phone");
     assert_eq!(st.ribbon_tab, START_TAB);
 }
 

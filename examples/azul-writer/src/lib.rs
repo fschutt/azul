@@ -385,20 +385,27 @@ extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
     TimerCallbackReturn::continue_unchanged()
 }
 
-/// The sample document of `--sample`: made once, when the data folder has
-/// no document and the open one is the untouched blank one.
+/// The sample documents of `--sample`: made once, when the data folder has no document and the open one is the untouched blank one. The
+/// first is shown and the others stand beside it in the sidebar.
 fn make_sample(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if !st.sample || st.sample_done || !st.docs.is_empty() || st.is_dirty() {
         return;
     }
     st.sample_done = true;
-    let doc = DocumentModel::from_doc(
-        model::new_document_id(),
-        azul::widgets::RichTextDoc::create_from_markdown(storage::SAMPLE),
-        String::new(),
-    );
-    commands::show_document(st, doc);
-    commands::save(st, info, app, storage::tag::SAVE);
+    for (index, markdown) in storage::SAMPLES.iter().enumerate() {
+        let doc = DocumentModel::from_doc(
+            model::new_document_id(),
+            azul::widgets::RichTextDoc::create_from_markdown(markdown),
+            String::new(),
+        );
+        if index == 0 {
+            commands::show_document(st, doc);
+        } else if st.can_open_more() {
+            st.open.push(doc);
+        }
+    }
+    st.active = 0;
+    commands::save_all(st, info, app, storage::tag::SAVE);
 }
 
 /// The answers of the file jobs (`storage::tag`).

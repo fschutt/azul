@@ -125,7 +125,7 @@ fn the_rails_quick_access_ends_with_bold_nearest_the_thumb() {
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), WRITER_QUICK.len());
+    assert_eq!(quick.len(), RAIL.len());
     assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Undo"));
     assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Bold"));
     assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Bold.tag()));

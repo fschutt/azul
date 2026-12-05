@@ -76,7 +76,7 @@ use azul::{
         StandardDialogOnEventCallbackType,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
-    css::{FocusEventFilter, HoverEventFilter},
+    css::{Css, CssDeclaration, CssPropertyWithConditions, FocusEventFilter, HoverEventFilter},
     dialog::{FileDialog, FileOpenResult},
     dom::{AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId, LifecycleEvent, TabIndex, VirtualKeyCode},
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
@@ -85,7 +85,7 @@ use azul::{
     shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
-    vec::{AccessibilityStateVec, BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, StringVec},
+    vec::{AccessibilityStateVec, BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, CssPropertyWithConditionsVec, StringVec},
     widgets::{
         AboutDialog, Backstage, BackstageNavItem, Button, CellGrid, CellGridCell,
         CloseGuardEvent, CloseGuardEventKind,
@@ -1945,64 +1945,84 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-/// The File tab's band (tab 0): the selected range and the formula in two rows on top of each other, with the editing buttons: `fx`
-/// opens the functions pane, the tick enters what is typed, the cross gives it up, the sigma sums, the dots open the File pages.
+/// A text field's part style (its box, its text) from inline CSS, the same in light and dark: the declarations as they stand, each
+/// again as its own dark twin, so that the theme adds no face of its own.
+fn part_style(css: &str) -> CssPropertyWithConditionsVec {
+    let parsed = Css::parse_inline(css);
+    let mut out = Vec::new();
+    for rule in parsed.rules.as_ref() {
+        for declaration in rule.declarations.as_ref() {
+            if let CssDeclaration::Static(property) = declaration {
+                out.push(CssPropertyWithConditions::simple(property.clone()));
+                out.push(CssPropertyWithConditions::dark_mode(property.clone()));
+            }
+        }
+    }
+    out.into()
+}
+
+/// The File tab's band (tab 0): the selected range small over the formula big, the way the wireframe sets them, with the editing buttons:
+/// `fx` opens the functions pane, the tick enters what is typed and the cross gives it up (only while a cell is being edited), the dots
+/// open the File pages. Both fields are bare text, no box: the band is the place, the text is what it says.
 fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     let at = s.active();
     let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
-    let formula = if s.view.edit_mode == CellGridEditMode::None {
-        s.cache.input(at.row, at.column)
-    } else {
+    let editing = s.view.edit_mode != CellGridEditMode::None;
+    let formula = if editing {
         s.view.edit_text.as_str().to_string()
+    } else {
+        s.cache.input(at.row, at.column)
     };
+    // a quiet icon, no face: the band is not a row of keys
     let icon = |name: &str, key: &str, action: Action| {
-        Button::create(AzString::from(""))
+        Button::with_type(AzString::from(""), azul::widgets::ButtonType::Link)
             .with_icon(AzString::from(name))
             .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType)
             .dom()
             .with_accessibility_name(label(key))
-            .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;")
+            .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 2px;")
     };
-    let fx = Button::create(AzString::from("fx"))
-        .with_on_click(action_ref(app, Action::InsertFunction), on_action as ButtonOnClickCallbackType)
+    let bare = |size: &str, weight: u32, color: &str, height: u32| {
+        (
+            part_style(&format!(
+                "background: transparent; border: none; box-shadow: none; padding: 0px 2px; min-height: {height}px; \
+                 flex-grow: 1; min-width: 0px;"
+            )),
+            part_style(&format!("font-size: {size}; font-weight: {weight}; color: {color};")),
+        )
+    };
+    let (range_box, range_text_style) = bare("0.85rem", 600, "system:accent", 22);
+    let (formula_box, formula_text_style) = bare("1.4rem", 700, "system:text", 36);
+    let name_box = field(app, Field::NameBox, &range, "azsheets-name-box")
+        .with_accessibility_name(label("azsheets-name-box"))
+        .with_container_style(range_box)
+        .with_label_style(range_text_style)
         .dom()
-        .with_accessibility_name(label("azsheets-insert-function"))
-        .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;");
-    // A fixed-width box around the name box on a desktop: the field's own (inline) style makes it grow, which beats a sheet on its
-    // root. A phone's grows to the room the buttons leave.
-    let name_box_box = if phone {
-        "flex-grow: 1; min-width: 0px;"
-    } else {
-        "width: 180px; flex-grow: 0; flex-shrink: 0;"
-    };
-    // a touch screen's fields and buttons are 48 px tall: two rows must still fit the band, so a phone keeps its padding tight
-    let (padding, gap) = if phone { ("2px 8px", "0px") } else { ("6px 12px", "6px") };
-    let mut top = Dom::create_div().with_css(format!(
-        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px; margin-bottom: {gap};"
-    ));
-    if !phone {
-        top.add_child(
+        .with_id(ids::NAME_BOX);
+    let mut top = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
+        .with_child(
             Dom::create_p_with_text(label("azsheets-range"))
-                .with_css("margin: 0px 8px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: 0.8rem;"),
+                .with_css("margin: 0px 6px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: 0.85rem; color: system:accent;"),
+        )
+        .with_child(
+            Dom::create_div()
+                .with_css(format!(
+                    "display: flex; flex-direction: row; min-width: 0px; flex-grow: 1; {}",
+                    if phone { "" } else { "max-width: 220px;" }
+                ))
+                .with_child(name_box),
         );
+    top.add_child(icon("functions", "azsheets-insert-function", Action::InsertFunction));
+    if editing {
+        top.add_child(icon("check", "azsheets-enter-edit", Action::CommitEdit));
+        top.add_child(icon("close", "azsheets-cancel-edit", Action::CancelEdit));
     }
-    top.add_child(
-        Dom::create_div()
-            .with_css(format!("display: flex; flex-direction: row; min-width: 0px; {name_box_box}"))
-            .with_child(
-                field(app, Field::NameBox, &range, "azsheets-name-box")
-                    .with_accessibility_name(label("azsheets-name-box"))
-                    .dom()
-                    .with_id(ids::NAME_BOX),
-            ),
-    );
-    top.add_child(fx);
-    top.add_child(icon("check", "azsheets-enter-edit", Action::CommitEdit));
-    top.add_child(icon("close", "azsheets-cancel-edit", Action::CancelEdit));
-    top.add_child(icon("functions", "azsheets-autosum", Action::AutoSum));
     top.add_child(icon("more_horiz", "azsheets-file-pages", Action::FilePages));
     let input = field(app, Field::Formula, &formula, "")
         .with_accessibility_name(label("azsheets-formula-bar"))
+        .with_container_style(formula_box)
+        .with_label_style(formula_text_style)
         .dom()
         .with_id(ids::FORMULA)
         .with_css("flex-grow: 1; min-width: 0px;");
@@ -2011,10 +2031,10 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         .with_child(input);
     Dom::create_div()
         .with_id(ids::FORMULA_ROW)
-        .with_css(format!(
+        .with_css(
             "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; \
-             padding: {padding}; box-sizing: border-box;"
-        ))
+             padding: 4px 12px; box-sizing: border-box;",
+        )
         .with_child(top)
         .with_child(bottom)
 }
@@ -3088,7 +3108,14 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::CancelEdit => cancel_edit(s),
         Action::FilePages => backstage_pane(info, app, s, 0),
         Action::ExportChartPdf => export_chart_pdf(info, app, s),
-        Action::Chart => s.panel = Panel::Chart,
+        Action::Chart => {
+            s.panel = Panel::Chart;
+            // A phone's pane opens at 60 % of the window's height the first time: the chart is what it is opened for, and the default
+            // (the peek) shows the options and not the chart.
+            if s.phone && s.pane_size <= 0.0 {
+                s.pane_size = (s.window.1 * 0.6).round();
+            }
+        }
         Action::InsertFunction => s.panel = Panel::Functions,
         Action::NameManager => s.panel = Panel::Names,
         Action::DefineName => {

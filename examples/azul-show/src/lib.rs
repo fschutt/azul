@@ -160,12 +160,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let phone = azul_appkit::shell::is_phone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.phone = phone;
-        // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two;
-        // the thumbnails stand beside the slide on a desktop and a phone shows the slide alone.
+        // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two.
+        // The thumbnails stand beside the slide on a desktop and under it on a phone.
         let st = &mut *st;
-        if azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone) {
-            st.thumbs = !phone;
-        }
+        azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone);
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
@@ -741,7 +739,7 @@ pub fn start(args: Args) {
         crate::app::PresenterMonitor::parse(value.as_deref())
     };
     if args.sample() {
-        let deck = model::sample_deck(&commands::new_deck_id(), themes::theme(1, 0, 0));
+        let deck = model::showcase_deck(&commands::new_deck_id());
         commands::open_deck(&mut st, deck, HashMap::new(), false);
     } else if args.starts_with_a_blank_deck() {
         // Nothing to open: a blank presentation, as File > New > Create makes it (one title

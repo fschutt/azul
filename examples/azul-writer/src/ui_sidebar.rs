@@ -2,7 +2,7 @@
 //! the OPEN DOCUMENTS (the tabs: each row with its sync pie and its collaboration icon, a "New or
 //! open" row after them), then the OUTLINE of the shown document, its PAGES (in the page layout)
 //! and its STYLES. Collapsed it is the 18 px rail: the open documents' icons at the top, the
-//! formatting quick access (undo, the size, italic, a list, bold LAST, nearest to the thumb) at the
+//! formatting quick access (undo, the size, a list, the marker, the ink, italic, bold LAST, nearest to the thumb) at the
 //! bottom, then the status slot (the shown document's save, the page count) and the toggle.
 //!
 //! What the rows are and how their tags are told apart is `nav.rs` and azul-appkit's `docs`; this
@@ -19,7 +19,7 @@ use azul::{
 use azul_appkit::{
     docs::DocSync,
     docs_ui::{self, DocEvent},
-    flow::{self, Quick, WRITER_QUICK},
+    flow::{self, Quick},
     l10n::{label, t_args, Arg},
 };
 
@@ -28,6 +28,18 @@ use crate::{
     commands, ids, model, nav,
     ribbon::{current_style, style_commands, STYLES},
 };
+
+/// The formatting buttons of the collapsed rail, from the top: undo, the size, a list, the marker, the ink, italic, and bold LAST, the
+/// nearest to the thumb. The marker and the ink show the colour under the caret as a bar; every button is one icon of one style.
+pub static RAIL: [Quick; 7] = [
+    Quick::Undo,
+    Quick::SizeUp,
+    Quick::Bullets,
+    Quick::Highlight,
+    Quick::FontColor,
+    Quick::Italic,
+    Quick::Bold,
+];
 
 /// The icon of an open document's row: azul's Haiku pack draws a page of text for it under flora.
 const DOC_ICON: &str = "description";
@@ -38,7 +50,7 @@ const DOC_ICON: &str = "description";
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     let mut sidebar = Sidebar::create()
         .with_section(docs_ui::documents_section(&st.doc_rows(), DOC_ICON, model::UNTITLED))
-        .with_quick_access(flow::quick_access(st.doc().map(|d| &d.editor), &WRITER_QUICK))
+        .with_quick_access(flow::quick_access(st.doc().map(|d| &d.editor), &RAIL))
         .with_label(label("azwriter-sidebar-label"))
         .with_state(st.sidebar)
         .with_surface(SidebarSurface::Theme)

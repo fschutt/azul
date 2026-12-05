@@ -35,6 +35,9 @@ pub const THUMBS_WIDTH: f32 = 184.0;
 
 const _: () = assert!(THUMB_WIDTH + THUMBS_CHROME <= THUMBS_WIDTH, "a thumbnail must fit its column");
 
+/// The width of a thumbnail in the grid under a phone's slide: three of them with their gaps fit the width beside the rail.
+pub const PHONE_THUMB_WIDTH: f32 = 112.0;
+
 /// The width of the outline's column beside the slide in the outline view.
 pub const OUTLINE_WIDTH: f32 = 300.0;
 
