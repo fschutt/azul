@@ -1273,6 +1273,8 @@ extern "C" fn on_email_done(mut data: RefAny, mut info: CallbackInfo, _state: Te
     let Some(mut app) = data.downcast_ref::<FieldRef>().map(|r| r.app.clone()) else {
         return Update::DoNothing;
     };
+    // The window's own handle, for the job below: cloned before the app is borrowed.
+    let handle = app.clone();
     let Some(mut s) = app.downcast_mut::<MailApp>() else {
         return Update::DoNothing;
     };
@@ -1291,7 +1293,7 @@ extern "C" fn on_email_done(mut data: RefAny, mut info: CallbackInfo, _state: Te
             email,
             isp_database: s.isp_database,
         };
-        crate::spawn_io(&mut info, app.clone(), job);
+        crate::spawn_io(&mut info, handle, job);
     }
     let Some(editor) = s.editor.as_mut() else {
         return Update::DoNothing;

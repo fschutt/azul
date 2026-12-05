@@ -56,8 +56,9 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "examples/azul-mail/src/lib.rs",
         FOREIGN,
-        1,
-        "the OAuth refresh of an IMAP account at its provider",
+        2,
+        "the OAuth refresh of an IMAP account at its provider, and the discovery of a new account's \
+         servers: the autoconfig files of the address's own domain (the wizard, once per address)",
     ),
     Allow::exactly(
         "examples/azul-news/src/jobs.rs",
