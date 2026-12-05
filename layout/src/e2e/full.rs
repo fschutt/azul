@@ -15011,10 +15011,8 @@ fn e2e_record_composition_sample(
         // range selection while the left button is held, which is the state
         // the shells keep. A caret alone is not a drag.
         text_selection_drag: callback_info.get_current_window_state().mouse_state.left_down
-            && !matches!(
-                lw.gesture_drag_manager.active_drag.as_ref().map(|d| &d.drag_type),
-                Some(azul_core::drag::ActiveDragType::ScrollbarThumb(_))
-            )
+            // A scrollbar thumb held while a range is selected is no selection drag.
+            && lw.currently_dragging_thumb.is_none()
             && (lw.text_edit_manager.get_cross_block_selection().is_some()
                 || lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
                     mc.selections.iter().any(|s| {
