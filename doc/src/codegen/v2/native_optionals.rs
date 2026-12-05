@@ -433,9 +433,10 @@ fn c_binds_a_payload_or_ends_the_block() {
 }
 
 /// Python: `None` or the value where an Option is asked for, `None` or the
-/// value back, a raised `ValueError` for an `Err`. A resume callback's result
-/// reaches Python as an opaque handle that `downcast` takes back; before, it
-/// arrived as `None` and every `downcast` failed.
+/// value back, a raised exception for an `Err`. An Option, a Vec and a Result
+/// have no Python class: their C-ABI types carry the conversions. A resume
+/// callback's result reaches Python as an opaque handle that `downcast` takes
+/// back; before, it arrived as `None` and every `downcast` failed.
 #[test]
 fn python_takes_and_gives_none_raises_errors_and_downcasts_the_resume_result() {
     let path = "python_api.rs";
@@ -444,12 +445,15 @@ fn python_takes_and_gives_none_raises_errors_and_downcasts_the_resume_result() {
         path,
         &text,
         &[
-            "fn open_directory(py: Python<'_>, title: String, default_path: Option<String>, data: Py<PyAny>, on_result: Py<PyAny>) -> AzRequestId {",
-            "fn downcast(py: Python<'_>, result: Py<PyAny>) -> Option<AzFileOpenResult> {",
-            "fn __get_light(&self) -> Option<String> {",
-            "fn __set_light(slf: &Bound<'_, Self>, value: Option<String>) -> PyResult<()> {",
-            "fn __get_path(&self) -> Option<AzFilePath> {",
-            "fn parse(s: String) -> PyResult<AzUrl> {",
+            "fn open_directory(py: Python<'_>, title: String, default_path: AzOptionString, data: Py<PyAny>, on_result: Py<PyAny>) -> AzRequestId {",
+            "fn downcast(py: Python<'_>, result: Py<PyAny>) -> AzOptionFileOpenResult {",
+            "fn __get_light(&self) -> __dll_api_inner::dll::AzOptionString {",
+            "fn __set_light(slf: &Bound<'_, Self>, value: __dll_api_inner::dll::AzOptionString) -> PyResult<()> {",
+            "fn __get_path(&self) -> __dll_api_inner::dll::AzOptionFilePath {",
+            "fn parse(s: String) -> AzResultUrlUrlParseError {",
+            "py_option_in!(__dll_api_inner::dll::AzOptionString, __dll_api_inner::dll::AzString);",
+            "py_option_out!(__dll_api_inner::dll::AzOptionFilePath, AzFilePath);",
+            "py_result_out!(__dll_api_inner::dll::AzResultUrlUrlParseError, ok(AzUrl), err(AzUrlParseError), \"UrlParseErrorException\");",
             "pub struct PyOpaqueRefAny {",
             "None => Py::new(py, PyOpaqueRefAny { refany }).ok().map(|o| o.into_any()),",
             "extract::<pyo3::PyRef<'_, PyOpaqueRefAny>>()",
