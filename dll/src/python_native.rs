@@ -285,23 +285,6 @@ fn new_exception<'py>(
     Ok(PyErr::new_type(py, &qualified, Some(&doc), Some(base), None)?.into_bound(py))
 }
 
-/// The error value of a raised exception, if it is the exception a result raises for its `Err`.
-///
-/// A callback that returns a result returns its `Ok` value, and raises this exception to return `Err`.
-/// Any other exception is not an `Err`: the caller reports it as a failure of the callback.
-pub(crate) fn error_from_py<'py, M, W>(py: Python<'py>, err: &PyErr, exception: &str) -> Option<M>
-where
-    W: FromPyObjectOwned<'py>,
-    M: From<W>,
-{
-    let class = py.import(MODULE).ok()?.getattr(exception).ok()?;
-    if !err.matches(py, class).unwrap_or(false) {
-        return None;
-    }
-    let payload = err.value(py).getattr("error").ok()?;
-    payload.extract::<W>().ok().map(M::from)
-}
-
 // ---------------------------------------------------------------------------------------------------
 // Messages
 // ---------------------------------------------------------------------------------------------------

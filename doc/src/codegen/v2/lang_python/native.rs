@@ -442,85 +442,42 @@ impl PythonGenerator {
 }
 
 impl PythonGenerator {
-    /// The Python-side types a callback that returns a result is read with: the `Ok` payload (`None`
-    /// for a unit), the `Err` payload and the name of the exception that stands for `Err`.
-    fn result_return(
-        &self,
-        ty: &str,
-        ir: &CodegenIR,
-        prefix: &str,
-        config: &PythonConfig,
-    ) -> Option<(Option<String>, String, String)> {
-        let (ok, err) = ir.result_payloads(ty)?;
-        let ok = match ok {
-            None => None,
-            Some(t) => {
-                let codec = self.codec(t, ir, prefix, config, 0)?;
-                if !codec.take {
-                    return None;
-                }
-                Some(codec.wrap)
-            }
-        };
-        // A callback returns `Err` by raising the exception, which carries a value.
-        let codec = self.codec(err?, ir, prefix, config, 0)?;
-        if !codec.take {
-            return None;
-        }
-        Some((ok, codec.wrap, self.exception_name(ty, ir)?))
-    }
-
-    /// The `Ok(result)` arm of a trampoline for a callback that returns an Option, a Vec or a Result.
+    /// The `Ok(result)` arm of a trampoline for a callback that returns an Option or a Vec.
     ///
-    /// `None` keeps the callback kind's default, as for every other return type.
+    /// `None` keeps the callback kind's default for a Vec, as for every other return type. An Option
+    /// reads `None` as its own `None`.
+    ///
+    /// No callback in the API returns a Result. If one did, the callable would have no way to say
+    /// `Err`, so the trampoline reports it and keeps the default (see `unreadable_return`).
     pub(super) fn generate_native_trampoline_return(
         &self,
         builder: &mut CodeBuilder,
         callback: &CallbackTypedefDef,
         return_type: &str,
-        kind: NativeKind,
         ir: &CodegenIR,
         prefix: &str,
         config: &PythonConfig,
     ) {
-        let mirror = mirror_path(return_type, prefix);
-        let unexpected = format!(
-            "eprintln!(\"azul: {} callback returned an unexpected type (expected {}), using \
-             default return value:\");",
-            callback.name, return_type
-        );
-        if kind == NativeKind::Result {
-            let Some((ok, _, _)) = self.result_return(return_type, ir, prefix, config) else {
-                self.unreadable_return(builder, callback, return_type);
-                return;
-            };
-            match ok {
-                Some(wrap) => {
-                    builder.line(&format!("match result.extract::<{}>(py) {{", wrap));
-                    builder.line(&format!(
-                        "    Ok(value) => unsafe {{ mem::transmute({}::Ok(From::from(value))) }},",
-                        mirror
-                    ));
-                }
-                None => {
-                    // A unit `Ok`: whatever the callable returned is the success.
-                    builder.line(&format!("unsafe {{ mem::transmute({}::Ok) }}", mirror));
-                    return;
-                }
-            }
-        } else {
-            if !self.can_take(return_type, ir, config) {
-                self.unreadable_return(builder, callback, return_type);
-                return;
-            }
-            builder.line(&format!("match result.extract::<{}>(py) {{", mirror));
-            builder.line("    Ok(ret) => unsafe { mem::transmute(ret) },");
+        if native_kind(return_type, ir) == Some(NativeKind::Result)
+            || !self.can_take(return_type, ir, config)
+        {
+            self.unreadable_return(builder, callback, return_type);
+            return;
         }
+        builder.line(&format!(
+            "match result.extract::<{}>(py) {{",
+            mirror_path(return_type, prefix)
+        ));
+        builder.line("    Ok(ret) => unsafe { mem::transmute(ret) },");
         builder.line("    Err(e) => {");
         builder.line("        // `return None` (or falling off the end of the callback) keeps the");
         builder.line("        // default; any other wrong return type is a bug to surface on stderr.");
         builder.line("        if !result.is_none(py) {");
-        builder.line(&format!("            {}", unexpected));
+        builder.line(&format!(
+            "            eprintln!(\"azul: {} callback returned an unexpected type (expected {}), \
+             using default return value:\");",
+            callback.name, return_type
+        ));
         builder.line("            pyo3::PyErr::from(e).print(py);");
         builder.line("        }");
         builder.line("        default");
@@ -537,34 +494,6 @@ impl PythonGenerator {
             callback.name, return_type
         ));
         builder.line("default");
-    }
-
-    /// The head of the `Err(e)` arm of a trampoline for a callback that returns a result: the error
-    /// exception of that result is the `Err` the callback returns. Any other exception falls through
-    /// to the report of a failed callback.
-    pub(super) fn generate_native_trampoline_error(
-        &self,
-        builder: &mut CodeBuilder,
-        return_type: &str,
-        ir: &CodegenIR,
-        prefix: &str,
-        config: &PythonConfig,
-    ) {
-        if native_kind(return_type, ir) != Some(NativeKind::Result) {
-            return;
-        }
-        let Some((_, err, exception)) = self.result_return(return_type, ir, prefix, config) else {
-            return;
-        };
-        builder.line(&format!(
-            "if let Some(error) = crate::python_native::error_from_py::<_, {}>(py, &e, \"{}\") {{",
-            err, exception
-        ));
-        builder.line(&format!(
-            "    return unsafe {{ mem::transmute({}::Err(error)) }};",
-            mirror_path(return_type, prefix)
-        ));
-        builder.line("}");
     }
 }
 

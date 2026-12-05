@@ -1317,8 +1317,8 @@ fn create_py_refany_with_json(wrapper: PyDataWrapper) -> azul_core::refany::RefA
             builder.line("        default");
             builder.line("    }");
             builder.line("}");
-        } else if let Some(kind) = native_kind(return_type, ir) {
-            self.generate_native_trampoline_return(builder, callback, return_type, kind, ir, prefix, config);
+        } else if native_kind(return_type, ir).is_some() {
+            self.generate_native_trampoline_return(builder, callback, return_type, ir, prefix, config);
         } else {
             builder.line(&format!(
                 "match result.extract::<{}{}>(py) {{",
@@ -1349,7 +1349,6 @@ fn create_py_refany_with_json(wrapper: PyDataWrapper) -> azul_core::refany::RefA
         builder.line("}");
         builder.line("Err(e) => {");
         builder.indent();
-        self.generate_native_trampoline_error(builder, return_type, ir, prefix, config);
         builder.line("// ALWAYS surface the Python exception on sys.stderr. The");
         builder.line("// python-extension build installs no logger (fern is disabled");
         builder.line("// under the pyo3 build and pyo3_log::init is never called), so");

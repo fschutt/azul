@@ -155,15 +155,49 @@ CSS overrides without rebuilding, computed-layout queries) into `on_click`.
 You can customize the window by changing the fields of the `WindowCreateOptions` 
 (also see the API search box on the API documentation page).
 
-## Missing values and errors in callbacks
+## Missing values, lists and errors
 
-An optional parameter takes `None` or the value, an optional return value or 
-field is `None` or the value, and a call that can fail raises a `ValueError` 
-with the error's text. A callback that returns `None` (or nothing) does nothing, 
-and one that raises does nothing either: the traceback goes to stderr and into 
-the app's log.
+The Python binding has no classes for optional values, vectors or results. The values are plain
+Python values:
 
-A folder picker. Before, an absent folder was a wrapper object, and so was 
+| API type | Python value |
+|---|---|
+| `Option<T>` | `None` or the value |
+| `Vec<T>`, slice of `T` | a `list` of `T` |
+| `U8Vec` | `bytes` (any bytes-like object or iterable of ints goes in) |
+| `Result<T, E>` | the value, or a raised `<E>Exception` |
+
+An optional parameter takes `None` or the value. An optional return value or field is `None` or
+the value. Wherever the API takes a vector, pass any iterable. A `str` is refused, because it is
+an iterable of strings. An item of the wrong type raises `TypeError` and names its index. An
+integer that does not fit raises `OverflowError`.
+
+A call that can fail raises. The exception is named after the error type: `Url.parse` raises
+`UrlParseErrorException`. Each of these derives from `azul.AzulError`. The error value is
+`error` on the exception, and its text is the message. An error that is a plain string raises
+`AzulError` itself.
+
+A callback that returns `None` (or nothing) does nothing, and one that raises does nothing
+either: the traceback goes to stderr and into the app's log.
+
+Text that is not valid UTF-8 raises `UnicodeDecodeError`. It is never replaced.
+
+### A list is a copy
+
+Reading a list from an object gives a new list of copies. Changing it does not change the object.
+Assign the list back:
+
+```python
+children = dom.children
+children.append(Dom.create_p_with_text("one more"))
+dom.children = children          # without this line the change is lost
+```
+
+Passing a list copies its items as well. Your objects stay yours.
+
+### Before and after
+
+A folder picker. Before, an absent folder was a wrapper object, and so was
 everything that came back:
 
 ```python
@@ -174,6 +208,8 @@ def on_pick_folder(data, info, result):
     if not picked.is_some():
         return Update.DoNothing
     ...
+
+tabs = RibbonTabVec.from_item(home_tab())      # a vector of one item, and no way to add a second
 ```
 
 Now:
@@ -191,8 +227,14 @@ def on_pick_folder(data, info, result):
     return Update.RefreshDom
 
 def on_open_link(data, info):
-    url = Url.parse(data.link)  # a bad link raises; it is logged and nothing happens
+    try:
+        url = Url.parse(data.link)
+    except UrlParseErrorException as e:
+        print("bad link:", e.error)
+        return Update.DoNothing
     return Update.RefreshDom
+
+tabs = [home_tab(), insert_tab(), view_tab()]  # any number of items
 ```
 
 ## Run it

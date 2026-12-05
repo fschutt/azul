@@ -223,6 +223,74 @@ fn esc_attr(s: &str) -> String {
     out
 }
 
+/// How the Python binding names a type in a signature, or `None` for a class that is a class there.
+///
+/// The Python binding has no class for an option, a vec, a slice or a result. They are plain values:
+/// `Optional[T]`, `list[T]` (`bytes` for bytes) and the `Ok` type of a result, which raises the
+/// exception of its error type. The shapes are the ones api.json gives its generated containers.
+fn python_spelling(version_data: &VersionData, type_name: &str, depth: usize) -> Option<String> {
+    if depth > 6 {
+        return None;
+    }
+    let (module, class_name) = search_for_class_by_class_name(version_data, type_name)?;
+    let class = version_data.get_class(module, class_name)?;
+
+    if let Some(variants) = &class.enum_fields {
+        let find = |name: &str| variants.iter().find_map(|m| m.get(name));
+        if class_name.starts_with("Option") {
+            let payload = find("Some")?.r#type.as_deref()?;
+            find("None")?;
+            return Some(format!("Optional[{}]", python_name(version_data, payload, depth + 1)));
+        }
+        if class_name.starts_with("Result") {
+            let ok = find("Ok")?;
+            let err = find("Err")?;
+            let ok = ok
+                .r#type
+                .as_deref()
+                .map_or_else(|| "None".to_string(), |t| python_name(version_data, t, depth + 1));
+            let raises = match err.r#type.as_deref() {
+                Some("String") => "AzulError".to_string(),
+                Some(e) => format!("{e}Exception"),
+                None => format!("{class_name}Exception"),
+            };
+            return Some(format!("{ok} (raises {raises})"));
+        }
+        return None;
+    }
+
+    let fields = class.struct_fields.as_ref()?;
+    let field = |name: &str| fields.iter().find_map(|m| m.get(name));
+    let element = field("ptr")?;
+    let is_pointer = matches!(
+        element.ref_kind,
+        crate::api::RefKind::ConstPtr | crate::api::RefKind::MutPtr
+    );
+    if !is_pointer || field("len").is_none() {
+        return None;
+    }
+    let is_vec = class_name.ends_with("Vec") && field("cap").is_some() && field("destructor").is_some();
+    let is_slice = class_name.ends_with("VecSlice") && fields.iter().map(|m| m.len()).sum::<usize>() == 2;
+    if !is_vec && !is_slice {
+        return None;
+    }
+    if element.r#type == "u8" {
+        return Some("bytes".to_string());
+    }
+    Some(format!("list[{}]", python_name(version_data, &element.r#type, depth + 1)))
+}
+
+/// A type as the Python binding names it: a Python builtin, a collection, or the class itself.
+fn python_name(version_data: &VersionData, type_name: &str, depth: usize) -> String {
+    match type_name {
+        "String" => "str".to_string(),
+        "bool" => "bool".to_string(),
+        "f32" | "f64" => "float".to_string(),
+        t if is_primitive_arg(t) => "int".to_string(),
+        t => python_spelling(version_data, t, depth).unwrap_or_else(|| t.to_string()),
+    }
+}
+
 /// A type reference: the class name links to its entry when the API declares
 /// it, and the pointer/reference decoration around it is preserved.
 ///
@@ -252,8 +320,12 @@ fn render_type(version_data: &VersionData, ty: &str) -> String {
             } else {
                 format!("<span class=\"ax\" data-raw=\"{es}\">{es}</span>")
             };
+            // The Python view names a collection by its Python value (`list[Dom]`).
+            let py = python_spelling(version_data, &type_name, 0)
+                .map(|s| format!(" data-py=\"{}\"", esc_attr(&s)))
+                .unwrap_or_default();
             format!(
-                "{pre}<a href=\"#st.{type_name}\" class=\"at\" data-raw=\"{ec}\">{ec}</a>{suf}"
+                "{pre}<a href=\"#st.{type_name}\" class=\"at\" data-raw=\"{ec}\"{py}>{ec}</a>{suf}"
             )
         }
         None => format!(
@@ -486,6 +558,12 @@ fn render_class(version_data: &VersionData, class_name: &str, class_data: &Class
         ));
     }
 
+    // The Python binding has no class for a collection: its view of the page hides the entry.
+    let li_class = if python_spelling(version_data, class_name, 0).is_some() {
+        format!("{li_class} py-native")
+    } else {
+        li_class.to_string()
+    };
     format!(
         "<li class=\"{li_class}\"><details class=\"api-class {kind_class}\" \
          id=\"st.{class_name}\" open><summary><h4><span class=\"ak\" \
@@ -863,7 +941,13 @@ fn api_language_script() -> String {
     }
     for (i = 0; i < c.at.length; i++) {
       el = c.at[i];
-      el.textContent = formatClass(spec, el.getAttribute('data-raw'));
+      // Python has no class for an option, a vec or a result: it names the value (`list[Dom]`).
+      var py = lang === 'python' ? el.getAttribute('data-py') : null;
+      el.textContent = py || formatClass(spec, el.getAttribute('data-raw'));
+    }
+    var natives = document.querySelectorAll('#api li.py-native');
+    for (i = 0; i < natives.length; i++) {
+      natives[i].style.display = lang === 'python' ? 'none' : '';
     }
     for (i = 0; i < c.am.length; i++) {
       el = c.am[i];

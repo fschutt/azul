@@ -3243,6 +3243,12 @@ jobs:
           esac
           ls -la dist-pyext
 
+      - name: Test the native Python types
+        # Option, Vec, slice and Result cross as plain Python values (docs/python_native_types.md).
+        if: runner.os != 'Windows'
+        shell: bash
+        run: PYTHONPATH="$PWD/dist-pyext" AZ_BACKEND=headless python3 -m unittest discover -s tests/python -v
+
       - name: Codesign the Python extension (macOS)
         if: runner.os == 'macOS'
         shell: bash
