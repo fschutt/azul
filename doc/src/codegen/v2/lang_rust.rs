@@ -4400,6 +4400,11 @@ impl RustGenerator {
             }
             // Attributes
             builder.line("#[allow(unused_variables)]");
+            // The `Byref` twin calls this function. Inlined into it, the body would exist twice
+            // (a second copy of every clone, constructor and formatter in the binary).
+            if Self::needs_byref_twin(func, ir) {
+                builder.line("#[inline(never)]");
+            }
             // Gate #[no_mangle] behind the export feature flag
             builder.line(&format!(
                 "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
@@ -4655,14 +4660,14 @@ impl RustGenerator {
                     .first()
                     .map(|a| a.name.as_str())
                     .unwrap_or("object");
+                // The hasher is the same for every type: it lives once in `dll/src/ffi_glue.rs`
+                // and receives the type's `Hash::hash` as a function. Same SipHash 1-3 value.
                 format!(
-                    "{{ {{
-        use core::hash::{{Hash, Hasher}};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (*({} as *const {} as *const {})).hash(&mut hasher);
-        hasher.finish()
-    }} }}",
-                    arg_name, prefixed_name, external_path
+                    "{{ crate::ffi_glue::hash_value({arg} as *const {mirror} as *const {real} \
+                     as *const (), crate::ffi_glue::hash_fn_of::<{real}>()) }}",
+                    arg = arg_name,
+                    mirror = prefixed_name,
+                    real = external_path
                 )
             }
             FunctionKind::Default => {
@@ -4677,10 +4682,23 @@ impl RustGenerator {
                     .first()
                     .map(|a| a.name.as_str())
                     .unwrap_or("instance");
+                // The formatting and the copy into the API's string are the same for every
+                // type: they live once in `dll/src/ffi_glue.rs`. This function only names the
+                // type's own `Debug::fmt`, which keeps it at a few instructions.
+                let string_path = ir
+                    .type_to_external
+                    .get("String")
+                    .map(|p| config.transform_external_path(p))
+                    .unwrap_or_else(|| "azul_css::corety::AzString".to_string());
                 format!(
-                    "{{ let s = format!(\"{{:#?}}\", *({} as *const {} as *const {})); \
-                     {}String::from(s.as_str()) }}",
-                    arg_name, prefixed_name, external_path, config.type_prefix
+                    "{{ core::mem::transmute::<{string_path}, {prefix}String>(\
+                     crate::ffi_glue::debug_string({arg} as *const {mirror} as *const {real} \
+                     as *const (), crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
+                    string_path = string_path,
+                    prefix = config.type_prefix,
+                    arg = arg_name,
+                    mirror = prefixed_name,
+                    real = external_path
                 )
             }
             FunctionKind::Constructor
@@ -4925,6 +4943,19 @@ impl RustGenerator {
         builder.line(&format!("pub fn {}({}){};", func.c_name, args, return_str));
     }
 
+    /// Whether `func` gets a `Byref` twin: an owned aggregate argument, or an aggregate return.
+    /// Must match lang_c.rs `emit_c_byref_twin` exactly: the header declares what this exports.
+    fn needs_byref_twin(func: &FunctionDef, ir: &CodegenIR) -> bool {
+        let is_aggregate = |arg: &FunctionArg| {
+            matches!(arg.ref_kind, ArgRefKind::Owned) && ir.is_value_aggregate(&arg.type_name)
+        };
+        let ret_is_aggregate = func
+            .return_type
+            .as_deref()
+            .is_some_and(|r| ir.is_value_aggregate(r));
+        func.args.iter().any(is_aggregate) || ret_is_aggregate
+    }
+
     /// `Byref` twin: same function, every OWNED aggregate argument by
     /// POINTER (moved out with `ptr::read` — the caller must neither reuse
     /// nor free it, identical ownership to the by-value call), return
@@ -4952,10 +4983,6 @@ impl RustGenerator {
         let is_aggregate = |arg: &FunctionArg| {
             matches!(arg.ref_kind, ArgRefKind::Owned) && ir.is_value_aggregate(&arg.type_name)
         };
-        let ret_is_aggregate = func
-            .return_type
-            .as_deref()
-            .is_some_and(|r| ir.is_value_aggregate(r));
         // NB: no `fn_body.is_none()` gate. The derived trait entry points
         // (`_clone`, `_createDefault`, `_toDbgString`, ...) have no api.json
         // body but DO return aggregates, and their base symbols are always
@@ -4963,7 +4990,7 @@ impl RustGenerator {
         // them); the C header declares their twins, so the dll must export
         // them — purego and cffi-lua need `AzDom_cloneByref` /
         // `AzWindowCreateOptions_createDefaultByref` to get a struct back.
-        if !func.args.iter().any(is_aggregate) && !ret_is_aggregate {
+        if !Self::needs_byref_twin(func, ir) {
             return;
         }
         if is_export_only {
