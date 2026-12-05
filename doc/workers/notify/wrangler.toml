@@ -1,0 +1,30 @@
+# The Worker behind the "Get notified" form of azul.rs. scripts/notify_setup.sh deploys it.
+# The secrets TURSO_URL and TURSO_AUTH_TOKEN are set by that script and never live in a file.
+
+name = "azul-notify"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+# No request logs: they would carry the addresses of the visitors.
+[observability]
+enabled = false
+
+[vars]
+# The exact origins that may call the Worker, separated by commas. azul.rs is served by GitHub
+# Pages and redirects www.azul.rs to it.
+ALLOWED_ORIGINS = "https://azul.rs"
+# The slugs a signup may name, besides "blog". These are the product ids of doc/site_map.toml.
+# The setup script reads the site map again on every deploy. A test keeps this line equal to it.
+PRODUCTS = "workspace,ui,storage-server,storage-sdk,wasm-ci"
+# New signups accepted in one hour, over all visitors. The Worker answers 503 above it.
+MAX_SIGNUPS_PER_HOUR = "600"
+
+# Per visitor and per Cloudflare location: five signups in 60 seconds. Needs Wrangler 4.36 or newer.
+[[ratelimits]]
+name = "RATE_LIMIT"
+namespace_id = "1001"
+  [ratelimits.simple]
+  limit = 5
+  period = 60
