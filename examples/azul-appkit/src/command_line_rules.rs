@@ -17,7 +17,7 @@ pub enum Line<'a> {
 /// A command an app registers. The `tag` is the app's own number for what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandSpec {
-    /// The name after the slash, in lower case: `bold`, `fill colour`.
+    /// The name after the slash, in lower case: `bold`, `fill color`.
     pub name: &'static str,
     /// What the app runs for it.
     pub tag: usize,
@@ -34,7 +34,7 @@ pub fn parse(text: &str) -> Line<'_> {
         None => Line::Search(text),
         Some(rest) => {
             let rest = rest.trim_start();
-            // a command name may hold spaces (`fill colour`): the whole line is the name unless the app finds it shorter
+            // a command name may hold spaces (`fill color`): the whole line is the name unless the app finds it shorter
             Line::Command { name: rest, args: "" }
         }
     }

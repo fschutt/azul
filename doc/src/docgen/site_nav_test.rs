@@ -228,19 +228,42 @@ fn the_drawer_lists_every_product_with_all_its_pages_expanded() {
 }
 
 #[test]
-fn the_drawer_lists_the_pages_of_a_product_directly_under_its_name() {
+fn the_drawer_lists_the_groups_and_pages_of_a_product_under_its_name() {
     let html = drawer_html(&map(), "alpha-home");
-    let alpha = html.find("Alpha &amp; Co</a>").unwrap();
-    let guide = html
-        .find("<li><a href=\"/alpha/guide\">Guide</a></li>")
-        .unwrap();
-    let beta = html.find("Beta</a>").unwrap();
-    assert!(alpha < guide && guide < beta, "{html}");
+    let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle} in {html}"));
+    let alpha = at("Alpha &amp; Co</a>");
+    let start = at("<ul aria-label=\"Start\">");
+    let guide = at("<li><a href=\"/alpha/guide\">Guide</a></li>");
+    let project = at("<ul aria-label=\"Project\">");
+    let beta = at("Beta</a>");
+    assert!(
+        alpha < start && start < guide && guide < project && project < beta,
+        "{html}"
+    );
     assert_eq!(
         html.matches("href=\"/alpha/\"").count(),
-        1,
-        "the overview is the product name, once: {html}"
+        2,
+        "the button of the product and its overview in the first group: {html}"
     );
+}
+
+/// The two lists come from one function, and a test keeps it so: the groups and the pages are
+/// the same, in the same order.
+#[test]
+fn the_flyovers_and_the_drawer_list_the_same_groups_in_the_same_order() {
+    let lists = |html: &str| -> Vec<String> {
+        html.split("<ul aria-label=\"")
+            .skip(1)
+            .map(|rest| rest.split("</ul>").next().unwrap_or("").to_string())
+            .collect()
+    };
+    for m in [map(), SiteMap::embedded()] {
+        assert_eq!(
+            lists(&drawer_html(&m, "x")),
+            lists(&tabs_html(&m, "x")),
+            "the drawer and the flyovers differ"
+        );
+    }
 }
 
 #[test]
@@ -260,7 +283,65 @@ fn the_current_page_is_marked_in_the_drawer() {
         html.contains("<a href=\"/alpha/guide\" aria-current=\"page\">Guide</a>"),
         "{html}"
     );
-    assert_eq!(html.matches("aria-current").count(), 1, "{html}");
+    assert_eq!(
+        html.matches("aria-current").count(),
+        2,
+        "the page, and the button of its product: {html}"
+    );
+    assert!(
+        html.contains("fl-m-head\" href=\"/alpha/\" aria-current=\"true\""),
+        "{html}"
+    );
+}
+
+#[test]
+fn every_product_block_of_the_drawer_has_the_button_of_its_product() {
+    let m = map();
+    let html = drawer_html(&m, "beta-home");
+    for (name, href) in [("Alpha &amp; Co", "/alpha/"), ("Beta", "/beta")] {
+        assert!(
+            html.contains(&format!(
+                "class=\"btn btn-primary fl-tab fl-m-head\" href=\"{href}\""
+            )),
+            "{name} in {html}"
+        );
+    }
+    assert_eq!(html.matches("data-accent=").count(), 2, "{html}");
+    assert!(html.contains("data-accent=\"green\""), "{html}");
+}
+
+// ---- the orb ---------------------------------------------------------------------------------
+
+#[test]
+fn the_orb_opens_the_flyover_of_the_current_product() {
+    let m = map();
+    for (page, product) in [("alpha-guide", "alpha"), ("beta-home", "beta")] {
+        let html = tabs_html(&m, page);
+        assert_eq!(html.matches("data-orb").count(), 1, "{html}");
+        let marked = html.split("<li class=\"nav-item\"").find(|i| i.contains("data-orb"));
+        assert!(
+            marked.is_some_and(|i| i.contains(&format!("aria-controls=\"fly-{product}\""))),
+            "{page}: {html}"
+        );
+    }
+}
+
+#[test]
+fn on_a_page_of_no_product_the_orb_opens_the_workspace_else_the_first_product() {
+    let real = SiteMap::embedded();
+    let html = tabs_html(&real, "nowhere");
+    let marked = html.split("<li class=\"nav-item\"").find(|i| i.contains("data-orb"));
+    assert!(
+        marked.is_some_and(|i| i.contains("aria-controls=\"fly-workspace\"")),
+        "{html}"
+    );
+    // a map without a Workspace falls back to the first product
+    let html = tabs_html(&map(), "nowhere");
+    let marked = html.split("<li class=\"nav-item\"").find(|i| i.contains("data-orb"));
+    assert!(
+        marked.is_some_and(|i| i.contains("aria-controls=\"fly-alpha\"")),
+        "{html}"
+    );
 }
 
 #[test]
@@ -274,6 +355,10 @@ fn text_is_escaped() {
 #[test]
 fn a_product_in_beta_gets_the_banner_with_the_words_and_the_button() {
     let html = banner_html(&map(), "beta-home");
+    assert!(
+        html.contains("<div class=\"container fl-beta-in\">"),
+        "the content stands in the container of the strip: {html}"
+    );
     assert!(
         html.contains("<span>Product still in Beta:</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-notify=\"beta\">Get notified</button>"),
         "{html}"

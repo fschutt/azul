@@ -15,6 +15,8 @@ pub mod site_nav;
 pub mod site_screens;
 pub mod site_urls;
 pub use site_urls::{absolute_url, site_relative};
+pub mod storage_pages;
+pub mod sync_sdk;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
@@ -1105,8 +1107,7 @@ document.addEventListener('DOMContentLoaded', function () {{
     )
 }
 
-// ===========================================================================
-// Azlin docs shell (2026-07-04 CSS rearchitecture)
+// ====================================================================// Azlin docs shell (2026-07-04 CSS rearchitecture)
 //
 // ONE shell for every docs page: floating nav strip + airy opener +
 // footer, styled by flora.css (tokens/nav/buttons) + azul-docs.css (docs
@@ -1114,8 +1115,7 @@ document.addEventListener('DOMContentLoaded', function () {{
 // passed as `page_css`); ad-hoc inline <style> blocks in Rust strings are
 // forbidden - that patchwork is what produced the unreadable-blue-links /
 // two-designs situation this replaces.
-// ===========================================================================
-
+// ====================================================================
 /// Everything `azlin_page` needs to assemble a full docs page.
 pub struct AzlinPage {
     /// `<title>` content (" - Azul GUI framework" is NOT appended).
@@ -1235,12 +1235,17 @@ pub fn azlin_nav(active: &str) -> String {
     let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
     let orb = azlin_orb();
+    // On the pages of a product the ring and the glow of the orb take its color.
+    let orb_accent = map
+        .product_of(active)
+        .map(|p| format!(" data-accent=\"{}\"", p.accent))
+        .unwrap_or_default();
     format!(
         r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
   <nav class="navbar" aria-label="Main navigation">
     <div class="container">
       {tabs}
-      <div class="nav-right">
+      <div class="nav-right"{orb_accent}>
         {theme_toggle}
         {orb}
       </div>
@@ -1428,6 +1433,9 @@ mod stylesheet_contract {
         ".fl-beta-x {",
         ".pf-list {",
         ".shots {",
+        ".docs-card-grid {",
+        ".docs-card {",
+        ".app-actions {",
         // the colours of the products
         "THE SITE ACCENTS",
         ":root[data-accent=\"green\"]",
@@ -1469,8 +1477,6 @@ mod stylesheet_contract {
         ".docs-hero",
         ".docs-content p,",
         ".docs-content pre",
-        ".docs-card {",
-        ".docs-card {",
         ".docs-list-item {",
         ".docs-layout",
     ];

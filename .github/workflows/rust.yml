@@ -3151,12 +3151,22 @@ jobs:
     # binding in parallel units. 120 minutes is the ceiling with a cold cache.
     timeout-minutes: 120
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        # `os` names the artifact and the platform the module is for. `runner` is the machine that builds it.
+        # The macOS module is built for arm64 on the Intel runner: 4 cores and 14 GB against 3 cores and 7 GB.
+        # build_binaries imports it on the arm64 runner.
+        include:
+          - os: ubuntu-22.04
+            runner: ubuntu-22.04
+          - os: macos-15
+            runner: macos-15-intel
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            runner: windows-2022
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3184,6 +3194,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
           toolchain: 1.91.0
+          targets: ${{ matrix.target }}
 
       - name: Install clang (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
@@ -3239,7 +3250,13 @@ jobs:
 
       - name: Build Python extension
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext
+        shell: bash
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # With --target, cargo writes to target/pyext/<target>/pyext instead of target/pyext/pyext.
+          cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext ${BUILD_TARGET:+--target "$BUILD_TARGET"}
 
       - name: Stage the Python extension
         shell: bash
@@ -3248,7 +3265,7 @@ jobs:
           mkdir -p dist-pyext
           case "${{ matrix.os }}" in
             windows-2022) cp target/pyext/pyext/azul.dll     dist-pyext/azul.pyd ;;
-            macos-15)     cp target/pyext/pyext/libazul.dylib dist-pyext/azul.so ;;
+            macos-15)     cp target/pyext/aarch64-apple-darwin/pyext/libazul.dylib dist-pyext/azul.so ;;
             *)            cp target/pyext/pyext/libazul.so    dist-pyext/azul.so ;;
           esac
           ls -la dist-pyext
