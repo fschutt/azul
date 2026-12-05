@@ -37,11 +37,11 @@ test("visitorKey", () => {
 });
 
 test("the product and origin lists", () => {
-  const products = parseProducts("ui, workspace,Bad Slug,,storage-server,x'y");
-  assert.deepEqual([...products], ["ui", "workspace", "storage-server"]);
+  const products = parseProducts("ui, workspace,Bad Slug,,storage,x'y");
+  assert.deepEqual([...products], ["ui", "workspace", "storage"]);
   assert.ok(isProduct("blog", new Set()));
   assert.ok(isProduct("ui", products));
-  assert.ok(!isProduct("wasm-ci", products));
+  assert.ok(!isProduct("ci", products));
   assert.ok(!isProduct(undefined, products));
   assert.deepEqual([...parseOrigins("https://azul.rs , http://localhost:8792,,")], ["https://azul.rs", "http://localhost:8792"]);
   assert.deepEqual([...parseOrigins(undefined)], []);

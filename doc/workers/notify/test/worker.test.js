@@ -38,7 +38,7 @@ beforeEach(() => {
 function env(extra = {}) {
   return {
     ALLOWED_ORIGINS: ORIGIN,
-    PRODUCTS: "ui,workspace,storage-server",
+    PRODUCTS: "ui,workspace,storage",
     MAX_SIGNUPS_PER_HOUR: "600",
     TURSO_URL: fake.url,
     TURSO_AUTH_TOKEN: "test-token",
