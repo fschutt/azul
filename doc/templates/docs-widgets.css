@@ -94,14 +94,13 @@
 .wg-sum { flex-basis: 100%; margin: 0; font-size: 15px; line-height: 1.45; color: var(--fl-ink); }
 
 .wg-stage {
-    display: flex;
-    justify-content: flex-start;
     overflow-x: auto;
     border: 1px solid var(--fl-bd);
     border-radius: var(--fl-r);
-    background: var(--fl-pg, var(--fl-sur));
 }
-.wg-shot { display: none; max-width: none; height: auto; }
+/* The frame takes the ground of its look (inline), so the stage is one surface. */
+.wg-shot { display: none; }
+.wg-shot img { display: block; max-width: none; height: auto; }
 
 /* The look on show: the style of the page, crossed with the color mode of the site. */
 .wg-grid[data-style="flora"] .wg-shot[data-look="flora-light"],
@@ -146,13 +145,13 @@
     color: var(--fl-on-acc);
 }
 .wg-pane { position: relative; }
-.wg-pre,
-.wg-xml pre {
+.wg-card .wg-pre,
+.wg-card .wg-xml pre {
     margin: 0;
     padding: 14px 16px;
     max-height: 340px;
     overflow: auto;
-    font-family: var(--font-mono);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
     font-size: 13px;
     line-height: 1.5;
     color: var(--fl-code-fg);
@@ -161,8 +160,17 @@
     border-radius: var(--fl-r);
     tab-size: 4;
 }
-.wg-pre code,
-.wg-xml pre code { font: inherit; color: inherit; background: none; padding: 0; white-space: pre; }
+.wg-card .wg-pre code,
+.wg-card .wg-xml pre code,
+.wg-card .wg-pre code[class*="language-"] {
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+    background: none;
+    padding: 0;
+    white-space: pre;
+}
 .wg-copy {
     position: absolute;
     top: 8px;

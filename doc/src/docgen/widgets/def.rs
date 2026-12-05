@@ -65,6 +65,9 @@ pub struct WidgetDef {
     /// `Some(reason)`: the widget has no constructor a binding can call, so the page has no
     /// code and no picture for it (the test checks that the reason is true).
     pub gap: Option<String>,
+    /// `Some(reason)`: the widget draws nothing in the page (a window of its own opens, or it is
+    /// not visual). The card has code and XML but no picture; the test checks the render is blank.
+    pub blank: Option<String>,
     /// The size the preview is laid out in, in CSS pixels: `(width, height)`; 0 means the
     /// widget's own size.
     pub stage: (u32, u32),
@@ -110,6 +113,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
     let mut fields = Vec::new();
     let mut omits = Vec::new();
     let mut gap = None;
+    let mut blank = None;
     for child in root.children.as_ref() {
         let XmlNodeChild::Element(e) = child else {
             continue;
@@ -144,6 +148,12 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                     .ok_or_else(|| format!("{source}: <gap> has no reason"))?;
                 gap = Some(reason.to_string());
             }
+            "blank" => {
+                let reason = attr(e, "reason")
+                    .filter(|r| !r.trim().is_empty())
+                    .ok_or_else(|| format!("{source}: <blank> has no reason"))?;
+                blank = Some(reason.to_string());
+            }
             "omit" => {
                 let name = attr(e, "name")
                     .filter(|n| !n.is_empty())
@@ -165,6 +175,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         fields,
         omits,
         gap,
+        blank,
         stage,
         source: source.to_string(),
     })

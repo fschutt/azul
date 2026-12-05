@@ -395,6 +395,8 @@ pub struct Widget {
     pub omits: Vec<Omit>,
     /// `Some(reason)`: no binding can construct the widget; there is no code and no picture.
     pub gap: Option<String>,
+    /// `Some(reason)`: the widget draws nothing in the page, so the card has no picture.
+    pub blank: Option<String>,
     pub stage: (u32, u32),
     /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
@@ -752,6 +754,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
         fields,
         omits: Vec::new(),
         gap: None,
+        blank: None,
         stage: (0, 0),
         code_only,
     })
@@ -789,6 +792,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             fields: Vec::new(),
             omits: Vec::new(),
             gap: Some(reason.clone()),
+            blank: None,
             stage: (0, 0),
             code_only: 0,
         });
@@ -970,6 +974,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         fields,
         omits: def.omits.clone(),
         gap: None,
+        blank: def.blank.clone(),
         stage: def.stage,
         code_only,
     })

@@ -13,6 +13,8 @@ use crate::docgen::{azlin_page, get_language_picker_script, get_prism_script, Az
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShotRef {
     pub look: Look,
+    /// The ground of the look, `#rrggbb`: the stage takes it behind the picture.
+    pub ground: String,
     /// The file name below `widgets/img/`.
     pub file: String,
     /// The size in CSS pixels.
@@ -32,6 +34,9 @@ pub struct Card {
     pub shots: Vec<ShotRef>,
     /// `Some(reason)` for a widget no binding can build: the card says so and has no picture.
     pub gap: Option<String>,
+    /// `Some(reason)` for a widget that draws nothing in the page: the card says so instead of
+    /// showing a picture.
+    pub blank: Option<String>,
 }
 
 /// The directory of the pictures below the site root of the docs.
@@ -108,23 +113,29 @@ fn card_html(card: &Card, version: &str) -> String {
     for s in &card.shots {
         let _ = writeln!(
             shots,
-            r#"        <img class="wg-shot" data-look="{look}" src="{UI_PATH}/{IMAGE_DIR}/{file}" width="{w}" height="{h}" loading="lazy" decoding="async" alt="{class} widget, {words}">"#,
+            r#"        <div class="wg-shot" data-look="{look}" style="background:{ground}"><img src="{UI_PATH}/{IMAGE_DIR}/{file}" width="{w}" height="{h}" loading="lazy" decoding="async" alt="{class} widget, {words}"></div>"#,
             look = s.look.name(),
+            ground = esc(&s.ground),
             file = esc(&s.file),
             w = s.width,
             h = s.height,
             words = look_words(s.look),
         );
     }
+    let stage = match &card.blank {
+        Some(reason) => format!(
+            "      <p class=\"wg-note\">No picture: {}</p>\n",
+            inline(reason)
+        ),
+        None => format!("      <div class=\"wg-stage\">\n{shots}      </div>\n"),
+    };
     format!(
         r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
         <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
-      <div class="wg-stage">
-{shots}      </div>
-      <section class="wg-code" aria-label="{class} code"></section>
+{stage}      <section class="wg-code" aria-label="{class} code"></section>
       <details class="wg-xml">
         <summary>XML definition with {fields} {customizations}</summary>
         <div class="wg-pane"><pre class="wg-pre" tabindex="0"><code class="language-markup">{xml}</code></pre></div>

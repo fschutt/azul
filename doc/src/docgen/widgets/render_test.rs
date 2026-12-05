@@ -2,7 +2,7 @@ use super::{
     catalog::{self, Catalog},
     def, eval,
     images::encode_png,
-    render::{Look, Renderer, Shot, SCALE},
+    render::{Look, Rendered, Renderer, Shot, SCALE},
 };
 use crate::{api::ApiData, settings::ToolSettings};
 
@@ -42,9 +42,12 @@ fn a_widget_is_drawn_in_each_look_and_the_looks_differ() {
     let module = catalog.module(button, false).expect("lowers");
     let mut shots = Vec::new();
     for look in Look::ALL {
-        let shot = renderer
+        let Rendered::Picture(shot) = renderer
             .render(&module, button.stage, look)
-            .expect("renders");
+            .expect("renders")
+        else {
+            panic!("{look:?} draws nothing");
+        };
         assert!(
             shot.width >= 2 * SCALE && shot.height >= 2 * SCALE,
             "{look:?}: {}x{}",
@@ -77,7 +80,9 @@ fn a_dark_picture_is_darker_than_a_light_one() {
         .expect("CheckBox");
     let module = catalog.module(w, false).expect("lowers");
     let mean = |look| {
-        let s = renderer.render(&module, w.stage, look).expect("renders");
+        let Rendered::Picture(s) = renderer.render(&module, w.stage, look).expect("renders") else {
+            panic!("{look:?} draws nothing");
+        };
         let sum: u64 = s
             .rgba
             .chunks_exact(4)
@@ -116,6 +121,7 @@ fn a_picture_survives_the_palette_encoder() {
         width: w,
         height: h,
         rgba,
+        ground: [0, 0, 200],
     };
     let bytes = encode_png(&shot, 64).expect("encodes");
     assert!(
@@ -142,6 +148,7 @@ fn a_picture_survives_the_palette_encoder() {
         width: 4,
         height: 2,
         rgba: [[10, 20, 30, 255], [200, 100, 50, 255]].concat().repeat(4),
+        ground: [10, 20, 30],
     };
     let bytes = encode_png(&flat, 64).expect("encodes");
     let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
@@ -159,7 +166,11 @@ fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
     let api = api();
     let catalog = load(&api);
     let site = super::build(&api, &ToolSettings::default()).unwrap_or_else(|e| panic!("{e}"));
-    let shown: Vec<_> = catalog.widgets.iter().filter(|w| w.gap.is_none()).collect();
+    let shown: Vec<_> = catalog
+        .widgets
+        .iter()
+        .filter(|w| w.gap.is_none() && w.blank.is_none())
+        .collect();
     assert_eq!(site.images.len(), shown.len() * Look::ALL.len());
     for w in &shown {
         for look in Look::ALL {
@@ -173,6 +184,8 @@ fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
                 "no picture {name}"
             );
         }
+    }
+    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
         let json = site
             .docs
             .get(&format!("widgets/snippets/{}.json", w.class))
@@ -193,4 +206,30 @@ fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
         );
     }
     let _ = eval::CLASSES.len();
+}
+
+#[test]
+fn a_picture_is_cut_to_what_is_not_ground_and_all_ground_is_blank() {
+    let (w, h) = (40u32, 30u32);
+    let ground = [240u8, 240, 235, 255];
+    let mut rgba: Vec<u8> = ground.repeat((w * h) as usize);
+    assert!(
+        Shot::cut_to_content(w, h, &rgba, 4).is_none(),
+        "all ground is blank"
+    );
+    // A 6 by 4 block of ink at x 20..26, y 10..14.
+    for y in 10..14u32 {
+        for x in 20..26u32 {
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[10, 10, 10, 255]);
+        }
+    }
+    let cut = Shot::cut_to_content(w, h, &rgba, 4).expect("a picture");
+    assert_eq!(cut.ground, [240, 240, 235]);
+    // The block and 4 pixels around it, rounded out to whole CSS pixels.
+    assert_eq!((cut.width, cut.height), (14, 12));
+    assert_eq!(cut.rgba.len() as u32, cut.width * cut.height * 4);
+    // The ink is in the cut, at its place: 4 pixels from the left and from the top.
+    let at = ((4 * cut.width + 4) * 4) as usize;
+    assert_eq!(&cut.rgba[at..at + 3], &[10, 10, 10]);
 }

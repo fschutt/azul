@@ -3,8 +3,10 @@
 //!
 //! A look is a widget theme (Flora or flat) and a color mode (light or dark). The widget is built
 //! inside a `ThemeScope` of the theme, the window gets the same theme and mode, and the widget
-//! stands on `system:window-background`, so the stage is the ground of the look. The size of
-//! the picture is the size the widget takes (`measure_styled_dom_shrink_to_fit`) plus a margin.
+//! stands on `system:window-background`, so the stage is the ground of the look. The widget is laid
+//! out in a stage wide enough for any widget and the picture is cut to what is not ground, plus a
+//! margin: a size that came from the layout would clip every widget whose own width the layout
+//! does not know when it measures.
 
 use std::collections::BTreeMap;
 
@@ -104,6 +106,16 @@ pub struct Shot {
     /// Height in device pixels.
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The ground of the look: the color of the stage the widget stands on.
+    pub ground: [u8; 3],
+}
+
+/// What a render draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rendered {
+    Picture(Shot),
+    /// The widget draws nothing: the stage is all ground.
+    Blank,
 }
 
 impl Shot {
@@ -117,6 +129,58 @@ impl Shot {
     #[must_use]
     pub const fn css_height(&self) -> u32 {
         self.height / SCALE
+    }
+
+    /// The ground as `#rrggbb`.
+    #[must_use]
+    pub fn ground_hex(&self) -> String {
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            self.ground[0], self.ground[1], self.ground[2]
+        )
+    }
+
+    /// `full` cut to the pixels that are not ground, with `margin` device pixels around them;
+    /// `None` when every pixel is ground.
+    #[must_use]
+    pub fn cut_to_content(width: u32, height: u32, rgba: &[u8], margin: u32) -> Option<Self> {
+        let ground = [rgba[0], rgba[1], rgba[2]];
+        let differs = |px: &[u8]| (0..3).any(|c| px[c].abs_diff(ground[c]) > 3) || px[3] < 252;
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for y in 0..height {
+            let row = &rgba[(y * width * 4) as usize..((y + 1) * width * 4) as usize];
+            for (x, px) in row.chunks_exact(4).enumerate() {
+                if differs(px) {
+                    let x = x as u32;
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        if x0 == u32::MAX {
+            return None;
+        }
+        // An even size and origin: the picture is declared in CSS pixels of `SCALE` device pixels.
+        let left = (x0.saturating_sub(margin) / SCALE) * SCALE;
+        let top = (y0.saturating_sub(margin) / SCALE) * SCALE;
+        let right =
+            (((x1 + 1 + margin).min(width) + SCALE - 1) / SCALE * SCALE).min(width / SCALE * SCALE);
+        let bottom = (((y1 + 1 + margin).min(height) + SCALE - 1) / SCALE * SCALE)
+            .min(height / SCALE * SCALE);
+        let (w, h) = (right - left, bottom - top);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in top..bottom {
+            let start = ((y * width + left) * 4) as usize;
+            out.extend_from_slice(&rgba[start..start + (w * 4) as usize]);
+        }
+        Some(Self {
+            width: w,
+            height: h,
+            rgba: out,
+            ground,
+        })
     }
 }
 
@@ -146,11 +210,16 @@ impl Renderer {
     }
 
     /// Draws the `Dom` the IR `module` builds, in `look`. `stage` is the width and height the
-    /// widget is laid out in (0 for the widget's own).
+    /// widget is laid out in (0 for the room any widget needs).
     ///
     /// # Errors
     /// The IR cannot be evaluated, or layout or rendering fails.
-    pub fn render(&self, module: &Module, stage: (u32, u32), look: Look) -> Result<Shot, String> {
+    pub fn render(
+        &self,
+        module: &Module,
+        stage: (u32, u32),
+        look: Look,
+    ) -> Result<Rendered, String> {
         // The widget is built for the theme: a widget without a pinned theme follows the scope.
         let widget = {
             let _scope = ThemeScope::enter(AzString::from(look.theme()));
@@ -175,29 +244,23 @@ impl Renderer {
         lw.mode = OptionDarkLightMode::Some(look.mode());
         lw.set_icon_provider(self.icons.clone());
 
-        let bound_w = if stage.0 > 0 {
+        let width = if stage.0 > 0 {
             (stage.0 + 2 * MARGIN) as f32
         } else {
             DEFAULT_BOUND
         };
+        let height = if stage.1 > 0 {
+            (stage.1 + 2 * MARGIN) as f32
+        } else {
+            MAX_HEIGHT
+        };
         let mut ws = FullWindowState::default();
         ws.mode = look.mode();
-        ws.size.dimensions = LogicalSize {
-            width: bound_w,
-            height: MAX_HEIGHT,
-        };
+        ws.size.dimensions = LogicalSize { width, height };
         ws.size.dpi = 96;
         lw.current_window_state = ws.clone();
 
         let styled = lw.style_user_dom_for(page, &ws);
-        let size = lw
-            .measure_styled_dom_shrink_to_fit(&styled, ws.size.dimensions)
-            .ok_or_else(|| "layout failed while measuring the preview".to_string())?;
-        let width = size.width.ceil().max(1.0).min(bound_w);
-        let height = size.height.ceil().max(1.0).min(MAX_HEIGHT);
-        ws.size.dimensions = LogicalSize { width, height };
-        lw.current_window_state = ws.clone();
-
         let rr = azul_core::resources::RendererResources::default();
         let ext = ExternalSystemCallbacks::rust_internal();
         let mut debug_messages = None;
@@ -233,10 +296,9 @@ impl Renderer {
             &state,
         )
         .map_err(|e| format!("render: {e}"))?;
-        Ok(Shot {
-            width: pixmap.width,
-            height: pixmap.height,
-            rgba: pixmap.data().to_vec(),
-        })
+        Ok(
+            Shot::cut_to_content(pixmap.width, pixmap.height, pixmap.data(), MARGIN * SCALE)
+                .map_or(Rendered::Blank, Rendered::Picture),
+        )
     }
 }

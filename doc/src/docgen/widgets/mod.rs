@@ -113,6 +113,7 @@ fn build_widget(
                 fields: 0,
                 shots: Vec::new(),
                 gap: Some(reason.clone()),
+                blank: None,
             },
             snippets: String::new(),
             images: Vec::new(),
@@ -138,19 +139,40 @@ fn build_widget(
     let stem = catalog::file_stem(&widget.class);
     let mut images = Vec::new();
     let mut shots = Vec::new();
+    let mut blank_looks = 0usize;
     for look in render::Look::ALL {
-        let shot = renderer
+        match renderer
             .render(&module, widget.stage, look)
-            .map_err(|e| format!("{}: {e}", look.name()))?;
-        let png = images::encode_png(&shot, PICTURE_COLORS)?;
-        let file = format!("{stem}.{}.png", look.name());
-        shots.push(page::ShotRef {
-            look,
-            file: file.clone(),
-            width: shot.css_width(),
-            height: shot.css_height(),
-        });
-        images.push((format!("{}/{file}", page::IMAGE_DIR), png));
+            .map_err(|e| format!("{}: {e}", look.name()))?
+        {
+            render::Rendered::Blank => blank_looks += 1,
+            render::Rendered::Picture(shot) => {
+                let png = images::encode_png(&shot, PICTURE_COLORS)?;
+                let file = format!("{stem}.{}.png", look.name());
+                shots.push(page::ShotRef {
+                    look,
+                    ground: shot.ground_hex(),
+                    file: file.clone(),
+                    width: shot.css_width(),
+                    height: shot.css_height(),
+                });
+                images.push((format!("{}/{file}", page::IMAGE_DIR), png));
+            }
+        }
+    }
+    match (&widget.blank, blank_looks) {
+        (None, 0) | (Some(_), 4) => {}
+        (None, n) => {
+            return Err(format!(
+                "the picture is blank in {n} of 4 looks: add <blank reason=\"..\"/> to the definition if the widget draws nothing in the page"
+            ));
+        }
+        (Some(_), n) => {
+            return Err(format!(
+                "the definition says the widget draws nothing, but it draws something in {} of 4 looks: remove its <blank>",
+                4 - n
+            ));
+        }
     }
     Ok(Built {
         card: page::Card {
@@ -160,6 +182,7 @@ fn build_widget(
             fields: widget.fields.len(),
             shots,
             gap: None,
+            blank: widget.blank.clone(),
         },
         snippets,
         images,
