@@ -244,6 +244,7 @@ mod call_audio;
 mod call_video;
 mod connection;
 mod controls;
+mod commands;
 mod data_tree;
 mod device_identity;
 mod e2e_ops;
@@ -756,6 +757,10 @@ struct MeetState {
     /// The line under the tabs: said in the language of the layout pass that shows it, so a language
     /// changed while it stands (or set before the window had one) shows in its words.
     notice: Text,
+    /// The state of the search and command bar (row 3 of the Home tab).
+    bar: azul_appkit::command_bar::BarState,
+    /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
+    queued_commands: Vec<commands::Queued>,
     /// When (`now_ms`) the statistics were gathered last.
     stats_at_ms: u64,
     /// The statistics text the overlay showed last: the window changes for the statistics only
@@ -982,6 +987,8 @@ impl MeetState {
             pending: Vec::new(),
             link_status: String::from("binding"),
             notice: Text::default(),
+            bar: azul_appkit::command_bar::BarState::default(),
+            queued_commands: Vec::new(),
             stats_at_ms: 0,
             stats_shown: Vec::new(),
             pace: pace::PumpPace::new(),

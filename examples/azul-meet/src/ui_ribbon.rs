@@ -98,6 +98,11 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
                     app.clone(),
                     actions.connection_settings,
                 ))),
+        )
+        // Row 3 of the Home tab: the search and command bar (a leading "/" lists the commands).
+        .with_group(
+            RibbonGroup::create(label("azmeet-group-search"))
+                .with_item(RibbonItem::Custom(crate::commands::bar_dom(app, strip.width))),
         );
 
     let mic_icon = if view.mic { "mic" } else { "mic_off" };
