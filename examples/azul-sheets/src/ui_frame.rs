@@ -42,7 +42,7 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
     shell.frame(
         header,
         body,
-        crate::status_bar(s, app),
+        crate::status_bar(s, app, phone),
         ui_pane::pane(s, app),
         ui_sheet::sheet(s, app, phone),
         ids::FRAME,
