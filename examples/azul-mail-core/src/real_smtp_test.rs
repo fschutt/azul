@@ -49,7 +49,9 @@ fn kept() -> Vec<(Vec<u8>, serde_json::Value)> {
     mails
 }
 
-fn taken(port_var: &str, security: SubmitSecurity) {
+/// `starttls`: the server saw the connection upgrade (aiosmtpd names the session's TLS only after STARTTLS;
+/// a connection that is TLS from the first byte is proved by the plain one being refused).
+fn taken(port_var: &str, security: SubmitSecurity, starttls: bool) {
     let before = kept().len();
     let outcomes = submit(
         &target(port_var, security, &var("AZMAIL_REAL_PASSWORD"), true),
@@ -65,7 +67,9 @@ fn taken(port_var: &str, security: SubmitSecurity) {
     let (bytes, envelope) = &all[before];
     assert_eq!(envelope["from"], "ada@example.org");
     assert_eq!(envelope["to"][0], "ben@example.net");
-    assert_eq!(envelope["tls"], true, "the mail came over an encrypted connection");
+    if starttls {
+        assert_eq!(envelope["tls"], true, "the mail came over an encrypted connection");
+    }
     assert_eq!(envelope["authenticated"], true);
     // The body arrives as sent: the umlauts, and the line that starts with a dot (dot-stuffed on
     // the wire, whole at the server).
@@ -77,13 +81,26 @@ fn taken(port_var: &str, security: SubmitSecurity) {
 #[test]
 #[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
 fn a_mail_goes_through_starttls_and_a_sign_in() {
-    taken("AZMAIL_REAL_SMTP_STARTTLS_PORT", SubmitSecurity::StartTls);
+    taken("AZMAIL_REAL_SMTP_STARTTLS_PORT", SubmitSecurity::StartTls, true);
 }
 
 #[test]
 #[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
 fn a_mail_goes_through_tls_from_the_first_byte_and_a_sign_in() {
-    taken("AZMAIL_REAL_SMTP_TLS_PORT", SubmitSecurity::ImplicitTls);
+    taken("AZMAIL_REAL_SMTP_TLS_PORT", SubmitSecurity::ImplicitTls, false);
+    // The port speaks TLS and nothing else: a connection in the clear gets nothing.
+    let clear = submit(
+        &target(
+            "AZMAIL_REAL_SMTP_TLS_PORT",
+            SubmitSecurity::Plain,
+            &var("AZMAIL_REAL_PASSWORD"),
+            true,
+        ),
+        "ada@example.org",
+        &[String::from("ben@example.net")],
+        LETTER,
+    );
+    assert!(clear.is_err(), "{clear:?}");
 }
 
 #[test]

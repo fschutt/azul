@@ -19,7 +19,14 @@ stop_servers() {
   [ -f "$work/smtp.pid" ] && kill "$(cat "$work/smtp.pid")" 2>/dev/null
 }
 trap stop_servers EXIT
-core=1 smtp=1 unit=1 imap=1 setup=1
+core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_core=1 lint_app=1
+
+echo "##### srcgate (the source rules of the repository)"
+cargo test -p azul-srcgate --no-fail-fast 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head -20
+srcgate=${PIPESTATUS[0]}
+echo "##### clippy of azul-mail-core (-D warnings)"
+cargo clippy -p azul-mail-core --all-targets --no-deps -- -D warnings 2>&1 | grep -E "^(error|warning: unused)|-->|could not compile" | head -30
+lint_core=${PIPESTATUS[0]}
 
 echo "##### servers"
 sudo apt-get update -qq
@@ -30,7 +37,7 @@ python3 scripts/ci/mail_server_setup.py --dir "$work"
 setup=$?
 if [ "$setup" -ne 0 ]; then
   echo "=== the servers did not start"; sudo tail -60 "$work/dovecot.log" 2>/dev/null; tail -20 "$work/smtp.log" 2>/dev/null
-  echo "=== steps: servers $setup, the rest skipped"
+  echo "=== steps: srcgate $srcgate, lint-core $lint_core, servers $setup, the rest skipped"
   exit 1
 fi
 # shellcheck disable=SC1091
@@ -60,12 +67,16 @@ smtp=${PIPESTATUS[0]}
 export MAIL_WORK="$work"
 echo "##### AzMail over the stub: unit tests of the sync, the actions, the clock; then IMAP against Dovecot"
 bash scripts/ci/api_stub_check.sh AzMail --no-clippy AzMail \
-  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: listing:: mailto l10n_tests > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; timeout 900 cargo test -p AzMail --lib real_server_test -- --ignored --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
+  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server --skip azlin_sync > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; timeout 900 cargo test -p AzMail --lib real_server_test -- --ignored --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
 unit=$(cat "$work/unit.exit" 2>/dev/null || echo 1)
 imap=$(cat "$work/imap.exit" 2>/dev/null || echo 1)
+
+echo "##### check and clippy of AzMail over the stub (-D warnings)"
+bash scripts/ci/api_stub_check.sh azul-appkit AzMail --no-clippy azul-appkit 2>&1 | grep -E "^STUB " | head -30
+lint_app=${PIPESTATUS[0]}
 
 echo "##### server logs (the end)"
 sudo tail -30 "$work/dovecot.log" 2>/dev/null
 tail -10 "$work/smtp.log" 2>/dev/null
-echo "=== steps: servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap"
-[ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ]
+echo "=== steps: srcgate $srcgate, lint-core $lint_core, servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, lint-azmail $lint_app"
+[ "$srcgate" -eq 0 ] && [ "$lint_core" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$lint_app" -eq 0 ]

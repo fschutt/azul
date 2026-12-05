@@ -129,8 +129,6 @@ fn has(flags: &[String], flag: &str) -> bool {
     flags.iter().any(|f| f.eq_ignore_ascii_case(flag))
 }
 
-const IGNORE: &str = "needs the mail server of scripts/ci/mail_server_job.sh";
-
 /// The folders of the fixture, by local key, with the number of messages each holds.
 const FOLDERS: [(&str, usize); 11] = [
     ("inbox", 14),
@@ -149,7 +147,6 @@ const FOLDERS: [(&str, usize); 11] = [
 #[test]
 #[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
 fn the_first_sync_files_every_folder_with_the_servers_exact_bytes() {
-    let _ = IGNORE;
     let dir = TempDir::new("real-first-sync");
     let store = MailStore::new(dir.folder());
     let mut source = connect("t01");
@@ -325,6 +322,21 @@ fn move_delete_and_a_message_another_client_expunged() {
     let b = entry(&store, "inbox", "Café et thé").uid;
     let c = entry(&store, "inbox", "Preis: 5 € “brutto”").uid;
     let inbox_before = index(&store, "inbox").len();
+    // Move into a folder whose name is modified UTF-7 on the wire.
+    let grüße = entry(&store, "inbox", "Grüße aus Tübingen – Ünïcödé 日本語").uid;
+    imap_actions::run(
+        &mut source,
+        &store,
+        &ImapAction::Move {
+            from: String::from("inbox"),
+            uids: vec![grüße],
+            to: String::from("Ünïcödé.日本語"),
+        },
+        now(),
+    )
+    .expect("move into a folder with a UTF-7 name");
+    assert!(index(&store, "Ünïcödé.日本語").iter().any(|e| e.subject.starts_with("Grüße")));
+    let inbox_before = inbox_before - 1;
     // Move to the Archive.
     let moved = imap_actions::run(
         &mut source,
@@ -405,6 +417,32 @@ fn new_mail_arrives_and_a_message_can_be_filed_on_the_server() {
     assert!(!has(&got.flags, "\\Seen"));
     assert!(has(&entry(&store, "sent", "Just arrived").flags, "\\Seen"));
     source.logout();
+}
+
+/// RED before: a mail sent from an IMAP account stayed a local copy; no other program saw it.
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn a_sent_copy_is_filed_in_the_servers_sent_folder_and_comes_back_as_the_servers() {
+    let dir = TempDir::new("real-sent");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t07");
+    sync_all(&mut source, &store);
+    let before = index(&store, "sent").len();
+    let letter = b"Message-ID: <sent-copy@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ada <ada@example.org>\r\nTo: ben@example.net\r\nSubject: Sent from AzMail\r\n\r\nHello.\r\n";
+    crate::send::file_message(&dir.folder(), "sent", letter, &[String::from("\\Seen")], now()).unwrap();
+    assert_eq!(imap_actions::upload_sent_copies(&mut source, &store).unwrap(), 1);
+    sync_all(&mut source, &store);
+    let sent = index(&store, "sent");
+    assert_eq!(sent.len(), before + 1, "one more, and it is the server's");
+    assert!(sent.iter().all(|e| e.uid < crate::send::LOCAL_UID_FLOOR));
+    assert!(has(&entry(&store, "sent", "Sent from AzMail").flags, "\\Seen"));
+    source.logout();
+    // Another program of the user sees it too.
+    let mut other = connect("t07");
+    other.select("Sent").unwrap();
+    assert_eq!(other.search_from(1).unwrap().len(), before + 1);
+    other.logout();
 }
 
 #[test]
