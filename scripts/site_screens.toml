@@ -45,6 +45,7 @@ quality = 72
 max_bytes = 150000
 
 # The bytes of all pictures of one app. The first three apps stay under 1.5 MB together.
+# An [[app]] with many scenes sets its own `app_bytes`.
 [budget]
 app_bytes = 650000
 

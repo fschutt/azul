@@ -270,7 +270,23 @@ fn the_bytes_of_all_pictures_of_an_app_have_a_budget() {
         .replace("\"bytes\": 700", "\"bytes\": 1000");
     fs::write(dir.join("screens.json"), manifest).unwrap();
     let p = problems_of(&dir);
-    assert!(p.contains("docs: 3000 bytes of pictures, the budget of an app is 2500"), "{p}");
+    assert!(p.contains("docs: 3000 bytes of pictures, the budget of this app is 2500"), "{p}");
+}
+
+#[test]
+fn an_app_may_have_a_budget_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(root.path());
+    for (file, len) in [("mobile-1.webp", 1000), ("desktop-1.webp", 1000), ("desktop-2.webp", 1000)] {
+        let (w, h) = if file.starts_with("mobile") { (824, 1686) } else { (1280, 800) };
+        fs::write(dir.join(file), lossy_file(w, h, len)).unwrap();
+    }
+    let manifest = manifest().replace("\"bytes\": 800", "\"bytes\": 1000").replace("\"bytes\": 900", "\"bytes\": 1000").replace("\"bytes\": 700", "\"bytes\": 1000");
+    fs::write(dir.join("screens.json"), manifest).unwrap();
+    let bigger = SMALL.replace("name = \"Azlin Docs\"", "name = \"Azlin Docs\"\napp_bytes = 3000");
+    assert!(check_against(&bigger, &dir).is_ok(), "the app's own budget lets it through");
+    let p = problems_of(&dir);
+    assert!(p.contains("the budget of this app is 2500"), "{p}");
 }
 
 #[test]

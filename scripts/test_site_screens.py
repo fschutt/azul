@@ -206,6 +206,9 @@ class Data(unittest.TestCase):
     def test_more_than_2x_is_refused(self):
         self.assert_refused(broken("scale = 2", "scale = 3"), "at most 2x")
 
+    def test_the_budget_of_an_app_is_a_positive_number(self):
+        self.assert_refused(broken('name = "Azlin Docs"', 'name = "Azlin Docs"\napp_bytes = 0'), "app_bytes is a positive whole number")
+
     def test_an_unknown_key_is_refused(self):
         self.assert_refused(broken('name = "Insert"', 'name = "Insert"\n    colour = "x"'), "unknown key colour")
 
@@ -488,7 +491,7 @@ class Pictures(unittest.TestCase):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("docs: ", err)
-        self.assertIn("the budget of an app is 100", err)
+        self.assertIn("the budget of this app is 100", err)
 
     def test_a_packed_folder_keeps_the_other_pictures_and_gets_its_manifest_when_complete(self):
         self.put_all()
@@ -542,6 +545,14 @@ class Pictures(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("docs desktop-1 (Document): screens.json says", err)
         self.assertIn("docs desktop-2 (Insert): screens.json says alt = 'Something else.'", err)
+
+    def test_an_app_may_have_a_budget_of_its_own(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        self.m["budget"]["app_bytes"] = 100
+        self.assertEqual(self.check()[0], 1)
+        self.m["app"][0]["app_bytes"] = 100000
+        self.assertEqual(self.check()[0], 0)
 
     def test_the_gate_names_a_file_no_scene_owns_and_a_folder_no_app_owns(self):
         self.put_all()

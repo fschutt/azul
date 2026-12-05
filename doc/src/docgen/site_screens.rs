@@ -175,6 +175,9 @@ struct AppData {
     package: String,
     slug: String,
     name: String,
+    /// The bytes of all pictures of this app, over the budget of the data. A page with more scenes needs more.
+    #[serde(default)]
+    app_bytes: Option<u64>,
     #[serde(default, rename = "scene")]
     scenes: Vec<SceneData>,
 }
@@ -333,8 +336,9 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
             }
         }
     }
-    if app_bytes > data.budget.app_bytes {
-        problems.push(format!("{slug}: {app_bytes} bytes of pictures, the budget of an app is {}", data.budget.app_bytes));
+    let budget = spec.app_bytes.unwrap_or(data.budget.app_bytes);
+    if app_bytes > budget {
+        problems.push(format!("{slug}: {app_bytes} bytes of pictures, the budget of this app is {budget}"));
     }
     let mut files: Vec<String> = match fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),

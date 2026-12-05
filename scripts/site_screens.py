@@ -76,7 +76,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
 SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "theme", "mode"}
-APP_KEYS = {"package", "slug", "name", "sample", "prelude_mobile", "prelude_desktop", "scene"}
+APP_KEYS = {"package", "slug", "name", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
@@ -149,6 +149,8 @@ def load(path=SCENES):
             errors.append("%s needs a name" % where)
         if not isinstance(app.get("sample", True), bool):
             errors.append("%s: sample is true or false" % where)
+        if "app_bytes" in app and (not isinstance(app["app_bytes"], int) or app["app_bytes"] <= 0):
+            errors.append("%s: app_bytes is a positive whole number" % where)
         for key in ("prelude_mobile", "prelude_desktop"):
             for step in app.get(key, []):
                 if not isinstance(step, dict) or "op" not in step:
@@ -766,8 +768,9 @@ def cmd_check(m, out, only=None):
                     errors += ["%s: the picture %s" % (who, p) for p in check_picture(img, scene)]
             except (OSError, ValueError) as e:
                 errors.append("%s: %s is not a picture (%s)" % (who, scene["file"], e))
-        if only is None and app_bytes > m["budget"]["app_bytes"]:
-            errors.append("%s: %d bytes of pictures, the budget of an app is %d" % (app["slug"], app_bytes, m["budget"]["app_bytes"]))
+        budget = app.get("app_bytes", m["budget"]["app_bytes"])
+        if only is None and app_bytes > budget:
+            errors.append("%s: %d bytes of pictures, the budget of this app is %d" % (app["slug"], app_bytes, budget))
     if errors:
         print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
         return 1
