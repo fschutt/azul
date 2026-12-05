@@ -1,0 +1,213 @@
+// Tests of blog.rs. This file is the body of the module `blog_test`.
+
+use super::*;
+
+const ID: &str = "aqz-KE-bpKQ";
+
+fn page(markdown: &str) -> String {
+    generate_blog_post_html(&blog_post_from_md("2026-01-01-test-post.md", markdown))
+}
+
+fn count(haystack: &str, needle: &str) -> usize {
+    haystack.matches(needle).count()
+}
+
+// ---- videos --------------------------------------------------------------------------------
+
+fn one_video(markdown: &str) -> String {
+    let html = page(markdown);
+    assert_eq!(count(&html, "<iframe"), 1, "one frame in {markdown:?}");
+    assert_eq!(count(&html, "<figure class=\"fl-embed\""), 1);
+    assert!(!html.contains("AZEMBED"), "a token is left");
+    assert!(!html.contains("raw HTML omitted"), "the renderer dropped markup");
+    assert!(html.contains(&format!("src=\"https://www.youtube-nocookie.com/embed/{ID}")), "no frame source");
+    html
+}
+
+#[test]
+fn a_link_on_a_line_of_its_own_becomes_a_frame() {
+    let html = one_video(&format!("# T\n\nBefore.\n\nhttps://www.youtube.com/watch?v={ID}\n\nAfter.\n"));
+    assert!(html.contains("<p>Before.</p>") && html.contains("<p>After.</p>"));
+    assert!(!html.contains("<p><figure"), "a figure inside a paragraph");
+}
+
+#[test]
+fn the_image_form_becomes_a_frame() {
+    let html = one_video(&format!("# T\n\n![The demo](https://youtu.be/{ID}?t=1m30s)\n"));
+    assert!(html.contains("title=\"The demo\""));
+    assert!(html.contains("start=90"));
+}
+
+#[test]
+fn the_iframe_of_the_embed_dialog_becomes_a_frame() {
+    let dialog = format!(
+        "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/{ID}?si=abcdEFGH12345678\" \
+         title=\"YouTube video player\" frameborder=\"0\" allow=\"accelerometer; autoplay; clipboard-write; \
+         encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" \
+         allowfullscreen></iframe>"
+    );
+    let html = one_video(&format!("# T\n\n{dialog}\n"));
+    // the attributes of the dialog are not passed on: autoplay, the size and the old frameborder
+    let figure = &html[html.find("<figure class=\"fl-embed\"").unwrap()..html.find("</figure>").unwrap()];
+    assert!(!figure.contains("autoplay") && !figure.contains("width=") && !figure.contains("frameborder"), "{figure}");
+    assert!(figure.contains("title=\"YouTube video player\""));
+}
+
+#[test]
+fn a_vimeo_link_becomes_a_frame() {
+    let html = page("# T\n\nhttps://vimeo.com/76979871\n");
+    assert_eq!(count(&html, "<iframe"), 1);
+    assert!(html.contains("src=\"https://player.vimeo.com/video/76979871?dnt=1\""));
+}
+
+#[test]
+fn the_frame_keeps_the_ascii_quotes_next_to_german_text() {
+    let html = one_video(&format!("# T\n\nEin \"Wort\".\n\nhttps://youtu.be/{ID}\n"));
+    assert!(html.contains("\u{201E}Wort\u{201C}"));
+    assert!(html.contains("loading=\"lazy\" allowfullscreen"));
+}
+
+#[test]
+fn a_post_with_videos_carries_the_rules_of_the_frame_and_one_without_does_not() {
+    let with = page(&format!("# T\n\nhttps://youtu.be/{ID}\n"));
+    assert!(with.contains(".fl-embed-frame {"));
+    let without = page("# T\n\nText only.\n");
+    assert!(!without.contains(".fl-embed-frame {"));
+}
+
+#[test]
+fn four_videos_make_four_frames_in_order() {
+    let html = page(&format!(
+        "# T\n\nhttps://youtu.be/aaaaaaaaaaa\n\n![x](https://youtu.be/bbbbbbbbbbb)\n\n\
+         <iframe src=\"https://www.youtube.com/embed/ccccccccccc\"></iframe>\n\nhttps://vimeo.com/123\n"
+    ));
+    assert_eq!(count(&html, "<iframe"), 4);
+    let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("no {needle}"));
+    assert!(at("aaaaaaaaaaa") < at("bbbbbbbbbbb") && at("bbbbbbbbbbb") < at("ccccccccccc") && at("ccccccccccc") < at("vimeo.com/video/123"));
+}
+
+#[test]
+fn text_in_a_code_fence_is_not_a_video() {
+    let html = page(&format!("# T\n\n```html\n<iframe src=\"https://www.youtube.com/embed/{ID}\"></iframe>\n```\n"));
+    assert_eq!(count(&html, "<figure"), 0);
+    assert!(html.contains("&lt;iframe"));
+}
+
+#[test]
+#[should_panic(expected = "not allowed")]
+fn an_iframe_of_another_host_stops_the_build() {
+    page("# T\n\n<iframe src=\"https://evil.example/frame\"></iframe>\n");
+}
+
+#[test]
+#[should_panic(expected = "2026-01-01-test-post.md")]
+fn the_message_names_the_post() {
+    page("# T\n\n<iframe src=\"https://evil.example/frame\"></iframe>\n");
+}
+
+// ---- the form at the end of a post -------------------------------------------------------------
+
+#[test]
+fn show_email_true_adds_the_form_for_the_blog_after_the_text() {
+    let html = page("---\nshow-email: true\n---\n# T\n\nText of the post.\n");
+    assert_eq!(count(&html, "<section class=\"fl-notify-inline\""), 1);
+    assert!(html.contains("name=\"product\" value=\"blog\""));
+    assert!(html.contains("href=\"/notify.css\"") && html.contains("src=\"/notify.js\""));
+    assert!(html.contains(notify::PRIVACY_BLOG));
+    let at = |needle: &str| html.find(needle).unwrap();
+    assert!(at("Text of the post.") < at("fl-notify-inline") && at("fl-notify-inline") < at("Back to blog"));
+}
+
+#[test]
+fn show_email_with_a_product_uses_that_product() {
+    let map = SiteMap::embedded();
+    let product = map.products.iter().find(|p| p.beta).expect("a beta product").id.clone();
+    let html = page(&format!("---\nshow-email: {product}\n---\n# T\n\nText.\n"));
+    assert!(html.contains(&format!("name=\"product\" value=\"{product}\"")));
+    assert!(html.contains(notify::PRIVACY_PRODUCT));
+}
+
+#[test]
+fn a_post_without_show_email_has_no_form_and_no_script() {
+    for markdown in ["# T\n\nText.\n", "---\nshow-email: false\n---\n# T\n\nText.\n"] {
+        let html = page(markdown);
+        // flora.css carries the rules of the banner button, so the class name alone proves nothing
+        assert!(!html.contains("src=\"/notify.js\"") && !html.contains("<form class=\"fl-notify-form\""), "{markdown:?}");
+    }
+}
+
+#[test]
+fn the_form_and_a_video_together() {
+    let html = page(&format!("---\nshow-email: true\n---\n# T\n\nhttps://youtu.be/{ID}\n\nText.\n"));
+    assert_eq!(count(&html, "<iframe"), 1);
+    assert_eq!(count(&html, "<form class=\"fl-notify-form\""), 1);
+}
+
+#[test]
+#[should_panic(expected = "unknown key")]
+fn a_header_with_a_typo_stops_the_build() {
+    page("---\nshow-mail: true\n---\n# T\n");
+}
+
+#[test]
+fn the_header_is_not_part_of_the_post() {
+    let post = blog_post_from_md("2026-01-01-test-post.md", "---\nshow-email: true\n---\n# The Title\n\nText.\n");
+    assert_eq!(post.title, "The Title");
+    assert_eq!(post.show_email.as_deref(), Some("blog"));
+    assert!(!post.content.contains("show-email"));
+}
+
+// ---- the index --------------------------------------------------------------------------------
+
+#[test]
+fn the_excerpt_skips_a_video_at_the_top() {
+    let post = blog_post_from_md(
+        "2026-01-01-test-post.md",
+        &format!("# T\n\nhttps://youtu.be/{ID}\n\nThe first paragraph.\n\nThe second.\n"),
+    );
+    assert_eq!(post_excerpt(&post), "The first paragraph.");
+}
+
+#[test]
+fn every_post_of_the_site_builds() {
+    for post in get_blog_list() {
+        let html = generate_blog_post_html(&post);
+        assert!(!html.contains("AZEMBED"), "{}", post.file_name);
+        assert!(!post_excerpt(&post).contains("AZEMBED"));
+    }
+    assert!(generate_blog_index().contains("Blog"));
+}
+
+// ---- pages for a visual check ----------------------------------------------------------------
+
+const PREVIEW_POST: &str = "---\nshow-email: true\n---\n# A post with a video\n\n\
+The text of a post comes first. It is long enough to wrap on a phone, so that the frame below it has a column to fit into, and the form at the end of the post has something above it.\n\n\
+https://www.youtube.com/watch?v=aqz-KE-bpKQ\n\n\
+A second paragraph follows the video.\n\n\
+![The same video in the image form](https://youtu.be/aqz-KE-bpKQ?t=30)\n\n\
+<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/aqz-KE-bpKQ?si=abcdEFGH12345678\" title=\"YouTube video player\" frameborder=\"0\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe>\n\n\
+https://vimeo.com/76979871\n\n\
+The last paragraph of the post.\n";
+
+/// Writes the pages the screenshots are taken from, and the script and styles they load.
+/// By hand: `NOTIFY_PREVIEW_DIR=<dir> NOTIFY_PREVIEW_WORKER=http://127.0.0.1:8802 cargo test -r -p azul-doc --bins -- --ignored write_preview_pages`
+#[test]
+#[ignore = "writes files for a visual check"]
+fn write_preview_pages() {
+    let dir = std::path::PathBuf::from(std::env::var("NOTIFY_PREVIEW_DIR").expect("NOTIFY_PREVIEW_DIR"));
+    let worker = std::env::var("NOTIFY_PREVIEW_WORKER").unwrap_or_default();
+    let config = notify::Config::parse(&format!(
+        "worker_url = \"{worker}\"\nconsent_version = \"1\"\nprivacy_href = \"/privacy\"\n"
+    ))
+    .expect("settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let post = |markdown: &str| blog_post_from_md("2026-01-01-preview.md", markdown);
+    write("blog_video_and_form.html", &generate_blog_post_with(&post(PREVIEW_POST), &config));
+    write("blog_form_only.html", &generate_blog_post_with(&post("---\nshow-email: true\n---\n# A post\n\nText of the post.\n"), &config));
+    write("blog_video_only.html", &generate_blog_post_with(&post(&PREVIEW_POST.replace("show-email: true", "show-email: false")), &config));
+    write("notify.html", &notify::page_html(&config, &SiteMap::embedded()));
+    write("notify.css", include_str!("../../templates/notify.css"));
+    write("notify.js", include_str!("../../templates/notify.js"));
+    write("popover.html", &notify::popover_html(&config, &SiteMap::embedded()));
+}

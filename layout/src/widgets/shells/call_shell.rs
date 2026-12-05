@@ -35,8 +35,8 @@ use azul_css::{
     props::{
         basic::pixel::PixelValue,
         layout::{
-            LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink, LayoutMinHeight,
-            LayoutMinWidth, LayoutOverflow, LayoutWidth,
+            LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink,
+            LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutWidth,
         },
         property::CssProperty,
         basic::length::FloatValue,
@@ -306,9 +306,12 @@ fn gallery(tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     let columns = gallery_columns(tiles.len());
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let share = (100.0 / columns as f32).floor() as isize;
+    // A cell's share of the row includes its padding (border-box). With the default content-box a
+    // cell of 50% and 4 px of padding is wider than half the row. Two of them do not fit one line,
+    // and the gallery wraps to one column for two, three and four people.
     let cells: Vec<Dom> = tiles
         .into_iter()
-        .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_percent(share)), look))
+        .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_percent(share)), true, look))
         .collect();
     Dom::create_div()
         .with_class(AzString::from_const_str(GRID_CLASS))
@@ -331,7 +334,7 @@ fn speaker_layout(stage: Dom, tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     if !tiles.is_empty() {
         let cells: Vec<Dom> = tiles
             .into_iter()
-            .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_px(FILMSTRIP_CELL_PX)), look))
+            .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_px(FILMSTRIP_CELL_PX)), false, look))
             .collect();
         column = column.with_child(
             Dom::create_div()
@@ -343,10 +346,16 @@ fn speaker_layout(stage: Dom, tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     column
 }
 
-/// One tile's cell, `width` wide.
-fn tile_cell(tile: Dom, width: LayoutWidth, look: &ShellLook) -> Dom {
+/// One tile's cell, `width` wide. With `border_box` the width counts the cell's padding (a share of
+/// the row). Without it the width is the tile's own (a filmstrip cell's 16:9 stream).
+fn tile_cell(tile: Dom, width: LayoutWidth, border_box: bool, look: &ShellLook) -> Dom {
     let mut base: Vec<CssPropertyWithConditions> = CELL_BASE.to_vec();
     base.push(CssPropertyWithConditions::simple(CssProperty::const_width(width)));
+    if border_box {
+        base.push(CssPropertyWithConditions::simple(CssProperty::const_box_sizing(
+            LayoutBoxSizing::BorderBox,
+        )));
+    }
     Dom::create_div()
         .with_class(AzString::from_const_str(TILE_CLASS))
         .with_css_props(part(&base, &look.tile_cell))
@@ -491,6 +500,34 @@ mod call_shell_tests {
                 assert!((pv.number.get() - 50.0).abs() < 0.01, "{pv:?}");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The gallery's cells are a share of the row including their padding (border-box). With the
+    /// default content-box a cell of 50% and 4 px of padding on each side is wider than half the
+    /// row. Two of them do not fit one line, and the gallery of two, three or four people wrapped
+    /// to a single column. The filmstrip's cells keep the tile's own width (content-box).
+    #[test]
+    fn a_gallery_cell_counts_its_padding_in_its_share_of_the_row() {
+        let sizing = |dom: &Dom, class: &str| {
+            let cell = tc::find(dom, class).expect("a cell");
+            tc::resolve(cell, azul_css::props::property::CssPropertyType::BoxSizing, false, None)
+        };
+        for theme in [UiTheme::Flat, UiTheme::Flora] {
+            let gallery = full(3).with_theme(theme).dom();
+            assert!(
+                matches!(sizing(&gallery, TILE_CLASS), Some(CssProperty::BoxSizing(ref b)) if b.get_property() == Some(&LayoutBoxSizing::BorderBox)),
+                "{theme:?}: {:?}",
+                sizing(&gallery, TILE_CLASS)
+            );
+            let staged = full(3).with_stage(slot()).with_theme(theme).dom();
+            let strip = tc::find(&staged, FILMSTRIP_CLASS).expect("the filmstrip");
+            let cell = tc::find(strip, TILE_CLASS).expect("a filmstrip cell");
+            let own = tc::resolve(cell, azul_css::props::property::CssPropertyType::BoxSizing, false, None);
+            assert!(
+                !matches!(own, Some(CssProperty::BoxSizing(ref b)) if b.get_property() == Some(&LayoutBoxSizing::BorderBox)),
+                "{theme:?}: the filmstrip keeps the tile's own width: {own:?}"
+            );
         }
     }
 

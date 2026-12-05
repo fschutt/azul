@@ -94,7 +94,7 @@ azmail-menu-minimized = Minimiert
 azmail-menu-right = Rechts
 azmail-menu-off = Aus
 azmail-find-contact = Kontakt suchen
-azmail-notice-read-only = AzMail lässt die Ordner des Servers, wie sie sind (es empfängt nur lesend); Löschen, Verschieben und Ablegen kommen mit der Synchronisierung in beide Richtungen.
+azmail-notice-read-only = Dieser Befehl ist in AzMail noch nicht enthalten.
 azmail-notice-quick-steps = Die QuickSteps von AzMail stehen fest: Verschieben nach, Team-E-Mail, Antworten und löschen, An Vorgesetzte(n), Erledigt.
 azmail-notice-whole-messages = AzMail lädt ganze Nachrichten herunter: Es gibt keine Kopfzeilen zum Markieren.
 azmail-notice-meetings = Besprechungen gehören zu AzCalendar: Plane dort eine.
@@ -587,3 +587,19 @@ azmail-mailto-cut = Der Link wollte mehr, als eine Nachricht fasst: der Rest wur
 azmail-more-attachments = ({ $count } weitere Anhänge)
 azmail-sidebar-up-to-date = Aktuell
 azmail-sidebar-failed = Fehlgeschlagen
+
+azmail-notice-sync-running = Senden/Empfangen läuft: versuchen Sie es noch einmal, wenn es fertig ist.
+azmail-notice-no-such-folder = Der Server hat diesen Ordner nicht.
+azmail-notice-imap-send-receive-first = Zuerst Senden/Empfangen (F9): AzMail meldet sich dann am Mailserver an.
+azmail-imap-removed-held = { $count ->
+    [one] 1 Nachricht aus { $folder } ist auf dem Server nicht mehr da; sie bleibt { $days } Tage auf diesem Computer, in { $where }.
+   *[other] { $count } Nachrichten aus { $folder } sind auf dem Server nicht mehr da; sie bleiben { $days } Tage auf diesem Computer, in { $where }.
+ }
+azmail-imap-hold-refused = { $count ->
+    [one] Der Server hat 1 Nachricht, die Sie haben, nicht mehr; sie blieb in ihrem Ordner, weil { $why }: ein späteres Senden/Empfangen, das sie datieren kann, nimmt sie aus dem Ordner.
+   *[other] Der Server hat { $count } Nachrichten, die Sie haben, nicht mehr; sie blieben in ihren Ordnern, weil { $why }: ein späteres Senden/Empfangen, das sie datieren kann, nimmt sie aus den Ordnern.
+ }
+azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenommen: { $why }
+azmail-cmd-save-attachment = Speichern unter...
+azmail-notice-attachment-saved = „{ $name }“ gespeichert.
+azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# site_screens_job.sh: the screenshots of the Az apps for the website, from the current code.
+#
+#   bash scripts/ci/site_screens_job.sh
+#
+# What it does, in order:
+#   1. It takes the libazul with the E2E scripting. AZ_SITE_LIB_DIR names a folder that holds libazul.so.
+#      Without it the job builds the library the way build_dll_e2e builds it.
+#   2. It builds the apps of scripts/site_screens.toml against that library. The bindings of target/codegen must be in place.
+#   3. It writes one scenario per scene (scripts/site_screens.py scenarios) and runs each in its app on the headless backend.
+#   4. It packs the pictures as lossy WebP with one screens.json per app, and runs the gate on size, structure and bytes.
+#
+# The result is the folder SITE_SCREENS_OUT (default site-screens/): <slug>/<platform>-<n>.webp and <slug>/screens.json.
+# A failed scene fails the job, and the log names the scene.
+# The log has one line `PHASE <name> SECONDS: <n>` for each phase.
+#
+# On a runner, from any ref that has this file:
+#   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/ci/site_screens_job.sh' --codegen --artifacts 'site-screens/**
+#   site-screens-work/shots/**
+#   site-screens-work/contact/**'
+set -euo pipefail
+OUT="${SITE_SCREENS_OUT:-site-screens}"
+WORK="${SITE_SCREENS_WORK:-site-screens-work}"
+LINK="$PWD/$WORK/link"
+
+phase_start=$SECONDS
+phase() {
+  echo "PHASE $1 SECONDS: $((SECONDS - phase_start))"
+  phase_start=$SECONDS
+}
+
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  sudo apt-get update -qq || true
+  sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev fonts-dejavu-core fonts-liberation fonts-noto-core
+  # The libwebp inside Pillow decides the bytes of a picture. The version is pinned because the budgets are measured with it.
+  python3 -m pip install --quiet --user tomli==2.2.1 pillow==11.3.0
+fi
+phase setup
+
+python3 scripts/site_screens.py check-data
+
+rm -rf "$WORK" "$OUT"
+mkdir -p "$LINK" "$WORK/shots"
+
+if [ -n "${AZ_SITE_LIB_DIR:-}" ]; then
+  cp "$AZ_SITE_LIB_DIR/libazul.so" "$LINK/"
+else
+  # The profile and the features of build_dll_e2e in rust.yml. The e2e board runs that library.
+  cargo build --profile e2e-dll -p azul-dll --features build-dll --target-dir target/e2e-dll
+  cp target/e2e-dll/e2e-dll/libazul.so "$LINK/"
+fi
+phase library
+
+packages=()
+while read -r package; do packages+=(-p "$package"); done < <(python3 scripts/site_screens.py list | cut -f1 | sort -u)
+# The build script of azul-dll refuses a libazul in the cargo profile directory. It links the copy in $LINK.
+export AZ_LINK_PATH="$LINK"
+export LD_LIBRARY_PATH="$LINK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cargo build "${packages[@]}"
+phase apps
+
+python3 scripts/site_screens.py scenarios "$WORK/scenarios"
+status=0
+python3 scripts/site_screens.py run target/debug "$WORK/scenarios" "$WORK/shots" || status=1
+phase scenes
+if [ "$status" -ne 0 ]; then
+  echo "site screens: a scene failed, see the lines above"
+  exit 1
+fi
+
+python3 scripts/site_screens.py pack "$WORK/shots" "$OUT"
+# One picture per app for a look at the set: the phone screens, then the desktop screens, in one row.
+# It is not part of the site.
+python3 scripts/site_screens.py contact "$OUT" "$WORK/contact"
+phase pack
+du -ab "$OUT" | sort -k2

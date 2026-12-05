@@ -607,6 +607,33 @@ fn main() -> anyhow::Result<()> {
                 }
             }
 
+            // Lint 6: the text of the app pages. api.json holds a card, a description,
+            // docs and a changelog for each app of scripts/demo_apps.toml. An app with no
+            // text, text for an app that is not listed, a front page card without its words,
+            // and lines against the wording guide are all errors. See
+            // doc/src/docgen/app_copy.rs. Skipped under `check layout`.
+            if args.get(2).is_none() {
+                let latest = api_data.get_latest_version_str().unwrap_or_default().to_string();
+                let copy = api_data
+                    .get_version(&latest)
+                    .map(|v| v.apps.clone())
+                    .unwrap_or_default();
+                let found = docgen::app_copy::problems(
+                    &copy,
+                    &dllgen::demo_apps::Manifest::embedded(),
+                    &docgen::site_map::SiteMap::embedded(),
+                );
+                if found.is_empty() {
+                    println!("[ok] the text of the app pages is complete and follows the wording guide");
+                } else {
+                    eprintln!("[FAIL] the text of the app pages in api.json ({}):", found.len());
+                    for p in &found {
+                        eprintln!("    {p}");
+                    }
+                    problems += found.len();
+                }
+            }
+
             if problems > 0 {
                 anyhow::bail!("azul-doc check failed: {} problem(s)", problems);
             }
@@ -2323,6 +2350,9 @@ fn main() -> anyhow::Result<()> {
                 templates_dir.join("ui-landing.css"),
                 root_dir.join("ui-landing.css"),
             )?;
+            // The "Get notified" form: its script, its styles and /notify.html,
+            // the page for visitors whose browser runs no script.
+            docgen::notify::write_site_files(&root_dir)?;
             // Shared docs shell stylesheet (api/guide/releases/donate/blog).
             // Debug mode links it externally; production inlines it (see
             // get_docs_head_tags).
@@ -2336,12 +2366,25 @@ fn main() -> anyhow::Result<()> {
             // doc/site_map.toml and every page fills its <!-- NAV --> marker
             // through docgen::azlin_nav.
             let site_map = docgen::site_map::SiteMap::embedded();
+            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
+            // The text of the apps and the date of the release, from api.json.
+            let no_copy = indexmap::IndexMap::new();
+            let app_copy = api_data
+                .get_version(&latest)
+                .map(|v| &v.apps)
+                .unwrap_or(&no_copy);
+            let latest_date = api_data
+                .get_version(&latest)
+                .map(|v| v.date.clone())
+                .unwrap_or_default();
             let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
                 .replace(
                     "<!-- APP_CARDS -->",
                     &docgen::apps::front_cards_html(
                         &docgen::apps::site_map(),
                         &project_root.join("doc").join("target").join("site-screens"),
+                        &latest,
+                        &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
                     ),
                 )
                 .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
@@ -2349,22 +2392,47 @@ fn main() -> anyhow::Result<()> {
             fs::write(root_dir.join("index.html"), page)?;
             // The pages of the products that are not shipped, written from
             // doc/product_pages.toml.
-            for (path, html) in docgen::product_page::pages(&site_map) {
+            // The Sync SDK and Storage Server pages are fed from their own data:
+            // the use cases with examples in every language of the language bar, and the
+            // features of AzCtl with their pictures (docgen::storage_pages).
+            let installation = api_data
+                .get_latest_version_str()
+                .and_then(|v| api_data.get_version(v))
+                .map(|v| &v.installation)
+                .ok_or_else(|| anyhow::anyhow!("api.json lists no version"))?;
+            let product_pages = docgen::storage_pages::extend(
+                docgen::product_page::pages(&site_map),
+                &site_map,
+                installation,
+            )
+            .map_err(anyhow::Error::msg)?;
+            for (path, html) in product_pages {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
+            docgen::storage_pages::write_assets(&project_root, &root_dir)?;
             // The apps of the demo list: /apps and a page, a releases page and a
             // docs page for each app. The screenshots come from the screenshot
             // job (doc/target/site-screens), and the pages leave the strip out
             // when it has not run.
-            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
             for (path, html) in docgen::apps::pages(
                 &latest,
+                &latest_date,
                 &project_root,
                 &project_root.join("doc").join("target").join("site-screens"),
+                app_copy,
             ) {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
-            // The old addresses (/os, /ws) forward to their new homes.
+            // The pictures of the apps. CI takes them from the real apps and unpacks them
+            // into doc/target/site-screens. They are copied to /apps/<slug>/. A local build
+            // has none and the pages show the placeholders. CI sets AZ_REQUIRE_SITE_SCREENS,
+            // and then a missing or unfit folder fails the build.
+            docgen::site_screens::publish(&project_root, &root_dir)?;
+            // The placeholders of the pictures of the apps, until the screenshot job has run.
+            for (path, svg) in docgen::apps::placeholder_files() {
+                fs::write(root_dir.join(path), svg)?;
+            }
+            // The old address /ws forwards to its new home.
             for redirect in &site_map.redirects {
                 docgen::write_page_clean_url(
                     &root_dir,
@@ -2403,6 +2471,16 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
+
+            // A page may name only a picture that is in the site, and a picture needs a page.
+            let shots = docgen::site_screens::verify_tree(&root_dir);
+            if !shots.is_empty() {
+                anyhow::bail!(
+                    "the app screenshots and the pages disagree:\n  {}",
+                    shots.join("\n  ")
+                );
+            }
+            println!("  [OK] the pages show the app screenshots of the site");
 
             // No page may send its reader to production: links and images are
             // root-relative, and the full address stays in the places that need it.

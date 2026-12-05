@@ -32,15 +32,15 @@ fn the_data_of_the_pages_is_valid() {
 #[test]
 fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
     let paths: Vec<String> = pages(&map()).into_iter().map(|(path, _)| path).collect();
-    assert_eq!(paths, ["wasm-ci", "storage-server", "storage-sdk"]);
+    assert_eq!(paths, ["ci", "storage", "sdk"]);
 }
 
 #[test]
 fn a_feature_is_a_name_one_sentence_and_a_label_of_its_own() {
-    let html = page("wasm-ci");
+    let html = page("ci");
     let data = embedded()
         .into_iter()
-        .find(|d| d.product == "wasm-ci")
+        .find(|d| d.product == "ci")
         .unwrap();
     assert_eq!(data.features.len(), 7);
     for f in &data.features {
@@ -72,7 +72,7 @@ fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
 /// A page holds a title and its features. No subtitle, no summary, no section of its own.
 #[test]
 fn a_page_has_a_title_and_the_features_and_nothing_else() {
-    let html = page("wasm-ci");
+    let html = page("ci");
     assert_eq!(html.matches("<h1 ").count(), 1);
     assert!(html.contains("<h1 id=\"hero-heading\">WASM CI</h1>"));
     for extra in [
@@ -95,8 +95,8 @@ fn a_page_has_a_title_and_the_features_and_nothing_else() {
 
 #[test]
 fn a_page_without_features_shows_the_title_only() {
-    let html = page("storage-sdk");
-    assert!(html.contains("<h1 id=\"hero-heading\">Storage SDK</h1>"));
+    let html = page("sdk");
+    assert!(html.contains("<h1 id=\"hero-heading\">Sync SDK</h1>"));
     assert!(!html.contains("pf-section"));
 }
 
@@ -121,7 +121,7 @@ fn a_feature_may_carry_a_picture_and_code() {
 #[test]
 fn a_page_wears_the_color_of_its_product() {
     let m = map();
-    for id in ["wasm-ci", "storage-server", "storage-sdk"] {
+    for id in ["ci", "storage", "sdk"] {
         let accent = &m.product(id).unwrap().accent;
         assert!(
             page(id).starts_with(&format!(
@@ -134,7 +134,7 @@ fn a_page_wears_the_color_of_its_product() {
 
 #[test]
 fn a_page_has_the_navigation_once_the_beta_banner_and_the_title() {
-    for id in ["wasm-ci", "storage-server", "storage-sdk"] {
+    for id in ["ci", "storage", "sdk"] {
         let html = page(id);
         assert_eq!(html.matches("<ul class=\"nav-links\">").count(), 1, "{id}");
         assert_eq!(
@@ -153,7 +153,7 @@ fn a_page_has_the_navigation_once_the_beta_banner_and_the_title() {
 
 #[test]
 fn the_title_is_the_name_of_the_product() {
-    assert!(page("wasm-ci").contains("<title>WASM CI - Azlin</title>"));
+    assert!(page("ci").contains("<title>WASM CI - Azlin</title>"));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn text_is_escaped() {
 // ---- the checks of the data ------------------------------------------------------------------
 
 fn broken(extra: &str) -> Vec<String> {
-    parse(&format!("[[page]]\nproduct = \"wasm-ci\"\n{extra}"))
+    parse(&format!("[[page]]\nproduct = \"ci\"\n{extra}"))
         .err()
         .unwrap_or_default()
 }
