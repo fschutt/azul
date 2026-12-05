@@ -1941,9 +1941,9 @@ pub(crate) fn is_large(filename: &str) -> bool {
     if filename.ends_with(".a") {
         return true;
     }
-    // `mobile/<label>/` keeps its drop-in .so/.dylib + link stubs on Pages (the
-    // deploy trims only the .a from it), so the shared-library rules below must
-    // not reroute them to Release assets that were never uploaded.
+    // `mobile/<label>/` keeps its link stubs on Pages. The trim step uploads its libraries
+    // under their own names (`libazul-<label>.a.tar.gz`, `libazul-<label>.so|dylib`, see
+    // MOBILE_BUILDS), so the shared-library rules below must not name them again.
     if filename.starts_with("mobile/") {
         return false;
     }
@@ -2056,6 +2056,31 @@ fn file_card(url: &str, title: &str, filename: &str) -> String {
         title = title,
         filename = filename
     )
+}
+
+/// The phone builds of libazul: the directory `mobile/<label>/`, the extension of the shared
+/// library and the title of the tiles. The trim step of rust.yml uploads two files per build:
+/// `libazul-<label>.a.tar.gz` and `libazul-<label>.<ext>`.
+static MOBILE_BUILDS: &[(&str, &str, &str)] = &[
+    ("android-arm64", "so", "Android arm64-v8a"),
+    ("android-x64", "so", "Android x86_64 (emulator)"),
+    ("ios-arm64", "dylib", "iOS arm64 (device)"),
+    ("ios-sim-arm64", "dylib", "iOS arm64 (simulator)"),
+];
+
+/// The tiles of the drop-in libraries of the phones: the static and the shared library of every build.
+fn mobile_library_cards(version: &str) -> String {
+    let base = format!("https://github.com/fschutt/azul/releases/download/{version}");
+    let mut cards = Vec::new();
+    for (label, ext, title) in MOBILE_BUILDS {
+        let static_lib = format!("libazul-{label}.a.tar.gz");
+        let shared_lib = format!("libazul-{label}.{ext}");
+        let static_url = format!("{base}/{static_lib}");
+        let shared_url = format!("{base}/{shared_lib}");
+        cards.push(file_card(&static_url, &format!("{title}, static library"), &static_lib));
+        cards.push(file_card(&shared_url, &format!("{title}, shared library"), &shared_lib));
+    }
+    cards.join("\n                ")
 }
 
 /// Unconditional release-artifact tile (routes LARGE assets to the GitHub
@@ -2178,6 +2203,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
     // API/examples tiles
     let api_json_link = generate_asset_card(version, &assets.api_json);
     let examples_zip_link = generate_asset_card(version, &assets.examples_zip);
+    let mobile_library_cards = mobile_library_cards(version);
 
     // ---- Pre-rendered bindings (dllgen::bundles) --------------------------
     // One tile per archive the deploy wrote. The per-language tiles carry
@@ -2448,10 +2474,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
               <h3>Mobile (iOS &amp; Android): drop-in libraries</h3>
               <p class='release-note'>For shipping on mobile, see the <a href='{HTML_ROOT}/guide/deploying/mobile'>mobile deploy guide</a>.</p>
               <div class='docs-card-grid'>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-android-arm64.a.tar.gz'><h4>Android arm64-v8a</h4><p class='docs-card-file'>libazul-android-arm64.a.tar.gz</p></a>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-android-x64.a.tar.gz'><h4>Android x86_64 (emulator)</h4><p class='docs-card-file'>libazul-android-x64.a.tar.gz</p></a>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-ios-arm64.a.tar.gz'><h4>iOS arm64 (device)</h4><p class='docs-card-file'>libazul-ios-arm64.a.tar.gz</p></a>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-ios-sim-arm64.a.tar.gz'><h4>iOS arm64 (simulator)</h4><p class='docs-card-file'>libazul-ios-sim-arm64.a.tar.gz</p></a>
+                {mobile_library_cards}
               </div>
 
               <h3>C / C++ headers</h3>
@@ -3116,6 +3139,29 @@ mod tests {
                 "{name}: the collector in rust.yml and is_large() disagree"
             );
         }
+    }
+
+    /// The release page links the static and the shared library of every phone build,
+    /// and the names are the ones the trim step of rust.yml uploads.
+    #[test]
+    fn the_release_page_links_both_libraries_of_every_phone_build() {
+        let cards = mobile_library_cards("0.2.0");
+        let base = "https://github.com/fschutt/azul/releases/download/0.2.0";
+        for name in [
+            "libazul-android-arm64.a.tar.gz",
+            "libazul-android-arm64.so",
+            "libazul-android-x64.a.tar.gz",
+            "libazul-android-x64.so",
+            "libazul-ios-arm64.a.tar.gz",
+            "libazul-ios-arm64.dylib",
+            "libazul-ios-sim-arm64.a.tar.gz",
+            "libazul-ios-sim-arm64.dylib",
+        ] {
+            assert!(cards.contains(&format!("href='{base}/{name}'")), "{name}\n{cards}");
+        }
+        let yml = include_str!("../../../.github/workflows/rust.yml");
+        assert!(yml.contains("libazul-${label}.${ext}"), "the trim step uploads libazul-<label>.<ext>");
+        assert!(yml.contains("libazul-${label}.a.tar.gz"), "the trim step uploads libazul-<label>.a.tar.gz");
     }
 
     /// The archives of the bindings go to the Release, the `azul` crate stays on Pages.

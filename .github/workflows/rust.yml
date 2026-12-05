@@ -6047,9 +6047,21 @@ jobs:
           fi
 
           for adir in "$REL"/mobile/*/; do
+            label="$(basename "$adir")"
+            # The shared library of the phone: the file for lib/<abi>/ (Android) or Frameworks/ (iOS).
+            # Nothing links it on Pages, so it is a Release asset like the static library.
+            for ext in so dylib; do
+              lib="$adir/libazul.$ext"
+              [ -f "$lib" ] || continue
+              asset="$REL/libazul-${label}.${ext}"
+              mv "$lib" "$asset"
+              echo "mobile .$ext $label -> $(du -h "$asset" | cut -f1)"
+              gh release upload "${AZUL_VERSION}" "$asset" --clobber
+              UPLOADED_NAMES+=("$(basename "$asset")")
+              rm -f "$asset"
+            done
             a="$adir/libazul.a"
             [ -f "$a" ] || continue
-            label="$(basename "$adir")"
             tgz="$REL/libazul-${label}.a.tar.gz"
             tar -czf "$tgz" -C "$adir" libazul.a
             echo "mobile .a $label -> $(du -h "$tgz" | cut -f1)"
