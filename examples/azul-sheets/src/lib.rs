@@ -1986,13 +1986,18 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
             .with_accessibility_name(label(key))
             .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 2px;")
     };
+    // The container style replaces the widget's own, so it keeps what the field needs (the position the caret is painted in, the text cursor,
+    // the box sizing, the growth) and drops its face. The label style keeps what lets a long formula scroll sideways on one line.
     let bare = |size: &str, weight: u32, color: &str, height: u32| {
         (
             part_style(&format!(
-                "background: transparent; border: none; box-shadow: none; padding: 0px 2px; min-height: {height}px; \
-                 flex-grow: 1; min-width: 0px;"
+                "position: relative; cursor: text; box-sizing: border-box; min-height: {height}px; min-width: 0px; flex-grow: 1; \
+                 background: transparent; border: none; padding: 0px 2px; font-size: {size}; font-weight: {weight}; color: {color};"
             )),
-            part_style(&format!("font-size: {size}; font-weight: {weight}; color: {color};")),
+            part_style(
+                "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; \
+                 white-space: pre;",
+            ),
         )
     };
     let (range_box, range_text_style) = bare("0.85rem", 600, "system:accent", 22);
