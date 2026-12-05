@@ -80,6 +80,7 @@ pub mod imap_client;
 pub mod listing;
 pub mod pictures;
 pub mod sample;
+pub(crate) mod sample_showcase;
 pub mod sending;
 pub mod sync;
 pub mod todo;

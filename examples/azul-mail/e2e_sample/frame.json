@@ -207,7 +207,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Items: 4"
+        "text": "Items: 16"
       },
       {
         "op": "assert_response",

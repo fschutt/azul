@@ -6,13 +6,15 @@
 //! server on `localhost:2525` without STARTTLS (`scripts/azmail_smtp_sink.py`). The mail is
 //! `scripts/sample_mail/` (built into the binary): a reply with three quote levels, an HTML
 //! newsletter with pictures, an attachment, a Latin-1 message, Sent, a phishing mail in Junk,
-//! a draft and a nested folder. Nothing is written when the account is there already.
+//! a draft and a nested folder. The Inbox starts with the showcase mail of `sample_showcase.rs`
+//! (dated from today), the test server's four messages follow it. Nothing is written when the
+//! account is there already.
 
 use std::path::PathBuf;
 
 use crate::{
     account::{self, Account, AuthKind, Security, Server},
-    message,
+    message, sample_showcase,
     send::{SendRoute, SendSettings, TlsPolicy},
     store::{self, DriveFolder, FolderState, IndexEntry, MailStore},
 };
@@ -91,17 +93,31 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
         return Ok(dir);
     }
     let store = MailStore::new(account::mail_root(root, &account));
+    // The test server's messages are old; a folder other than the Inbox is read already.
+    let seen = [String::from("\\Seen")];
     for (key, server_name, display, messages) in MAIL {
         // a test build can swap the Inbox for a long mailbox (the list's scroll scenarios)
         #[cfg(feature = "test-hooks")]
         if *key == "inbox" {
             if let Some(long) = synthetic_inbox() {
-                let refs: Vec<&[u8]> = long.iter().map(Vec::as_slice).collect();
-                file_folder(&store, key, server_name, display, &refs)?;
+                let filed: Vec<Filed<'_>> = long.iter().map(|bytes| (bytes.as_slice(), &NO_FLAGS[..])).collect();
+                file_folder(&store, key, server_name, display, &filed)?;
                 continue;
             }
         }
-        file_folder(&store, key, server_name, display, messages)?;
+        if *key == "inbox" {
+            // the showcase first (a clock time of each day back from today), then the four of the test server, unread
+            let showcase = sample_showcase::mails(chrono::Local::now().date_naive(), &chrono::Local);
+            let mut filed: Vec<Filed<'_>> = showcase
+                .iter()
+                .map(|mail| (mail.bytes.as_slice(), mail.flags.as_slice()))
+                .collect();
+            filed.extend(messages.iter().map(|bytes| (*bytes, &NO_FLAGS[..])));
+            file_folder(&store, key, server_name, display, &filed)?;
+            continue;
+        }
+        let filed: Vec<Filed<'_>> = messages.iter().map(|bytes| (*bytes, &seen[..])).collect();
+        file_folder(&store, key, server_name, display, &filed)?;
     }
     account::save(root, &account)?;
     let settings = SendSettings {
@@ -116,21 +132,22 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// A message of the sample as it is filed: its bytes and its flags.
+type Filed<'a> = (&'a [u8], &'a [String]);
+
+/// The flags of an unread message: none.
+static NO_FLAGS: [String; 0] = [];
+
 /// One folder: every message under UIDs 1.., its index and its state.
 fn file_folder(
     store: &MailStore,
     key: &str,
     server_name: &str,
     display: &str,
-    messages: &[&[u8]],
+    messages: &[Filed<'_>],
 ) -> std::io::Result<()> {
     let mut index: Vec<IndexEntry> = Vec::with_capacity(messages.len());
-    let flags = if key == "inbox" {
-        Vec::new()
-    } else {
-        vec![String::from("\\Seen")]
-    };
-    for (i, bytes) in messages.iter().enumerate() {
+    for (i, (bytes, flags)) in messages.iter().enumerate() {
         let uid = i as u32 + 1;
         // Filed under the month of its Date header (the server's arrival time would be used
         // by a sync).
@@ -143,7 +160,7 @@ fn file_folder(
         let (year, month) = message::year_month(secs);
         let path = store::message_key(key, year, month, uid);
         store.put(&path, bytes)?;
-        index.push(message::index_entry(uid, bytes, &flags, Some(secs), &path));
+        index.push(message::index_entry(uid, bytes, flags, Some(secs), &path));
     }
     store.put(
         &store::index_key(key),
@@ -226,9 +243,17 @@ mod tests {
         let inbox = store::index_from_jsonl(
             &String::from_utf8(store.get(&store::index_key("inbox")).unwrap()).unwrap(),
         );
-        assert_eq!(inbox.len(), 4);
-        assert!(inbox.iter().any(|e| e.subject == "Garden Weekly: bulbs, frost and a sale"));
-        assert!(inbox.iter().all(|e| e.flags.is_empty()), "the inbox is unread");
+        assert_eq!(inbox.len(), 16, "the showcase's twelve and the test server's four");
+        assert!(inbox.iter().any(|e| e.subject == "Offer for Q4"));
+        let garden = inbox
+            .iter()
+            .find(|e| e.subject == "Garden Weekly: bulbs, frost and a sale")
+            .expect("a message of the test server");
+        assert!(garden.flags.is_empty(), "the test server's messages are unread");
+        assert!(
+            inbox.iter().any(|e| e.flags.iter().any(|f| f == "\\Seen")),
+            "some of the showcase is read"
+        );
         let settings = SendSettings::load(&dir.folder(), SAMPLE_EMAIL);
         assert_eq!(settings.tls, TlsPolicy::Off);
         // A second run leaves it alone.
