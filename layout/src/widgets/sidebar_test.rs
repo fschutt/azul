@@ -846,6 +846,17 @@ fn root_overflow_x(dom: &Dom) -> Option<LayoutOverflow> {
         .last()
 }
 
+fn root_overflow_y(dom: &Dom) -> Option<LayoutOverflow> {
+    dom.root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(p, _)| match p {
+            CssProperty::OverflowY(v) => v.get_property().copied(),
+            _ => None,
+        })
+        .last()
+}
+
 fn writer() -> Sidebar {
     mail()
         .with_quick_action(SidebarQuickAction::create(AzString::from("Font colour"), AzString::from("format_color_text")).with_tag(1).with_swatch(ColorU::new_rgb(200, 30, 30)))
