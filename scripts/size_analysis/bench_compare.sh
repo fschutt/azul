@@ -11,11 +11,11 @@ for ref in "$A" "$B"; do
   git fetch -q --depth=1 origin "$ref" && git checkout -q FETCH_HEAD || { echo "cannot check out $ref"; continue; }
   git log --oneline -1
   echo "--- frame budgets (release, one test at a time, AZ_TIMING=1)"
-  AZ_TIMING=1 cargo test --release -p azul-layout --test all -- --test-threads=1 fits_its_time_budget 2>&1 \
-    | grep -E "fits its time budget|the worst|frame|test result|µs|ms" | head -n 20
+  AZ_TIMING=1 cargo test --release -p azul-layout --test all -- --test-threads=1 --nocapture fits_its_time_budget 2>&1 \
+    | grep -E "^\[[a-z_]+\]|test result" | cut -c1-200 | head -n 20
   for i in 1 2 3; do
     echo "--- fast_dom_bench run $i (prod-release)"
-    cargo bench --profile prod-release -p azul-layout --bench fast_dom_bench 2>&1 | grep -E "TOTAL|Per-frame|avg|median|ms/frame" | head -n 10
+    cargo bench --profile prod-release -p azul-layout --bench fast_dom_bench 2>&1 | grep -E "TOTAL|error" | head -n 10
   done
 done
 echo "=== END ==="
