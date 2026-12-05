@@ -1,3 +1,9 @@
 <widget class="MapWidget">
-  <gap reason="Its constructor takes a MapTileLayer, a type without a constructor in the API."/>
+  <live reason="It loads map tiles from the network, so the page makes no picture and loads no tiles."/>
+  <field name="layer">
+    <widgets:map-tile-layer theme="Positron"/>
+  </field>
+  <field name="theme" value="Positron"/>
+  <field name="pitch" value="30"/>
+  <field name="bearing" value="15"/>
 </widget>

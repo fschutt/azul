@@ -169,7 +169,7 @@ fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
     let shown: Vec<_> = catalog
         .widgets
         .iter()
-        .filter(|w| w.gap.is_none() && w.blank.is_none())
+        .filter(|w| w.gap.is_none() && w.blank.is_none() && w.live.is_none())
         .collect();
     assert_eq!(site.images.len(), shown.len() * Look::ALL.len());
     for w in &shown {

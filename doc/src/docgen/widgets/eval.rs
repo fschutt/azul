@@ -22,6 +22,8 @@ pub enum Value {
     /// The name of a variant of an enum without payload.
     Variant(String),
     List(Vec<Value>),
+    /// The payload of a `Some` variant (an optional text).
+    Some(Box<Value>),
     /// A widget or a `Dom`.
     Obj(Box<dyn Any>),
 }
@@ -40,6 +42,7 @@ impl Value {
             Self::Float(_) => "a number",
             Self::Variant(_) => "an enum variant",
             Self::List(_) => "a list",
+            Self::Some(_) => "an optional value",
             Self::Obj(_) => "an object",
         }
     }
@@ -127,6 +130,18 @@ impl Args {
         match self.next()? {
             Value::Variant(v) => Ok(v),
             other => Err(self.mismatch(&format!("a variant of {enum_name}"), &other)),
+        }
+    }
+
+    /// An `OptionString`: the variant `None`, or a `Some` holding a text.
+    pub fn option_text(&mut self) -> Result<azul_css::OptionString, String> {
+        match self.next()? {
+            Value::Variant(v) if v == "None" => Ok(azul_css::OptionString::None),
+            Value::Some(inner) => match *inner {
+                Value::Text(s) => Ok(azul_css::OptionString::Some(AzString::from(s.as_str()))),
+                other => Err(self.mismatch("a text inside the option", &other)),
+            },
+            other => Err(self.mismatch("an optional text", &other)),
         }
     }
 
@@ -271,6 +286,9 @@ pub fn eval(expr: &Expr) -> Result<Value, String> {
         Expr::Str(s) => Ok(Value::Text(s.clone())),
         Expr::Variant { variant, args, .. } if args.is_empty() => {
             Ok(Value::Variant(variant.clone()))
+        }
+        Expr::Variant { variant, args, .. } if variant == "Some" && args.len() == 1 => {
+            eval(&args[0]).map(|value| Value::Some(Box::new(value)))
         }
         Expr::Vec { items, .. } => items
             .iter()
