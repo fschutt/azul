@@ -68,3 +68,9 @@ fn choosing_a_folder_closes_a_phones_drawer_and_nothing_else() {
     assert_eq!(after_choice(SidebarState::Rail, true), SidebarState::Rail);
     assert_eq!(after_choice(SidebarState::Handle, true), SidebarState::Handle);
 }
+
+#[test]
+fn a_phone_starts_on_the_location_and_a_desktop_on_home() {
+    assert_eq!(start_tab(true), 0, "File is the location");
+    assert_eq!(start_tab(false), 1, "Home has the commands");
+}

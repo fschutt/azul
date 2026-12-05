@@ -2680,6 +2680,9 @@ pub fn start() {
         ui_main::on_main_window_created,
     );
     window.window_state.window_id = AzString::from(MAIN_WINDOW_ID);
+    // On a phone the window draws under the system bars and the tab strip takes the status bar's band,
+    // round the camera (a desktop's window is returned as it is).
+    let window = azul_appkit::shell::for_the_phone(window);
     App::create(RefAny::new(state), config).run(window);
 }
 

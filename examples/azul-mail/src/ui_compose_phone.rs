@@ -191,7 +191,7 @@ fn bottom_tools(c: &Compose, app: &RefAny) -> Dom {
     let toolbar = c
         .fit_bottom
         .apply(Toolbar::create(label("azmail-compose-formatting")).with_items(items))
-        .with_on_event(compose_ref(app, c.id), on_bottom_tool as ToolbarOnEventCallbackType)
+        .with_on_event(compose_ref(app, c.id), on_formatting_tool as ToolbarOnEventCallbackType)
         .dom()
         .with_id(ids::COMPOSE_FORMAT);
     Dom::create_div()
@@ -227,7 +227,7 @@ fn fields(c: &Compose, app: &RefAny) -> Dom {
             AzString::from(if more { "expand_less" } else { "expand_more" }),
             more,
         ))
-        .with_on_event(compose_ref(app, c.id), on_bottom_tool as ToolbarOnEventCallbackType)
+        .with_on_event(compose_ref(app, c.id), on_recipients_tool as ToolbarOnEventCallbackType)
         .dom();
     let mut fields = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-shrink: 0; min-width: 0px;")
@@ -266,28 +266,41 @@ fn fields(c: &Compose, app: &RefAny) -> Dom {
     fields
 }
 
+/// The bars of the window: each keeps its own measure, and a one-tool bar keeps none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bar {
+    Top,
+    Formatting,
+    Recipients,
+}
+
 /// A tool of the top bar: its action runs, and the bar's measure is kept.
 extern "C" fn on_top_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEvent) -> Update {
-    on_tool(&mut data, &mut info, &event, true)
+    on_tool(&mut data, &mut info, &event, Bar::Top)
 }
 
-/// A tool of the formatting bar, or the recipients' toggle.
-extern "C" fn on_bottom_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEvent) -> Update {
-    on_tool(&mut data, &mut info, &event, false)
+/// A tool of the formatting bar.
+extern "C" fn on_formatting_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEvent) -> Update {
+    on_tool(&mut data, &mut info, &event, Bar::Formatting)
 }
 
-fn on_tool(data: &mut RefAny, info: &mut CallbackInfo, event: &ToolbarEvent, top: bool) -> Update {
+/// The tool that opens the Cc and Bcc rows.
+extern "C" fn on_recipients_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEvent) -> Update {
+    on_tool(&mut data, &mut info, &event, Bar::Recipients)
+}
+
+fn on_tool(data: &mut RefAny, info: &mut CallbackInfo, event: &ToolbarEvent, bar: Bar) -> Update {
     let Some((mut app, id)) = target_of(data) else {
         return Update::DoNothing;
     };
     if event.kind == ToolbarEventKind::Resize {
-        // the bar measured itself: it is built again to fit when that changed
+        // the bar measured itself: it is built again to fit when that changed (a bar of one tool has no overflow)
         let changed = with_compose(&mut app, id, |s, at, _| {
             let c = &mut s.composes[at];
-            if top {
-                c.fit_top.take(event)
-            } else {
-                c.fit_bottom.take(event)
+            match bar {
+                Bar::Top => c.fit_top.take(event),
+                Bar::Formatting => c.fit_bottom.take(event),
+                Bar::Recipients => false,
             }
         })
         .unwrap_or(false);

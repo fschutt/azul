@@ -48,10 +48,10 @@ use azul::{
         AboutDialog, CheckBoxState, ComboBox, ComboBoxState, SummaryList,
         SummaryListEvent, Modal, ModalState, StandardDialogEvent,
         SummaryListEventKind, SummaryRow,
-        Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonButtonFace, RibbonGallery,
+        Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonGallery,
         RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
         StatusBar, SliderState, StatusBarSegment, StatusBarSync, StatusBarSyncKind, StatusBarZoom,
-        TabLabels, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
+        TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
     },
 };
 
@@ -191,7 +191,9 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
     if let Some(mut s) = data.downcast_mut::<MailApp>() {
         let s = &mut *s;
         s.phone = ui_frame::phone_of(s.form);
-        ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, s.nav_collapsed);
+        if ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, s.nav_collapsed) {
+            s.ribbon_tab = ui_frame::start_tab(s.phone);
+        }
     }
     let Some(guard) = data.downcast_ref::<MailApp>() else {
         return Dom::create_body();
@@ -1185,7 +1187,7 @@ fn back(s: &mut MailApp) {
 /// of one or two lines, a menu's ▾ under it), small ones stacked three to a column, Follow Up a
 /// split button, Quick Steps a list gallery, Find a Contact a combo box. What AzMail cannot do
 /// (it receives read-only) says why in the status bar, or is greyed with its reason.
-pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_frame::Strip) -> Dom {
+pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_appkit::shell::Strip) -> Dom {
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, text: &str, action: Action| {
         RibbonButton::create(icon, label(text))
@@ -1385,23 +1387,19 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
                 .with_item(toggle("notes", "azmail-cmd-plain-text", Action::PlainText, s.plain_text)),
         );
     let phone = strip.phone;
-    let mut ribbon = Ribbon::create(vec![file, home, send_receive, folder, view])
-        .with_active_tab(if file_open { 0 } else { s.ribbon_tab })
-        .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
-        // No title row over the ribbon: its tabs are the title bar.
-        .with_tabs_in_titlebar(ui_frame::strip_offsets(strip))
-        // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text
-        // on a desktop.
-        .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills })
-        .with_labels(TabLabels::Auto)
-        // Apple's rule, as the wireframe has it: a button shows its words OR its icon, never both
-        // (the label is the name and the tooltip of an icon): words on a desktop, icons on a phone.
-        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
-        // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
-        .with_content_inset(strip.content_inset)
-        // the window's ONE chevron at the left end of a phone's tab row folds the band away
-        .with_content_toggle(phone && !file_open)
-        .with_available_width(strip.width);
+    // The options every heavy app sets (the kit's `dress_ribbon`): the tab row is the window's title bar,
+    // icon squares on a phone and words on a desktop, a button shows its words OR its icon (the label is
+    // the name and the tooltip of an icon), the phone's rail keeps clear of the band, the window's ONE
+    // chevron folds the band away, and the strip takes the status bar's band round the camera.
+    let mut ribbon = azul_appkit::shell::dress_ribbon(
+        Ribbon::create(vec![file, home, send_receive, folder, view])
+            .with_active_tab(if file_open { 0 } else { s.ribbon_tab })
+            .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
+            .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills }),
+        strip,
+    )
+    // the backstage has the strip only: no band to fold
+    .with_content_toggle(phone && !file_open);
     if file_open {
         // File is lit and its band is hidden; no double click can bring the band back (the
         // widget's documented public-field case).

@@ -31,10 +31,13 @@
 use azul::{
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
-    widgets::{AppFrame, FormFactor, SidebarState, TabsInTitlebar},
+    widgets::{AppFrame, FormFactor, SidebarState},
 };
 
-use azul_appkit::l10n::label;
+use azul_appkit::{
+    l10n::label,
+    shell::{self, Shell, Strip},
+};
 
 use crate::{ids, ui_backstage, ui_main, ui_preview, ui_sheet, ui_sidebar, MailApp};
 
@@ -134,29 +137,16 @@ pub(crate) fn follow_form(
     true
 }
 
-/// The room the tab strip keeps at the window's edges for the OS's window controls the sidebar
-/// does not cover, and the width it is laid out in.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Strip {
-    /// Room before the first tab (macOS's traffic lights, as far as the sidebar leaves them).
-    pub left: f32,
-    /// Room after the last tab (Linux's and Windows's controls over the strip).
-    pub right: f32,
-    /// The width the ribbon is laid out in, px.
-    pub width: f32,
-    /// Whether the window is a phone's: the tabs are icon squares.
-    pub phone: bool,
-    /// How far the ribbon's content band keeps from the window's left edge: the phone's rail
-    /// stands beside it, below the tab row (`Sidebar::phone_content_inset`); 0 elsewhere.
-    pub content_inset: f32,
-}
-
-/// The tab strip's offsets: the platform's row of tab buttons that IS the title bar, with the room
-/// before the first tab the sidebar leaves of the window's controls.
+/// The tab the window shows when it is decided for a form: a phone starts on File, which is the
+/// location (the band with the mailbox and the folder, as the wireframe has it and AzDrive
+/// starts), a desktop on Home, where the ribbon's commands are.
 #[must_use]
-pub(crate) fn strip_offsets(strip: &Strip) -> TabsInTitlebar {
-    let platform = azul_appkit::ui::tabs_in_titlebar();
-    TabsInTitlebar::create(platform.top, strip.left.max(0.0), strip.right.max(platform.right))
+pub(crate) const fn start_tab(phone: bool) -> usize {
+    if phone {
+        0
+    } else {
+        1
+    }
 }
 
 /// The main window's DOM below the body element: the frame of the mail view, or File's backstage
@@ -177,22 +167,17 @@ pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         .dom()
 }
 
-/// The frame of the mail view.
+/// The frame of the mail view: the kit's `Shell` lays out the sidebar, the strip the ribbon stands
+/// in (on a phone that draws under its bars: the status bar's band, round the camera) and what the
+/// window keeps clear of (the cutout, the gesture bar, the keyboard), and puts the pieces into the
+/// family's `AppFrame`.
 fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
-    let width = info.get_window_width();
-    let insets = azul_appkit::ui::title_insets(info);
     let phone = s.phone;
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
     // window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
-    let strip = Strip {
-        left: azul_appkit::frame::tab_row_left_pad(&sidebar),
-        right: insets.right,
-        width: (width - sidebar.column().in_frame(width)).max(1.0),
-        phone,
-        content_inset: sidebar.phone_content_inset(),
-    };
-    let header = ui_main::ribbon(s, app, false, &strip);
+    let shell = Shell::new(info, sidebar, phone);
+    let header = ui_main::ribbon(s, app, false, &shell.strip);
 
     // the body: the message list (the ban banner over it), and on a desktop the To-Do bar beside it
     let mut list = Dom::create_div()
@@ -221,22 +206,19 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     }
     body.add_child(list);
 
-    let mut frame = AppFrame::create(header, body)
-        .with_sidebar(sidebar)
-        .with_footer(ui_main::status_bar(s, app, phone))
-        .with_dom_id(ids::FRAME)
-        .with_form(s.form);
-    if let Some(preview) = ui_preview::preview(s, app) {
-        frame = frame.with_preview(preview);
-    }
-    if let Some(sheet) = ui_sheet::sheet(s, app, phone) {
-        frame = frame.with_sheet(sheet);
-    }
-    frame.dom()
+    shell.frame(
+        header,
+        body,
+        ui_main::status_bar(s, app, phone),
+        ui_preview::preview(s, app),
+        ui_sheet::sheet(s, app, phone),
+        ids::FRAME,
+    )
 }
 
 /// File's backstage: the tab strip stays on top (File lit, its band hidden), the page under it
-/// fills the window. No sidebar: the strip is what the window is moved by.
+/// fills the window. No sidebar: the strip is what the window is moved by. On a phone that draws
+/// under its bars the whole page keeps clear of them.
 fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: usize) -> Dom {
     let width = info.get_window_width();
     let insets = azul_appkit::ui::title_insets(info);
@@ -246,6 +228,7 @@ fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: u
         width: width.max(1.0),
         phone: s.phone,
         content_inset: 0.0,
+        band: None,
     };
     let header = ui_main::ribbon(s, app, true, &strip);
     // the container the office shell gave the backstage: the page fills what the strip leaves
@@ -254,7 +237,7 @@ fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: u
         .with_class("__azul-native-office-shell-backstage")
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(ui_backstage::backstage(s, app, page));
-    AppFrame::create(header, body).with_form(s.form).dom()
+    shell::clear_of_bars(AppFrame::create(header, body).with_form(s.form).dom(), info)
 }
 
 #[cfg(test)]
