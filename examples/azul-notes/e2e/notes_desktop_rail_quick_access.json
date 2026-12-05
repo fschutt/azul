@@ -125,7 +125,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "9 pages"
+        "text": "14 pages"
       },
       {
         "op": "assert_response",
