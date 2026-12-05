@@ -178,9 +178,22 @@
     });
   }
 
+  // Tab past the last field, or back from the first, leaves the popover. The popover can sit far from
+  // the button in the page, so focus goes back to the button and the next Tab continues from there.
+  function leavesPopover(event) {
+    var fields = pop.querySelectorAll('input:not([tabindex="-1"]):not([type="hidden"]), select, button:not([disabled])');
+    var edge = event.shiftKey ? fields[0] : fields[fields.length - 1];
+    return document.activeElement === edge;
+  }
+
   function setupPopover() {
     document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && isOpen()) { event.preventDefault(); close(true); }
+      if (!isOpen()) return;
+      if (event.key === 'Escape') { event.preventDefault(); close(true); }
+      else if (event.key === 'Tab' && pop.contains(event.target) && leavesPopover(event)) {
+        event.preventDefault();
+        close(true);
+      }
     });
     document.addEventListener('pointerdown', function (event) {
       if (!isOpen()) return;

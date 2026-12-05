@@ -244,8 +244,8 @@ pub fn page_html(config: &Config, map: &SiteMap) -> String {
     let main_html = format!(
         "<section class=\"docs-hero\">\n<div class=\"container\">\n<h1>{BUTTON}</h1>\n</div>\n</section>\n\
          <section class=\"docs-body\">\n<div class=\"container\">\n<div class=\"docs-content\">\n\
-         <p class=\"fl-notify-result\" id=\"sent\" role=\"status\">{SENT}</p>\n\
-         <p class=\"fl-notify-result fl-notify-failed\" id=\"failed\" role=\"status\">{FAILED}</p>\n\
+         <div class=\"fl-notify-result\" id=\"sent\" role=\"status\">{SENT}</div>\n\
+         <div class=\"fl-notify-result fl-notify-failed\" id=\"failed\" role=\"status\">{FAILED}</div>\n\
          <div class=\"fl-notify-inline\">\n{form}\n</div>\n\
          </div>\n</div>\n</section>",
         form = form_html(Placement::Page, config, map)

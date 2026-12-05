@@ -200,8 +200,8 @@ fn the_form_page_lists_the_products_that_are_not_available() {
 #[test]
 fn the_form_page_shows_a_message_for_each_answer_of_the_worker() {
     let html = page_html(&config("https://x.example.workers.dev", ""), &map());
-    assert!(html.contains(&format!("id=\"sent\" role=\"status\">{SENT}</p>")));
-    assert!(html.contains(&format!("id=\"failed\" role=\"status\">{FAILED}</p>")));
+    assert!(html.contains(&format!("id=\"sent\" role=\"status\">{SENT}</div>")));
+    assert!(html.contains(&format!("id=\"failed\" role=\"status\">{FAILED}</div>")));
     assert!(html.contains("<meta name=\"robots\" content=\"noindex\">"));
     assert!(html.contains("<h1>Get notified</h1>"));
     assert!(html.contains("<title>Get notified - Azlin</title>"));

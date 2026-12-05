@@ -56,14 +56,31 @@
 }
 .fl-notify-form button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
 
-/* The line has its height from the start, so a message does not move anything. */
-.fl-notify-status { min-height: 1.5em; margin: 8px 0 0; font-size: 14px; line-height: 1.5; }
-.fl-notify-status[data-state="ok"] { color: var(--notify-ok); }
-.fl-notify-status[data-state="invalid"],
-.fl-notify-status[data-state="error"] { color: var(--notify-bad); }
+/* The selectors carry .fl-notify-form so that they win over `.docs-content p` on a blog page.
+   The status line has its height from the start, so a message does not move anything. */
+.fl-notify-form .fl-notify-status {
+    min-height: 1.5em;
+    margin: 8px 0 0;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.5;
+}
+.fl-notify-form .fl-notify-status[data-state="ok"] { color: var(--notify-ok); }
+.fl-notify-form .fl-notify-status[data-state="invalid"],
+.fl-notify-form .fl-notify-status[data-state="error"] { color: var(--notify-bad); }
 
-.fl-notify-privacy { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--fl-intro, #4e4c45); }
-.fl-notify-privacy a { color: inherit; text-decoration: underline; }
+.fl-notify-form .fl-notify-privacy {
+    margin: 4px 0 0;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--fl-intro, #4e4c45);
+}
+.fl-notify-form .fl-notify-privacy a {
+    color: inherit;
+    text-decoration: underline;
+    border-bottom: 0;
+}
 
 /* A robot fills this field. A person never sees it. */
 .fl-notify-hp {
@@ -116,6 +133,10 @@
     max-width: 30rem;
     margin: 0 0 20px;
     padding: 10px 14px;
+    font-family: var(--font-serif, Georgia, serif);
+    font-size: 17px;
+    line-height: 1.5;
+    color: var(--fl-ink, #262521);
     border-left: 3px solid var(--notify-ok, #1d6a3a);
     background: var(--fl-sur, #f2f1ed);
 }
