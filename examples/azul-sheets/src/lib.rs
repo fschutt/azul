@@ -1107,11 +1107,13 @@ enum Job {
     Write { drive: Arc<dyn Drive>, key: String, bytes: Vec<u8> },
 }
 
+/// A workbook a job loaded: its id, its bytes, its sidecar, whether it was imported, and what its file has that the app does not keep.
+type LoadedBook = (String, Vec<u8>, Sidecar, bool, Option<azoffice::report::Report>);
+
 /// What a job answers (its failure as words the UI thread says: a worker has no language).
 enum JobDone {
     Listed(Result<Vec<(String, Sidecar)>, Text>),
-    /// (id, bytes, sidecar, imported?, what the file has that the app does not keep)
-    Loaded(Result<(String, Vec<u8>, Sidecar, bool, Option<azoffice::report::Report>), Text>),
+    Loaded(Result<LoadedBook, Text>),
     Wrote(Result<String, Text>),
     /// (id, the table, the title): a CSV file read.
     LoadedCsv(Result<(String, csv_tsv::Parsed, String), Text>),

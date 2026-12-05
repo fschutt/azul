@@ -682,7 +682,7 @@ pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -
     };
     let name = export_name(&ed.deck.title, "pptx");
     let deck = ed.deck.clone();
-    match storage::pptx_file(&*s.drive, &deck) {
+    match crate::storage::pptx_file(&*s.drive, &deck) {
         Ok(bytes) => azul_appkit::share::save_copy(&name, PPTX_MIME, bytes, app.clone(), on_copy_saved),
         Err(why) => s.message = t_args("azshow-pptx-failed", &[("why", Arg::from(why))]),
     }

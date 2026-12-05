@@ -15,11 +15,11 @@ publish = false
 
 [dependencies]
 # The package container. Deflate only, the same features azul-doc uses (one zip in the lock file).
-zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 # Word files in: office_oxide reads them into a semantic intermediate representation (headings, lists, tables, runs): MIT or Apache-2.0, on crates.io, bounded by
 # limits. Off by default; AzWriter turns it on.
-office_oxide = { version = "=0.1.15", optional = true }
+office_oxide = { version = "=0.1.17", optional = true }
 # PowerPoint files in: the viewer's parser resolves masters, layouts and groups into shapes with their places (git, pinned; the model crates are not on
 # crates.io). Off by default; AzShow turns it on.
 pptx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", default-features = false, optional = true }
