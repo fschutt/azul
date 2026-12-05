@@ -178,7 +178,7 @@ impl PropWalks {
             .lock()
             .map_or_default(|mut counts| core::mem::take(&mut *counts));
         let mut counts: Vec<_> = taken.into_iter().collect();
-        counts.sort_by_key(|a| std::cmp::Reverse(a.1));
+        counts.sort_by_key(|a| core::cmp::Reverse(a.1));
         counts
     }
 
