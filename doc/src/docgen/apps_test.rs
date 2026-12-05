@@ -173,6 +173,9 @@ fn the_strip_shows_the_phone_first_then_the_desktop_in_one_focusable_scroller() 
             width: 1280,
             height: 800,
             alt: "A document on the desktop".into(),
+            name: String::new(),
+            key: None,
+            strip: true,
         },
         Screen {
             platform: "mobile".into(),
@@ -180,6 +183,9 @@ fn the_strip_shows_the_phone_first_then_the_desktop_in_one_focusable_scroller() 
             width: 390,
             height: 844,
             alt: "A document on a phone".into(),
+            name: String::new(),
+            key: None,
+            strip: true,
         },
     ];
     let html = strip_html("Azlin Docs", "docs", &screens);
@@ -410,6 +416,7 @@ fn copy() -> AppCopy {
     AppCopy {
         card: vec!["A card text.".to_string()],
         description: vec!["A description of the app.".to_string(), "".to_string(), "- one thing it does".to_string()],
+        sections: Vec::new(),
         docs: vec!["## Getting started".to_string(), "Open a file.".to_string()],
         changelog: vec![
             crate::api::ChangelogEntry {
