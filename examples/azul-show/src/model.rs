@@ -1696,7 +1696,7 @@ impl ShowState {
 /// The deck of `--sample` and of File > New > Sample, a made-up festival plan.
 /// It has a title slide, a bar chart drawn with shapes, a table and a closing slide.
 /// It is a `.show` file like any other, and the app reads it the way it reads a file that comes in.
-pub static SHOWCASE: &str = include_str!("../sample/harbor_lights.show");
+pub const SHOWCASE: &str = include_str!("../sample/harbor_lights.show");
 
 /// The sample deck as a new deck `id`, read from the embedded file by `Deck::from_json`.
 /// A test holds the file to that. If it ever failed to read, [`sample_deck`] stands in.
