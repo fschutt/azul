@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_a_long_press_on_a_page_opens_its_action_sheet",
-    "description": "On a phone a long press on a page's row in the drawer opens the page's quick-action sheet (Pin, Move, Version history, the exports and, last and in red, Move to Trash); the page is the one in the main view. The Notebooks group is folded first so that the first page row stands where the press lands (about 290 px from the top of a 760 px window).",
+    "description": "On a phone a long press on a page's row in the drawer opens the page's quick-action sheet (Pin, Move, Version history, the exports and, last and in red, Move to Trash); the page is the one in the main view. A phone's drawer starts with the Notebooks group shut, so the first page row stands where the press lands (about 290 px from the top of a 760 px window).",
     "only_on": [
       "linux",
       "windows",
@@ -75,10 +75,6 @@
       {
         "op": "assert_exists",
         "selector": ".__azul-native-sidebar-expanded"
-      },
-      {
-        "op": "click",
-        "text": "Notebooks"
       },
       {
         "op": "wait_frame"
