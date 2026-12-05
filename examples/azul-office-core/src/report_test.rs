@@ -85,5 +85,5 @@ fn every_feature_has_its_own_sentence_key() {
     keys.sort_unstable();
     keys.dedup();
     assert_eq!(keys.len(), all.len());
-    assert!(keys.iter().all(|k| k.starts_with("office-lost-")));
+    assert!(keys.iter().all(|k| k.starts_with("kit-office-lost-")));
 }

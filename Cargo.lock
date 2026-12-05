@@ -1994,6 +1994,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-office-core"
+version = "0.1.0"
+dependencies = [
+ "roxmltree 0.20.0",
+ "zip 9.0.5",
+]
+
+[[package]]
 name = "azul-pay"
 version = "0.1.0"
 dependencies = [

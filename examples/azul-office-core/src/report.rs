@@ -2,7 +2,7 @@
 //!
 //! The report reads the package itself (which parts it holds, how often a marker occurs in the main part), not the model a
 //! library builds, so it is true whatever library read the file. A [`Feature`] is one thing a person would miss; the app has one
-//! sentence per feature (`office-lost-<name>`, with the count).
+//! sentence per feature (`kit-office-lost-<name>`, with the count).
 
 use crate::package::{count_marker, read_part, Package};
 
@@ -62,32 +62,32 @@ pub enum Feature {
 }
 
 impl Feature {
-    /// The localization key of the sentence (`office-lost-<name>`; its `count` is [`Dropped::count`]).
+    /// The localization key of the sentence (`kit-office-lost-<name>`; its `count` is [`Dropped::count`]).
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
-            Self::Notes => "office-lost-notes",
-            Self::Comments => "office-lost-comments",
-            Self::TrackedChanges => "office-lost-tracked-changes",
-            Self::HeadersFooters => "office-lost-headers-footers",
-            Self::TextBoxes => "office-lost-text-boxes",
-            Self::Charts => "office-lost-charts",
-            Self::Diagrams => "office-lost-diagrams",
-            Self::Equations => "office-lost-equations",
-            Self::EmbeddedObjects => "office-lost-embedded-objects",
-            Self::Macros => "office-lost-macros",
-            Self::Fields => "office-lost-fields",
-            Self::ContentControls => "office-lost-content-controls",
-            Self::Pictures => "office-lost-pictures",
-            Self::PivotTables => "office-lost-pivot-tables",
-            Self::CellNotes => "office-lost-cell-notes",
-            Self::Drawings => "office-lost-drawings",
-            Self::Slicers => "office-lost-slicers",
-            Self::ExternalLinks => "office-lost-external-links",
-            Self::Animations => "office-lost-animations",
-            Self::Transitions => "office-lost-transitions",
-            Self::Media => "office-lost-media",
-            Self::Masters => "office-lost-masters",
+            Self::Notes => "kit-office-lost-notes",
+            Self::Comments => "kit-office-lost-comments",
+            Self::TrackedChanges => "kit-office-lost-tracked-changes",
+            Self::HeadersFooters => "kit-office-lost-headers-footers",
+            Self::TextBoxes => "kit-office-lost-text-boxes",
+            Self::Charts => "kit-office-lost-charts",
+            Self::Diagrams => "kit-office-lost-diagrams",
+            Self::Equations => "kit-office-lost-equations",
+            Self::EmbeddedObjects => "kit-office-lost-embedded-objects",
+            Self::Macros => "kit-office-lost-macros",
+            Self::Fields => "kit-office-lost-fields",
+            Self::ContentControls => "kit-office-lost-content-controls",
+            Self::Pictures => "kit-office-lost-pictures",
+            Self::PivotTables => "kit-office-lost-pivot-tables",
+            Self::CellNotes => "kit-office-lost-cell-notes",
+            Self::Drawings => "kit-office-lost-drawings",
+            Self::Slicers => "kit-office-lost-slicers",
+            Self::ExternalLinks => "kit-office-lost-external-links",
+            Self::Animations => "kit-office-lost-animations",
+            Self::Transitions => "kit-office-lost-transitions",
+            Self::Media => "kit-office-lost-media",
+            Self::Masters => "kit-office-lost-masters",
         }
     }
 }

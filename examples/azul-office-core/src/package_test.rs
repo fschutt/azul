@@ -85,7 +85,7 @@ fn a_package_with_too_many_entries_is_refused() {
 #[test]
 fn a_refusal_names_its_sentence_and_the_numbers_in_it() {
     let r = Refusal::FileTooLarge { bytes: 90 << 20, max: 64 << 20 };
-    assert_eq!(r.key(), "office-refuse-file-large");
+    assert_eq!(r.key(), "kit-office-refuse-file-large");
     assert_eq!(r.args(), vec![("size", "90".to_string()), ("max", "64".to_string())]);
     assert_eq!(Refusal::Empty.args(), Vec::<(&str, String)>::new());
 }

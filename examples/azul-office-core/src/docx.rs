@@ -644,7 +644,7 @@ fn settings_xml() -> String {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` of seconds since the epoch (the proleptic Gregorian calendar, days from civil).
-fn w3cdtf(unix: u64) -> String {
+pub(crate) fn w3cdtf(unix: u64) -> String {
     let days = i64::try_from(unix / 86_400).unwrap_or(0);
     let rest = unix % 86_400;
     let z = days + 719_468;

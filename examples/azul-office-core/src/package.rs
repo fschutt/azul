@@ -78,16 +78,16 @@ impl Refusal {
     #[must_use]
     pub const fn key(&self) -> &'static str {
         match self {
-            Self::Empty => "office-refuse-empty",
-            Self::OleContainer => "office-refuse-ole",
-            Self::NotAZip => "office-refuse-not-zip",
-            Self::Unreadable(_) => "office-refuse-unreadable",
-            Self::FileTooLarge { .. } => "office-refuse-file-large",
-            Self::TooManyEntries { .. } => "office-refuse-entries",
-            Self::PartTooLarge { .. } => "office-refuse-part-large",
-            Self::TotalTooLarge { .. } => "office-refuse-total-large",
-            Self::Bomb { .. } => "office-refuse-bomb",
-            Self::WrongKind { .. } => "office-refuse-wrong-kind",
+            Self::Empty => "kit-office-refuse-empty",
+            Self::OleContainer => "kit-office-refuse-ole",
+            Self::NotAZip => "kit-office-refuse-not-zip",
+            Self::Unreadable(_) => "kit-office-refuse-unreadable",
+            Self::FileTooLarge { .. } => "kit-office-refuse-file-large",
+            Self::TooManyEntries { .. } => "kit-office-refuse-entries",
+            Self::PartTooLarge { .. } => "kit-office-refuse-part-large",
+            Self::TotalTooLarge { .. } => "kit-office-refuse-total-large",
+            Self::Bomb { .. } => "kit-office-refuse-bomb",
+            Self::WrongKind { .. } => "kit-office-refuse-wrong-kind",
         }
     }
 
