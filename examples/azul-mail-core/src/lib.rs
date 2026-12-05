@@ -9,6 +9,7 @@
 //! - [`account`]: an account's files (`account.json`), the data folder, the keyring's entry names.
 //! - [`args`]: AzMail's command line and its facts for azul-appkit.
 //! - [`auth`]: which sign-in method an account's kind of secret and a server's offer give.
+//! - [`autoconfig`]: the servers of an address (autoconfig files, SRV records, the providers known, Mozilla's database).
 //! - [`azlin`]: the Azlin drive's mailbox (`AZLIN_MAIL.md`): names, state markers, the session,
 //!   the drive's folders.
 //! - [`dkim`]: the DKIM key pair and its DNS record, the DNS checks.
@@ -31,6 +32,7 @@
 pub mod account;
 pub mod args;
 pub mod auth;
+pub mod autoconfig;
 pub mod azlin;
 pub mod dkim;
 pub mod folders;
