@@ -968,6 +968,43 @@ def e2e_session(args):
         showing = [k for k in ("azmeet-loading-key", "Loading this device") if k in xml]       # the raw key, and its English text
         s.check("the lobby no longer shows the 'loading this device's key' line (the create callback ran load_identity)", not showing,
                 f"still on the screen: {showing}" if showing else f"not in the {len(xml)} bytes of the accessibility tree")
+        if showing:
+            return
+        # The camera in a call: the sample call's screen (its people are the sample's, nothing is dialled), the permission granted the way a
+        # person grants it, the camera switch pressed. AzMeet opens the camera only then (the start screen opens no device). The emulator
+        # has a virtual camera and no microphone (-no-audio): the microphone switch must say so and leave the app alive. Nothing is kept.
+        dev.sh(f"pm grant {dev.package} android.permission.CAMERA", timeout=60)
+        settle_steps = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled"}]
+        call_steps = [{"op": "azmeet_reset"}] + settle_steps + [{"op": "azmeet_load_sample"}] + settle_steps + [{"op": "azmeet_demo_call", "room": "release-night"}] + settle_steps
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_call_screen", "steps": call_steps}])
+        dev.settle(2.0)
+        call_before = device_shot(s, "meet-call-before-camera")
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_camera_on", "steps": [{"op": "click", "selector": "#__azmeet_cam"}] + settle_steps}])
+        dev.settle(5.0)
+        call_cam = device_shot(s, "meet-call-camera-on")
+        s.check("the camera switch of the call changes the picture (the own tile shows the camera or says why not)", q.sig_diff(call_cam, call_before) > q.SAME_BELOW,
+                f"differs {q.sig_diff(call_cam, call_before):.3f}", required=False)
+        s.check("the process is alive with the camera open", dev.alive(), f"pid {dev.pid() or '-'}")
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_microphone_on", "steps": [{"op": "click", "selector": "#__azmeet_mic"}] + settle_steps}])
+        dev.settle(3.0)
+        device_shot(s, "meet-call-microphone-on")
+        s.check("the process is alive after the microphone switch (the emulator has no microphone)", dev.alive(), f"pid {dev.pid() or '-'}")
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_back_to_start", "steps": [{"op": "azmeet_reset"}] + settle_steps}])
+        # A link of a room, opened the way another app opens it: a VIEW intent for azlin://meet/<room> through the system. The manifest's
+        # filter (scheme azlin, host meet) hands it to AzMeet, the engine's open handler starts the room's lookup (a meeting server is not
+        # reachable here: the screen changes to the room's opening and ends in a notice), and a link of another host is left alone.
+        lobby = device_shot(s, "meet-before-link")
+        dev.sh(f"am start -W -a android.intent.action.VIEW -d azlin://meet/a2h859hyqkfaa11nhzxfh3gd7f {dev.package}", timeout=60)
+        dev.settle(5.0)
+        opened = device_shot(s, "meet-after-link")
+        s.check("an azlin://meet link of the system reaches the app: the screen changes (the room's lookup started)", q.sig_diff(opened, lobby) > q.SAME_BELOW,
+                f"differs {q.sig_diff(opened, lobby):.3f}")
+        said = [l for l in dev.adb("logcat", "-d", "-v", "threadtime", timeout=60).splitlines() if "[azmeet] not opened" in l]
+        s.check("the open handler did not refuse the link", not said, said[0][-160:] if said else "")
+        s.check("the process is alive after the link", dev.alive(), f"pid {dev.pid() or '-'}")
+        # the manifest names the host: a drive link of the same scheme is not offered to AzMeet at all
+        other = dev.sh(f"am start -W -a android.intent.action.VIEW -d azlin://drive/abc-def-ghj {dev.package}", timeout=60)
+        s.check("a link of another host (azlin://drive) is not offered to AzMeet by the system", "unable to resolve" in other.lower() or "error" in other.lower(), other.strip()[:160])
 
     def box_of(selector):
         """The window-space box (logical px) of the node the server names, or None."""
