@@ -29,26 +29,31 @@ fn typing_a_few_letters_offers_the_commands_that_start_with_them_in_the_order_th
     assert!(names("x").is_empty());
 }
 
+/// The tag of the command `typed` stands for and its arguments.
+fn found(typed: &str) -> Option<(usize, String)> {
+    resolve(typed, &SPECS).map(|(spec, args)| (spec.tag, args.to_string()))
+}
+
 #[test]
 fn the_longest_name_the_line_starts_with_is_the_command_and_the_rest_is_its_arguments() {
-    let found = |typed: &str| resolve(typed, &SPECS).map(|(spec, args)| (spec.tag, args));
-    assert_eq!(found("bold"), Some((1, "")));
-    assert_eq!(found("fill"), Some((3, "")), "an exact name beats a longer one that starts with it");
-    assert_eq!(found("fill colour red"), Some((4, "red")), "a name with a space, then its argument");
-    assert_eq!(found("heading 2"), Some((5, "2")));
-    assert_eq!(found("Bold"), Some((1, "")), "case aside");
+    let is = |tag: usize, args: &str| Some((tag, args.to_string()));
+    assert_eq!(found("bold"), is(1, ""));
+    assert_eq!(found("fill"), is(3, ""), "an exact name beats a longer one that starts with it");
+    assert_eq!(found("fill colour red"), is(4, "red"), "a name with a space, then its argument");
+    assert_eq!(found("heading 2"), is(5, "2"));
+    assert_eq!(found("Bold"), is(1, ""), "case aside");
 }
 
 #[test]
 fn a_prefix_is_the_command_only_when_it_is_the_only_one() {
-    let found = |typed: &str| resolve(typed, &SPECS).map(|(spec, _)| spec.tag);
-    assert_eq!(found("head"), Some(5), "one command starts with it");
-    assert_eq!(found("bo"), None, "bold and border both start with it");
-    assert_eq!(found("zzz"), None);
-    assert_eq!(found(""), None, "nothing typed is no command");
+    let tag = |typed: &str| found(typed).map(|(tag, _)| tag);
+    assert_eq!(tag("head"), Some(5), "one command starts with it");
+    assert_eq!(tag("bo"), None, "bold and border both start with it");
+    assert_eq!(tag("zzz"), None);
+    assert_eq!(tag(""), None, "nothing typed is no command");
 }
 
 #[test]
 fn a_name_that_only_starts_a_longer_word_is_not_that_command() {
-    assert_eq!(resolve("bolder", &SPECS).map(|(spec, _)| spec.tag), None, "bolder is not bold with an argument");
+    assert_eq!(found("bolder"), None, "bolder is not bold with an argument");
 }
