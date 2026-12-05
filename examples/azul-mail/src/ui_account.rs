@@ -26,14 +26,14 @@ use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, SegmentedOnChangeCallbackType,
         ShellSettingsLayoutOnCategoryCallbackType, TextInputOnFocusLostCallbackType,
-        TextInputOnTextInputCallbackType, WizardOnEventCallbackType,
+        TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType, WizardOnEventCallbackType,
     },
     prelude::*,
     shells::{ShellSettingsLayout, ShellSettingsSection},
     str::String as AzString,
     widgets::{
-        ButtonType, CheckBoxState, OnTextInputReturn, Segmented, SegmentedState, TextInputState,
-        TextInputValid, WizardEvent, WizardEventKind, WizardLayout,
+        ButtonType, CheckBoxState, OnTextInputReturn, Segmented, SegmentedState, TextArea, TextAreaState,
+        TextInputState, TextInputValid, WizardEvent, WizardEventKind, WizardLayout,
     },
 };
 
@@ -936,7 +936,24 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         Flag::StartTls,
         "azmail-acct-starttls",
     ))
+    .with_child(signature_field(editor, app))
     .with_child(dkim_fields(editor, app))
+}
+
+/// The account's signature: plain text, under every new message, reply and forward.
+fn signature_field(editor: &AccountEditor, app: &RefAny) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; margin-top: 16px;")
+        .with_child(label("azmail-acct-signature"))
+        .with_child(
+            TextArea::create()
+                .with_text(editor.sending.signature.as_str())
+                .with_placeholder(l10n::label("azmail-acct-signature-hint"))
+                .with_on_text_input(app.clone(), on_signature as TextAreaOnTextInputCallbackType)
+                .dom()
+                .with_id(ids::SIGNATURE)
+                .with_css("min-height: 72px;"),
+        )
 }
 
 /// Client-side DKIM: on or off, the domain and selector, the key, the DNS record to publish,
@@ -1200,6 +1217,19 @@ fn finish_summary(editor: &AccountEditor) -> Dom {
 }
 
 // ==== Callbacks ====
+
+extern "C" fn on_signature(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+    let text = state.get_text().as_str().to_string();
+    let _ = with_app(&mut data, |s, _| {
+        if let Some(editor) = s.editor.as_mut() {
+            editor.sending.signature = text;
+        }
+    });
+    OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    }
+}
 
 extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let target = data

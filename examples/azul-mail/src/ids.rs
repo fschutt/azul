@@ -99,6 +99,7 @@ pub const SEND_HOST: AzString = AzString::from_const_str("__azmail_send_host");
 pub const SEND_PORT: AzString = AzString::from_const_str("__azmail_send_port");
 /// Client-side DKIM: the signing domain.
 pub const DKIM_DOMAIN: AzString = AzString::from_const_str("__azmail_dkim_domain");
+pub const SIGNATURE: AzString = AzString::from_const_str("__azmail_signature");
 /// Client-side DKIM: the selector.
 pub const DKIM_SELECTOR: AzString = AzString::from_const_str("__azmail_dkim_selector");
 /// The "Create a key" button.

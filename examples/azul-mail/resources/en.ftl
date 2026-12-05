@@ -639,3 +639,5 @@ azmail-notice-not-copied = Could not copy to { $folder }: { $why }
 azmail-option-threads = Group messages by conversation
 azmail-cmd-conversation = Open conversation
 azmail-list-conversation = { $who } ({ $count })
+azmail-acct-signature = Signature
+azmail-acct-signature-hint = Under every new message, reply and forward (plain text)

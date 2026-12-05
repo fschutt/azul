@@ -358,6 +358,11 @@ fn open_compose_from(
         (None, ComposeKind::Draft, Some(view)) => (compose::draft_fields(view), compose::draft_body(view)),
         _ => (StartFields::default(), RichTextDoc::create()),
     };
+    // The account's signature under a new message, a reply and a forward (a draft has its own already).
+    let body = match kind {
+        ComposeKind::Draft => body,
+        _ => compose::signed(body, &send::SendSettings::load(&s.root, &account_id).signature),
+    };
     let id = s.next_compose;
     s.next_compose += 1;
     let window_id = format!("azmail-compose-{id}");

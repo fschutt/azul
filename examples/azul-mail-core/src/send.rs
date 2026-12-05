@@ -175,6 +175,10 @@ pub struct SendSettings {
     pub ignore_policy: bool,
     /// Sign with DKIM; `None`: unsigned.
     pub dkim: Option<DkimSettings>,
+    /// The account's signature, plain text: put under a new message, a reply and a forward when the window
+    /// opens, after `-- ` as mail programs write it. Empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub signature: String,
     /// The DKIM private key (PEM) read from the OS keyring by the caller. Never saved.
     #[serde(skip)]
     pub dkim_key: Option<Secret>,
