@@ -688,6 +688,29 @@ pub fn call_param_names(class: &str, method: &str) -> &'static [&'static str] {
     }
 }
 
+/// The C type of the element of a `Vec` value: a number of the C ABI by its C name (`f32` is
+/// `float`), any other element by its api.json class (`Az<Class>`).
+#[must_use]
+pub fn c_element_type(elem: &str) -> String {
+    let prim = match elem {
+        "u8" => "uint8_t",
+        "u16" => "uint16_t",
+        "u32" => "uint32_t",
+        "u64" => "uint64_t",
+        "usize" => "size_t",
+        "i8" => "int8_t",
+        "i16" => "int16_t",
+        "i32" => "int32_t",
+        "i64" => "int64_t",
+        "isize" => "ptrdiff_t",
+        "f32" => "float",
+        "f64" => "double",
+        "bool" => "bool",
+        other => return format!("Az{other}"),
+    };
+    prim.to_string()
+}
+
 /// Make `text` safe inside a `/* .. */` block comment.
 #[must_use]
 pub fn block_comment_safe(text: &str) -> String {
