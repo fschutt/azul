@@ -31,4 +31,6 @@
   <field name="strip_end">
     <p>Share</p>
   </field>
+  <field name="style"/>
+  <field name="behavior"/>
 </widget>

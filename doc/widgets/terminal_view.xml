@@ -3,4 +3,5 @@
   <field name="font_size" value="14"/>
   <field name="id" value="build-output"/>
   <field name="line_height"/>
+  <field name="palette"/>
 </widget>

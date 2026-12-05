@@ -2,4 +2,6 @@
   <field name="accessibility_name" value="Formatting"/>
   <field name="available_width"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="item"/>
+  <field name="items"/>
 </widget>

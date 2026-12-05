@@ -143,6 +143,7 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
     assert!(languages.iter().filter(|l| l.dom).count() >= 20);
     assert!(languages.iter().any(|l| !l.dom && !l.note.is_empty()));
     let mut limited: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut failures: Vec<String> = Vec::new();
     for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
         let module = catalog.module(w, false).expect("lowers");
         let printed = snippets::print_all(&module);
@@ -152,11 +153,12 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
             match snippet {
                 snippets::Snippet::Code(code) => {
                     assert!(lang.dom, "{id} printed code without a DOM");
-                    assert!(
-                        code.to_lowercase().contains(&w.class.to_lowercase()),
-                        "the {id} snippet of {} does not name the widget:\n{code}",
-                        w.class
-                    );
+                    if !code.to_lowercase().contains(&w.class.to_lowercase()) {
+                        failures.push(format!(
+                            "the {id} snippet of {} does not name the widget:\n{code}",
+                            w.class
+                        ));
+                    }
                 }
                 snippets::Snippet::NoDom => assert!(!lang.dom),
                 snippets::Snippet::Limited(reason) => {
@@ -170,6 +172,17 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
     for (id, n) in &limited {
         println!("[snippets] the {id} printer cannot print {n} widgets");
     }
+    assert!(
+        failures.is_empty(),
+        "{} failures, the first ones:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n---\n")
+    );
 }
 
 #[test]

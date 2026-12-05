@@ -11,4 +11,6 @@
   <field name="sync">
     <widgets:status-bar-sync label="Saved to cloud" kind="Connected"/>
   </field>
+  <field name="views"/>
+  <field name="style"/>
 </widget>
