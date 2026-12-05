@@ -1,4 +1,4 @@
-<widget class="TabOverview">
+<widget class="TabOverview" stage="350x280">
   <field name="items">
     <widgets:tab-overview-item icon="folder" name="Documents" path="~/Documents" key="Ctrl1"/>
     <widgets:tab-overview-item icon="download" name="Downloads" path="~/Downloads" key="Ctrl2"/>
