@@ -51,6 +51,9 @@ const TAG_BOOK2: usize = 12;
 const TAG_QUICK_COLOUR: usize = 21;
 const TAG_QUICK_BOLD: usize = 22;
 const TAG_QUICK_UNDO: usize = 23;
+const TAG_QUICK_LEFT: usize = 24;
+const TAG_QUICK_CENTRE: usize = 25;
+const TAG_QUICK_RIGHT: usize = 26;
 
 /// The section's state. Lives in `Showcase::sidebar`.
 #[derive(Debug, Clone)]
@@ -211,20 +214,44 @@ fn the_sidebar(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Sidebar {
         .with_status(
             SidebarStatus::badge("Unread", "3", PieTone::Danger).with_detail("3 messages are waiting."),
         )
-        // the app's quick access: where the thumb of a right-handed user reaches, the most used last
+        // the app's tools, the bottom-aligned half: in the rail where the thumb of a right-handed user reaches, the most
+        // used last; in the expanded sidebar a grid under the list, in groups (the alignments only there)
         .with_quick_action(
             SidebarQuickAction::create("Bold", "format_bold")
                 .with_tag(TAG_QUICK_BOLD)
+                .with_group("Character")
+                .with_place(SidebarToolPlace::Both)
                 .with_state(if demo.bold { SidebarQuickState::On } else { SidebarQuickState::Off }),
         )
         .with_quick_action(
             SidebarQuickAction::create("Font colour", "format_color_text")
                 .with_tag(TAG_QUICK_COLOUR)
+                .with_group("Character")
+                .with_place(SidebarToolPlace::Both)
                 .with_swatch(ColorU::rgb(200, 30, 30)),
+        )
+        .with_quick_action(
+            SidebarQuickAction::create("Align left", "format_align_left")
+                .with_tag(TAG_QUICK_LEFT)
+                .with_group("Paragraph")
+                .with_place(SidebarToolPlace::Zone),
+        )
+        .with_quick_action(
+            SidebarQuickAction::create("Align centre", "format_align_center")
+                .with_tag(TAG_QUICK_CENTRE)
+                .with_group("Paragraph")
+                .with_place(SidebarToolPlace::Zone),
+        )
+        .with_quick_action(
+            SidebarQuickAction::create("Align right", "format_align_right")
+                .with_tag(TAG_QUICK_RIGHT)
+                .with_group("Paragraph")
+                .with_place(SidebarToolPlace::Zone),
         )
         .with_quick_action(
             SidebarQuickAction::create("Undo", "undo")
                 .with_tag(TAG_QUICK_UNDO)
+                .with_place(SidebarToolPlace::Both)
                 .with_state(SidebarQuickState::Disabled),
         )
         .with_help("Help")
