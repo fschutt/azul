@@ -2,43 +2,23 @@
 //!
 //! `Az{Type}_toDbgString` and `Az{Type}_hash` exist for about 3300 and 1500 types. Each one used to
 //! carry its own copy of the string formatting or of the hasher, 170 to 410 bytes per type. Now the
-//! generated function only names the type's own `Debug::fmt` or `Hash::hash`. The rest is here, once.
+//! generated function only hands over the value with its `Debug` or `Hash` code. The rest is here,
+//! once.
 //!
 //! The output of both is the same bytes as before: the same `{:#?}` text, the same SipHash 1-3
 //! stream with the same keys.
 
 use alloc::string::String;
-use core::fmt::{self, Debug, Formatter};
+use core::fmt::Debug;
 use core::hash::{Hash, Hasher};
 
-/// `Debug::fmt` of one type, with the value passed as a plain pointer.
-pub type DebugFmt = fn(*const (), &mut Formatter<'_>) -> fmt::Result;
-
-/// The `Debug::fmt` of `T` as a [`DebugFmt`].
-#[inline(always)]
-pub fn debug_fmt_of<T: Debug>() -> DebugFmt {
-    fn call<T: Debug>(value: *const (), f: &mut Formatter<'_>) -> fmt::Result {
-        // SAFETY: the generated caller passes a pointer to a live `T`.
-        <T as Debug>::fmt(unsafe { &*(value as *const T) }, f)
-    }
-    call::<T>
-}
-
-struct Erased {
-    value: *const (),
-    fmt: DebugFmt,
-}
-
-impl Debug for Erased {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        (self.fmt)(self.value, f)
-    }
-}
-
-/// The pretty (`{:#?}`) rendering of the value at `value`, as the API's string.
+/// The pretty (`{:#?}`) rendering of a value, as the API's string.
+///
+/// The value arrives as a trait object, so the generated caller needs only the value's vtable: no
+/// per-type function. A function made for each type would carry a second copy of the type's `fmt`.
 #[inline(never)]
-pub fn debug_string(value: *const (), fmt: DebugFmt) -> azul_css::corety::AzString {
-    let text: String = alloc::format!("{:#?}", Erased { value, fmt });
+pub fn debug_string(value: &dyn Debug) -> azul_css::corety::AzString {
+    let text: String = alloc::format!("{:#?}", value);
     azul_css::corety::AzString::from(text.as_str())
 }
 
@@ -111,7 +91,7 @@ mod tests {
     #[test]
     fn the_debug_text_is_the_derived_text() {
         for sample in samples() {
-            let new = debug_string(&sample as *const Sample as *const (), debug_fmt_of::<Sample>());
+            let new = debug_string(&sample);
             assert_eq!(new.as_str(), old_debug(&sample));
         }
     }

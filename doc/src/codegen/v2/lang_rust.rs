@@ -4683,8 +4683,8 @@ impl RustGenerator {
                     .map(|a| a.name.as_str())
                     .unwrap_or("instance");
                 // The formatting and the copy into the API's string are the same for every
-                // type: they live once in `dll/src/ffi_glue.rs`. This function only names the
-                // type's own `Debug::fmt`, which keeps it at a few instructions.
+                // type: they live once in `dll/src/ffi_glue.rs`. This function only hands over
+                // the value as a `&dyn Debug`, a few instructions.
                 let string_path = ir
                     .type_to_external
                     .get("String")
@@ -4692,8 +4692,7 @@ impl RustGenerator {
                     .unwrap_or_else(|| "azul_css::corety::AzString".to_string());
                 format!(
                     "{{ core::mem::transmute::<{string_path}, {prefix}String>(\
-                     crate::ffi_glue::debug_string({arg} as *const {mirror} as *const {real} \
-                     as *const (), crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
+                     crate::ffi_glue::debug_string(&*({arg} as *const {mirror} as *const {real}))) }}",
                     string_path = string_path,
                     prefix = config.type_prefix,
                     arg = arg_name,
