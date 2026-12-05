@@ -1,31 +1,10 @@
-//! The frame's decisions: which form the window is, how the sidebar starts and what a choice on a
-//! phone does to it.
+//! The frame's decisions the kit does not make: how the sidebar is decided again when the form changes,
+//! and when the To-Do bar stands. (Which form a window is, how the sidebar starts and what a choice does
+//! to a phone's drawer are `azul_appkit::form`'s.)
 
-use azul::widgets::{FormFactor, SidebarState};
+use azul::widgets::SidebarState;
 
 use super::*;
-
-#[test]
-fn the_form_variable_asks_for_a_phone_or_a_desktop_in_any_case_and_otherwise_the_window_decides() {
-    assert_eq!(form_of(Some("phone")), FormFactor::Phone);
-    assert_eq!(form_of(Some(" Phone ")), FormFactor::Phone);
-    assert_eq!(form_of(Some("DESKTOP")), FormFactor::Desktop);
-    assert_eq!(form_of(Some("tablet")), FormFactor::Auto);
-    assert_eq!(form_of(Some("")), FormFactor::Auto);
-    assert_eq!(form_of(None), FormFactor::Auto);
-}
-
-#[test]
-fn a_chosen_form_is_the_form_whatever_the_window_is() {
-    assert!(phone_of(FormFactor::Phone));
-    assert!(!phone_of(FormFactor::Desktop));
-}
-
-#[test]
-fn a_window_that_is_no_window_is_no_phone() {
-    // `Auto` is the engine's rule, asked of the window being built: outside a layout there is none
-    assert!(!phone_of(FormFactor::Auto));
-}
 
 #[test]
 fn the_sidebar_is_decided_at_the_first_layout_and_again_when_the_form_changes() {

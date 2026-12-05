@@ -33,7 +33,7 @@
 use azul::{
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
-    widgets::{AppFrame, FormFactor, SidebarState},
+    widgets::{AppFrame, SidebarState},
 };
 
 use azul_appkit::{
@@ -44,8 +44,8 @@ use azul_appkit::{
 use crate::{ids, ui_backstage, ui_main, ui_phone_home, ui_preview, ui_sheet, ui_sidebar, MailApp};
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's
-/// (`desktop`) whatever the window is: what the scenarios and the pictures of a desktop window
-/// use for the phone preset.
+/// (`desktop`) whatever the window is (`azul_appkit::form::form_from_env`): what the scenarios and
+/// the pictures of a desktop window use for the phone preset.
 pub(crate) const FORM_VAR: &str = "AZMAIL_FORM";
 
 /// The width of a To-Do bar beside the list on a desktop, px.
@@ -62,94 +62,31 @@ pub(crate) fn shows_todo(on: bool, module: usize, phone: bool, window_width: f32
     on && module == 0 && !phone && window_width >= TODO_MIN_WINDOW
 }
 
-/// The form `AZMAIL_FORM` asks for: `phone`, `desktop` (any case), else the window decides.
-#[must_use]
-pub(crate) fn form_of(value: Option<&str>) -> FormFactor {
-    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("phone") => FormFactor::Phone,
-        Some("desktop") => FormFactor::Desktop,
-        _ => FormFactor::Auto,
-    }
-}
-
-/// Whether this build runs on a touch platform.
-#[must_use]
-pub(crate) const fn touch_platform() -> bool {
-    cfg!(any(target_os = "android", target_os = "ios"))
-}
-
-/// Whether the window being built is a phone's: `Phone` and `Desktop` as `AZMAIL_FORM` asked, and
-/// `Auto` by the engine's one rule (a touch platform or a window that simulates a phone, narrower
-/// than 600 dp), the rule every widget of the frame follows. Asked while the DOM is built: a
-/// resize across the line builds it again. An event handler asks [`phone_now`].
-#[must_use]
-pub(crate) fn phone_of(form: FormFactor) -> bool {
-    form.resolved() == FormFactor::Phone
-}
-
-/// Whether the window is a phone's now (what an event handler asks: the answer of the last
-/// layout).
+/// Whether the window is a phone's now (what an event handler asks: the answer of the last layout,
+/// which `layout_main` records in the app's state; `azul_appkit::form::phone_of` asks the engine while
+/// a layout is built).
 #[must_use]
 pub(crate) const fn phone_now(s: &MailApp) -> bool {
     s.phone
 }
 
-/// The sidebar's state at the start: a phone starts with the drawer shut (the rail), a desktop as
-/// it was left (`nav_collapsed`: the rail), the widget's default being the rail for an app that
-/// remembers nothing. A touch platform whose width is not known yet starts as a phone does.
-#[must_use]
-pub(crate) fn initial_sidebar(form: FormFactor, touch: bool, nav_collapsed: bool) -> SidebarState {
-    match form {
-        FormFactor::Phone => SidebarState::Rail,
-        FormFactor::Desktop => {
-            if nav_collapsed {
-                SidebarState::Rail
-            } else {
-                SidebarState::Expanded
-            }
-        }
-        FormFactor::Auto => {
-            if touch || nav_collapsed {
-                SidebarState::Rail
-            } else {
-                SidebarState::Expanded
-            }
-        }
-    }
-}
-
-/// The sidebar's state after a choice on a phone: choosing a folder closes the drawer.
-#[must_use]
-pub(crate) const fn after_choice(state: SidebarState, phone: bool) -> SidebarState {
-    match (state, phone) {
-        (SidebarState::Expanded, true) => SidebarState::Rail,
-        (other, _) => other,
-    }
-}
-
-/// Settles the sidebar for the layout being built: decided anew at the first layout and whenever the
-/// window crosses between a phone's layout and a desktop's, so a drawer left open on a desktop does
-/// not push a phone's list off its screen, and a window that was widened has its sidebar as it was
-/// left (`rail_by_choice`: the person collapsed it, or the device is a touch one, whose wide window
-/// is a landscape phone or a tablet: the rail until it is opened). Inside one form the person's own
-/// choice stays. Returns whether it decided anew. `seen` is the form it last decided for, `None`
-/// before the first layout.
+/// Settles the sidebar for the layout being built: the kit's `shell::follow_form_factor` decides it at the
+/// first layout and whenever the window crosses between a phone's layout and a desktop's (a drawer left
+/// open on a desktop must not push a phone's list off its screen), and a window that was widened has its
+/// sidebar as it was left: the rail when the person collapsed it or the device is a touch one
+/// (`rail_by_choice`: a wide window of a touch device is a landscape phone or a tablet). Inside one form
+/// the person's own choice stays. Returns whether it decided anew.
 pub(crate) fn follow_form(
     seen: &mut Option<bool>,
     sidebar: &mut SidebarState,
     phone: bool,
     rail_by_choice: bool,
 ) -> bool {
-    if *seen == Some(phone) {
-        return false;
+    let decided = shell::follow_form_factor(seen, sidebar, phone);
+    if decided && !phone && rail_by_choice {
+        *sidebar = SidebarState::Rail;
     }
-    *seen = Some(phone);
-    *sidebar = if phone || rail_by_choice {
-        SidebarState::Rail
-    } else {
-        SidebarState::Expanded
-    };
-    true
+    decided
 }
 
 /// The main window's DOM below the body element: the frame of the mail view, or File's backstage

@@ -231,7 +231,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                 if !choose(s, event.tag) {
                     return Update::DoNothing;
                 }
-                s.sidebar = ui_frame::after_choice(s.sidebar, phone);
+                s.sidebar = azul_appkit::form::after_choice(s.sidebar, phone);
             }
             SidebarEventKind::RowToggled => match nav::target_of(event.tag) {
                 Some(NavTarget::Folder { mailbox, node }) => {
@@ -263,7 +263,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             }
             SidebarEventKind::HelpClicked => {
                 s.backstage = Some(ui_backstage::PAGE_HELP);
-                s.sidebar = ui_frame::after_choice(s.sidebar, phone);
+                s.sidebar = azul_appkit::form::after_choice(s.sidebar, phone);
             }
             _ => return Update::DoNothing,
         }

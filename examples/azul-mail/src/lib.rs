@@ -496,7 +496,7 @@ impl MailApp {
             nav_collapsed: false,
             module: 0,
             closed_folders: std::collections::BTreeSet::new(),
-            form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
+            form: azul_appkit::form::form_from_env(ui_frame::FORM_VAR),
             sidebar: azul::widgets::SidebarState::Rail,
             phone: false,
             form_seen: None,
@@ -543,7 +543,7 @@ impl MailApp {
         // settings.json (File > Options' Cancel reads them again the same way).
         ui_main::read_view_settings(&mut app, &settings);
         // a phone starts with the drawer shut (the rail); a desktop as it was left
-        app.sidebar = ui_frame::initial_sidebar(app.form, ui_frame::touch_platform(), app.nav_collapsed);
+        app.sidebar = azul_appkit::form::initial_sidebar(app.form, azul_appkit::form::touch_platform(), app.nav_collapsed);
         if n > nav::MAX_MAILBOXES {
             eprintln!(
                 "[azmail] the sidebar lists {} mailboxes: {} more are left out",

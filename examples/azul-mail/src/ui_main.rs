@@ -104,7 +104,7 @@ pub(crate) fn zoom_setting(value: Option<&str>) -> f32 {
 pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSettings) {
     let view = |key: &str, default: bool| settings.get_bool(key, default);
     s.nav_collapsed = view(SET_NAVIGATION_COLLAPSED, false);
-    s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform(), s.nav_collapsed);
+    s.sidebar = azul_appkit::form::initial_sidebar(s.form, azul_appkit::form::touch_platform(), s.nav_collapsed);
     s.show_reading = view(SET_READING_PANE, true);
     s.show_todo = view(SET_TODO_BAR, true);
     s.plain_text = view(SET_PLAIN_TEXT, false);
@@ -193,8 +193,8 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
     // event handler asks, and the form the sidebar's state follows.
     if let Some(mut s) = data.downcast_mut::<MailApp>() {
         let s = &mut *s;
-        s.phone = ui_frame::phone_of(s.form);
-        let rail = s.nav_collapsed || ui_frame::touch_platform();
+        s.phone = azul_appkit::form::phone_of(s.form);
+        let rail = s.nav_collapsed || azul_appkit::form::touch_platform();
         ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, rail);
     }
     let Some(guard) = data.downcast_ref::<MailApp>() else {

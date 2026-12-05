@@ -573,7 +573,7 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
         .accounts
         .iter()
         .any(|a| a.id == c.account_id && a.is_azlin());
-    let mut column = if ui_frame::phone_of(s.form) {
+    let mut column = if azul_appkit::form::phone_of(s.form) {
         phone::column(c, &app, azlin)
     } else {
         desktop_column(c, &app, azlin)
