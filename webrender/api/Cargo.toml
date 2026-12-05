@@ -26,6 +26,5 @@ byteorder = "1.2.1"
 euclid = { version = "0.22.6", default-features = false, features = ["serde"] }
 serde = { version = "1.0", default-features = false, features = ["rc", "derive", "alloc"] }
 serde_derive = "1.0"
-serde_bytes = "0.11"
 time = "0.3"
 crossbeam-channel = "0.5"
