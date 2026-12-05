@@ -4,7 +4,7 @@
 //! source or panicking call (rules 6 and 7 of the launch rules), and every public item names its
 //! caller or the later unit it is a seam of (rule 9).
 //!
-//! `cargo clippy --all-targets -- -D warnings`, the build on Rust 1.91 and on 1.99,
+//! `cargo clippy --all-targets -- -D warnings`, the build on Rust 1.100,
 //! `cargo check --target wasm32-unknown-unknown` and `cargo tree` are the lane's holds: cargo cannot
 //! run inside `cargo test`.
 
@@ -128,7 +128,7 @@ fn c22_crate_hygiene() {
     );
     assert_eq!(
         section_value(&manifest, "[package]", "rust-version").as_deref(),
-        Some("\"1.91\"")
+        Some("\"1.100\"")
     );
     assert_eq!(
         section_value(&manifest, "[package]", "publish").as_deref(),

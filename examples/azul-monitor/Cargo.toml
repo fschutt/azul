@@ -22,8 +22,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # The same features azul-layout and AzDashboard build chrono with (the export's file name).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# Processes, CPUs, memory, disks and networks on every desktop. 0.38 (not 0.39: that needs
-# rustc 1.95, the toolchain is 1.91); it reuses the locked objc2-core-foundation / objc2-io-kit
+# Processes, CPUs, memory, disks and networks on every desktop. 0.38 (0.39 needs
+# rustc 1.95); it reuses the locked objc2-core-foundation / objc2-io-kit
 # 0.3.2 and windows 0.62 - only ntapi 0.4 (Windows) is new. No `component` (temperatures),
 # no `multithread` (rayon): one refresh a second needs neither.
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network", "user"] }
