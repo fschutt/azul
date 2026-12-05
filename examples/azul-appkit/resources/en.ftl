@@ -308,6 +308,7 @@ kit-office-refuse-bomb = One part of the file ({ $part }) unpacks to an unreason
 kit-office-refuse-wrong-kind = This is a { $found } file, not the kind this app opens.
 kit-office-refuse-sheet-missing = A sheet of this workbook points to a part that is not in the file, so the file is damaged.
 kit-office-lost-intro = Not kept from this file: { $list }.
+kit-office-cut = The file has more paragraphs than fits: the first { $max } were opened and { $count } were left out.
 kit-office-lost-notes = { $count ->
     [one] 1 footnote or endnote
    *[other] { $count } footnotes and endnotes

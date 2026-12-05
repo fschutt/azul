@@ -41,3 +41,9 @@ pub fn lost(report: &Report) -> Option<String> {
     let list = report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ");
     Some(l10n::t_args("kit-office-lost-intro", &[("list", Arg::from(list.as_str()))]))
 }
+
+/// The sentence for a file that has more paragraphs than the app opens: the first `max` were opened and `count` were left out.
+#[must_use]
+pub fn cut(count: usize, max: usize) -> String {
+    l10n::t_args("kit-office-cut", &[("count", Arg::from(count)), ("max", Arg::from(max))])
+}

@@ -299,6 +299,7 @@ kit-office-refuse-bomb = Ein Teil der Datei ({ $part }) wird unvernünftig groß
 kit-office-refuse-wrong-kind = Das ist eine { $found }-Datei, nicht die Art, die diese App öffnet.
 kit-office-refuse-sheet-missing = Ein Blatt dieser Arbeitsmappe verweist auf einen Teil, der nicht in der Datei ist. Die Datei ist beschädigt.
 kit-office-lost-intro = Aus dieser Datei nicht übernommen: { $list }.
+kit-office-cut = Die Datei hat mehr Absätze, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
 kit-office-lost-notes = { $count ->
     [one] 1 Fuß- oder Endnote
    *[other] { $count } Fuß- und Endnoten

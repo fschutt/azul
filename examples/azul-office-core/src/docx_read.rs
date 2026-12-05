@@ -28,7 +28,12 @@ use crate::{
 pub struct Read {
     pub document: Document,
     pub report: Report,
+    /// How many blocks came after [`MAX_BLOCKS`] and were left out.
+    pub blocks_cut: usize,
 }
+
+/// The most blocks one file opens as. A book of a thousand pages has about thirty thousand paragraphs.
+pub const MAX_BLOCKS: usize = 100_000;
 
 /// The memory `office_oxide` may use for one file: enough for a book, below what a phone can spare.
 const MEMORY_BYTES: u64 = 512 << 20;
@@ -59,7 +64,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     })
     .map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
     .map_err(Refusal::Unreadable)?;
-    Ok(Read { document: convert(&ir), report })
+    let (document, blocks_cut) = convert(&ir);
+    Ok(Read { document, report, blocks_cut })
 }
 
 /// The font and the size most of the text is in: the document's body, which the runs do not repeat.
@@ -199,10 +205,20 @@ fn inline_text(c: &InlineContent) -> String {
 struct Converter<'a> {
     out: Document,
     body: &'a Body,
+    /// The blocks left out because the document was full.
+    cut: usize,
 }
 
 impl Converter<'_> {
+    fn full(&self) -> bool {
+        self.out.blocks.len() >= MAX_BLOCKS
+    }
+
     fn block(&mut self, kind: Kind, runs: Vec<Run>, align: Align, quote_depth: u8) {
+        if self.full() {
+            self.cut += 1;
+            return;
+        }
         self.out.blocks.push(Block { kind, runs, align, quote_depth });
     }
 
@@ -303,6 +319,10 @@ impl Converter<'_> {
     }
 
     fn image(&mut self, image: &ir::Image) {
+        if self.full() {
+            self.cut += 1;
+            return;
+        }
         let Some(bytes) = image.data.as_ref() else {
             return;
         };
@@ -318,15 +338,15 @@ impl Converter<'_> {
     }
 }
 
-fn convert(ir: &ir::DocumentIR) -> Document {
+fn convert(ir: &ir::DocumentIR) -> (Document, usize) {
     let body = body_of(&ir.sections);
-    let mut c = Converter { out: Document { title: ir.metadata.title.clone().unwrap_or_default(), ..Document::default() }, body: &body };
+    let mut c = Converter { out: Document { title: ir.metadata.title.clone().unwrap_or_default(), ..Document::default() }, body: &body, cut: 0 };
     for section in &ir.sections {
         for element in &section.elements {
             c.element(element);
         }
     }
-    c.out
+    (c.out, c.cut)
 }
 
 #[cfg(test)]

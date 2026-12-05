@@ -160,3 +160,13 @@ fn flipped_and_cut_files_never_panic() {
     }
     assert!(read_ok > 0 && refused > 0, "some flips are harmless and some are refused: {read_ok} read, {refused} refused");
 }
+
+#[test]
+fn a_file_with_more_blocks_than_fit_is_cut_and_says_how_many() {
+    let blocks: Vec<Block> = (0..MAX_BLOCKS + 25).map(|i| Block::new(Kind::Paragraph, vec![run(&format!("paragraph {i}"))])).collect();
+    let bytes = write(&Document { blocks, ..Document::default() }).unwrap();
+    let read = read(&bytes, &STANDARD).unwrap();
+    assert_eq!(read.document.blocks.len(), MAX_BLOCKS);
+    assert_eq!(read.blocks_cut, 25);
+    assert_eq!(read.document.blocks.last().unwrap().text(), format!("paragraph {}", MAX_BLOCKS - 1));
+}

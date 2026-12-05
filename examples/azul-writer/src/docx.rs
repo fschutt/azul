@@ -26,7 +26,12 @@ pub struct Imported {
 pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
     let read = azoffice::docx_read::read(data, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
     let (doc, pictures) = crate::office::from_office(&read.document);
-    Ok(Imported { doc, pictures, lost: azul_appkit::office::lost(&read.report) })
+    let cut = (read.blocks_cut > 0).then(|| azul_appkit::office::cut(read.blocks_cut, azoffice::docx_read::MAX_BLOCKS));
+    let lost = match (azul_appkit::office::lost(&read.report), cut) {
+        (Some(lost), Some(cut)) => Some(format!("{cut} {lost}")),
+        (lost, cut) => lost.or(cut),
+    };
+    Ok(Imported { doc, pictures, lost })
 }
 
 #[cfg(test)]
