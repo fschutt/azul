@@ -782,7 +782,7 @@ extern "C" fn on_zoom_slider(mut data: RefAny, _info: CallbackInfo, slider: Slid
 /// press: the view keys, the notes toggle and the zoom's keys and slider are 20 px controls, none
 /// of them a finger's (the ribbon and the rail have the same things at a finger's size).
 #[must_use]
-pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool) -> Dom {
+pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool, main_width: f32) -> Dom {
     let slide_label = st.editor().map_or_else(
         || t("azshow-status-no-deck"),
         |e| {
@@ -792,7 +792,9 @@ pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool) -
     );
     let mut segments = vec![StatusBarSegment::create(s(&slide_label))];
     if !phone {
-        segments.push(StatusBarSegment::create(s("azshow-status-language")));
+        if pane::status_shows_language(main_width) {
+            segments.push(StatusBarSegment::create(s("azshow-status-language")));
+        }
         segments.push(
             StatusBarSegment::create(s(if st.pane_holds_notes() { "azshow-status-notes" } else { "azshow-status-notes-hidden" }))
                 .with_icon(s("notes"))

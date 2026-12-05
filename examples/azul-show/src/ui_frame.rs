@@ -179,7 +179,7 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
     let scale = st.canvas_scale(room, phone);
     // the zoom buttons step from the zoom that fits now
     st.fit_percent.set(pane::percent_of(st.fit_scale(room, phone)));
-    let footer = views::status_bar(app, st, pane::percent_of(scale), phone);
+    let footer = views::status_bar(app, st, pane::percent_of(scale), phone, shell.main_width);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
     let body = match st.deck() {
         Some(d) => main_view(app, st, d, scale, room, phone),
