@@ -1,0 +1,148 @@
+/* The "Get notified" form: the popover under a button, the inline form of a blog post and the
+   form page. The colors come from the flora tokens (flora.css); the fallbacks are the light palette. */
+
+.fl-notify-form {
+    --notify-ok: #1d6a3a;
+    --notify-bad: #a3262a;
+    margin: 0;
+    font-family: var(--font-ui, system-ui, sans-serif);
+    color: var(--fl-ink, #262521);
+}
+:root[data-theme="dark"] .fl-notify-form { --notify-ok: #86d6a1; --notify-bad: #ff9fa3; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .fl-notify-form { --notify-ok: #86d6a1; --notify-bad: #ff9fa3; }
+}
+
+.fl-notify-form label {
+    display: block;
+    margin: 0 0 6px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+}
+
+.fl-notify-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.fl-notify-form input[type="email"],
+.fl-notify-form select {
+    flex: 1 1 11rem;
+    min-width: 0;
+    box-sizing: border-box;
+    height: 42px;
+    padding: 0 12px;
+    font: inherit;
+    font-size: 16px;  /* 16px keeps iOS from zooming the page on focus */
+    color: var(--fl-ink, #262521);
+    background: var(--fl-fld, #fbfaf6);
+    border: 1px solid var(--fl-bd, #c6c3bb);
+    border-radius: var(--fl-r, 6px);
+}
+.fl-notify-form select { width: 100%; margin: 0 0 12px; flex: none; }
+.fl-notify-form input[type="email"]:focus-visible,
+.fl-notify-form select:focus-visible,
+.fl-notify-form button:focus-visible {
+    outline: 2px solid var(--fl-acc, #2f4a85);
+    outline-offset: 2px;
+}
+.fl-notify-form input[aria-invalid="true"] { border-color: var(--notify-bad); }
+
+.fl-notify-form button[type="submit"] {
+    flex: 0 0 auto;
+    height: 42px;
+    box-sizing: border-box;
+    padding: 0 20px;
+    font-size: 17px;
+    line-height: 1;
+}
+.fl-notify-form button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
+
+/* The selectors carry .fl-notify-form so that they win over `.docs-content p` on a blog page.
+   The status line has its height from the start, so a message does not move anything. */
+.fl-notify-form .fl-notify-status {
+    min-height: 1.5em;
+    margin: 8px 0 0;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.5;
+}
+.fl-notify-form .fl-notify-status[data-state="ok"] { color: var(--notify-ok); }
+.fl-notify-form .fl-notify-status[data-state="invalid"],
+.fl-notify-form .fl-notify-status[data-state="error"] { color: var(--notify-bad); }
+
+.fl-notify-form .fl-notify-privacy {
+    margin: 4px 0 0;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--fl-intro, #4e4c45);
+}
+.fl-notify-form .fl-notify-privacy a {
+    color: inherit;
+    text-decoration: underline;
+    border-bottom: 0;
+}
+
+/* A robot fills this field. A person never sees it. */
+.fl-notify-hp {
+    position: absolute;
+    left: -10000px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+}
+
+/* ---- the popover ---- */
+.fl-notify-pop {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 2147483000;
+    box-sizing: border-box;
+    width: min(23rem, calc(100vw - 24px));
+    padding: 16px;
+    color: var(--fl-ink, #262521);
+    background: var(--fl-sur, #f2f1ed);
+    border: 1px solid var(--fl-bd, #c6c3bb);
+    border-radius: var(--fl-r, 8px);
+    box-shadow: 0 10px 30px rgba(30, 28, 22, 0.28);
+    animation: fl-notify-in 0.14s ease-out;
+}
+.fl-notify-pop[hidden] { display: none; }
+@keyframes fl-notify-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .fl-notify-pop { animation: none; }
+}
+
+/* ---- the inline form of a blog post, and the form page ---- */
+.fl-notify-inline {
+    box-sizing: border-box;
+    max-width: 30rem;
+    margin: 48px 0 0;
+    padding: 20px;
+    background: var(--fl-sur, #f2f1ed);
+    border: 1px solid var(--fl-bd, #c6c3bb);
+    border-radius: var(--fl-r, 8px);
+}
+.docs-content .fl-notify-inline h2 { margin: 0 0 12px; font-size: 24px; }
+
+.fl-notify-result {
+    display: none;
+    max-width: 30rem;
+    margin: 0 0 20px;
+    padding: 10px 14px;
+    font-family: var(--font-serif, Georgia, serif);
+    font-size: 17px;
+    line-height: 1.5;
+    color: var(--fl-ink, #262521);
+    border-left: 3px solid var(--notify-ok, #1d6a3a);
+    background: var(--fl-sur, #f2f1ed);
+}
+.fl-notify-result:target { display: block; }
+.fl-notify-result.fl-notify-failed { border-left-color: var(--notify-bad, #a3262a); }
+
+@media print {
+    .fl-notify-pop, .fl-notify-inline { display: none; }
+}

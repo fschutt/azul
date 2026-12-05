@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::HTML_ROOT;
+use super::UI_PATH;
 use crate::{
     api::{ApiData, ClassData, VersionData},
     utils::{
@@ -29,8 +29,11 @@ pub fn generate_api_html(api_data: &ApiData, version: &str) -> String {
     let version_data = api_data.get_version(version).unwrap();
 
     let title = format!("API v{version}");
-    let lang_bar =
-        crate::docgen::render_language_picker_widget(&version_data.installation, " api-lang-bar", "");
+    let lang_bar = crate::docgen::render_language_picker_widget(
+        &version_data.installation,
+        " api-lang-bar",
+        "",
+    );
     let jump = quick_jump(version_data);
     let content = generate_api_content(version_data);
     let prism_script = crate::docgen::get_prism_script();
@@ -53,7 +56,7 @@ pub fn generate_api_html(api_data: &ApiData, version: &str) -> String {
             <div id="api">
             {content}
             </div>
-            <p class="api-backlink"><a href="{HTML_ROOT}/api">Back to API index</a></p>
+            <p class="api-backlink"><a href="{UI_PATH}/api">Back to API index</a></p>
           </div>
           <aside class="docs-search-rail">
             <div id="azul-search-mount" data-azs-inline></div>
@@ -908,10 +911,12 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
     let lang_bar = api_data
         .get_latest_version_str()
         .and_then(|v| api_data.get_version(v))
-        .map(|vd| crate::docgen::render_language_picker_widget(&vd.installation, " api-lang-bar", ""))
+        .map(|vd| {
+            crate::docgen::render_language_picker_widget(&vd.installation, " api-lang-bar", "")
+        })
         .unwrap_or_default();
 
-    // Version selector: same links as before ({HTML_ROOT}/api/<version>),
+    // Version selector: same links as before ({UI_PATH}/api/<version>),
     // rendered as azlin docs cards. Ordering = get_sorted_versions, unchanged.
     let mut content = String::new();
     for version in api_data.get_sorted_versions() {
@@ -919,7 +924,7 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
             // The version IS the destination, so the whole card is the link -
             // same treatment as the releases overview.
             "<a class=\"guide-card-btn\" href=\"{}/api/{}\">v{}</a>\n",
-            HTML_ROOT, version, version
+            UI_PATH, version, version
         ));
     }
 

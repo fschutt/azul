@@ -1,4 +1,4 @@
-//! Haiku's icons for azul: the flora theme's icon pack.
+//! Haiku's icons for azul: an optional icon pack for the flora theme.
 //!
 //! 83 icons of the Haiku project's icon set (MIT, see `LICENSE`) in HVIF,
 //! drawn for the Material names azul's apps ask for ([`MATERIAL_TO_HAIKU`]:
@@ -10,7 +10,9 @@
 //! the fallback, for a name without a Haiku icon and for every name under
 //! flat. The condition is evaluated at every lookup against the window's
 //! context, so a theme switch at runtime switches the icons with the next
-//! frame. azul-appkit registers the pack for every Azlin app.
+//! frame. azul-appkit registers the pack only when it is built with its
+//! `haiku-icons` feature. That feature is off by default: every theme then
+//! draws Material icons.
 //!
 //! The files are Haiku's own, `data/artwork/icons` at the commit
 //! `icons/UPSTREAM.txt` names, converted from Icon-O-Matic's documents to HVIF

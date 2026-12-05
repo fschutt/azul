@@ -607,6 +607,33 @@ fn main() -> anyhow::Result<()> {
                 }
             }
 
+            // Lint 6: the text of the app pages. api.json holds a card, a description,
+            // docs and a changelog for each app of scripts/demo_apps.toml. An app with no
+            // text, text for an app that is not listed, a front page card without its words,
+            // and lines against the wording guide are all errors. See
+            // doc/src/docgen/app_copy.rs. Skipped under `check layout`.
+            if args.get(2).is_none() {
+                let latest = api_data.get_latest_version_str().unwrap_or_default().to_string();
+                let copy = api_data
+                    .get_version(&latest)
+                    .map(|v| v.apps.clone())
+                    .unwrap_or_default();
+                let found = docgen::app_copy::problems(
+                    &copy,
+                    &dllgen::demo_apps::Manifest::embedded(),
+                    &docgen::site_map::SiteMap::embedded(),
+                );
+                if found.is_empty() {
+                    println!("[ok] the text of the app pages is complete and follows the wording guide");
+                } else {
+                    eprintln!("[FAIL] the text of the app pages in api.json ({}):", found.len());
+                    for p in &found {
+                        eprintln!("    {p}");
+                    }
+                    problems += found.len();
+                }
+            }
+
             if problems > 0 {
                 anyhow::bail!("azul-doc check failed: {} problem(s)", problems);
             }
@@ -2036,8 +2063,7 @@ fn main() -> anyhow::Result<()> {
             // marketing landing + product stubs (copied in at the end). Every
             // docs path below derives from `output_dir`, so shadowing it here
             // relocates the entire generated site under /ui. A later
-            // azul.rs -> azlin.io rename is just the HTML_ROOT constant + the
-            // get_sidebar/index.template literals.
+            // azul.rs -> azlin.io rename is just the SITE_ROOT constant.
             let output_dir = root_dir.join("ui");
 
             let image_path = output_dir.join("images");
@@ -2051,14 +2077,14 @@ fn main() -> anyhow::Result<()> {
             // Generate documentation (API docs, guide, etc.)
             let inline_css = !is_debug;
             // `image_path` is `<output>/images`, and the output is the docs site
-            // served under /ui, so production URLs hang off HTML_ROOT. This was
+            // served under /ui, so URLs hang off UI_PATH. This was
             // hardcoded to `https://azul.rs/images` from before the site moved
             // under /ui: the deploy wrote every example screenshot to
             // ui/images/ while the index linked /images/, and all of them 404ed.
             let image_url = if is_debug {
                 "./images".to_string()
             } else {
-                format!("{}/images", docgen::HTML_ROOT)
+                format!("{}/images", docgen::UI_PATH)
             };
             // In debug mode the install commands need a fully qualified host
             // so `curl` resolves to the local dev server, not a relative URL
@@ -2076,17 +2102,7 @@ fn main() -> anyhow::Result<()> {
                 if let Some(parent) = path_real.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                // In debug mode, strip the production hostname so links resolve
-                // against the local server (`python -m http.server`). Only in
-                // attribute values (`href="..."`, `src="..."`): a blanket
-                // replace also ate the hostname out of the install commands
-                // printed in <code> blocks, so the guide told readers to run
-                // `brew tap fschutt/azul /ui/brew.git`.
-                let mut html_out = if is_debug {
-                    html.replace("=\"https://azul.rs", "=\"")
-                } else {
-                    html
-                };
+                let mut html_out = html;
                 if path.ends_with(".html") {
                     // Clean URLs: internal links lose their .html extension;
                     // the twin <stem>/index.html makes the extensionless URL
@@ -2283,12 +2299,25 @@ fn main() -> anyhow::Result<()> {
             }
 
             // ---- Root marketing site (azlin.io style), independent of the
-            // /ui docs. The landing/stub files use bare root-relative links
-            // (/flora.css, /ui/, /ws.html, /os.html) and contain no
-            // "https://azul.rs", so the debug rewrite leaves them correct —
-            // copy them verbatim into the deploy root.
+            // /ui docs. Its pages use root-relative links (/flora.css, /ui/,
+            // /apps). The files are copied or generated into the deploy root.
             let templates_dir = project_root.join("doc").join("templates");
             fs::copy(templates_dir.join("flora.css"), root_dir.join("flora.css"))?;
+            // The behavior of the navigation (flyovers, drawer, beta banner). Every
+            // page loads it from the root, see docgen::azlin_nav.
+            fs::copy(
+                templates_dir.join("site-nav.js"),
+                root_dir.join("site-nav.js"),
+            )?;
+            // The sign-up of the beta banner. Its files come from another
+            // change. A page that has a banner links them, and they are copied
+            // here when they exist.
+            for name in ["notify.js", "notify.css"] {
+                let src = templates_dir.join(name);
+                if src.exists() {
+                    fs::copy(src, root_dir.join(name))?;
+                }
+            }
             // Brand logo for the marketing nav (same asset the /ui docs use).
             fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
             // Browsers ask for /favicon.ico whenever a page carries no icon
@@ -2321,6 +2350,9 @@ fn main() -> anyhow::Result<()> {
                 templates_dir.join("ui-landing.css"),
                 root_dir.join("ui-landing.css"),
             )?;
+            // The "Get notified" form: its script, its styles and /notify.html,
+            // the page for visitors whose browser runs no script.
+            docgen::notify::write_site_files(&root_dir)?;
             // Shared docs shell stylesheet (api/guide/releases/donate/blog).
             // Debug mode links it externally; production inlines it (see
             // get_docs_head_tags).
@@ -2328,33 +2360,49 @@ fn main() -> anyhow::Result<()> {
                 templates_dir.join("azul-docs.css"),
                 root_dir.join("azul-docs.css"),
             )?;
-            // The nav strip is generated, not copied: three templates each
-            // holding their own hand-written copy is how /os kept an old
-            // label after the others were renamed. One list lives in
-            // docgen::azlin_root_nav and every page fills its <!-- NAV -->
-            // marker from it.
-            for (template, out, active) in [
-                ("azlin-ws.html", "ws.html", "workspace"),
-                ("azlin-os.html", "os.html", "operating system"),
-                ("azlin-index.template.html", "index.html", "workspace"),
-            ] {
-                let page = fs::read_to_string(templates_dir.join(template))?
-                    .replace("<!-- NAV -->", &docgen::azlin_root_nav(active))
-                    .replace("<!-- FOOTER -->", &docgen::azlin_footer());
-                fs::write(root_dir.join(out), page)?;
+            // The nav strip is generated, not copied: hand-written copies in
+            // each template is how /os kept an old label after the others
+            // were renamed. The pages of the site are listed in
+            // doc/site_map.toml and every page fills its <!-- NAV --> marker
+            // through docgen::azlin_nav.
+            let site_map = docgen::site_map::SiteMap::embedded();
+            let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
+                .replace(
+                    "<!-- APP_CARDS -->",
+                    &docgen::apps::front_cards_html(
+                        &docgen::apps::site_map(),
+                        &project_root.join("doc").join("target").join("site-screens"),
+                    ),
+                )
+                .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
+                .replace("<!-- FOOTER -->", &docgen::azlin_footer());
+            fs::write(root_dir.join("index.html"), page)?;
+            // The pages of the products that are not shipped, written from
+            // doc/product_pages.toml.
+            for (path, html) in docgen::product_page::pages(&site_map) {
+                docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
-            // Clean-URL twins for the root marketing stubs (/ws, /os):
-            // GitHub Pages resolves extensionless URLs natively, the local
-            // python server needs the directory form.
-            for stub in ["ws", "os"] {
-                let stub_dir = root_dir.join(stub);
-                fs::create_dir_all(&stub_dir)?;
-                fs::copy(
-                    root_dir.join(format!("{stub}.html")),
-                    stub_dir.join("index.html"),
+            // The apps of the demo list: /apps and a page, a releases page and a
+            // docs page for each app. The screenshots come from the screenshot
+            // job (doc/target/site-screens), and the pages leave the strip out
+            // when it has not run.
+            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
+            for (path, html) in docgen::apps::pages(
+                &latest,
+                &project_root,
+                &project_root.join("doc").join("target").join("site-screens"),
+            ) {
+                docgen::write_page_clean_url(&root_dir, &path, &html)?;
+            }
+            // The old address /ws forwards to its new home.
+            for redirect in &site_map.redirects {
+                docgen::write_page_clean_url(
+                    &root_dir,
+                    redirect.from.trim_matches('/'),
+                    &dllgen::deploy::redirect_stub_html(&redirect.to),
                 )?;
             }
-            println!("  [OK] Generated root marketing landing + ws/os stubs + flora.css");
+            println!("  [OK] Generated root marketing landing, product pages, redirects + flora.css");
 
             // Mirror the /ui page tree with root-level redirect stubs so links
             // from before the /ui move (and bare .html URLs) don't 404. Runs
@@ -2368,11 +2416,10 @@ fn main() -> anyhow::Result<()> {
             // index are written from it, and the finished tree is held against
             // it. A public page with no file, or a planned page that already
             // has one, fails the build here instead of shipping a dead link.
-            let site_map = docgen::site_map::SiteMap::embedded();
-            fs::write(
-                root_dir.join("sitemap.xml"),
-                site_map.sitemap_xml(&docgen::site_map::ui_pages_in(&output_dir)),
-            )?;
+            let site_map = docgen::apps::site_map();
+            let mut listed = docgen::site_map::ui_pages_in(&output_dir);
+            listed.extend(docgen::site_map::pages_in(&root_dir.join("apps"), "/apps"));
+            fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
             fs::write(
                 root_dir.join("robots.txt"),
                 docgen::site_map::SiteMap::robots_txt(),
@@ -2386,6 +2433,19 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
+
+            // No page may send its reader to production: links and images are
+            // root-relative, and the full address stays in the places that need it.
+            let absolute = docgen::site_urls::lint(&root_dir);
+            if !absolute.is_empty() {
+                anyhow::bail!(
+                    "{} page(s) name the site by its full address:\n  {}\nUse a root-relative path \
+                     (docgen::UI_PATH). See docgen/site_urls.rs.",
+                    absolute.len(),
+                    absolute.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")
+                );
+            }
+            println!("  [OK] no page links the site by its full address");
 
             println!(
                 "\nWebsite generated successfully in: {}",

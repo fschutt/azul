@@ -151,7 +151,6 @@ dependencies = [
  "azcloud-kit",
  "azul-appkit",
  "azul-dll",
- "azul-icons-haiku",
  "azul-mail-core",
  "azul-pim",
  "azul-storage",
@@ -1651,6 +1650,7 @@ dependencies = [
  "chrono",
  "csv",
  "fluent-syntax",
+ "material-icons",
  "minisign-verify",
  "serde",
  "serde_json",
@@ -11069,7 +11069,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab53c047fcd1a1d2a8820fe84f05d6be69e9526be40cb03b73f86b6b03e6d87d"
 dependencies = [
  "indoc",
- "inventory",
  "libc",
  "memoffset",
  "once_cell",

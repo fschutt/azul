@@ -31,7 +31,7 @@ use crate::{
     quick::{Quick, SHOW_QUICK},
 };
 
-/// The icon of an open deck's row: azul's Haiku pack draws a picture frame for it under flora.
+/// The icon of an open deck's row: with `azul-appkit/haiku-icons`, flora draws a picture frame for it.
 const DECK_ICON: &str = "slideshow";
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the
