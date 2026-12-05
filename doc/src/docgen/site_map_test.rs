@@ -836,3 +836,71 @@ fn the_focus_ring_and_the_selection_hold_in_every_accent() {
         );
     }
 }
+
+// ---- the old addresses -----------------------------------------------------------------------
+
+#[test]
+fn the_old_addresses_forward_to_pages_of_the_map() {
+    let map = SiteMap::embedded();
+    let forwards: Vec<(&str, &str)> = map
+        .redirects
+        .iter()
+        .map(|r| (r.from.as_str(), r.to.as_str()))
+        .collect();
+    assert_eq!(forwards, [("/os", "/storage-server"), ("/ws", "/")]);
+}
+
+#[test]
+fn a_redirect_cannot_hide_a_page_or_lead_nowhere() {
+    let with = |redirect: &str| format!("{SMALL}\n[[redirect]]\n{redirect}\n");
+    let problems = SiteMap::parse(&with("from = \"/alpha/\"\nto = \"/beta\"")).unwrap_err();
+    assert!(mentions(&problems, "would hide a page"), "{problems:?}");
+    let problems = SiteMap::parse(&with("from = \"/old\"\nto = \"/nowhere\"")).unwrap_err();
+    assert!(mentions(&problems, "is no page of the map"), "{problems:?}");
+    let problems = SiteMap::parse(&with("from = \"old\"\nto = \"/beta\"")).unwrap_err();
+    assert!(
+        mentions(&problems, "must be a path that starts with `/`"),
+        "{problems:?}"
+    );
+    let twice = format!(
+        "{}\n[[redirect]]\nfrom = \"/old\"\nto = \"/beta\"\n",
+        with("from = \"/old\"\nto = \"/beta\"")
+    );
+    let problems = SiteMap::parse(&twice).unwrap_err();
+    assert!(mentions(&problems, "redirected twice"), "{problems:?}");
+}
+
+#[test]
+fn the_build_checks_that_a_redirect_page_exists_and_forwards() {
+    let text = format!("{SMALL}\n[[redirect]]\nfrom = \"/old\"\nto = \"/alpha/\"\n");
+    let map = SiteMap::parse(&text).unwrap();
+    let dir = tree();
+    let problems = map.verify_tree(dir.path());
+    assert!(
+        mentions(&problems, "redirect from /old has no file"),
+        "{problems:?}"
+    );
+    write(
+        dir.path(),
+        "old.html",
+        "<meta http-equiv=\"refresh\" content=\"0; url=/elsewhere\">",
+    );
+    let problems = map.verify_tree(dir.path());
+    assert!(
+        mentions(&problems, "does not forward to /alpha/"),
+        "{problems:?}"
+    );
+    write(
+        dir.path(),
+        "old.html",
+        "<meta http-equiv=\"refresh\" content=\"0; url=/alpha/\">",
+    );
+    assert!(map.verify_tree(dir.path()).is_empty());
+}
+
+#[test]
+fn a_page_id_can_be_found_by_its_href() {
+    let map = SiteMap::embedded();
+    assert_eq!(map.page_href("blog"), Some("/ui/blog"));
+    assert_eq!(map.page_href("nowhere"), None);
+}
