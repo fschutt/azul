@@ -58,6 +58,15 @@ fn a_part_over_the_limit_is_refused_though_it_is_small_in_the_file() {
 }
 
 #[test]
+fn an_xml_part_has_a_lower_limit_than_a_picture() {
+    let limits = Limits { max_xml_bytes: 10_000, max_part_bytes: 100_000, ..STANDARD };
+    let xml = docx_of(&vec![b' '; 50_000]);
+    assert_eq!(open(&xml, &limits).unwrap_err(), Refusal::PartTooLarge { name: "word/document.xml".to_string(), max: 10_000 });
+    let picture = zip_of(&[("word/media/image1.png", &vec![0u8; 50_000])]);
+    assert!(open(&picture, &limits).is_ok(), "the same size as a picture is fine");
+}
+
+#[test]
 fn a_bomb_is_refused_by_how_many_times_it_inflates() {
     let limits = Limits { ratio_from_bytes: 1 << 10, max_ratio: 50, ..STANDARD };
     let bomb = docx_of(&vec![0u8; 4 << 20]);

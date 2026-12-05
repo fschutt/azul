@@ -254,7 +254,7 @@ impl Converter<'_> {
             Some(level) if level < 6 => Some(level + 1),
             _ => match style.as_str() {
                 "title" => Some(1),
-                s => s.strip_prefix("heading ").and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| (1..=6).contains(n)),
+                s => s.strip_prefix("heading").and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| (1..=6).contains(n)),
             },
         };
         let code = style.contains("code") || style.contains("preformatted");

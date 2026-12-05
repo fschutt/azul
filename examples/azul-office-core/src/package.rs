@@ -22,6 +22,9 @@ pub struct Limits {
     pub max_entries: usize,
     /// The most bytes one part may inflate to.
     pub max_part_bytes: u64,
+    /// The most bytes one XML part (`.xml`, `.rels`) may inflate to. A reader holds the whole tree of a part in memory, 40 to 80 times the
+    /// size of the text (measured on real files), so this is the limit that keeps a phone alive.
+    pub max_xml_bytes: u64,
     /// The most bytes all parts inflate to together.
     pub max_total_bytes: u64,
     /// The most a part may inflate to per stored byte (a bomb is thousands to one; real XML is tens to one).
@@ -30,11 +33,13 @@ pub struct Limits {
     pub ratio_from_bytes: u64,
 }
 
-/// The limits of the apps: 64 MiB of file (the kit's own cap), 10 000 entries, 128 MiB a part, 512 MiB together, 250 to one.
+/// The limits of the apps: 64 MiB of file (the kit's own cap), 10 000 entries, 128 MiB a part and 24 MiB an XML part (a thousand pages of
+/// Word are about 20 MiB of XML), 512 MiB together, 250 to one.
 pub static STANDARD: Limits = Limits {
     max_file_bytes: 64 << 20,
     max_entries: 10_000,
     max_part_bytes: 128 << 20,
+    max_xml_bytes: 24 << 20,
     max_total_bytes: 512 << 20,
     max_ratio: 250,
     ratio_from_bytes: 8 << 20,
@@ -167,6 +172,16 @@ fn zip_refusal(e: &ZipError) -> Refusal {
     }
 }
 
+/// The most a part of this name may inflate to: an XML part is held to its own, lower limit.
+fn part_cap(name: &str, limits: &Limits) -> u64 {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".xml") || lower.ends_with(".rels") {
+        limits.max_xml_bytes.min(limits.max_part_bytes)
+    } else {
+        limits.max_part_bytes
+    }
+}
+
 /// Opens the package at `bytes` under `limits`: every part is inflated into a sink and counted.
 ///
 /// # Errors
@@ -193,8 +208,9 @@ pub fn open(bytes: &[u8], limits: &Limits) -> Result<Package, Refusal> {
     for i in 0..zip.len() {
         let part = zip.by_index_raw(i).map_err(|e| zip_refusal(&e))?;
         let name = part.name().to_string();
-        if part.size() > limits.max_part_bytes {
-            return Err(Refusal::PartTooLarge { name, max: limits.max_part_bytes });
+        let cap = part_cap(&name, limits);
+        if part.size() > cap {
+            return Err(Refusal::PartTooLarge { name, max: cap });
         }
         raw.push((name, part.is_dir()));
     }
@@ -211,6 +227,7 @@ pub fn open(bytes: &[u8], limits: &Limits) -> Result<Package, Refusal> {
             continue;
         };
         let stored = part.compressed_size().max(1);
+        let cap = part_cap(&name, limits);
         let mut inflated = 0u64;
         loop {
             match part.read(&mut buf) {
@@ -218,8 +235,8 @@ pub fn open(bytes: &[u8], limits: &Limits) -> Result<Package, Refusal> {
                 Ok(n) => {
                     inflated += n as u64;
                     total += n as u64;
-                    if inflated > limits.max_part_bytes {
-                        return Err(Refusal::PartTooLarge { name, max: limits.max_part_bytes });
+                    if inflated > cap {
+                        return Err(Refusal::PartTooLarge { name, max: cap });
                     }
                     if total > limits.max_total_bytes {
                         return Err(Refusal::TotalTooLarge { max: limits.max_total_bytes });

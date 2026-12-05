@@ -12,6 +12,11 @@ publish = false
 name = "probe"
 path = "src/main.rs"
 
+[[bin]]
+name = "make_samples"
+path = "src/bin/make_samples.rs"
+required-features = ["samples"]
+
 [features]
 base = []
 silurus = ["dep:docx-parser", "dep:xlsx-parser", "dep:pptx-parser"]
@@ -26,6 +31,7 @@ ooxmlsdk = ["dep:ooxmlsdk"]
 betteroffice = ["dep:betteroffice-docx", "dep:betteroffice-xlsx", "dep:betteroffice-pptx"]
 bo_pptx_parse = ["dep:betteroffice-pptx-parse"]
 pptxrs = ["dep:ppt-rs"]
+samples = ["dep:azul-office-core", "dep:rust_xlsxwriter"]
 
 [dependencies]
 serde_json = { version = "1", features = ["unbounded_depth"] }
@@ -46,6 +52,7 @@ betteroffice-xlsx = { version = "=0.6.0", default-features = false, optional = t
 betteroffice-pptx = { version = "=0.6.0", default-features = false, optional = true }
 betteroffice-pptx-parse = { version = "=0.6.0", optional = true }
 ppt-rs = { version = "=0.2.38", optional = true }
+azul-office-core = { path = "../../examples/azul-office-core", optional = true }
 
 [profile.release]
 opt-level = "s"

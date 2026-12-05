@@ -1196,6 +1196,7 @@ static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
     max_file_bytes: 64 << 20,
     max_entries: 10_000,
     max_part_bytes: 256 << 20,
+    max_xml_bytes: 256 << 20,
     max_total_bytes: 768 << 20,
     max_ratio: 250,
     ratio_from_bytes: 8 << 20,
