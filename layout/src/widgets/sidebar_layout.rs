@@ -327,6 +327,17 @@ pub const fn grip_reach_above(touch: bool) -> f32 {
 
 /// The most quick-access buttons the rail shows: the rest is dropped with a diagnostic.
 pub const MAX_QUICK_ACTIONS: usize = 12;
+/// The most tools the expanded sidebar draws in its tools zone. The rest is dropped with a diagnostic.
+pub const MAX_TOOLS: usize = 48;
+/// The most of the sidebar's height the tools zone takes. A longer zone scrolls inside itself.
+pub const TOOLS_MAX_SHARE: f32 = 0.5;
+/// A tool button of the expanded sidebar: 28 px with a pointer, 44 pt under a finger.
+/// A drawer of 313 pt holds six of the large ones in a row.
+pub const TOOL_BUTTON_DESKTOP: f32 = 28.0;
+pub const TOOL_BUTTON_PHONE: f32 = 44.0;
+/// The glyph in a tool button: 16 px with a pointer, 24 pt under a finger.
+pub const TOOL_GLYPH_DESKTOP: f32 = 16.0;
+pub const TOOL_GLYPH_PHONE: f32 = 24.0;
 /// The handle's width, on both.
 pub const HANDLE_WIDTH: f32 = 16.0;
 /// The expanded sidebar's width on a desktop when the app asks for none.
