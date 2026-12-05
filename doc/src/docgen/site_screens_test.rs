@@ -335,3 +335,49 @@ fn without_an_input_folder_nothing_is_published_unless_it_is_required() {
     assert_eq!(publish_with(project.path(), site.path(), false).unwrap(), 0);
     assert!(!site.path().join("apps").exists());
 }
+
+fn site_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let site = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let full = site.path().join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, text).unwrap();
+    }
+    site
+}
+
+#[test]
+fn a_site_whose_pages_show_every_screenshot_is_fit() {
+    let site = site_with(&[
+        ("apps/docs/mobile-1.webp", "x"),
+        ("apps/docs/desktop-1.webp", "x"),
+        ("index.html", r#"<img src="/apps/docs/mobile-1.webp" alt="a">"#),
+        ("apps/docs/index.html", r#"<img src="/apps/docs/mobile-1.webp"><img src="/apps/docs/desktop-1.webp">"#),
+    ]);
+    assert_eq!(verify_tree(site.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_screenshot_that_no_page_shows_is_named() {
+    let site = site_with(&[
+        ("apps/docs/mobile-1.webp", "x"),
+        ("apps/docs/desktop-1.webp", "x"),
+        ("index.html", r#"<img src="/apps/docs/mobile-1.webp">"#),
+    ]);
+    assert_eq!(verify_tree(site.path()), ["/apps/docs/desktop-1.webp is in the site but no page shows it"]);
+}
+
+#[test]
+fn a_page_that_shows_a_missing_screenshot_is_named() {
+    let site = site_with(&[
+        ("apps/docs/mobile-1.webp", "x"),
+        ("index.html", r#"<img src="/apps/docs/mobile-1.webp"><img src="/apps/docs/desktop-9.webp" alt="b">"#),
+    ]);
+    assert_eq!(verify_tree(site.path()), ["index.html shows /apps/docs/desktop-9.webp, which is not in the site"]);
+}
+
+#[test]
+fn a_site_without_screenshots_and_pages_that_show_none_is_fit() {
+    let site = site_with(&[("index.html", "<p>a page</p>"), ("ui/index.html", r#"<a href="/apps/docs">x</a>"#)]);
+    assert_eq!(verify_tree(site.path()), Vec::<String>::new());
+}

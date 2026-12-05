@@ -19,7 +19,7 @@
 //! CI sets `AZ_REQUIRE_SITE_SCREENS=1`: there a missing folder fails the build.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -401,6 +401,79 @@ fn publish_with(project_root: &Path, site_root: &Path, required: bool) -> anyhow
     }
     println!("  [OK] {copied} app screenshots of {} apps copied to /apps/", apps.len());
     Ok(copied)
+}
+
+/// The pages that may show a screenshot: the HTML files at the root of the site and under `apps/`.
+fn pages_of(site_root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "html") {
+                out.push(path);
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    if let Ok(rd) = fs::read_dir(site_root) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().is_some_and(|e| e == "html") {
+                pages.push(path);
+            }
+        }
+    }
+    walk(&site_root.join("apps"), &mut pages);
+    pages.sort();
+    pages
+}
+
+/// Holds the finished site against its screenshots, like the link and orphan lints do for the rest.
+///
+/// A page that names `/apps/<slug>/<file>.webp` needs the file. A screenshot in the tree needs a
+/// page that shows it. Without screenshots in the tree (a local build) there is nothing to hold.
+pub fn verify_tree(site_root: &Path) -> Vec<String> {
+    let mut on_disk: Vec<String> = Vec::new();
+    if let Ok(apps) = fs::read_dir(site_root.join("apps")) {
+        for app in apps.flatten().filter(|a| a.path().is_dir()) {
+            let slug = app.file_name().to_string_lossy().into_owned();
+            if let Ok(files) = fs::read_dir(app.path()) {
+                for f in files.flatten() {
+                    let name = f.file_name().to_string_lossy().into_owned();
+                    if name.ends_with(".webp") {
+                        on_disk.push(format!("/apps/{slug}/{name}"));
+                    }
+                }
+            }
+        }
+    }
+    on_disk.sort();
+    let mut shown: BTreeSet<String> = BTreeSet::new();
+    let mut problems = Vec::new();
+    for page in pages_of(site_root) {
+        let Ok(text) = fs::read_to_string(&page) else { continue };
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("/apps/") {
+            rest = &rest[at..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || "/-_.".contains(c))).unwrap_or(rest.len());
+            let url = &rest[..end];
+            rest = &rest[end..];
+            if url.ends_with(".webp") {
+                if !on_disk.iter().any(|u| u == url) {
+                    problems.push(format!("{} shows {url}, which is not in the site", page.strip_prefix(site_root).unwrap_or(&page).display()));
+                }
+                shown.insert(url.to_string());
+            }
+        }
+    }
+    for url in &on_disk {
+        if !shown.contains(url) {
+            problems.push(format!("{url} is in the site but no page shows it"));
+        }
+    }
+    problems
 }
 
 #[cfg(test)]
