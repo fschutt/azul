@@ -649,7 +649,7 @@ pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> O
     };
     // the start screen says that no meetings service is set on its own line, beside the button that sets it
     let said_below = view.lobby.as_ref().is_some_and(|lobby| lobby.server_unset)
-        && view.notice == crate::data_tree::no_server_notice();
+        && view.notice == t_text(&crate::data_tree::no_server_notice());
     let notice = if said_below { "" } else { view.notice.as_str() };
     if notice.is_empty() && open.is_none() {
         return None;

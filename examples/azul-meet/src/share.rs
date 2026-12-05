@@ -131,7 +131,7 @@ pub(crate) fn open_asked(data: &mut RefAny, info: &mut CallbackInfo, link: Strin
         // a call, a waiting room or a meeting being opened is not left for a link
         if s.room.as_ref().is_some_and(|room| room.stage != Stage::Start || room.busy) {
             eprintln!("[azmeet] not opened: a meeting is on, {:?}", quoted(&link));
-            s.notice = t("azmeet-open-busy");
+            s.notice = Text::key("azmeet-open-busy");
             return Update::RefreshDom;
         }
     }

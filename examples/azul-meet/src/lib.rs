@@ -753,7 +753,9 @@ struct MeetState {
     pending: Vec<Pending>,
     link_status: String,
     /// One line under the header: what the meeting server said, what a room needs.
-    notice: String,
+    /// The line under the tabs: said in the language of the layout pass that shows it, so a language
+    /// changed while it stands (or set before the window had one) shows in its words.
+    notice: Text,
     /// When (`now_ms`) the statistics were gathered last.
     stats_at_ms: u64,
     /// The statistics text the overlay showed last: the window changes for the statistics only
@@ -979,7 +981,7 @@ impl MeetState {
             remotes: Vec::new(),
             pending: Vec::new(),
             link_status: String::from("binding"),
-            notice: String::new(),
+            notice: Text::default(),
             stats_at_ms: 0,
             stats_shown: Vec::new(),
             pace: pace::PumpPace::new(),
@@ -1649,7 +1651,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         knocks,
         chat_note,
         screen: ui_screen(s),
-        notice: s.notice.clone(),
+        notice: t_text(&s.notice),
         name: s.name.clone(),
         lobby,
         waiting,
@@ -1858,7 +1860,7 @@ fn open_permission_settings(mut data: RefAny, mut info: CallbackInfo, capability
     let Some(mut s) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
-    s.notice = t("azmeet-settings-unsupported");
+    s.notice = Text::key("azmeet-settings-unsupported");
     Update::RefreshDom
 }
 
@@ -2910,7 +2912,7 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
     room.checked_at = 0;
     room.server_pending = !room.worker.is_empty();
     room.server_status = if room.worker.is_empty() {
-        no_server_notice()
+        t_text(&no_server_notice())
     } else {
         t_args(
             "azmeet-asking-server-from",
@@ -3019,7 +3021,7 @@ mod service_down_tests {
     #[test]
     fn without_a_meetings_service_a_new_meeting_opens_its_waiting_room_with_the_camera_on() {
         let mut s = lobby_without_a_service();
-        let _ = open_local_meeting(&mut s, t("azmeet-preview-no-server"));
+        let _ = open_local_meeting(&mut s, Text::key("azmeet-preview-no-server"));
         let room = s.room.as_ref().expect("a room");
         assert_eq!(room.stage, Stage::Waiting, "the waiting room opens");
         let view = snapshot(&s);

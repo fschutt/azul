@@ -198,7 +198,7 @@ fn reset(s: &mut MeetState) {
     s.ribbon_tab = 0;
     s.show_preview = true;
     s.room_copied = false;
-    s.notice.clear();
+    s.notice = Text::default();
     s.asked_link = None;
     s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform());
 }
@@ -260,7 +260,7 @@ fn open_room(s: &mut MeetState, id: &str) -> bool {
     chat.mark_read();
     s.open_room = Some(id.to_string());
     s.room_copied = false;
-    s.notice.clear();
+    s.notice = Text::default();
     true
 }
 

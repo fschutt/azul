@@ -26,7 +26,7 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
     chat.mark_read();
     s.open_room = Some(id.to_string());
     s.room_copied = false;
-    s.notice.clear();
+    s.notice = Text::default();
     println!("AZMEET_OPEN {id}");
     remember_room(s, id);
     // Between calls the room's chat travels over the members online: the endpoint is bound now, the first time a room's view is opened.
@@ -64,7 +64,7 @@ pub(crate) extern "C" fn on_room_leave(mut data: RefAny, _info: CallbackInfo) ->
     if let Some(chat) = s.chats.get_mut(&id) {
         chat.leave();
         println!("AZMEET_LEAVING_ROOM {id}");
-        s.notice = t("azmeet-leaving-room");
+        s.notice = Text::key("azmeet-leaving-room");
     }
     Update::RefreshDom
 }
@@ -83,7 +83,7 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
             return Update::DoNothing;
         };
         if chat.state != chatroom::Membership::Member {
-            s.notice = t("azmeet-members-only-call");
+            s.notice = Text::key("azmeet-members-only-call");
             return Update::RefreshDom;
         }
         let found = RoomInfo {
@@ -108,7 +108,7 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
         room.close_waiting();
         let job = room.waiting_job();
         s.open_room = None;
-        s.notice.clear();
+        s.notice = Text::default();
         apply_join_defaults(s);
         job
     };
@@ -195,7 +195,7 @@ pub(crate) extern "C" fn on_retry_server(mut data: RefAny, mut info: CallbackInf
             return Update::DoNothing;
         };
         if room.worker.is_empty() {
-            room.server_status = no_server_notice();
+            room.server_status = t_text(&no_server_notice());
             return Update::RefreshDom;
         }
         check_server(room, wall_ms())
@@ -323,7 +323,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
         chat_link::forget_room(s, &id);
     }
     s.link_status = String::from("not in a meeting");
-    s.notice = t("azmeet-left-meeting");
+    s.notice = Text::key("azmeet-left-meeting");
     let ts = call_signer_ts(s).unwrap_or_else(wall_ms);
     let room = s.room.as_mut()?;
     // An ended meeting is gone from the server already.

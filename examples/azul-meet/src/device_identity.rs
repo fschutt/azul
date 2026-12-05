@@ -61,11 +61,11 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
 pub(crate) fn session_identity(s: &mut MeetState, why: Text) {
     match crypto::Identity::generate() {
         Ok(me) => {
-            s.notice = t_args("azmeet-keyring-session", &[("why", Arg::from(t_text(&why)))]);
+            s.notice = say("azmeet-keyring-session", &[("why", Arg::from(t_text(&why)))]);
             identity_ready(s, me, identity::Source::Session(why), true);
         }
         Err(e) => {
-            s.notice = t_args("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
+            s.notice = say("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
         }
     }
 }
@@ -181,7 +181,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                         identity_ready(s, me, identity::Source::Keyring, true);
                     }
                     Err(e) => {
-                        s.notice = t_args("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
+                        s.notice = say("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
                     }
                 }
                 true
@@ -196,7 +196,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             }
             (Some(KeyringStep::Store), other) => {
                 let why: Text = Phrase::new("azmeet-keyring-not-kept").arg("state", keyring_outcome(&other)).into();
-                s.notice = t_args("azmeet-keyring-run-only", &[("why", Arg::from(t_text(&why)))]);
+                s.notice = say("azmeet-keyring-run-only", &[("why", Arg::from(t_text(&why)))]);
                 s.identity_source = Some(identity::Source::Session(why));
                 false
             }

@@ -289,8 +289,17 @@ pub(crate) fn local_offset_at(unix: u64) -> i32 {
 }
 
 /// What the notice line says while no meetings service is set.
-pub(crate) fn no_server_notice() -> String {
-    t("azmeet-no-server")
+pub(crate) fn no_server_notice() -> Text {
+    Text::key("azmeet-no-server")
+}
+
+/// The text of the key `key` with its arguments, said in the language of the layout pass that shows it.
+pub(crate) fn say(key: &str, args: &[(&str, Arg)]) -> Text {
+    let mut phrase = Phrase::new(key);
+    for (name, value) in args {
+        phrase = phrase.arg(name, value.clone());
+    }
+    Text::from(phrase)
 }
 
 /// A check of the meeting server (`GET /health`), counted and timed.
@@ -501,7 +510,7 @@ pub(crate) fn apply_chat_changes(
     if let Some(problem) = &changes.problem {
         eprintln!("[azmeet] {}: room {}: {problem}", s.name, short_id(id));
         if active_room_id(s).as_deref() == Some(id) {
-            s.notice = t_text(problem);
+            s.notice = problem.clone();
         }
     }
     // What is on screen is read.
@@ -566,7 +575,7 @@ pub(crate) fn forget_room(s: &mut MeetState, id: &str) {
         s.open_room = None;
         s.room_copied = false;
     }
-    s.notice = t("azmeet-left-room");
+    s.notice = Text::key("azmeet-left-room");
     println!("AZMEET_LEFT_ROOM {id}");
 }
 
@@ -586,7 +595,7 @@ pub(crate) fn begin_new_room(
         };
         let s = &mut *guard;
         if s.identity.is_none() {
-            s.notice = t("azmeet-key-not-loaded");
+            s.notice = Text::key("azmeet-key-not-loaded");
             return Update::RefreshDom;
         }
         let Some(room) = s.room.as_mut() else {
@@ -597,7 +606,7 @@ pub(crate) fn begin_new_room(
         }
         if room.worker.is_empty() {
             if kind == chatroom::RoomKind::Meeting {
-                return open_local_meeting(s, t("azmeet-preview-no-server"));
+                return open_local_meeting(s, Text::key("azmeet-preview-no-server"));
             }
             s.notice = no_server_notice();
             return Update::RefreshDom;
@@ -606,7 +615,7 @@ pub(crate) fn begin_new_room(
             .ok()
             .and_then(|id| crypto::Invite::generate(&id).ok());
         let Some(invite) = invite else {
-            s.notice = t("azmeet-no-random");
+            s.notice = Text::key("azmeet-no-random");
             return Update::RefreshDom;
         };
         room.stage = Stage::Opening;
@@ -618,7 +627,7 @@ pub(crate) fn begin_new_room(
         let job = HttpJob::create_room(room, &minting);
         room.minting = Some(minting);
         s.open_room = None;
-        s.notice = t(match kind {
+        s.notice = Text::key(match kind {
             chatroom::RoomKind::Chat => "azmeet-making-chat-room",
             chatroom::RoomKind::Meeting => "azmeet-making-meeting",
         });
@@ -638,7 +647,7 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
         };
         let s = &mut *guard;
         if s.identity.is_none() {
-            s.notice = t("azmeet-key-not-loaded");
+            s.notice = Text::key("azmeet-key-not-loaded");
             return Update::RefreshDom;
         }
         let Some(room) = s.room.as_mut() else {
@@ -652,7 +661,7 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
             return Update::RefreshDom;
         }
         let Some(link) = rooms::read_room_link(text) else {
-            s.notice = t("azmeet-not-a-link");
+            s.notice = Text::key("azmeet-not-a-link");
             return Update::RefreshDom;
         };
         let kept = match &link.key {
@@ -669,7 +678,7 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
         room.minting = None;
         room.join_secret = link.secret.clone().or(kept);
         s.open_room = None;
-        s.notice = t("azmeet-looking-up");
+        s.notice = Text::key("azmeet-looking-up");
         HttpJob::look_up(room, &link.key)
     };
     spawn_http(info, data.clone(), job);
@@ -720,7 +729,7 @@ pub(crate) extern "C" fn on_schedule(mut data: RefAny, mut info: CallbackInfo) -
         match schedule_times(&start, &minutes) {
             Ok(times) => times,
             Err(why) => {
-                s.notice = why;
+                s.notice = Text::from(why);
                 return Update::RefreshDom;
             }
         }
@@ -811,7 +820,7 @@ pub(crate) fn enter_room(
         "[azmeet] {}: in meeting {} ({})",
         s.name, room.code, room.room_id
     );
-    s.notice.clear();
+    s.notice = Text::default();
     s.link_status = String::from("waiting for others to join");
     s.open_room = None;
     s.room_copied = false;
@@ -882,7 +891,7 @@ pub(crate) extern "C" fn on_join_now(mut data: RefAny, mut info: CallbackInfo) -
             }
             remember_room(s, &id);
             println!("AZMEET_KNOCK {id}");
-            s.notice = t("azmeet-asked-to-join");
+            s.notice = Text::key("azmeet-asked-to-join");
             return Update::RefreshDom;
         }
         let found = s
@@ -922,7 +931,7 @@ pub(crate) extern "C" fn on_waiting_back(mut data: RefAny, _info: CallbackInfo) 
     room.close_waiting();
     room.created = false;
     room.copied = false;
-    s.notice.clear();
+    s.notice = Text::default();
     Update::RefreshDom
 }
 
@@ -1083,7 +1092,7 @@ pub(crate) fn preview_waiting_room(data: &mut RefAny) -> Update {
 /// settings all work in it; only what needs the service - letting others join, announcing,
 /// the peers list - says that it is unreachable, and "Retry" asks it again. stdout:
 /// `AZMEET_WAITING <link>`, as for a real one.
-pub(crate) fn open_local_meeting(s: &mut MeetState, notice: String) -> Update {
+pub(crate) fn open_local_meeting(s: &mut MeetState, notice: Text) -> Update {
     let Some(room) = s.room.as_mut() else {
         return Update::DoNothing;
     };
