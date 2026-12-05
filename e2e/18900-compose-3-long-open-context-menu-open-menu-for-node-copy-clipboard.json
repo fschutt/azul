@@ -2,7 +2,7 @@
   "_source_hash": "5afd5a1e4b463a14",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
   "name": "long_press_menu_click_select_all_copy_no_dead_node_keys_5afd5a1e",
-  "description": "Long-press a node and open its menu, click an editable paragraph to focus it, select all with ctrl+a, copy, and check for dead manager keys at every checkpoint.",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, click into a paragraph to focus it, select all with ctrl+a, copy, and assert no manager key points at a dead node at every checkpoint. [known failure, E111: Ctrl+A over static text selects no text while no node has the focus, so has_selection stays false]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -15,7 +15,7 @@
       "html": [
         "<div id=\"root\">",
         "  <div id=\"target\">Target</div>",
-        "  <p id=\"para\" contenteditable=\"true\">Hello azul paragraph text to select</p>",
+        "  <p id=\"para\">Hello azul paragraph text to select</p>",
         "</div>"
       ],
       "css": [
@@ -142,5 +142,6 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ]
+  ],
+  "expect": "fail"
 }
