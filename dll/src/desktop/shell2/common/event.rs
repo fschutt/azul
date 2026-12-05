@@ -10615,6 +10615,12 @@ pub trait PlatformWindow {
                 | SystemChange::PasteFromClipboard => {
                     deferred_clipboard.push(system_change.clone());
                 }
+                // The press places its caret after its callbacks, unless one stopped the press.
+                change
+                    if azul_core::events::is_vetoable_press_default(
+                        change,
+                        &pre_filter.system_changes,
+                    ) => {}
                 _ => {
                     let r = self.apply_system_change(system_change);
                     result = result.max(r);
@@ -10633,6 +10639,13 @@ pub trait PlatformWindow {
         let deferring = core::mem::replace(&mut self.get_common_mut().defer_content_layout, true);
         let (changes_result, callback_update, prevent_default, scroll_prevented) =
             self.dispatch_events_propagated(&pre_filter.user_events);
+        if let Some(lw) = self.get_layout_window_mut() {
+            azul_layout::drag_autoscroll::end_vetoed_press(
+                lw,
+                &pre_filter.system_changes,
+                prevent_default,
+            );
+        }
         // What `press_back` asks after the key pass it ran: did the app take the key?
         if pre_filter
             .user_events

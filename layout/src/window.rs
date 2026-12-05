@@ -44848,7 +44848,7 @@ mod selection_anchor_survives_focus_tests {
     /// the focus change that same press causes.
     ///
     /// The press and the focus move are ONE pass: the shell applies
-    /// `SystemChange::TextSelectionClick` in the pre-filter and only then runs
+    /// `SystemChange::TextSelectionClick` after the callbacks of the press and only then runs
     /// click-to-focus, which emits `SystemChange::SetFocus` and lands here. A
     /// press on non-editable text therefore plants the anchor and blurs into a
     /// non-editable focus in the same breath - and

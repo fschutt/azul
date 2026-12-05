@@ -5585,6 +5585,25 @@ pub fn default_post_filter(
     post_callback_filter_system_changes(prevent_default, pre_changes, old_focus, new_focus)
 }
 
+/// Whether `change`, one of the system changes a pass interpreted before its callbacks, is a default
+/// action of a press that those callbacks may veto with `prevent_default`.
+///
+/// The press places the caret and starts the selection. A callback that stops the press keeps the
+/// caret and the editing session where they were, as the toolbar of a rich-text editor needs it. The
+/// hosts leave these changes out of the pre-callback pass, and [`post_callback_filter_system_changes`]
+/// returns them after the callbacks when none stopped the press. A drag in the same pass follows its
+/// press, so it waits as well.
+#[must_use]
+pub fn is_vetoable_press_default(change: &SystemChange, pass: &[SystemChange]) -> bool {
+    match change {
+        SystemChange::TextSelectionClick { .. } => true,
+        SystemChange::TextSelectionDrag { .. } => pass
+            .iter()
+            .any(|c| matches!(c, SystemChange::TextSelectionClick { .. })),
+        _ => false,
+    }
+}
+
 // SystemChange dispatch table; a few arms incidentally push the same follow-up
 // change but are kept as distinct documented cases.
 #[allow(clippy::match_same_arms)]
@@ -5617,6 +5636,9 @@ pub fn post_callback_filter_system_changes(
 
     // Determine post-callback actions based on pre-callback system changes
     for change in pre_changes {
+        if is_vetoable_press_default(change, pre_changes) {
+            changes.push(change.clone());
+        }
         match change {
             SystemChange::TextSelectionClick { .. }
             | SystemChange::ApplySelectionOp { .. }

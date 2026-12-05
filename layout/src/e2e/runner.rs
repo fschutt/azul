@@ -735,6 +735,44 @@ impl Runner {
         }
     }
 
+    /// The press of a click: the caret goes to the clicked character, as the shells apply
+    /// `SystemChange::TextSelectionClick`.
+    fn apply_text_selection_click(
+        &mut self,
+        position: LogicalPosition,
+        timestamp: &azul_core::task::Instant,
+    ) -> ProcessEventResult {
+        let time_ms = self.now().duration_since(timestamp).as_millis_u64();
+        if self
+            .layout_window
+            .process_mouse_click_for_selection(position, time_ms)
+            .is_some()
+        {
+            ProcessEventResult::ShouldReRenderCurrentWindow
+        } else {
+            ProcessEventResult::DoNothing
+        }
+    }
+
+    /// The move of a drag extends the selection, unless a node is being dragged, as the shells apply
+    /// `SystemChange::TextSelectionDrag`.
+    fn apply_text_selection_drag(
+        &mut self,
+        start_position: LogicalPosition,
+        current_position: LogicalPosition,
+    ) -> ProcessEventResult {
+        if !self.layout_window.gesture_drag_manager.is_node_drag_active()
+            && self
+                .layout_window
+                .process_mouse_drag_for_selection(start_position, current_position)
+                .is_some()
+        {
+            ProcessEventResult::ShouldReRenderCurrentWindow
+        } else {
+            ProcessEventResult::DoNothing
+        }
+    }
+
     /// Register the shared selection-drag autoscroll timer once.
     fn start_autoscroll_timer(&mut self) -> ProcessEventResult {
         if crate::drag_autoscroll::arm_timer(&mut self.layout_window).is_some() {
@@ -1467,50 +1505,24 @@ impl Runner {
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }
                     }
-                    // Port of the DLL's `apply_system_change` arm
-                    // (`event.rs`, `SystemChange::TextSelectionClick`): the
-                    // interpreter turns a MouseDown over a hovered node into
-                    // this change, and applying it is what places the caret
-                    // AT THE CLICKED CHARACTER. This arm DID NOT EXIST here:
-                    // only `ApplySelectionOp` was applied, so in every e2e
-                    // scenario a click focused the editable (caret seeded at
-                    // the END by the focus path) but never moved the caret to
-                    // the click — `e2e/bug-textinput-resize-select-visual.json`
-                    // is the scenario that caught it.
+                    // The press places its caret after its callbacks, unless one stopped it.
+                    change
+                        if azul_core::events::is_vetoable_press_default(
+                            change,
+                            &pre_filter.system_changes,
+                        ) => {}
                     SystemChange::TextSelectionClick {
                         position,
                         timestamp,
                     } => {
-                        let time_ms = self.now().duration_since(timestamp).as_millis_u64();
-                        if self
-                            .layout_window
-                            .process_mouse_click_for_selection(*position, time_ms)
-                            .is_some()
-                        {
-                            // The layout window rebuilt the lists the press changed: a present.
-                            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
-                        }
+                        result = result.max(self.apply_text_selection_click(*position, timestamp));
                     }
-                    // Port of the DLL's `TextSelectionDrag` arm, including its
-                    // node-drag suppression.
                     SystemChange::TextSelectionDrag {
                         start_position,
                         current_position,
                     } => {
-                        if !self
-                            .layout_window
-                            .gesture_drag_manager
-                            .is_node_drag_active()
-                            && self
-                                .layout_window
-                                .process_mouse_drag_for_selection(
-                                    *start_position,
-                                    *current_position,
-                                )
-                                .is_some()
-                        {
-                            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
-                        }
+                        result =
+                            result.max(self.apply_text_selection_drag(*start_position, *current_position));
                     }
                     // The dll's `UndoTextEdit` / `RedoTextEdit` arms, through
                     // the same `LayoutWindow` body (EVENTS7). The primary's
@@ -1556,6 +1568,11 @@ impl Runner {
         let old_focus = self.layout_window.focus_manager.get_focused_node().copied();
         let (changes_result, callback_update, prevent_default, scroll_prevented) =
             self.dispatch_events_propagated(&synthetic_events);
+        crate::drag_autoscroll::end_vetoed_press(
+            &mut self.layout_window,
+            &pre_filter_system_changes,
+            prevent_default,
+        );
         result = result.max(changes_result);
 
         // The wheel delta has now been delivered; clear it so no later pass
@@ -1613,6 +1630,19 @@ impl Runner {
             );
             for change in &post_changes {
                 match change {
+                    SystemChange::TextSelectionClick {
+                        position,
+                        timestamp,
+                    } => {
+                        result = result.max(self.apply_text_selection_click(*position, timestamp));
+                    }
+                    SystemChange::TextSelectionDrag {
+                        start_position,
+                        current_position,
+                    } => {
+                        result =
+                            result.max(self.apply_text_selection_drag(*start_position, *current_position));
+                    }
                     SystemChange::StartAutoScrollTimer => {
                         result = result.max(self.start_autoscroll_timer());
                     }

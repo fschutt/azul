@@ -3,6 +3,7 @@
 
 use azul_core::{
     dom::{DomNodeId, NodeId},
+    events::SystemChange,
     geom::{LogicalPosition, LogicalRect},
     refany::RefAny,
     styled_dom::NodeHierarchyItemId,
@@ -163,6 +164,19 @@ pub fn latch_press_anchor(
         lw.end_selection_handle_drag();
     }
     lw.prev_left_down = left_down;
+}
+
+/// Ends the selection gesture of a press whose callbacks stopped the press. The press placed no caret, so
+/// the drag that follows it extends nothing, and the press point is dropped. The shells and the headless
+/// runner call it after the callbacks of a pass ran.
+pub fn end_vetoed_press(lw: &mut LayoutWindow, pass: &[SystemChange], prevent_default: bool) {
+    if prevent_default
+        && pass
+            .iter()
+            .any(|change| matches!(change, SystemChange::TextSelectionClick { .. }))
+    {
+        lw.text_selection_drag_anchor = None;
+    }
 }
 
 /// Where the pointer of a drag is. Outside the window it still is: dragging past the edge is what
