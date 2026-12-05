@@ -1579,6 +1579,9 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     transition: transform 0.3s ease, box-shadow 0.3s ease;
     cursor: pointer;
 }
+/* A card may be narrower than its content. Without this, the strip of screenshots of an app
+   card (one row, scrolling sideways) sets the width of the whole column on a phone. */
+.features-grid > .feature-card { min-width: 0; }
 
 .feature-card.has-gradient {
     background:
@@ -2928,7 +2931,18 @@ body.nav-open .mobile-menu {
     margin: 2px 0 0;
     padding: 0;
 }
-.mobile-menu .fl-m li a { font-size: 15px; font-weight: 600; }
+.mobile-menu .fl-m li a {
+    font-size: 15px;
+    font-weight: 600;
+    min-width: 0;
+    padding-inline: 8px;
+    letter-spacing: 0.02em;
+    overflow-wrap: anywhere;
+}
+/* The drawer is 92vw wide on a phone: two columns are too narrow for AzPasswordManager. */
+@media (max-width: 480px) {
+    .fl-m ul { grid-template-columns: 1fr; }
+}
 .mobile-menu .fl-m-road { margin-top: 10px; border-radius: var(--fl-r); border-left-width: 1px; }
 
 body.nav-open { overflow: hidden; }
@@ -3847,7 +3861,11 @@ html:not(.has-nav-js) .fl-beta button.fl-notify { display: none; }
 body.nav-open .fl-beta { visibility: hidden; }
 /* The orb hangs over the right end of the strip. The bar keeps clear of it. */
 @media (max-width: 900px) {
-    .fl-beta { padding: 0 76px 0 12px; }
+    .fl-beta { padding: 0 76px 0 12px; flex-wrap: wrap; row-gap: 2px; }
+}
+@media (max-width: 520px) {
+    .fl-beta { padding-block: 3px; }
+    .fl-beta > span { flex: 0 0 100%; text-align: center; font-size: 12px; letter-spacing: 0.05em; }
 }
 
 /* ==========================================================================
@@ -3939,3 +3957,4 @@ body.nav-open .fl-beta { visibility: hidden; }
     box-shadow: var(--fl-shadow-1);
 }
 .app-card h3 { margin: 0 0 10px; }
+.app-links { display: flex; flex-wrap: wrap; gap: 8px 24px; }

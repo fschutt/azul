@@ -254,7 +254,7 @@ pub fn app_html(map: &SiteMap, app: &App, version: &str, screens: &[Screen]) -> 
         format!("<h2>Downloads</h2>\n{downloads}")
     };
     let body = format!(
-        "<p>{}</p>\n{}{downloads}<p><a href=\"/apps/{slug}/releases\">Releases</a> \
+        "<p>{}</p>\n{}{downloads}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
         esc(&app.description),
         strip_html(name, &slug, screens),
