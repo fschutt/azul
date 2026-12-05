@@ -275,10 +275,23 @@ impl Package {
         self.entries.iter().filter(|e| e.name.starts_with(prefix) && e.name.ends_with(suffix) && e.name.len() > prefix.len()).count()
     }
 
+    /// The main part of a Word document: `word/document.xml`, or the numbered one that Word Online writes (`word/document2.xml`).
+    #[must_use]
+    pub fn docx_main(&self) -> Option<&str> {
+        if self.has("word/document.xml") {
+            return Some("word/document.xml");
+        }
+        self.entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .filter(|n| n.strip_prefix("word/document").and_then(|rest| rest.strip_suffix(".xml")).is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())))
+            .min_by_key(|n| n.len())
+    }
+
     /// The kind of the package: the main part that is there.
     #[must_use]
     pub fn kind(&self) -> Kind {
-        if self.has("word/document.xml") {
+        if self.docx_main().is_some() {
             Kind::Docx
         } else if self.has("xl/workbook.xml") {
             Kind::Xlsx

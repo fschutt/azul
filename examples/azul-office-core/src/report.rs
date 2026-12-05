@@ -175,7 +175,7 @@ fn main_part(bytes: &[u8], name: &str) -> Vec<u8> {
 /// What a Word file at `bytes` has that AzWriter does not keep, except what the app keeps (`kept`).
 #[must_use]
 pub fn docx(bytes: &[u8], package: &Package, kept: &[Feature]) -> Report {
-    let doc = main_part(bytes, "word/document.xml");
+    let doc = main_part(bytes, package.docx_main().unwrap_or("word/document.xml"));
     let mut r = Report::default();
     r.add(Feature::Notes, count_marker(&doc, b"<w:footnoteReference") + count_marker(&doc, b"<w:endnoteReference"), kept);
     r.add(Feature::Comments, count_marker(&doc, b"<w:commentReference"), kept);

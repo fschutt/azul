@@ -124,3 +124,14 @@ fn markers_are_counted_without_overlap() {
     assert_eq!(count_marker(b"abc", b""), 0);
     assert_eq!(count_marker(b"", b"a"), 0);
 }
+
+#[test]
+fn a_word_file_from_word_online_has_its_main_part_numbered() {
+    let file = zip_of(&[("[Content_Types].xml", b"<Types/>"), ("word/document2.xml", b"<w:document/>"), ("word/styles.xml", b"<w:styles/>")]);
+    let package = open(&file, &STANDARD).unwrap();
+    assert_eq!(package.kind(), Kind::Docx);
+    assert_eq!(package.docx_main(), Some("word/document2.xml"));
+    // a part that only looks like it is no main part
+    let other = zip_of(&[("word/documentation.xml", b"<x/>"), ("word/document3.xml.rels", b"<x/>")]);
+    assert_eq!(open(&other, &STANDARD).unwrap().kind(), Kind::Other);
+}

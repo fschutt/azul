@@ -93,3 +93,10 @@ fn every_feature_has_its_own_sentence_key() {
     sorted.sort();
     assert_eq!(sorted, Feature::ALL, "ALL is in the order of the enum");
 }
+
+#[test]
+fn the_markers_of_a_numbered_main_part_are_counted() {
+    let file = zip_of(&[("word/document2.xml", b"<w:document><w:footnoteReference w:id=\"2\"/></w:document>")]);
+    let package = open(&file, &STANDARD).unwrap();
+    assert_eq!(docx(&file, &package, &[]).count(Feature::Notes), 1);
+}
