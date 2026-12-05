@@ -8,6 +8,14 @@ OUT="${OUT:-size-out}"
 FEATURES="${FEATURES:-dist}"
 PROFILE="${PROFILE:-prod-release}"
 mkdir -p "$OUT"
+# CODE_REF: measure the code of another commit with these scripts. The sources and the manifests of that
+# commit are put over this tree, then the bindings are made from them (do not pass --codegen to remote.sh).
+if [ -n "${CODE_REF:-}" ]; then
+  git fetch -q --depth=1 origin "$CODE_REF" || exit 1
+  git checkout -q FETCH_HEAD -- css core layout dll webrender doc Cargo.toml Cargo.lock api.json || exit 1
+  git log --oneline -1 FETCH_HEAD
+  cargo run -r -p azul-doc codegen all > "$OUT/codegen.log" 2>&1 || { tail -n 20 "$OUT/codegen.log"; exit 1; }
+fi
 sudo apt-get update -qq || true
 sudo apt-get install -y -qq clang libgl1-mesa-dev libx11-dev libv4l-dev binutils bloaty >/dev/null 2>&1 || true
 
