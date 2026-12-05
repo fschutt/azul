@@ -384,20 +384,18 @@ mod sync_store;
 mod git_repo;
 #[cfg(test)]
 mod git_repo_tests;
-/// The command bar's model: what a typed line is, how the shell runs it, the history.
+/// The command bar's shell model: what `/sh` takes, how the shell runs it.
 mod command_line;
 #[cfg(test)]
 mod command_line_tests;
 #[cfg(test)]
-mod command_line_search_test;
-#[cfg(test)]
 mod model_sidebar_test;
 #[cfg(test)]
 mod args_form_test;
-/// The command bar's "/" actions: a registry later macros and agent actions join.
-mod micro_actions;
-#[cfg(test)]
-mod micro_actions_tests;
+/// The commands of the bar: the table the kit lists and what each one runs.
+mod bar_commands;
+/// The bar's host glue: what the kit's bar asks of AzDrive's window.
+mod ui_bar_host;
 /// The address row's branch chip and its quick switcher.
 mod ui_git;
 /// The command bar at the foot of the folder view.

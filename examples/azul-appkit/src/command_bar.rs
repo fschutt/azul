@@ -138,6 +138,16 @@ pub trait BarHost: 'static {
     fn unavailable(&self, _command: &Command) -> Option<String> {
         None
     }
+    /// What the search found as the app knows it now. A search that streams its results (a folder search) answers here, so that the
+    /// count follows them. `None` shows what the last [`BarHost::search`] or [`BarHost::step`] returned.
+    fn live_status(&self) -> Option<SearchStatus> {
+        None
+    }
+    /// A line to show instead of "No command /xyz" for a name that is none. A key of the resources or plain words, or `None`.
+    /// AzDrive tells a path or a program here to use `/go` or `/sh`.
+    fn unknown_hint(&self, _typed: &str) -> Option<String> {
+        None
+    }
 }
 
 // ==== The words ====
@@ -211,15 +221,16 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
         ))
         .with_child(glyph)
         .with_child(field);
+    let status = host.live_status().unwrap_or_else(|| bar.search_status());
     if searching {
-        row.add_child(count_label(bar));
+        row.add_child(count_label(status));
         row.add_child(step_button::<S>(app, false));
         row.add_child(step_button::<S>(app, true));
     }
 
     let ctx = if bar.popup_open() { Some(context(host, &|text: &str| t_label(text))) } else { None };
     let expanded = if bar.popup_open() { AccessibilityState::Expanded } else { AccessibilityState::Collapsed };
-    let announce = announcement(bar, ctx.as_ref());
+    let announce = announcement(bar, status, ctx.as_ref());
     Dom::create_div()
         .with_id(AzString::from(BAR_ID))
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
@@ -233,8 +244,7 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
 }
 
 /// The count at the right of a search: `3 / 12`, or that nothing was found.
-fn count_label(bar: &BarState) -> Dom {
-    let status = bar.search_status();
+fn count_label(status: SearchStatus) -> Dom {
     let text = if status.total == 0 { t_label("kit-bar-no-matches") } else { status.label(true) };
     Dom::create_span_with_text(AzString::from(text)).with_css(
         "flex-grow: 0; flex-shrink: 0; margin: 0px 6px; font-size: 12px; white-space: nowrap; color: system:secondary-text;",
@@ -242,7 +252,7 @@ fn count_label(bar: &BarState) -> Dom {
 }
 
 /// What a screen reader is told when the bar changes: the mode, the number of commands, the match shown.
-fn announcement(bar: &BarState, ctx: Option<&Ctx<'_>>) -> String {
+fn announcement(bar: &BarState, status: SearchStatus, ctx: Option<&Ctx<'_>>) -> String {
     match (bar.mode(), ctx) {
         (Mode::Command, Some(_)) => {
             let n = bar.hits().len();
@@ -255,7 +265,6 @@ fn announcement(bar: &BarState, ctx: Option<&Ctx<'_>>) -> String {
         (Mode::Command, None) => String::new(),
         (Mode::Search, _) if bar.needle().is_empty() => String::new(),
         (Mode::Search, _) => {
-            let status = bar.search_status();
             if status.total == 0 {
                 t_label("kit-bar-no-matches")
             } else {
@@ -333,7 +342,11 @@ fn list<S: BarHost>(app: &RefAny, host: &S, ctx: &Ctx<'_>, window_width: f32, ba
         }
     }
     if let Some(name) = bar.unknown() {
-        panel.add_child(line(&t_args("kit-bar-no-command", &[("name", Arg::from(name))]), false, row_px));
+        let text = match host.unknown_hint(name) {
+            Some(hint) => t_label(&hint),
+            None => t_args("kit-bar-no-command", &[("name", Arg::from(name))]),
+        };
+        panel.add_child(line(&text, false, row_px));
     }
     if let Some(message) = bar.message() {
         panel.add_child(line(&t_label(message), true, row_px));
@@ -431,6 +444,9 @@ struct RowRef {
 pub fn attach_shortcut<S: BarHost>(root: Dom, app: &RefAny) -> Dom {
     root.with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_window_key::<S>)
 }
+
+/// The keys of the one shortcut, as the shortcut tables of the apps write them. The kit handles them: an app lists them and binds nothing.
+pub const SHORTCUT_KEYS: &str = "Mod+F";
 
 /// Whether the key and the modifiers are the shortcut that focuses the bar.
 #[must_use]
@@ -759,6 +775,15 @@ fn focus_input(info: &mut CallbackInfo) -> bool {
         }
         None => false,
     }
+}
+
+/// The app puts `text` into the bar (a saved search run again, a tab that comes back with its search). The field and the bar's state
+/// take it. The app starts its own search: nothing is reported back.
+pub fn put_text<S: BarHost>(info: &mut CallbackInfo, s: &mut S, text: &str) {
+    let ctx = context_in(info, s);
+    let (replacement, caps) = s.bar_mut().set_text(text, &ctx);
+    report(s.bar_mut(), &caps);
+    set_input_text(info, replacement.as_deref().unwrap_or(text));
 }
 
 /// The caret goes behind the text of the field.
