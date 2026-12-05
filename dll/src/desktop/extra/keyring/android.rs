@@ -109,7 +109,8 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
                 let s = env.new_string(secret.as_str()).ok()?;
                 let reason = env.new_string(prompt.reason.as_str()).ok()?;
                 let cancel = env.new_string(prompt.cancel_label.as_str()).ok()?;
-                env.call_static_method(
+                call_helper(
+                    env,
                     class,
                     "store",
                     "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)V",
@@ -122,24 +123,24 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
                         JValue::Object(&reason),
                         JValue::Object(&cancel),
                     ],
-                )
-                .ok()?;
+                )?;
             }
             KeyringRequest::Get { key } => {
                 let k = env.new_string(key.as_str()).ok()?;
-                env.call_static_method(
+                call_helper(
+                    env,
                     class,
                     "get",
                     "(Landroid/app/Activity;JLjava/lang/String;)V",
                     &[JValue::Object(&activity), JValue::Long(handle as i64), JValue::Object(&k)],
-                )
-                .ok()?;
+                )?;
             }
             KeyringRequest::Unlock { key, prompt } => {
                 let k = env.new_string(key.as_str()).ok()?;
                 let reason = env.new_string(prompt.reason.as_str()).ok()?;
                 let cancel = env.new_string(prompt.cancel_label.as_str()).ok()?;
-                env.call_static_method(
+                call_helper(
+                    env,
                     class,
                     "unlock",
                     "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
@@ -150,24 +151,24 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
                         JValue::Object(&reason),
                         JValue::Object(&cancel),
                     ],
-                )
-                .ok()?;
+                )?;
             }
             KeyringRequest::Delete { key } => {
                 let k = env.new_string(key.as_str()).ok()?;
-                env.call_static_method(
+                call_helper(
+                    env,
                     class,
                     "delete",
                     "(Landroid/app/Activity;JLjava/lang/String;)V",
                     &[JValue::Object(&activity), JValue::Long(handle as i64), JValue::Object(&k)],
-                )
-                .ok()?;
+                )?;
             }
         }
         Some(())
     });
     if ok.is_none() {
         // No Java helper, no activity: answer rather than hang.
+        crate::plog_warn!("[keyring] android: no answer from the helper; the request is answered Unavailable");
         REQUEST_HANDLE.store(0, Ordering::Relaxed);
         results.push(KeyringResult::Unavailable);
     }
@@ -202,16 +203,15 @@ pub(super) fn blocking(req: &KeyringRequest, _interaction: Interaction) -> Keyri
             Some(secret) => env.new_string(secret.as_str()).ok()?.into(),
             None => JObject::null(),
         };
-        let out = env
-            .call_static_method(
-                class,
-                "quiet",
-                "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
-                &[JValue::Object(&activity), JValue::Int(op), JValue::Object(&k), JValue::Object(&s)],
-            )
-            .ok()?
-            .l()
-            .ok()?;
+        let out = call_helper(
+            env,
+            class,
+            "quiet",
+            "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
+            &[JValue::Object(&activity), JValue::Int(op), JValue::Object(&k), JValue::Object(&s)],
+        )?
+        .l()
+        .ok()?;
         let array = JObjectArray::from(out);
         let element = |env: &mut jni::JNIEnv, at: i32| -> Option<String> {
             let item = env.get_object_array_element(&array, at).ok()?;
@@ -239,16 +239,15 @@ pub(super) fn needs_prompt(key: &str) -> KeyringNeed {
         use jni::objects::JValue;
         let class = crate::desktop::extra::find_app_class(env, &activity, "com/azul/keyring/AzulKeyring")?;
         let k = env.new_string(key).ok()?;
-        let code = env
-            .call_static_method(
-                class,
-                "needsPrompt",
-                "(Landroid/app/Activity;Ljava/lang/String;)I",
-                &[JValue::Object(&activity), JValue::Object(&k)],
-            )
-            .ok()?
-            .i()
-            .ok()?;
+        let code = call_helper(
+            env,
+            class,
+            "needsPrompt",
+            "(Landroid/app/Activity;Ljava/lang/String;)I",
+            &[JValue::Object(&activity), JValue::Object(&k)],
+        )?
+        .i()
+        .ok()?;
         Some(need_of(code))
     })
     .unwrap_or(KeyringNeed::Unavailable)
@@ -260,16 +259,15 @@ pub(super) fn support(protection: KeyringProtection) -> KeyringSupport {
     attach(|env, activity| {
         use jni::objects::JValue;
         let class = crate::desktop::extra::find_app_class(env, &activity, "com/azul/keyring/AzulKeyring")?;
-        let code = env
-            .call_static_method(
-                class,
-                "support",
-                "(Landroid/app/Activity;I)I",
-                &[JValue::Object(&activity), JValue::Int(level_of(protection))],
-            )
-            .ok()?
-            .i()
-            .ok()?;
+        let code = call_helper(
+            env,
+            class,
+            "support",
+            "(Landroid/app/Activity;I)I",
+            &[JValue::Object(&activity), JValue::Int(level_of(protection))],
+        )?
+        .i()
+        .ok()?;
         Some(support_of(code))
     })
     .unwrap_or(KeyringSupport::Unavailable)
@@ -294,6 +292,29 @@ fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R
     f(&mut env, activity)
 }
 
+/// One static call into `AzulKeyring`. A Java exception stays pending on this thread and fails the next JNI call
+/// there, so it is described in the log and cleared here; the caller answers `Unavailable` instead of hanging.
+#[cfg(target_os = "android")]
+fn call_helper<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    class: jni::objects::JClass<'local>,
+    name: &str,
+    signature: &str,
+    args: &[jni::objects::JValue],
+) -> Option<jni::objects::JValueOwned<'local>> {
+    match env.call_static_method(class, name, signature, args) {
+        Ok(value) => Some(value),
+        Err(why) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_describe();
+                let _ = env.exception_clear();
+            }
+            crate::plog_warn!("[keyring] android: the helper's {name} failed: {why}");
+            None
+        }
+    }
+}
+
 // JNI inbound: Java -> Rust
 
 /// Receives a result from `AzulKeyring` (codes: see the module doc). Drops results whose `handle` doesn't match the live op.
@@ -307,6 +328,7 @@ pub unsafe extern "system" fn Java_com_azul_keyring_AzulKeyring_nativeOnKeyringR
     secret_or_null: jni::sys::jstring,
 ) {
     if (handle as u64) != REQUEST_HANDLE.load(Ordering::Relaxed) {
+        crate::plog_warn!("[keyring] android: an answer (code {code}) of a request that is not the live one is dropped");
         return;
     }
     REQUEST_HANDLE.store(0, Ordering::Relaxed);
@@ -322,7 +344,10 @@ pub unsafe extern "system" fn Java_com_azul_keyring_AzulKeyring_nativeOnKeyringR
     };
     // The JNI entry has no context: the App's services are where `App::run` put them.
     if let Some(services) = crate::desktop::process_app::services() {
+        crate::plog_info!("[keyring] android: the helper answered with code {code}");
         services.keyring.results.push(result_of(code, secret));
+    } else {
+        crate::plog_warn!("[keyring] android: an answer (code {code}) came before the app registered its services");
     }
 }
 
