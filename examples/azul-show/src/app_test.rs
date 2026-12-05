@@ -276,7 +276,7 @@ fn the_ribbon_has_the_five_tabs_of_the_card_and_every_tab_names_an_icon() {
     );
     assert_eq!(TAB_ICONS.len(), TABS.len() + 1, "the contextual Format tab names one too");
     assert!(TAB_ICONS.iter().all(|i| !i.is_empty()));
-    assert_eq!(START_TAB, 0, "the window starts on File, the location of the deck");
+    assert_eq!(START_TAB, 1, "the window starts on Home, the three rows of the band");
     assert_eq!(FORMAT_TAB, "azshow-tab-format");
 }
 

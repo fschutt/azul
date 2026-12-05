@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets, every tab of the ribbon in turn on a desktop (1280 x 800, flora light): File is the selected range and the formula in two rows with the editing buttons.",
+    "description": "AzSheets, every tab of the ribbon in turn on a desktop (1280 x 800, flora light): File is the location of the workbook, Home the three rows (the range, the formula, the search bar) with the groups after them.",
     "steps": [
       {
         "op": "set_display_preset",

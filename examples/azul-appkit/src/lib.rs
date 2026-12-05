@@ -82,6 +82,7 @@
 //! - `command_line_rules`: what a search line's text asks for, a search or a `/command` the app registered
 //! - `edit_line` (feature `azul`): a line of text that reads like text and edits like a field: no box, a pencil beside it that takes the
 //!   keyboard, three sizes (the selection's address, a name, the thing a band is about)
+//! - `home_band` (feature `azul`): the three rows of the Home tab, the same in every document app: where am I, the thing, the search bar
 //! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
 //!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
 //! - `shell` (feature `azul`): the window the document apps stand in, written once: the phone rule, the pads that keep the frame
@@ -161,6 +162,8 @@ pub mod form;
 pub mod frame;
 #[cfg(feature = "azul")]
 pub mod handover;
+#[cfg(feature = "azul")]
+pub mod home_band;
 #[cfg(feature = "azul")]
 pub mod list;
 #[cfg(feature = "azul")]

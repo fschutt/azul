@@ -296,7 +296,7 @@ pub enum Export {
 /// place, so the three agree.
 pub const NEW_SLIDE_LAYOUT: LayoutKind = LayoutKind::TitleAndContent;
 
-/// The ribbon's tabs (keys of the resources): File shows the location of the deck, the rest are bands.
+/// The ribbon's tabs (keys of the resources): File shows the location of the deck, Home the three rows, the rest are bands.
 pub static TABS: [&str; 5] = [
     "azshow-tab-file",
     "azshow-tab-home",
@@ -312,8 +312,8 @@ pub const FORMAT_TAB: &str = "azshow-tab-format";
 /// last.
 pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "palette", "slideshow", "format_shapes"];
 
-/// The tab the window starts on: File, the location of the deck.
-pub const START_TAB: usize = 0;
+/// The tab the window starts on: Home, the three rows of the band.
+pub const START_TAB: usize = 1;
 
 /// One open deck: its editing session and what the app keeps of it beside the deck itself.
 pub struct OpenDeck {
@@ -724,6 +724,8 @@ pub enum Command {
     SelectAll,
     /// The Find / Replace pane (`true`: with the replace field).
     Find(bool),
+    /// Mod+F: the keyboard goes to the search bar of the Home tab.
+    FocusSearch,
     /// Leaves the text being edited (Escape).
     StopEditing,
     // ---- slides ----

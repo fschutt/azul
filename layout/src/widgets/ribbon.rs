@@ -2661,9 +2661,11 @@ pub struct RibbonTab {
     /// - Defaults to `None`, preserving the shared tab strip styling.
     /// - `Some` appends properties so per-tab tints, badges, or borders override both inactive and active states without dropping shared strip styles.
     pub style: OptionCssPropertyWithConditionsVec,
-    /// Optional replacement DOM rendered in the content band instead of `groups` (`with_location`).
+    /// Optional DOM rendered in the content band (`with_location`).
     ///
-    /// Keeps the same band height as command tabs so switching tabs does not shift content below; defaults to `None` (renders `groups`).
+    /// A tab with no groups shows it instead of them and keeps the same band height as command tabs, so switching tabs does not
+    /// shift content below. A tab with groups shows it first, as a lead at the left of the groups. The lead is as wide as the
+    /// `width: Npx` its root declares, else 360 px. The groups are scaled in the room it leaves. Defaults to `None` (renders `groups`).
     pub location: OptionDom,
     /// Icon name passed to `Dom::create_icon` for icon-mode phone tab pills (`Ribbon::with_labels`); empty keeps text labels.
     pub icon: AzString,
@@ -2997,8 +2999,8 @@ impl RibbonTab {
         }
     }
 
-    /// Makes `location` the content of this tab's band, in place of groups (see
-    /// [`Self::location`]); the band is as tall as every tab's.
+    /// Makes `location` the content of this tab's band: alone it takes the place of the groups, with groups it leads them (see
+    /// [`Self::location`]). The band is as tall as every tab's.
     pub fn set_location(&mut self, location: Dom) {
         self.location = OptionDom::Some(location);
     }
@@ -3895,6 +3897,8 @@ impl Ribbon {
         if matches!(mode, RibbonChromeMode::Mobile) {
             return (vec![GroupScale::FULL; groups.len()], false);
         }
+        // The lead of a tab with groups takes its room first.
+        let lead = if groups.is_empty() { 0.0 } else { tab.location.as_ref().map_or(0.0, lead_px) };
         let available = self.available_width;
         let too_wide = |total: f32| {
             if available > 0.0 {
@@ -3909,14 +3913,14 @@ impl Ribbon {
         if touch {
             // Never scaled: the groups as the app built them, and the band scrolls where they are
             // wider than the room.
-            let total: f32 = groups.iter().map(|group| group_px(group, GroupScale::FULL)).sum();
+            let total: f32 = lead + groups.iter().map(|group| group_px(group, GroupScale::FULL)).sum::<f32>();
             return (vec![GroupScale::FULL; groups.len()], !groups.is_empty() && too_wide(total));
         }
         // The last step asked about is the chosen one (the first that fits) or - where none does -
         // the narrowest: the band overflows exactly when it did not fit. No width is asked twice.
         let mut fitted = true;
         let scales = chosen_scales(groups, |total| {
-            fitted = !too_wide(total);
+            fitted = !too_wide(lead + total);
             fitted
         });
         (scales, !groups.is_empty() && !fitted)
@@ -4524,22 +4528,26 @@ impl Ribbon {
         let mut has_location = false;
         let mut group_doms: Vec<Dom> =
             match tabs.into_library_owned_vec().into_iter().nth(active_tab) {
-                Some(active) => match active.location.into_option() {
-                    Some(location) => {
-                        has_location = true;
-                        vec![location_host(location)]
+                Some(active) => {
+                    let location = active.location.into_option();
+                    let groups = active.groups.into_library_owned_vec();
+                    match location {
+                        // A location alone fills the band.
+                        Some(location) if groups.is_empty() => {
+                            has_location = true;
+                            vec![location_host(location)]
+                        }
+                        // A location with groups leads them.
+                        lead => lead
+                            .map(lead_host)
+                            .into_iter()
+                            .chain(groups.into_iter().enumerate().map(|(i, g)| {
+                                let scale = scales.get(i).copied().unwrap_or(GroupScale::FULL);
+                                group_dom(g, &style, behavior, theme, scale)
+                            }))
+                            .collect(),
                     }
-                    None => active
-                        .groups
-                        .into_library_owned_vec()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, g)| {
-                            let scale = scales.get(i).copied().unwrap_or(GroupScale::FULL);
-                            group_dom(g, &style, behavior, theme, scale)
-                        })
-                        .collect(),
-                },
+                }
                 None => Vec::new(),
             };
 
@@ -5020,6 +5028,45 @@ fn location_host(location: Dom) -> Dom {
             "display: flex; flex-direction: column; box-sizing: border-box; width: 100%; \
              height: 100%; flex-shrink: 0; overflow: hidden;",
         )
+        .with_child(location)
+}
+
+/// The room the lead of a tab with groups gets when its root declares no width, in px.
+const LEAD_DEFAULT_PX: f32 = 360.0;
+
+/// The width in px the root of `dom` declares (`width: 380px`, outside every `@media`), if it declares one.
+fn declared_width_px(dom: &Dom) -> Option<f32> {
+    dom.root
+        .style
+        .rules
+        .as_ref()
+        .iter()
+        .rev()
+        .filter(|rule| rule.conditions.as_ref().is_empty())
+        .find_map(|rule| {
+            rule.declarations.as_ref().iter().rev().find_map(|declaration| match declaration {
+                azul_css::css::CssDeclaration::Static(P::Width(css::CssPropertyValue::Exact(LayoutWidth::Px(px)))) => {
+                    px.to_pixels_absolute().into_option()
+                }
+                _ => None,
+            })
+        })
+}
+
+/// The width of the lead of a tab with groups across, in px.
+fn lead_px(location: &Dom) -> f32 {
+    declared_width_px(location).unwrap_or(LEAD_DEFAULT_PX)
+}
+
+/// The block that leads the groups of a tab in the band: as wide as the lead declares, as tall as the band.
+fn lead_host(location: Dom) -> Dom {
+    let width = lead_px(&location);
+    Dom::create_div()
+        .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_LOCATION))
+        .with_css(&format!(
+            "display: flex; flex-direction: column; box-sizing: border-box; width: {width}px; height: 100%; \
+             flex-shrink: 0; overflow: hidden;"
+        ))
         .with_child(location)
 }
 

@@ -108,7 +108,7 @@ impl View {
 pub const ZOOM_MIN: f32 = 50.0;
 pub const ZOOM_MAX: f32 = 200.0;
 
-/// The ribbon's tabs (keys of the resources): File shows the location, the rest are bands.
+/// The ribbon's tabs (keys of the resources): File shows the location, Home the three rows, the rest are bands.
 pub static TABS: [&str; 6] = [
     "azwriter-tab-file",
     "azwriter-tab-home",
@@ -121,8 +121,8 @@ pub static TABS: [&str; 6] = [
 /// The icons of the tabs, where a phone's pills are icons (the same order as [`TABS`]).
 pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "view_quilt", "rate_review", "visibility"];
 
-/// The tab the window starts on: File, the location of the document (the wireframe's first tab).
-pub const START_TAB: usize = 0;
+/// The tab the window starts on: Home, the three rows of the band.
+pub const START_TAB: usize = 1;
 
 /// Everything AzWriter knows.
 pub struct AppState {
@@ -344,6 +344,8 @@ pub enum Command {
     Quick(Quick),
     RibbonTab(usize),
     OpenBackstage(BackstagePage),
+    /// Mod+F: the keyboard goes to the search bar of the Home tab.
+    FocusSearch,
     CloseBackstage,
     NewDocument,
     /// Shows open document `index`.

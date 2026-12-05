@@ -1,4 +1,4 @@
-//! The File tab's band: where the person is, the document's title, the search line.
+//! The blocks of the first tabs: the location of File, and the band of Home: where the person is, the title, the search bar.
 
 use std::path::PathBuf;
 

@@ -1,23 +1,32 @@
-//! The band of the File tab, the same three rows as in the other document apps:
+//! The two blocks of the ribbon's first tabs.
+//!
+//! The File tab shows the location (azul's `LocationBar`): "Presentations" as the parent line, the shown deck's title big and bold under
+//! it. The crumb opens the list of decks and the `...` beside the title opens File's other pages (Info, New, Open, Save, Export, Close),
+//! the backstage. The title is renamed in the band of the Home tab.
+//!
+//! The Home tab shows the band, the same three rows as in the other document apps:
 //!
 //! - where the person is: "Slide 3 of 11";
 //! - the title of the shown deck, big and editable with a pencil (Enter or leaving the line gives the deck the title typed, one undo step,
 //!   and the sidebar's row follows; Escape gives it up);
-//! - the search line, which also takes `/commands` (`ui_search`).
+//! - the search bar, which also takes `/commands` (`ui_search`).
 //!
-//! At the side of the two rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo), and the dots that open
-//! File's other pages (Info, New, Open, Save, Export, Close), the backstage.
+//! At the side of the two rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo). On a desktop the
+//! groups of the Home tab follow the band.
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, RefAny, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
-        TextInputOnVirtualKeyDownCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, LocationOnEventCallbackType, RefAny, TextInputOnFocusLostCallbackType,
+        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, Update,
     },
     dom::{Dom, VirtualKeyCode},
-    widgets::{OnTextInputReturn, TextInputState, TextInputValid},
+    widgets::{
+        LocationBar, LocationCrumb, LocationEvent, LocationEventKind, OnTextInputReturn, TextInputState, TextInputValid,
+    },
 };
 use azul_appkit::{
-    edit_line::{band_button, button_grid, home_band, where_line, EditLine, EditLineSize},
+    edit_line::band_button,
+    home_band::{Binding, HomeBand, Row, LEAD_PX},
     l10n::{t, t_args, Arg},
 };
 
@@ -26,6 +35,9 @@ use crate::{
     commands::on_command,
     ids, ui_search,
 };
+
+/// The tag of the "Presentations" crumb.
+const PRESENTATIONS: usize = 1;
 
 /// What the band names: the title of the shown deck. With nothing open it is the app's own name.
 #[must_use]
@@ -92,33 +104,50 @@ extern "C" fn on_title_blur(mut data: RefAny, mut info: CallbackInfo, _state: Te
     crate::commands::run(&mut data, Command::Rename(typed), &mut info)
 }
 
-/// The band of the File tab.
+/// The location block of the File tab.
+#[must_use]
+pub(crate) fn location(app: &RefAny, st: &AppState) -> Dom {
+    LocationBar::create(place(st))
+        .with_parent(LocationCrumb::create(t("azshow-location-presentations"), PRESENTATIONS))
+        .with_editable(false)
+        .with_more(true)
+        .with_on_event(app.clone(), on_location as LocationOnEventCallbackType)
+        .dom()
+}
+
+/// The block's reports: the crumb opens the list of decks, `...` File's other pages.
+extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: LocationEvent) -> Update {
+    let cmd = match event.kind {
+        LocationEventKind::CrumbClicked if event.tag == PRESENTATIONS => Command::OpenBackstage(BackstagePage::Open),
+        LocationEventKind::MoreClicked => Command::OpenBackstage(BackstagePage::Info),
+        _ => return Update::DoNothing,
+    };
+    crate::commands::run(&mut data, cmd, &mut info)
+}
+
+/// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
 pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     let open = st.editor().is_some();
-    let title = EditLine::create(ids::TITLE.as_str(), &place(st), "azshow-deck-title")
-        .with_size(EditLineSize::Big)
-        .with_weight(700)
+    let title = Binding::create(ids::TITLE.as_str(), &place(st), "azshow-deck-title")
         .with_pencil(open)
         .with_on_text(app.clone(), on_title_text as TextInputOnTextInputCallbackType)
         .with_on_key(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
-        .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType)
-        .dom(phone);
-    // The four buttons of the grid are what the rail has at hand for a slide; the dots open File's other pages.
-    let grid = button_grid(
-        vec![
+        .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType);
+    // The four buttons of the grid are what the rail has at hand for a slide.
+    let band = HomeBand::create(ids::BAND.as_str(), Row::Text(where_text(st)), Row::Edit(title), ui_search::search(app, st))
+        .with_buttons(vec![
             band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), phone),
             band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, phone),
             band_icon(app, "play_arrow", "azshow-quick-play", Command::StartShow { from_current: false }, phone),
             band_icon(app, "undo", "azshow-undo", Command::Undo, phone),
-        ],
-        phone,
-    );
-    let side = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0;")
-        .with_child(grid)
-        .with_child(band_icon(app, "more_horiz", "azshow-page-info", Command::OpenBackstage(BackstagePage::Info), phone));
-    home_band(ids::BAND.as_str(), vec![where_line(&where_text(st), phone), title], side, ui_search::search(app, st))
+        ])
+        .with_phone(phone);
+    if phone {
+        band.dom()
+    } else {
+        band.with_width(LEAD_PX).dom()
+    }
 }
 
 #[cfg(test)]

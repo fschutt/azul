@@ -179,6 +179,66 @@ fn a_tab_with_a_location_shows_it_in_the_band_instead_of_groups() {
     assert!(groups.iter().all(|k| !has_class(k, RIBBON_LOCATION_CLASS)));
 }
 
+/// A tab of `groups` groups of three large buttons, led by a block that declares `width` px (`None`: no width).
+fn led(width: Option<f32>, groups: usize, style: TabStyle) -> Ribbon {
+    let mut lead = Dom::create_div()
+        .with_ids_and_classes(azul_core::dom::IdOrClassVec::from_vec(vec![Class(s("test-lead"))]));
+    if let Some(width) = width {
+        lead = lead.with_css(&format!("width: {width}px;"));
+    }
+    let mut tab = RibbonTab::new(s("Home")).with_location(lead);
+    for i in 0..groups {
+        tab.add_group(group(&format!("Group {i}"), 3));
+    }
+    Ribbon::new(RibbonTabVec::from_vec(vec![tab])).with_tab_style(style).with_theme(UiTheme::Flat)
+}
+
+/// The width the node declares, in px.
+fn width_of(node: &Dom) -> Option<f32> {
+    declared(node).iter().rev().find_map(|p| match p {
+        CssProperty::Width(v) => v.get_property().and_then(|w| match w {
+            LayoutWidth::Px(px) => Some(px.number.get()),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_location_leads_the_groups_of_its_tab() {
+    let dom = led(Some(300.0), 2, TabStyle::Pills).dom_desktop();
+    let kids = child_with(&dom, CONTENT).children.as_ref();
+    assert!(has_class(&kids[0], RIBBON_LOCATION_CLASS), "the lead comes first");
+    assert!(has_class(&kids[0].children.as_ref()[0], "test-lead"), "the app's block inside");
+    assert_eq!(width_of(&kids[0]), Some(300.0), "as wide as the block declares");
+    assert_eq!(kids.iter().filter(|k| has_class(k, GROUP)).count(), 2, "the groups follow it");
+    assert!(kids[1..].iter().all(|k| !has_class(k, RIBBON_LOCATION_CLASS)));
+}
+
+#[test]
+fn a_lead_that_declares_no_width_is_360_px_wide() {
+    let dom = led(None, 1, TabStyle::Pills).dom_desktop();
+    let kids = child_with(&dom, CONTENT).children.as_ref();
+    assert_eq!(width_of(&kids[0]), Some(360.0));
+}
+
+#[test]
+fn a_lead_takes_room_from_the_groups_of_a_desktop() {
+    let groups_beside = |lead: f32| {
+        let dom = led(Some(lead), 2, TabStyle::Pills).with_available_width(600.0).dom_desktop();
+        child_with(&dom, CONTENT).children.as_ref()[1..].to_vec()
+    };
+    assert_ne!(groups_beside(400.0), groups_beside(10.0), "beside a wide lead the groups give way");
+}
+
+#[test]
+fn a_phone_scrolls_a_lead_and_its_groups_where_they_are_wider_than_the_room() {
+    let wide = led(Some(400.0), 2, TabStyle::TouchPills).with_available_width(500.0).dom_desktop();
+    assert_eq!(fades_of(child_with(&wide, CONTENT)), 2, "the lead and the groups together are wider than 500 px");
+    let room = led(Some(100.0), 1, TabStyle::TouchPills).with_available_width(2000.0).dom_desktop();
+    assert_eq!(fades_of(child_with(&room, CONTENT)), 0, "and none where they fit");
+}
+
 #[test]
 fn a_tab_asks_for_no_location_and_no_icon_until_told() {
     let tab = RibbonTab::new(s("Home"));

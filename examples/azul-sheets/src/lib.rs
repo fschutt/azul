@@ -54,6 +54,7 @@ pub mod storage;
 mod ui_chart;
 mod ui_commands;
 mod ui_frame;
+mod ui_location;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
@@ -100,7 +101,7 @@ use azul::{
     },
 };
 use azul_appkit::{
-    edit_line::{EditLine, EditLineSize},
+    home_band::{Binding, HomeBand, Row},
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
     ribbon::{column, group, icon_button, large, row, small, toggle, RibbonCommand},
     shell,
@@ -183,6 +184,9 @@ pub const BACKSTAGE_ITEMS: [&str; 9] = [
 ];
 /// "Options" in [`BACKSTAGE_ITEMS`].
 pub const OPTIONS_PANE: usize = 7;
+
+/// The tab the window starts on: Home, the three rows of the band.
+const START_TAB: usize = 1;
 
 /// A side panel over the grid's right edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,7 +415,7 @@ impl AppState {
             },
             screen: Screen::Workbook,
             backstage_pane: 0,
-            ribbon_tab: 0,
+            ribbon_tab: START_TAB,
             name_box: None,
             renaming: None,
             panel: Panel::None,
@@ -1616,6 +1620,8 @@ pub enum Action {
     CancelEdit,
     /// The dots of the File band: the File pages (the backstage).
     FilePages,
+    /// Mod+F: the keyboard goes to the search bar of the Home tab. `/find` still opens the find pane.
+    FocusSearch,
     /// The chart pane's Export as PDF: the chart of the selected range on a page.
     ExportChartPdf,
 }
@@ -1895,13 +1901,15 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
             ),
         ],
     );
-    // File (tab 0) is the selected range and the formula in two rows, with the editing buttons; the other tabs are the bands
+    // File (tab 0) is the location of the workbook. Home (tab 1) is the three rows: on a phone they are the whole tab, on a desktop the
+    // groups follow them. The other tabs are the bands.
     let file = RibbonTab::create(label("azsheets-tab-file"))
         .with_icon("folder")
-        .with_location(band(s, app, strip.phone));
+        .with_location(crate::ui_location::location(s, app));
+    let home = if strip.phone { tab("azsheets-tab-home", Vec::new()) } else { home };
     let tabs = vec![
         file,
-        home.with_icon("home"),
+        home.with_icon("home").with_location(band(s, app, strip.phone)),
         insert.with_icon("add_circle"),
         formulas.with_icon("functions"),
         data.with_icon("table_chart"),
@@ -1969,12 +1977,14 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
     )
 }
 
-/// The File tab's band (tab 0), three rows as in the wireframe.
+/// The Home tab's band, three rows.
 ///
 /// - The selected range, small, in a fixed-width face, with a pencil.
 /// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
 ///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages.
-/// - A search line for the sheet.
+/// - A search bar for the sheet. A line that starts with a slash is a command.
+///
+/// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.
 ///
 /// The function catalogue is the rail's button, and the sum is the rail's too; both are here for a mouse as well.
 fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
@@ -1987,29 +1997,12 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         s.cache.input(at.row, at.column)
     };
     let reporting = |which: Field| RefAny::new(FieldRef { app: app.clone(), field: which });
-    let address = EditLine::create(ids::NAME_BOX.as_str(), &range, "azsheets-name-box")
-        .with_size(EditLineSize::Small)
-        .with_monospace(true)
-        .with_accent(true)
-        .with_on_text(reporting(Field::NameBox), on_field_text as TextInputOnTextInputCallbackType)
-        .with_on_key(reporting(Field::NameBox), on_field_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom(phone);
-    let content = EditLine::create(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar")
-        .with_size(EditLineSize::Big)
-        .with_weight(700)
-        .with_on_text(reporting(Field::Formula), on_field_text as TextInputOnTextInputCallbackType)
-        .with_on_key(reporting(Field::Formula), on_field_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom(phone);
+    let binding = |id: &str, text: &str, name: &str, which: Field| {
+        Binding::create(id, text, name)
+            .with_on_text(reporting(which), on_field_text as TextInputOnTextInputCallbackType)
+            .with_on_key(reporting(which), on_field_key as TextInputOnVirtualKeyDownCallbackType)
+    };
     let idle = (!editing).then_some("azsheets-not-editing");
-    let grid = azul_appkit::edit_line::button_grid(
-        vec![
-            band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
-            band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone),
-            band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
-            band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
-        ],
-        phone,
-    );
     let search = azul_appkit::edit_line::search_line(
         ids::SEARCH.as_str(),
         &s.find,
@@ -2018,7 +2011,24 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         (reporting(Field::Search), on_field_text as TextInputOnTextInputCallbackType),
         (reporting(Field::Search), on_field_key as TextInputOnVirtualKeyDownCallbackType),
     );
-    azul_appkit::edit_line::home_band(ids::FORMULA_ROW.as_str(), vec![address, content], grid, search)
+    let band = HomeBand::create(
+        ids::FORMULA_ROW.as_str(),
+        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
+        Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
+        search,
+    )
+    .with_buttons(vec![
+        band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
+        band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone),
+        band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
+        band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
+    ])
+    .with_phone(phone);
+    if phone {
+        band.dom()
+    } else {
+        band.with_width(azul_appkit::home_band::LEAD_PX).dom()
+    }
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
@@ -3077,6 +3087,10 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
                 Post::None,
             );
         }
+        Action::FocusSearch => {
+            s.ribbon_tab = START_TAB;
+            azul_appkit::edit_line::focus_field_later(info, ids::SEARCH.as_str());
+        }
         Action::Find | Action::Replace => {
             s.panel = Panel::Find;
             s.show_replace = action == Action::Replace;
@@ -3778,7 +3792,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Some(VirtualKeyCode::B) if command => Some(Action::Bold),
         Some(VirtualKeyCode::I) if command => Some(Action::Italic),
         Some(VirtualKeyCode::U) if command => Some(Action::Underline),
-        Some(VirtualKeyCode::F) if command => Some(Action::Find),
+        Some(VirtualKeyCode::F) if command => Some(Action::FocusSearch),
         Some(VirtualKeyCode::H) if command => Some(Action::Replace),
         Some(VirtualKeyCode::Key1) if command => Some(Action::FormatCells(0)),
         Some(VirtualKeyCode::F9) => Some(Action::CalculateNow),

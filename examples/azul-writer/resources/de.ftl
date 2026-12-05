@@ -19,6 +19,7 @@ azwriter-shortcut-code = Code im Text
 azwriter-shortcut-styles = Normaler Text / Überschrift 1 - 3
 azwriter-shortcut-lists = Nummerierte / Aufzählungs- / Checkliste
 azwriter-shortcut-indent = Einen Listeneintrag einrücken / ausrücken
+azwriter-shortcut-search = Suchleiste, dann / für Befehle
 azwriter-shortcut-escape = Datei verlassen, Info schließen
 azwriter-shortcut-next-pane = Der nächste Bereich
 azwriter-version = Version { $version }

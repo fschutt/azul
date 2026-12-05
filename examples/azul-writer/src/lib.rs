@@ -99,12 +99,13 @@ pub const ABOUT: AboutInfo = AboutInfo {
     app_folder: storage::APP_FOLDER,
 };
 
-pub const SHORTCUTS: [Shortcut; 15] = [
+pub static SHORTCUTS: [Shortcut; 16] = [
     Shortcut::new("azwriter-shortcut-document", "Mod+N", "azwriter-new-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+O", "azwriter-open-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+S", "azwriter-save"),
     Shortcut::new("azwriter-shortcut-document", "Mod+W", "azwriter-close-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+P", "azwriter-export-pdf"),
+    Shortcut::new("azwriter-shortcut-document", "Mod+F", "azwriter-shortcut-search"),
     Shortcut::new("azwriter-group-editing", "Mod+Z", "azwriter-undo"),
     Shortcut::new("azwriter-group-editing", "Mod+Shift+Z / Mod+Y", "azwriter-redo"),
     Shortcut::new("azwriter-group-editing", "Mod+B / Mod+I / Mod+U", "azwriter-shortcut-bold"),
@@ -583,6 +584,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         (VirtualKeyCode::O, true, false) => Command::OpenBackstage(BackstagePage::Open),
         (VirtualKeyCode::P, true, false) => Command::ExportPdf,
         (VirtualKeyCode::W, true, false) => Command::CloseDocument,
+        (VirtualKeyCode::F, true, false) => Command::FocusSearch,
         (VirtualKeyCode::Escape, false, _) if about_open => {
             if let Some(mut st) = data.downcast_mut::<AppState>() {
                 st.about_open = false;

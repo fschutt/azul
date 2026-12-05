@@ -1,302 +1,302 @@
 [
- {
-  "name": "azsheets_band_phone",
-  "only_on": [
-   "linux",
-   "windows",
-   "macos"
-  ],
-  "description": "AzSheets on a Pixel 8: the File band (the range small, the content big, four buttons of one size, the search line) is exactly as tall as the band of the Home tab (106 px). A phone has no sheet tab strip, no status bar and no column letters or row numbers; the selection carries its address. One picture of each, and one with B3 selected.",
-  "steps": [
-   {
-    "op": "set_display_preset",
-    "preset": "pixel8"
-   },
-   {
-    "op": "resize",
-    "width": 412,
-    "height": 915
-   },
-   {
-    "op": "set_mode",
-    "mode": "light"
-   },
-   {
-    "op": "set_theme",
-    "theme": "flora"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "assert_layout",
-    "selector": ".__azul-native-ribbon-content",
-    "property": "height",
-    "expected": 106.0,
-    "tolerance": 3.0
-   },
-   {
-    "op": "assert_not_exists",
-    "selector": "#__azsheets_sheet-tabs"
-   },
-   {
-    "op": "assert_not_exists",
-    "selector": ".__azul-native-statusbar"
-   },
-   {
-    "op": "assert_not_exists",
-    "selector": ".__azul-native-cell-grid-header"
-   },
-   {
-    "op": "assert_exists",
-    "selector": ".__azul-native-cell-grid-address"
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "selector": "#__azsheets_grid"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "key_down",
-    "key": "Home",
-    "modifiers": {
-     "ctrl": true
-    }
-   },
-   {
-    "op": "key_up",
-    "key": "Home"
-   },
-   {
-    "op": "key_down",
-    "key": "Down"
-   },
-   {
-    "op": "key_up",
-    "key": "Down"
-   },
-   {
-    "op": "key_down",
-    "key": "Down"
-   },
-   {
-    "op": "key_up",
-    "key": "Down"
-   },
-   {
-    "op": "key_down",
-    "key": "Right"
-   },
-   {
-    "op": "key_up",
-    "key": "Right"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "selector": ".__azul-native-tabs-icon-pill:nth-child(2)"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "assert_layout",
-    "selector": ".__azul-native-ribbon-content",
-    "property": "height",
-    "expected": 106.0,
-    "tolerance": 3.0
-   },
-   {
-    "op": "take_screenshot"
-   }
-  ]
- },
- {
-  "name": "azsheets_band_desktop",
-  "only_on": [
-   "linux",
-   "windows",
-   "macos"
-  ],
-  "description": "AzSheets on a desktop (1280 x 800): the File band and the Home band are both 106 px tall; the sheet tab strip, the status bar and the column letters and row numbers stay on a desktop, and the selection has no address label.",
-  "steps": [
-   {
-    "op": "set_display_preset",
-    "preset": "off"
-   },
-   {
-    "op": "resize",
-    "width": 1280,
-    "height": 800
-   },
-   {
-    "op": "set_mode",
-    "mode": "light"
-   },
-   {
-    "op": "set_theme",
-    "theme": "flora"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "assert_layout",
-    "selector": ".__azul-native-ribbon-content",
-    "property": "height",
-    "expected": 106.0,
-    "tolerance": 3.0
-   },
-   {
-    "op": "assert_exists",
-    "selector": "#__azsheets_sheet-tabs"
-   },
-   {
-    "op": "assert_exists",
-    "selector": ".__azul-native-statusbar"
-   },
-   {
-    "op": "assert_exists",
-    "selector": ".__azul-native-cell-grid-header"
-   },
-   {
-    "op": "assert_not_exists",
-    "selector": ".__azul-native-cell-grid-address"
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "selector": "#__azsheets_grid"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "key_down",
-    "key": "Home",
-    "modifiers": {
-     "ctrl": true
-    }
-   },
-   {
-    "op": "key_up",
-    "key": "Home"
-   },
-   {
-    "op": "key_down",
-    "key": "Down"
-   },
-   {
-    "op": "key_up",
-    "key": "Down"
-   },
-   {
-    "op": "key_down",
-    "key": "Down"
-   },
-   {
-    "op": "key_up",
-    "key": "Down"
-   },
-   {
-    "op": "key_down",
-    "key": "Right"
-   },
-   {
-    "op": "key_up",
-    "key": "Right"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "text": "HOME"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "assert_layout",
-    "selector": ".__azul-native-ribbon-content",
-    "property": "height",
-    "expected": 106.0,
-    "tolerance": 3.0
-   },
-   {
-    "op": "take_screenshot"
-   }
-  ]
- }
+  {
+    "name": "azsheets_band_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets on a Pixel 8: the Home band (the range small, the content big, four buttons of one size, the search bar) is exactly as tall as the band of the File tab (106 px). A phone has no sheet tab strip, no status bar and no column letters or row numbers; the selection carries its address. One picture of each, and one with B3 selected.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azsheets_sheet-tabs"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-statusbar"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-cell-grid-header"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-cell-grid-address"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azsheets_grid"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Home",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Home"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Right"
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(1)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azsheets_band_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets on a desktop (1280 x 800): the Home band (the three rows, then the groups) and the File band are both 106 px tall; the sheet tab strip, the status bar and the column letters and row numbers stay on a desktop, and the selection has no address label.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azsheets_sheet-tabs"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-statusbar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-cell-grid-header"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-cell-grid-address"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azsheets_grid"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Home",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Home"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "key_down",
+        "key": "Right"
+      },
+      {
+        "op": "key_up",
+        "key": "Right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "FILE"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
 ]

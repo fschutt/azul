@@ -19,6 +19,7 @@ azwriter-shortcut-code = Inline code
 azwriter-shortcut-styles = Normal text / heading 1 - 3
 azwriter-shortcut-lists = Numbered / bulleted / check list
 azwriter-shortcut-indent = Indent / outdent a list item
+azwriter-shortcut-search = Search bar, then / for commands
 azwriter-shortcut-escape = Leave File, close About
 azwriter-shortcut-next-pane = The next pane
 azwriter-version = Version { $version }

@@ -14,11 +14,13 @@
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, RefAny, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
-        TextInputOnVirtualKeyDownCallbackType, Update,
+        TextInputOnVirtualKeyDownCallbackType, TimerCallbackInfo, TimerCallbackReturn, Update,
     },
     css::{Css, CssDeclaration, CssPropertyWithConditions},
     dom::{Dom, DomId, DomNodeId, FocusTarget},
     str::String as AzString,
+    task::{Timer, TimerId},
+    time::{Duration, SystemTimeDiff},
     vec::CssPropertyWithConditionsVec,
     widgets::{Button, ButtonType, TextInput},
 };
@@ -48,15 +50,42 @@ struct FocusRef {
     id: String,
 }
 
+/// How long a focus waits after the command that built the window again, in milliseconds. A focus before the new layout stands would go
+/// to a node of the old one.
+pub const FOCUS_DELAY_MS: u64 = 80;
+
+/// The keyboard goes to the field with the DOM `id` now. `false`: there is no such field in the window.
+pub fn focus_field(info: &mut CallbackInfo, id: &str) -> bool {
+    let dom = DomId { inner: 0 };
+    let node = info.get_node_id_by_id_attribute(dom, AzString::from(id));
+    if node.into_raw() == 0 {
+        return false;
+    }
+    info.set_focus(FocusTarget::Id(DomNodeId { dom, node }));
+    true
+}
+
+/// The keyboard goes to the field with the DOM `id` once the window is built again: a command that shows the field (it switches a tab to
+/// it) asks for the focus here and returns `Update::RefreshDom`.
+pub fn focus_field_later(info: &mut CallbackInfo, id: &str) {
+    let wait = || Duration::System(SystemTimeDiff::from_millis(FOCUS_DELAY_MS));
+    let timer = Timer::create(RefAny::new(FocusRef { id: id.to_string() }), on_focus_tick, info.get_system_time_fn())
+        .with_delay(wait())
+        .with_interval(wait());
+    info.add_timer(TimerId::unique(), timer);
+}
+
+extern "C" fn on_focus_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    if let Some(id) = data.downcast_ref::<FocusRef>().map(|r| r.id.clone()) {
+        focus_field(&mut info.callback_info, &id);
+    }
+    TimerCallbackReturn::terminate_unchanged()
+}
+
 /// The pencil was tapped: the field takes the keyboard.
 extern "C" fn on_pencil(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(id) = data.downcast_ref::<FocusRef>().map(|r| r.id.clone()) else {
-        return Update::DoNothing;
-    };
-    let dom = DomId { inner: 0 };
-    let node = info.get_node_id_by_id_attribute(dom, AzString::from(id.as_str()));
-    if node.into_raw() != 0 {
-        info.set_focus(FocusTarget::Id(DomNodeId { dom, node }));
+    if let Some(id) = data.downcast_ref::<FocusRef>().map(|r| r.id.clone()) {
+        focus_field(&mut info, &id);
     }
     Update::DoNothing
 }

@@ -700,16 +700,22 @@ fn format_tab(app: &RefAny, ed: &Editor) -> RibbonTab {
     tab
 }
 
-/// The tabs for the app's state: File (the location of the deck), the four bands, and the
-/// contextual Format tab while something is selected.
+/// The tabs for the app's state: File (the location of the deck), Home (the three rows of the band, and on a desktop the groups after
+/// them), the three other bands, and the contextual Format tab while something is selected.
 fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool) -> Vec<RibbonTab> {
     let ed = st.editor();
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
-        .with_location(ui_location::band(app, st, phone));
+        .with_location(ui_location::location(app, st));
+    // A phone's Home is the band alone: the rail has the formatting and the search bar the `/commands`.
+    let home = if phone {
+        RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])
+    } else {
+        home_tab(app, ed)
+    };
     let mut tabs = vec![
         file,
-        home_tab(app, ed),
+        home.with_location(ui_location::band(app, st, phone)),
         insert_tab(app),
         design_tab(app, ed),
         present_tab(app, st, monitors),

@@ -33,14 +33,23 @@ fn the_ribbon_has_file_home_insert_design_and_present() {
 }
 
 #[test]
-fn file_is_the_location_and_the_others_are_bands() {
+fn file_is_the_location_home_leads_its_groups_with_the_band_and_the_others_are_bands() {
     let st = state();
     let tabs = tabs(&RefAny::new(()), &st, &[], false);
     assert!(tabs[0].location.is_some(), "File shows the location of the deck");
     assert!(tabs[0].groups.as_slice().is_empty());
-    for tab in &tabs[1..] {
+    assert!(tabs[1].location.is_some() && !tabs[1].groups.as_slice().is_empty(), "Home: the band, then the groups");
+    for tab in &tabs[2..] {
         assert!(tab.location.is_none() && !tab.groups.as_slice().is_empty(), "{}", tab.label.as_str());
     }
+}
+
+#[test]
+fn on_a_phone_home_is_the_band_alone() {
+    let st = state();
+    let tabs = tabs(&RefAny::new(()), &st, &[], true);
+    assert!(tabs[1].location.is_some() && tabs[1].groups.as_slice().is_empty(), "Home: the band and nothing after it");
+    assert!(tabs[0].location.is_some());
 }
 
 #[test]

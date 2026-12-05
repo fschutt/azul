@@ -17,7 +17,8 @@ use azul::{
 use azul_appkit::{docs, flow, ui as kit, FileJob};
 
 use crate::{
-    app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, ZOOM_MAX, ZOOM_MIN},
+    app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, START_TAB, ZOOM_MAX, ZOOM_MIN},
+    ids,
     model::{self, DocumentModel},
     paginate, place, storage,
 };
@@ -326,6 +327,11 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
         }
         Command::RibbonTab(index) => {
             st.ribbon_tab = index;
+            Update::RefreshDom
+        }
+        Command::FocusSearch => {
+            st.ribbon_tab = START_TAB;
+            azul_appkit::edit_line::focus_field_later(info, ids::SEARCH.as_str());
             Update::RefreshDom
         }
         Command::OpenBackstage(page) => {
