@@ -310,8 +310,8 @@ fn bilinear_with<const C: usize, F: Fn(i32, i32) -> [u8; C]>(
     let mut out = [0u8; C];
     for c in 0..C {
         let top = f32::from(p00[c]).mul_add(1.0 - tx, f32::from(p10[c]) * tx);
-        let bot = f32::from(p01[c]) * (1.0 - tx) + f32::from(p11[c]) * tx;
-        out[c] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
+        let bot = f32::mul_add(f32::from(p11[c]), tx, f32::from(p01[c]) * (1.0 - tx));
+        out[c] = bot.mul_add(ty, top * (1.0 - ty)).round().clamp(0.0, 255.0) as u8;
     }
     out
 }

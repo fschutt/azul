@@ -1623,8 +1623,7 @@ impl StyledDom {
             .downcast_mut()
             .compact_cache
             .as_ref()
-            .map(|c| c.prev_font_hashes.clone())
-            .unwrap_or_default();
+            .map_or_default(|c| c.prev_font_hashes.clone());
         let compact = self
             .css_property_cache
             .downcast_mut()
@@ -2022,8 +2021,7 @@ impl StyledDom {
             .downcast_mut()
             .compact_cache
             .as_ref()
-            .map(|c| c.prev_font_hashes.clone())
-            .unwrap_or_default();
+            .map_or_default(|c| c.prev_font_hashes.clone());
         let states = self.node_states();
         let compact = self
             .css_property_cache
@@ -2711,8 +2709,7 @@ impl StyledDom {
             .downcast_mut()
             .compact_cache
             .as_ref()
-            .map(|c| c.prev_font_hashes.clone())
-            .unwrap_or_default();
+            .map_or_default(|c| c.prev_font_hashes.clone());
         self.css_property_cache.downcast_mut().compact_cache = None;
         let compact = self
             .css_property_cache
@@ -2966,10 +2963,9 @@ impl StyledDom {
         lost: Option<NodeId>,
         gained: Option<NodeId>,
     ) -> (Vec<NodeId>, Vec<NodeId>) {
-        let old_chain = lost.map(|n| self.self_and_ancestors(n)).unwrap_or_default();
+        let old_chain = lost.map_or_default(|n| self.self_and_ancestors(n));
         let new_chain = gained
-            .map(|n| self.self_and_ancestors(n))
-            .unwrap_or_default();
+            .map_or_default(|n| self.self_and_ancestors(n));
         let dropped = old_chain
             .iter()
             .copied()

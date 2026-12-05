@@ -4690,7 +4690,7 @@ struct PreviewNode {
     tag: &'static str,
     attrs: &'static [(&'static str, &'static str)],
     text: &'static str,
-    children: &'static [PreviewNode],
+    children: &'static [Self],
 }
 
 impl PreviewNode {
@@ -5000,8 +5000,7 @@ fn builtin_dom(tag: &str, data: &ComponentDataModel, example: bool) -> Dom {
         .example();
     let own = data
         .get_default_string("text")
-        .map(|t| prepare_string(t.as_str()))
-        .unwrap_or_default();
+        .map_or_default(|t| prepare_string(t.as_str()));
     let text = if own.is_empty() {
         example_text.to_string()
     } else {
@@ -6036,7 +6035,7 @@ fn parse_svg_points(pts: &str, close: bool) -> Option<crate::svg::SvgMultiPolygo
     }
     let mut elements = Vec::new();
     let points: Vec<azul_css::props::basic::SvgPoint> = nums
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| azul_css::props::basic::SvgPoint { x: c[0], y: c[1] })
         .collect();
     for w in points.windows(2) {

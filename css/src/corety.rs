@@ -519,7 +519,7 @@ impl AzString {
 
             let byte_slice = core::slice::from_raw_parts(ptr, len);
             let code_units: Vec<u16> = byte_slice
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|chunk| from_bytes([chunk[0], chunk[1]]))
                 .collect();
 
