@@ -1,0 +1,132 @@
+# doc/storage_pages/storage_server.toml
+# All text in this file is public. Owner reviews every sentence.
+
+[[image]]
+id = "images"
+file = "images.webp"
+alt = "The Images page lists the versions of one server image, each with its state and its next step."
+width = 675
+height = 203
+
+[[image]]
+id = "drives"
+file = "drives.webp"
+alt = "The Connections page counts active drives, signups and cancellations, and the devices in use."
+width = 677
+height = 211
+
+[[image]]
+id = "overview"
+file = "overview.webp"
+alt = "The Overview page lists one open problem and three servers with their state, role and release."
+width = 680
+height = 255
+
+[[image]]
+id = "disks"
+file = "disks.webp"
+alt = "The Disks page draws each disk as a colored box, grouped by server."
+width = 625
+height = 604
+
+[[image]]
+id = "releases"
+file = "releases.webp"
+alt = "The Releases page shows the release each server runs, with buttons to roll out, halt, resume and roll back."
+width = 630
+height = 522
+
+[[image]]
+id = "runbooks"
+file = "runbooks.webp"
+alt = "The Runbooks page lists runbooks for daily work and for problems, each with a Start button."
+width = 755
+height = 281
+
+[[feature]]
+id = "one-image"
+name = "One image for every server"
+text = [
+    "Every server boots the same image for its processor type.",
+    "You verify, activate and roll out new images from one page.",
+]
+image = "images"
+
+[[feature]]
+id = "sell-storage"
+name = "Sell storage to your customers"
+text = [
+    "Sell storage to your own customers, up to what your disks hold.",
+    "AzCtl counts their drives, signups and cancellations.",
+]
+image = "drives"
+
+[[feature]]
+id = "white-label"
+name = "White label"
+text = [
+    "Offer the storage under your own name and domain.",
+    "Links your customers share carry your domain.",
+]
+status = "planned"
+
+[[feature]]
+id = "tape"
+name = "Tape for cold data"
+text = [
+    "Keep SSDs, hard disks and tape in one cluster.",
+    "Cold data moves to tape by itself and is copied back to disk when read.",
+]
+status = "planned"
+
+[[feature]]
+id = "udp-floods"
+name = "Protection against UDP floods"
+text = [
+    "Servers drop flood traffic early, so real clients keep working.",
+]
+status = "planned"
+
+[[feature]]
+id = "fleet"
+name = "The whole fleet in one app"
+text = [
+    "The Overview page lists every server with its state, role and release.",
+    "Open problems show at the top.",
+]
+image = "overview"
+
+[[feature]]
+id = "disks"
+name = "Every disk at a glance"
+text = [
+    "AzCtl draws every disk as a box, colored by its state.",
+    "When a disk fails, the cluster rebuilds its data on the other disks.",
+]
+image = "disks"
+
+[[feature]]
+id = "offsite-copy"
+name = "A copy at another provider"
+text = [
+    "Each cluster copies all stored data to a storage service at another provider.",
+    "You can restore a lost server from this copy.",
+]
+
+[[feature]]
+id = "rollouts"
+name = "Releases one server at a time"
+text = [
+    "A release reaches one test server first, then one server at a time.",
+    "Halt, resume or roll back from the same page.",
+]
+image = "releases"
+
+[[feature]]
+id = "runbooks"
+name = "Runbooks beside every page"
+text = [
+    "AzCtl comes with runbooks for daily work and for outages.",
+    "A started runbook stays beside every page as a checklist.",
+]
+image = "runbooks"

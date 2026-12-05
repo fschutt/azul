@@ -45,3 +45,7 @@ pub fn build(api_text: &str, cases_text: &str) -> Result<Snippets, String> {
 pub fn embedded() -> Result<Snippets, String> {
     build(API_TEXT, USE_CASES_TEXT)
 }
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_test;
