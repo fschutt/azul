@@ -201,6 +201,19 @@
     }
   }
 
+  /* a Copy button on the XML of each card */
+  cards.forEach(function (card) {
+    var pane = card.querySelector('.wg-xml .wg-pane');
+    if (!pane) return;
+    var code = pane.querySelector('code');
+    var button = el('button', 'wg-copy', 'Copy');
+    button.type = 'button';
+    button.setAttribute('data-label', 'Copy');
+    button.setAttribute('aria-label', 'Copy the XML of ' + card.getAttribute('data-class'));
+    button.addEventListener('click', function () { copy(code.textContent, button); });
+    pane.appendChild(button);
+  });
+
   var visible = [];
   function refresh() {
     visible.forEach(show);

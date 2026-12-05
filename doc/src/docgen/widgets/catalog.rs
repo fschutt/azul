@@ -71,16 +71,16 @@ pub enum FieldType {
 impl FieldType {
     /// The type of the api.json type `ty`, or `None` if the page cannot show a field of it.
     fn of(ty: &str, version: &VersionData) -> Option<Self> {
-        Some(match ty {
-            "String" => Self::Text,
-            "bool" => Self::Bool,
-            "u32" | "u64" | "usize" | "i32" | "i64" => Self::Int(ty.to_string()),
-            "f32" | "f64" => Self::Float(ty.to_string()),
-            "StringVec" => Self::TextList,
-            "F32Vec" => Self::FloatList,
-            "ColorU" => Self::Color,
-            "Dom" => Self::Slot,
-            "DomVec" => Self::DomList,
+        match ty {
+            "String" => Some(Self::Text),
+            "bool" => Some(Self::Bool),
+            "u32" | "u64" | "usize" | "i32" | "i64" => Some(Self::Int(ty.to_string())),
+            "f32" | "f64" => Some(Self::Float(ty.to_string())),
+            "StringVec" => Some(Self::TextList),
+            "F32Vec" => Some(Self::FloatList),
+            "ColorU" => Some(Self::Color),
+            "Dom" => Some(Self::Slot),
+            "DomVec" => Some(Self::DomList),
             other => {
                 let (module, _, class) = version.find_class(other)?;
                 if let Some(variants) = unit_variants(class) {
@@ -101,7 +101,7 @@ impl FieldType {
                     class: other.to_string(),
                 })
             }
-        })
+        }
     }
 
     /// `true` for a field the instance gives as child elements, not as an attribute.
@@ -1151,7 +1151,7 @@ fn write_children(out: &mut String, nodes: &[XmlNodeChild], depth: usize) {
             }
             XmlNodeChild::Element(e) => {
                 out.push_str(&format!("{pad}<{}", e.node_type.as_str()));
-                for pair in e.attributes.as_ref() {
+                for pair in e.attributes.as_slice() {
                     out.push_str(&format!(
                         " {}=\"{}\"",
                         pair.key.as_str(),

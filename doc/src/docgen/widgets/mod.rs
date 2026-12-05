@@ -165,3 +165,7 @@ fn build_widget(
 #[cfg(test)]
 #[path = "render_test.rs"]
 mod render_test;
+
+#[cfg(test)]
+#[path = "snippets_check_test.rs"]
+mod snippets_check_test;

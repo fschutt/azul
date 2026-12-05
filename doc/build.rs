@@ -395,10 +395,10 @@ fn arm(
         return None;
     }
 
-    let ctx = format!("{}::{method}", class.name);
+    let call_context = format!("{}::{method}", class.name);
     let mut s = String::new();
     let _ = writeln!(s, "        ({:?}, {:?}) => {{", class.name, method);
-    let _ = writeln!(s, "            let mut __a = Args::new(args, {ctx:?});");
+    let _ = writeln!(s, "            let mut __a = Args::new(args, {call_context:?});");
     if !constructor {
         let _ = writeln!(
             s,

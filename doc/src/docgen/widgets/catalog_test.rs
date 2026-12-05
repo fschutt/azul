@@ -162,3 +162,21 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
         }
     }
 }
+
+#[test]
+fn every_card_links_to_an_entry_of_the_api_page() {
+    let api = api();
+    let latest = api.get_latest_version_str().expect("a version").to_string();
+    let page = crate::docgen::apidocs::generate_api_html(&api, &latest);
+    let catalog = load(&api);
+    let missing: Vec<&str> = catalog
+        .widgets
+        .iter()
+        .filter(|w| !page.contains(&format!("id=\"st.{}\"", w.class)))
+        .map(|w| w.class.as_str())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the API page has no entry for {missing:?}"
+    );
+}
