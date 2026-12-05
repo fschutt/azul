@@ -8,6 +8,9 @@
     site_screens.py pack <shots> <out>            the pictures of a run into <out>/<slug>/<platform>-<n>.webp and screens.json
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
     site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
+    site_screens.py explore <dir> <packages>      scenarios that look at apps with no scenes yet (AzMail,AzNotes): the first picture of each
+                                                  platform, and the HTML and the accessibility tree of the window in the log. Run them with
+                                                  `run`. The log names the ids, classes and texts a scene can click.
 
 A scene has a `key`: a stable word that a feature section of a page names. The key is unique on its platform and goes
 into screens.json. The file names are positional and can change when scenes are inserted, so a page uses the key.
@@ -408,6 +411,63 @@ def cmd_scenarios(m, out, only=None):
     print("%d scenarios in %s" % (len(plan), out))
 
 
+def cmd_explore(m, out, packages, platforms=PLATFORMS):
+    """Scenarios that look at apps: the window as a scene of each platform would have it, a picture, and the HTML and the
+    accessibility tree of the window printed into the log of the run. The slug of an app is its package in lowercase and
+    the scene id is the platform. An app without a phone build gets no phone scenario."""
+    out = pathlib.Path(out)
+    listed = demo_apps()
+    plan, errors = [], []
+    for package in packages:
+        entry = listed.get(package)
+        if entry is None:
+            errors.append("%s is not in scripts/demo_apps.toml" % package)
+            continue
+        if "linux" not in entry.get("platforms", []):
+            errors.append("%s is not built for linux, where the pictures are taken" % package)
+            continue
+        slug = package.lower()
+        has_phone = any(p in entry.get("platforms", []) for p in ("android", "ios"))
+        for platform in platforms:
+            if platform == "mobile" and not has_phone:
+                continue
+            spec = m["platform"][platform]
+            scene = {
+                "platform": platform,
+                "id": platform,
+                "name": "explore",
+                "preset": spec.get("preset", "off"),
+                "window_width": spec["width"],
+                "window_height": spec["height"],
+                "scale": spec["scale"],
+            }
+            app = {"slug": slug, "name": package, "package": package}
+            steps = scenario(m, app, dict(scene, steps=[]))[0]["steps"]
+            # the picture ends the scenario: the dumps come before it
+            steps[-1:-1] = [
+                {"op": "get_html_string"}, {"op": "print_response"},
+                {"op": "get_accessibility_tree"}, {"op": "print_response"},
+            ]
+            folder = out / slug
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / (platform + ".json")
+            path.write_text(json.dumps([{"name": "explore_%s_%s" % (slug, platform), "description": "look at %s on a %s" % (package, platform), "steps": steps}], indent=1) + "\n", encoding="utf-8")
+            plan.append({
+                "package": package,
+                "slug": slug,
+                "scene": platform,
+                "scenario": str(path.relative_to(out)),
+                "args": ["--sample", "--size", "%dx%d" % (spec["width"], spec["height"]), "--theme", m["look"]["theme"], "--mode", m["look"]["mode"]],
+            })
+    if errors:
+        print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
+        return 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    print("%d exploring scenarios in %s" % (len(plan), out))
+    return 0
+
+
 def run_one(item, bins, out, shots):
     """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
     binary = bins / item["package"]
@@ -796,6 +856,8 @@ def main(argv):
         return cmd_pack(m, argv[2], argv[3], only)
     if cmd == "check" and len(argv) == 3:
         return cmd_check(m, argv[2], only)
+    if cmd == "explore" and len(argv) == 4:
+        return cmd_explore(m, argv[2], [p for p in argv[3].split(",") if p])
     if cmd == "contact" and len(argv) == 4:
         return cmd_contact(m, argv[2], argv[3])
     print(__doc__, file=sys.stderr)

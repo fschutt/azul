@@ -301,6 +301,45 @@ class Lint(unittest.TestCase):
         self.assertEqual(ss.lint_steps(ss.load(), schema), [])
 
 
+class Explore(unittest.TestCase):
+    def explore(self, packages):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            m = small()
+            code = ss.cmd_explore(m, d, packages)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text()) if code == 0 else None
+            files = {p["scenario"]: json.loads((pathlib.Path(d) / p["scenario"]).read_text()) for p in plan or []}
+        return code, plan, files
+
+    def test_an_app_with_a_phone_build_gets_a_scenario_for_each_platform(self):
+        code, plan, files = self.explore(["AzMail"])
+        self.assertEqual(code, 0)
+        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("azmail", "mobile"), ("azmail", "desktop")])
+        ops = [s["op"] for s in files["azmail/mobile.json"][0]["steps"]]
+        self.assertEqual(ops[-5:], ["get_html_string", "print_response", "get_accessibility_tree", "print_response", "take_screenshot"])
+        self.assertEqual(plan[0]["args"][:3], ["--sample", "--size", "40x88"])
+
+    def test_an_app_without_a_phone_build_gets_a_desktop_scenario_only(self):
+        code, plan, _ = self.explore(["AzTerm"])
+        self.assertEqual(code, 0)
+        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("azterm", "desktop")])
+
+    def test_an_app_that_is_not_built_for_linux_or_not_listed_is_named(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ss.cmd_explore(small(), d, ["AzNothing", "AzSelfTest"]), 1)
+        self.assertIn("AzNothing is not in scripts/demo_apps.toml", err.getvalue())
+        self.assertIn("AzSelfTest is not built for linux", err.getvalue())
+
+    def test_the_exploring_steps_are_ops_of_the_runner(self):
+        schema = ss.op_schema()
+        if schema is None:
+            self.skipTest("the runner's source is not in this tree")
+        _, _, files = self.explore(["AzMail"])
+        for scenario in files.values():
+            for step in scenario[0]["steps"]:
+                self.assertEqual(ss.lint_step(step, schema), [], step)
+
+
 class Scenarios(unittest.TestCase):
     def test_a_scenario_sets_the_window_up_and_ends_with_one_picture(self):
         m = small()
