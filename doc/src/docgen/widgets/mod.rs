@@ -123,8 +123,14 @@ fn build_widget(
 
     let mut code = serde_json::Map::new();
     for (id, snippet) in snippets::print_all(&module) {
-        if let snippets::Snippet::Code(text) = snippet {
-            code.insert(id, serde_json::Value::String(text));
+        match snippet {
+            snippets::Snippet::Code(text) => {
+                code.insert(id, serde_json::Value::String(text));
+            }
+            snippets::Snippet::Limited(reason) => {
+                code.insert(id, serde_json::json!({ "limit": reason }));
+            }
+            snippets::Snippet::NoDom => {}
         }
     }
     let snippets = serde_json::to_string(&serde_json::Value::Object(code))

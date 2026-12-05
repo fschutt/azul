@@ -198,6 +198,13 @@
       return;
     }
     var text = card._data[shown];
+    if (text && typeof text === 'object' && text.limit) {
+      ui.pre.hidden = true;
+      ui.copy.hidden = true;
+      ui.note.hidden = false;
+      ui.note.textContent = 'The ' + lang.name + ' generator cannot print this widget yet: ' + text.limit;
+      return;
+    }
     ui.code.textContent = typeof text === 'string' ? text : 'No code for ' + lang.name + '.';
     ui.code.className = 'language-' + lang.highlight;
     if (window.Prism && typeof window.Prism.highlightElement === 'function') {

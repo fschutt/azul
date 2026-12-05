@@ -29,6 +29,9 @@ pub enum Snippet {
     Code(String),
     /// The printer does not print DOM construction (the reason is the one of the language).
     NoDom,
+    /// The printer prints DOM construction but not this widget: its output says why, instead of
+    /// building the widget. The reason is the one the printer gives.
+    Limited(String),
 }
 
 /// The id of the grammar the page highlights `id` with.
@@ -70,13 +73,28 @@ pub fn languages() -> Vec<Language> {
         .collect()
 }
 
+/// The reason a printer gives for a value it cannot build: the text after `not expressible`.
+fn limitation_of(code: &str) -> Option<String> {
+    code.lines().find_map(|line| {
+        let at = line.find("not expressible")?;
+        let reason = line[at..]
+            .trim_end_matches(|c: char| matches!(c, '"' | ')' | '}' | ';' | '\\' | ' '))
+            .replace("\\\"", "\"");
+        Some(reason)
+    })
+}
+
 /// The snippet of `module` in the language of `backend`.
 #[must_use]
 pub fn print(backend: &dyn CodegenBackend, module: &Module) -> Snippet {
     if !backend.exports_dom() {
         return Snippet::NoDom;
     }
-    Snippet::Code(backend.emit_module(module))
+    let code = backend.emit_module(module);
+    match limitation_of(&code) {
+        Some(reason) => Snippet::Limited(reason),
+        None => Snippet::Code(code),
+    }
 }
 
 /// The snippets of `module` in every language, in tab order.

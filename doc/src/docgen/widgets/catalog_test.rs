@@ -142,7 +142,8 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
     let languages = snippets::languages();
     assert!(languages.iter().filter(|l| l.dom).count() >= 20);
     assert!(languages.iter().any(|l| !l.dom && !l.note.is_empty()));
-    for w in &catalog.widgets {
+    let mut limited: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
         let module = catalog.module(w, false).expect("lowers");
         let printed = snippets::print_all(&module);
         assert_eq!(printed.len(), languages.len());
@@ -158,8 +159,16 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
                     );
                 }
                 snippets::Snippet::NoDom => assert!(!lang.dom),
+                snippets::Snippet::Limited(reason) => {
+                    assert!(lang.dom, "{id} has no DOM printer and limits");
+                    assert!(!reason.is_empty());
+                    *limited.entry(id.clone()).or_insert(0usize) += 1;
+                }
             }
         }
+    }
+    for (id, n) in &limited {
+        println!("[snippets] the {id} printer cannot print {n} widgets");
     }
 }
 

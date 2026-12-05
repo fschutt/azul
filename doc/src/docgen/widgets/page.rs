@@ -7,9 +7,7 @@
 use std::fmt::Write as _;
 
 use super::{render::Look, snippets::Language};
-use crate::docgen::{
-    azlin_page, get_language_picker_script, get_prism_script, AzlinPage, UI_PATH,
-};
+use crate::docgen::{azlin_page, get_language_picker_script, get_prism_script, AzlinPage, UI_PATH};
 
 /// A picture of a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
