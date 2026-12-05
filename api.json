@@ -7580,6 +7580,65 @@
                     "- Status: planned. Deleting, moving and filing mail of an IMAP account.",
                     "- Status: planned. An address book."
                 ],
+                "sections": [
+                    {
+                        "title": "Folders, messages and a reading pane",
+                        "text": [
+                            "A folder tree with unread counts, a message list grouped by date and a reading pane. Each message is a file on your computer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "inbox",
+                                "device": "mobile",
+                                "alt": "The message list of an inbox on a phone."
+                            },
+                            {
+                                "scene": "inbox",
+                                "device": "desktop",
+                                "alt": "The mail window with the folder tree, the message list grouped by date and the reading pane."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "HTML mail without surprises",
+                        "text": [
+                            "HTML mail is cleaned first. Pictures wait until you click Download pictures."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "html-mail",
+                                "device": "desktop",
+                                "alt": "A mail with a picture that waits, and the bar above it with the button Download pictures."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "An Outbox that tries again",
+                        "text": [
+                            "A mail that cannot go out stays in the Outbox. It says why, and when the next try is."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "outbox",
+                                "device": "desktop",
+                                "alt": "The Outbox folder with a waiting mail and the reason and time of the next try."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A To-Do bar",
+                        "text": [
+                            "The To-Do bar takes a new task. The task is shared with AzTasks and AzCalendar."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "todo",
+                                "device": "desktop",
+                                "alt": "The mail window with the To-Do bar at the right, holding three tasks."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7708,6 +7767,65 @@
                     "- A To-Do bar with the coming appointments and your tasks.",
                     "- Status: planned. Sharing a calendar with other people."
                 ],
+                "sections": [
+                    {
+                        "title": "A week at a glance",
+                        "text": [
+                            "Day, work week, week, month, schedule and list views. Click a time or drag over a span to make an event."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "week",
+                                "device": "mobile",
+                                "alt": "A week on a phone, with events in colors."
+                            },
+                            {
+                                "scene": "week",
+                                "device": "desktop",
+                                "alt": "The week view with the date navigator and the calendars at the left, and events in colors."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Month view",
+                        "text": [
+                            "The month shows plus N more where a day is full. Calendars have colors, and you show or hide each one."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "month",
+                                "device": "desktop",
+                                "alt": "The month view with two calendars in two colors and a day marked with a plus N more."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A meeting with a link",
+                        "text": [
+                            "Click a time and choose Add AzMeet link. The link is made on your computer. Join meeting starts AzMeet."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "meeting",
+                                "device": "desktop",
+                                "alt": "The small form for a new event over the week view, with a title and the button Add AzMeet link."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Print a day, week or month",
+                        "text": [
+                            "File, Print has the styles Daily, Weekly Agenda and Monthly. A preview shows the first page, and you can save a PDF."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "print",
+                                "device": "desktop",
+                                "alt": "The Print page of the File tab with a preview of a weekly agenda."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7833,6 +7951,70 @@
                     "- A direct call to one computer by its address.",
                     "- Status: planned. Recording, a transcript made on your computer, and a summary sent by mail."
                 ],
+                "sections": [
+                    {
+                        "title": "Start or join a meeting",
+                        "text": [
+                            "Start a meeting, schedule one or open a chat room. Join with a link or a code."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "start",
+                                "device": "mobile",
+                                "alt": "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
+                            },
+                            {
+                                "scene": "start",
+                                "device": "desktop",
+                                "alt": "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A waiting room",
+                        "text": [
+                            "Check your camera, your microphone and your name before you join. A sound check is there too."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "waiting",
+                                "device": "mobile",
+                                "alt": "The waiting room on a phone with the switches for the microphone and the camera."
+                            },
+                            {
+                                "scene": "waiting",
+                                "device": "desktop",
+                                "alt": "The waiting room with the preview of the camera, the switches, the name and the button Start meeting."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Chat rooms",
+                        "text": [
+                            "A room keeps its chat between calls. It lists the members and has a button to join the call."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "room",
+                                "device": "desktop",
+                                "alt": "A room with a chat of three messages, the members at the side and the button Join call."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Audio and video settings",
+                        "text": [
+                            "Choose the camera, mirror your video and set the video quality: Automatic, Data saver or Low."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "settings",
+                                "device": "desktop",
+                                "alt": "The settings page Audio and Video with the camera, the mirror switch and the video quality."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7944,6 +8126,60 @@
                     "- Export a note as PDF or as Markdown.",
                     "- Edit the files in any editor. AzNotes reads them again."
                 ],
+                "sections": [
+                    {
+                        "title": "Notes in folders",
+                        "text": [
+                            "Folders can nest. Pinned notes come first. The tags are the words with a hash sign in your text."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "folders",
+                                "device": "desktop",
+                                "alt": "The notes window with folders and tags at the left, a list of notes and an open note."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A rich-text editor",
+                        "text": [
+                            "A formatting bar and Markdown shortcuts: type a hash sign or a dash at the start of a line for a heading or a list."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "editor",
+                                "device": "desktop",
+                                "alt": "An open note with a heading, a list and a check list, and the formatting bar above it."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Search as you type",
+                        "text": [
+                            "The search box looks through the title, the text, the tags and the folder as you type."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "search",
+                                "device": "desktop",
+                                "alt": "The note list narrowed by a word in the search box."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Version history",
+                        "text": [
+                            "Each save keeps a version. See what changed since a version, and restore it."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "history",
+                                "device": "desktop",
+                                "alt": "The version history of a note with a list of versions and the changes since the chosen one."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -8051,6 +8287,47 @@
                     "- A finder for possible duplicates, and a screen to merge two contacts.",
                     "- Copy a contact as vCard."
                 ],
+                "sections": [
+                    {
+                        "title": "Groups, search and favorites",
+                        "text": [
+                            "Groups and favorites sit in the left pane. The search looks through every field and ignores case and accents."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "book",
+                                "device": "desktop",
+                                "alt": "The address book with groups at the left, a list with an A to Z bar and a contact card."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Import with a preview",
+                        "text": [
+                            "Import vCard and CSV files. The preview marks each card as new, an update or a possible duplicate before anything is imported."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "import",
+                                "device": "desktop",
+                                "alt": "The import preview of a CSV file with the columns, and each card marked as new or update."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Merge duplicates",
+                        "text": [
+                            "AzContacts finds contacts that share a name, an email address or a phone number. The merge screen shows both side by side."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "merge",
+                                "device": "desktop",
+                                "alt": "The merge screen with two contacts side by side and a choice of value for each field."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -8156,6 +8433,60 @@
                     "- Select several tasks, drag them to reorder, or drop them on a list or a smart list.",
                     "- A command palette on Ctrl+K.",
                     "- Import and export of iCalendar files."
+                ],
+                "sections": [
+                    {
+                        "title": "Type a task as a sentence",
+                        "text": [
+                            "Write `Pay rent tomorrow 9am #home !high`. AzTasks reads the day, the time, the tag and the priority, and shows them as chips."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sentence",
+                                "device": "desktop",
+                                "alt": "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Smart lists",
+                        "text": [
+                            "Today, Upcoming, Scheduled, Flagged, All and Completed show a count. Your own lists sit below them, in groups."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "lists",
+                                "device": "desktop",
+                                "alt": "The smart lists and the lists at the left, and the tasks of Today in sections."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A board for a list",
+                        "text": [
+                            "A list can be a board with the columns To do, Doing and Done. Drag a card to start, complete or reopen it."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "board",
+                                "device": "desktop",
+                                "alt": "A list as a board with three columns and cards in them."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Steps, repeats and reminders",
+                        "text": [
+                            "The right pane holds the steps, the due date, the repeat, the reminder and the notes of a task."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "details",
+                                "device": "desktop",
+                                "alt": "A task selected, with its steps, due date, repeat and reminder in the pane at the right."
+                            }
+                        ]
+                    }
                 ],
                 "docs": [
                     "## Getting started",
@@ -8265,6 +8596,60 @@
                     "- A git branch chip for folders in a repository.",
                     "- Connect S3-compatible storage, other cloud and network services, and databases shown as tables.",
                     "- Sync an S3 drive with a folder on your computer."
+                ],
+                "sections": [
+                    {
+                        "title": "Eight layouts and a preview",
+                        "text": [
+                            "Choose a layout from extra large icons to details. The preview docks at the right and shows the item itself."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "layouts",
+                                "device": "desktop",
+                                "alt": "A folder in the details layout with the preview of a picture docked at the right."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Search names and contents",
+                        "text": [
+                            "The search lists names first, then files whose text holds your words, grouped by folder."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "search",
+                                "device": "desktop",
+                                "alt": "The Search tab with results grouped by folder, each with a line of text around the match."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Tabs and a command line",
+                        "text": [
+                            "Open folders in tabs. The command line at the foot runs a command in the open folder."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "tabs",
+                                "device": "desktop",
+                                "alt": "Two folder tabs and the command line at the foot with the output of a command."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Cloud drives and sync",
+                        "text": [
+                            "Connect a cloud drive from Add drive. Sync pairs a drive with a folder on your computer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "connect",
+                                "device": "desktop",
+                                "alt": "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
+                            }
+                        ]
+                    }
                 ],
                 "docs": [
                     "## Getting started",

@@ -16,7 +16,20 @@ fn copy() -> AppCopy {
     AppCopy {
         card: lines(&["A card with one sentence."]),
         description: filler(40),
-        sections: Vec::new(),
+        sections: ["Text that flows", "Styles", "Pages"]
+            .iter()
+            .zip(["document", "styles", "pages"])
+            .map(|(title, key)| AppSection {
+                title: (*title).to_string(),
+                text: lines(&["The text flows. It has headings."]),
+                shots: vec![SectionShot {
+                    scene: key.to_string(),
+                    device: Device::Desktop,
+                    alt: "A page of text with a heading.".to_string(),
+                }],
+                cta: None,
+            })
+            .collect(),
         docs: lines(&["## Getting started", "", "- Start the app."]),
         changelog: vec![ChangelogEntry {
             version: "0.2.0".to_string(),
@@ -40,7 +53,7 @@ fn everything() -> IndexMap<String, AppCopy> {
 }
 
 fn problems_of(apps: &IndexMap<String, AppCopy>) -> Vec<String> {
-    problems(apps, &manifest(), &SiteMap::embedded())
+    problems_with(apps, &manifest(), &SiteMap::embedded(), &[], &scenes())
 }
 
 fn the_real_copy() -> IndexMap<String, AppCopy> {
@@ -51,7 +64,7 @@ fn the_real_copy() -> IndexMap<String, AppCopy> {
 
 #[test]
 fn the_copy_in_api_json_has_no_problems() {
-    let found = problems_of(&the_real_copy());
+    let found = problems(&the_real_copy(), &manifest(), &SiteMap::embedded());
     assert!(found.is_empty(), "api.json, apps:\n  {}", found.join("\n  "));
 }
 
@@ -94,7 +107,7 @@ fn an_app_without_copy_is_reported_unless_it_is_pending() {
     let mut apps = everything();
     apps.shift_remove("AzShells");
     apps.shift_remove("AzWriter");
-    let found = problems_with_pending(&apps, &manifest(), &SiteMap::embedded(), &["AzShells"]);
+    let found = problems_with(&apps, &manifest(), &SiteMap::embedded(), &["AzShells"], &scenes());
     assert!(found.iter().any(|p| p.starts_with("AzWriter:")), "{found:?}");
     assert!(!found.iter().any(|p| p.starts_with("AzShells:")), "{found:?}");
 }
@@ -301,17 +314,21 @@ fn wanted_entry(package: &str, device: &str, key: &str) -> String {
     )
 }
 
-/// AzWriter has a phone scene `document` and the desktop scenes `document` and `home`, and the
-/// pages ask for the desktop scene `export`.
+/// Every app has the phone scene `document`, and the desktop scenes `document`, `styles` (the file
+/// calls it Home and gives it a key) and `pages`. The pages ask AzWriter for the desktop scene `export`.
 fn scenes() -> Scenes {
-    Scenes::parse(
-        "[[app]]\npackage = \"AzWriter\"\n\
-         [[app.scene]]\nplatform = \"mobile\"\nname = \"Document\"\n\
-         [[app.scene]]\nplatform = \"desktop\"\nname = \"Document\"\n\
-         [[app.scene]]\nplatform = \"desktop\"\nname = \"Home\"\nkey = \"styles\"\n",
-        &wanted_entry("AzWriter", "desktop", "export"),
-    )
-    .unwrap()
+    let mut screens = String::new();
+    for app in &manifest().apps {
+        screens.push_str(&format!(
+            "[[app]]\npackage = \"{}\"\n\
+             [[app.scene]]\nplatform = \"mobile\"\nname = \"Document\"\n\
+             [[app.scene]]\nplatform = \"desktop\"\nname = \"Document\"\n\
+             [[app.scene]]\nplatform = \"desktop\"\nname = \"Home\"\nkey = \"styles\"\n\
+             [[app.scene]]\nplatform = \"desktop\"\nname = \"Pages\"\n",
+            app.package
+        ));
+    }
+    Scenes::parse(&screens, &wanted_entry("AzWriter", "desktop", "export")).unwrap()
 }
 
 fn shot(scene: &str, device: Device) -> SectionShot {
@@ -485,7 +502,9 @@ fn the_sections_keep_their_place_between_the_description_and_the_docs() {
 
 #[test]
 fn an_app_without_sections_writes_no_sections_key() {
-    let value = serde_json::to_value(copy()).unwrap();
+    let mut c = copy();
+    c.sections.clear();
+    let value = serde_json::to_value(c).unwrap();
     assert!(value.get("sections").is_none());
 }
 
@@ -628,7 +647,9 @@ fn a_screen_of_the_other_device_is_not_the_scene() {
 #[test]
 fn an_app_without_sections_renders_no_blocks() {
     assert_eq!(sections_html(None, "docs", &[]), "");
-    assert_eq!(sections_html(Some(&copy()), "docs", &[]), "");
+    let mut c = copy();
+    c.sections.clear();
+    assert_eq!(sections_html(Some(&c), "docs", &[]), "");
 }
 
 #[test]
@@ -647,4 +668,23 @@ fn the_text_of_a_section_does_not_carry_html() {
 fn the_text_hook_gives_the_heading_and_the_text() {
     let html = section_text_html(&section("Pages"));
     assert_eq!(html, "<h2>Pages</h2>\n<p>The text flows. It has headings.</p>\n");
+}
+
+#[test]
+fn an_app_of_the_front_page_needs_three_sections() {
+    let found = section_problems_of(vec![section("Pages"), section("Styles")]);
+    assert!(found.iter().any(|p| p.contains("at least 3 sections")), "{found:?}");
+    let mut apps = everything();
+    apps.get_mut("AzShells").unwrap().sections.clear();
+    let found = problems_of(&apps);
+    assert!(!found.iter().any(|p| p.starts_with("AzShells")), "an app that is not on the front page needs none: {found:?}");
+}
+
+#[test]
+fn the_front_page_apps_of_the_repository_have_three_to_six_sections() {
+    let copy = the_real_copy();
+    for front in &SiteMap::embedded().front_apps {
+        let n = copy.get(&front.package).map_or(0, |c| c.sections.len());
+        assert!((FRONT_SECTIONS_MIN..=SECTIONS_MAX).contains(&n), "{} has {n} sections", front.package);
+    }
 }
