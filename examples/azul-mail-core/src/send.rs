@@ -1490,7 +1490,7 @@ fn outbox_id(now: i64, message_id: &str) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message_id.hash(&mut hasher);
     now.hash(&mut hasher);
-    let stamp = message::rfc3339_utc(now).replace(|c: char| c == '-' || c == ':', "");
+    let stamp = message::rfc3339_utc(now).replace(['-', ':'], "");
     format!("{stamp}-{:08x}", hasher.finish() as u32)
 }
 

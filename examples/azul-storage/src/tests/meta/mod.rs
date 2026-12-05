@@ -81,7 +81,7 @@ impl Unplugged {
             )));
         }
         if self.refusing.load(Ordering::SeqCst) {
-            return Err(MetaError::Drive(DriveError::Service(ServiceError {
+            return Err(MetaError::Drive(DriveError::service(ServiceError {
                 status: 403,
                 code: "AccessDenied".to_string(),
                 message: "the drive takes no writes".to_string(),

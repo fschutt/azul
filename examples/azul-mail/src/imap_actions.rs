@@ -124,6 +124,26 @@ pub fn run(
     }
 }
 
+/// Runs `work` and gives its answer; a panic in it is an `Err` with a plain sentence instead, so that the
+/// window always gets an answer and never waits for one that does not come. Only a build that unwinds
+/// can catch it: the shipped build aborts on a panic, as every azul app does.
+pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(answer) => answer,
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            eprintln!("[azmail] a command on the server stopped unexpectedly: {detail}");
+            Err(String::from(
+                "AzMail stopped this command unexpectedly. Run Send/Receive to see where the mail stands",
+            ))
+        }
+    }
+}
+
 /// What the window says after a Send/Receive of an IMAP account about mail the server no longer
 /// has and about changes it refused: one sentence each, none when nothing of the kind happened.
 #[must_use]

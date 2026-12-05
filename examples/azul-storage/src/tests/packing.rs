@@ -947,7 +947,7 @@ impl Drive for Room {
         if ObjectId::from_bucket_key(key).is_some()
             && self.data_bytes() + bytes.len() as u64 > self.room
         {
-            return Err(DriveError::Service(crate::ServiceError {
+            return Err(DriveError::service(crate::ServiceError {
                 status: 507,
                 code: String::from("QuotaExceeded"),
                 ..crate::ServiceError::default()

@@ -59,9 +59,9 @@ fn nothing_starts_while_a_sync_or_a_command_runs() {
     clock.marked(start, "a", "inbox");
     let late = start + Wait::from_secs(600);
     assert_eq!(clock.plan(late, true, &accounts), Tick::Nothing, "a sync runs");
-    clock.in_flight(true);
+    clock.started(start);
     assert_eq!(clock.plan(late, false, &accounts), Tick::Nothing, "a command runs");
-    clock.in_flight(false);
+    clock.finished();
     assert!(matches!(clock.plan(late, false, &accounts), Tick::PushMarks { .. }));
 }
 
@@ -145,4 +145,24 @@ fn no_account_no_send_receive() {
     let start = Instant::now();
     let mut clock = Clock::new(start, true);
     assert_eq!(clock.plan(start + Wait::from_secs(3600), false, &[]), Tick::Nothing);
+}
+
+/// A command whose thread never answers (a hung connection, a thread that is gone) is given up after
+/// the limit, so that Send / Receive and the marks go again.
+#[test]
+fn a_command_that_never_answers_is_given_up_after_the_limit() {
+    let start = Instant::now();
+    let mut clock = Clock::new(start, true);
+    let accounts = [account("a", true)];
+    clock.started(start);
+    let just_before = start + COMMAND_LIMIT - Wait::from_secs(1);
+    assert_eq!(clock.plan(just_before, false, &accounts), Tick::Nothing, "still waited for");
+    assert!(
+        matches!(clock.plan(start + COMMAND_LIMIT, false, &accounts), Tick::SendReceive { .. }),
+        "given up: the clock goes on"
+    );
+    // A late answer of the given-up command takes nothing else's place.
+    clock.finished();
+    clock.finished();
+    assert!(matches!(clock.plan(start + COMMAND_LIMIT * 3, false, &accounts), Tick::SendReceive { .. }));
 }

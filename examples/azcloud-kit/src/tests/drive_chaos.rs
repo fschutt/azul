@@ -164,7 +164,7 @@ fn a_request_refused_for_a_skewed_clock_says_the_clock_is_off() {
 
     use crate::user_errors::{Class, Code, Lang, UserError};
 
-    let skewed = DriveError::Service(ServiceError {
+    let skewed = DriveError::service(ServiceError {
         status: 403,
         code: String::from("RequestTimeTooSkewed"),
         message: String::from(

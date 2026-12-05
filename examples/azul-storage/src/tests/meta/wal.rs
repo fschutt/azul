@@ -603,7 +603,7 @@ fn az_m6_a_swap_the_storage_refuses_leaves_its_log_entry_as_space_the_sweep_coll
     for value in ["two", "three", "four"] {
         bucket.fail_next_write(
             keys::MANIFEST,
-            MetaError::Drive(DriveError::Service(ServiceError {
+            MetaError::Drive(DriveError::service(ServiceError {
                 status: 403,
                 code: String::from("AccessDenied"),
                 message: String::from("the drive takes no writes"),

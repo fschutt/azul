@@ -452,3 +452,18 @@ fn a_local_copy_the_server_has_as_well_is_taken_out_of_the_folder() {
     assert_eq!(drop_twins(&store, "sent").unwrap(), 0);
     assert!(uids_here(&store, "sent").contains(&other.uid));
 }
+
+/// A panic in the thread of a command is a plain answer, not silence: the window's clock would wait for
+/// the silence.
+#[test]
+fn a_panic_in_a_command_is_a_plain_answer() {
+    assert_eq!(guarded(|| Ok(3)), Ok(3));
+    assert_eq!(guarded(|| Err(String::from("no"))), Err(String::from("no")));
+    let stopped = guarded(|| {
+        let nothing: Option<u64> = None;
+        Ok(nothing.expect("a bug in a test"))
+    });
+    let why = stopped.unwrap_err();
+    assert!(why.contains("stopped this command unexpectedly"), "{why}");
+    assert!(!why.contains("a bug in a test"), "the detail goes to the log, not to the window");
+}

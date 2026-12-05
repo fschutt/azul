@@ -1387,7 +1387,9 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
     else {
         return;
     };
-    let (outcome, results) = if job.account.is_azlin() {
+    // A panic in Send / Receive (a build that unwinds) is a plain failure, not a Send / Receive that never
+    // ends: the window waits for this thread's last word.
+    let (outcome, results) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if job.account.is_azlin() {
         // The local copy is this Thread's until the folders are synced.
         let _cache = azlin_sync::lock_cache();
         // A banned drive (ban contract v1) sends nothing: its Outbox waits, the window says why.
@@ -1409,7 +1411,13 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
             }
             Err(why) => (Err(SyncError::Auth(why)), Vec::new()),
         }
-    };
+    }))
+    .unwrap_or_else(|_| {
+        (
+            Err(SyncError::Protocol(String::from("AzMail stopped Send/Receive unexpectedly; run it again"))),
+            Vec::new(),
+        )
+    });
     let outbox = outbox_counts(&results);
     post(
         &mut sender,
@@ -2249,6 +2257,10 @@ impl ImapContext {
 /// Runs `action` on the account's server, then in the local copy. Blocking: on an azul Thread.
 /// `Ok`: how many messages moved, went or were marked.
 fn run_imap_action(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
+    imap_actions::guarded(|| run_imap_action_unguarded(context, action))
+}
+
+fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
     let roots = azul_appkit::ui::trusted_roots_pem();
     let mut source = imap_client::ImapSource::connect(
         &context.account,
@@ -2296,7 +2308,7 @@ pub(crate) fn spawn_imap_for(
     let Some(context) = ImapContext::of(s, account_id) else {
         return false;
     };
-    s.clock.in_flight(true);
+    s.clock.started(std::time::Instant::now());
     spawn_io(info, app, IoJob::Imap { context, action });
     true
 }
@@ -2609,7 +2621,7 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
             ui_main::azlin_action_done(s, &mut info, app, action, result)
         }
         IoDone::Imap { action, result } => {
-            s.clock.in_flight(false);
+            s.clock.finished();
             match &result {
                 Ok(n) => println!("AZMAIL_IMAP_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_IMAP_FAILED {} {e}", action.describe()),

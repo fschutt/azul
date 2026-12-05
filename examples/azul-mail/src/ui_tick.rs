@@ -58,9 +58,14 @@ pub(crate) struct Clock {
     /// Accounts whose secret the clock asked the keyring for already: once per run, so a locked
     /// keyring is not asked again every five minutes.
     asked: BTreeSet<String>,
-    /// Commands on a server running now (a move, a delete, a push of marks).
-    in_flight: usize,
+    /// When each command on a server that runs now started (a move, a delete, a push of marks).
+    running: Vec<Instant>,
 }
+
+/// How long a command on a server may run before the clock stops waiting for it: a thread that is
+/// gone (a panic in a build that aborts does not leave one, but a hung connection does) must not
+/// keep Send / Receive and the marks from going for ever. The connections time out well before.
+pub(crate) const COMMAND_LIMIT: Wait = Wait::from_secs(600);
 
 impl Clock {
     #[must_use]
@@ -72,7 +77,7 @@ impl Clock {
             next_auto: now + FIRST_SYNC,
             next_account: 0,
             asked: BTreeSet::new(),
-            in_flight: 0,
+            running: Vec::new(),
         }
     }
 
@@ -86,20 +91,25 @@ impl Clock {
         self.marks_due = Some(now + MARKS_DELAY);
     }
 
-    /// A command on a server starts (`true`) or ends (`false`).
-    pub(crate) fn in_flight(&mut self, starts: bool) {
-        self.in_flight = if starts {
-            self.in_flight + 1
-        } else {
-            self.in_flight.saturating_sub(1)
-        };
+    /// A command on a server starts.
+    pub(crate) fn started(&mut self, now: Instant) {
+        self.running.push(now);
+    }
+
+    /// The oldest command on a server ended: it answered, or failed, or was stopped.
+    pub(crate) fn finished(&mut self) {
+        if !self.running.is_empty() {
+            self.running.remove(0);
+        }
     }
 
     /// What to do at `now`. `syncing`: Send / Receive runs or waits for the keyring. The marks
     /// come first; Send / Receive goes to the accounts in turn, and one that needs the keyring
     /// is asked once per run.
     pub(crate) fn plan(&mut self, now: Instant, syncing: bool, accounts: &[Candidate<'_>]) -> Tick {
-        if syncing || self.in_flight > 0 {
+        // A command that has run longer than the limit is given up: its answer, if it comes, is welcome.
+        self.running.retain(|since| now.saturating_duration_since(*since) < COMMAND_LIMIT);
+        if syncing || !self.running.is_empty() {
             return Tick::Nothing;
         }
         if self.marks_due.is_some_and(|due| now >= due) {
