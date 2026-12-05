@@ -10176,9 +10176,14 @@ pub trait PlatformWindow {
             w.gamepad_manager.clear_pending_event();
             w.media_session_manager.clear_pending_requests();
             w.geolocation_manager.clear_pending_event();
-            w.permission_manager.clear_pending_changed();
-            w.biometric_manager.clear_pending_event();
-            w.keyring_manager.clear_pending_event();
+            // The answer to a request is an event for a callback of the window's DOM. One that came
+            // before the first layout has no callback to reach, and clearing it here loses it: it
+            // waits for the pass that has a DOM (`capability_pump::completions_can_be_heard`).
+            if super::capability_pump::completions_can_be_heard(w) {
+                w.permission_manager.clear_pending_changed();
+                w.biometric_manager.clear_pending_event();
+                w.keyring_manager.clear_pending_event();
+            }
             w.eyedropper_manager.clear_pending_event();
             // Media playback (11c): `get_pending_events` takes `&self`, so a
             // transition left queued would re-emit its event on every pass
