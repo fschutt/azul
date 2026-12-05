@@ -479,7 +479,7 @@ pub(crate) const PREVIEW_ACTIONS: &str =
     "display: flex; flex-direction: row; justify-content: flex-start; column-gap: 6px; \
      margin-top: auto; padding-top: 12px;";
 
-// ==== Over the window: Quick Look, the command palette ====
+// ==== Over the window: Quick Look; the git switcher's rows use the palette looks below ====
 
 /// The grey scrim over the window, what lies on it centred.
 pub(crate) const SCRIM: &str = themed!(
@@ -490,10 +490,6 @@ pub(crate) const SCRIM: &str = themed!(
     "background: rgba(40, 38, 34, 0.32);",
     "background: rgba(0, 0, 0, 0.5);",
 );
-
-/// The palette's scrim holds it near the top of the window.
-pub(crate) const SCRIM_TOP: &str = "justify-content: flex-start; padding-top: 80px; \
-                                    box-sizing: border-box;";
 
 /// Quick Look's panel: most of the window, the preview filling it.
 pub(crate) const QUICK_LOOK: &str = themed!(
@@ -518,21 +514,7 @@ pub(crate) const QUICK_LOOK_HEAD: &str = themed!(
     "border-bottom: 1px solid #2E2E2E;",
 );
 
-/// The palette: 560 px of field paper.
-pub(crate) const PALETTE_PANEL: &str = themed!(
-    "display: flex; flex-direction: column; width: 560px; max-height: 70%; border-radius: 8px; \
-     overflow: hidden;",
-    "background: #FFFFFF; box-shadow: 0px 2px 5px rgba(48, 45, 38, 0.16), \
-     0px 9px 32px rgba(48, 45, 38, 0.18);",
-    "background: #252525; box-shadow: 0px 2px 6px rgba(0, 0, 0, 0.5), \
-     0px 10px 36px rgba(0, 0, 0, 0.55);",
-    "background: #FBFAF6; box-shadow: 0px 2px 5px rgba(48, 45, 38, 0.16), \
-     0px 9px 32px rgba(48, 45, 38, 0.18);",
-    "background: #1D1D1D; box-shadow: 0px 2px 6px rgba(0, 0, 0, 0.5), \
-     0px 10px 36px rgba(0, 0, 0, 0.55);",
-);
-
-/// The palette's box row.
+/// The switcher's box row.
 pub(crate) const PALETTE_INPUT_ROW: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; \
      padding: 10px 12px;",
@@ -542,12 +524,12 @@ pub(crate) const PALETTE_INPUT_ROW: &str = themed!(
     "border-bottom: 1px solid #2E2E2E;",
 );
 
-/// The palette's rows.
+/// The switcher's rows.
 pub(crate) const PALETTE_LIST: &str =
     "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; \
      padding: 4px 0px;";
 
-/// A group's title in the palette.
+/// A group's title in the switcher.
 pub(crate) const PALETTE_SECTION: &str = themed!(
     "padding: 6px 14px 2px 14px; font-size: 11px; font-weight: 700; text-transform: uppercase;",
     "color: #7A8594;",
@@ -556,7 +538,7 @@ pub(crate) const PALETTE_SECTION: &str = themed!(
     "color: #8C8C8C;",
 );
 
-/// A row of the palette.
+/// A row of the switcher.
 pub(crate) const PALETTE_ROW: &str = themed!(
     "display: flex; flex-direction: row; align-items: center; min-height: 30px; \
      padding: 0px 14px; cursor: default;",
@@ -575,7 +557,7 @@ pub(crate) const PALETTE_ROW_HOT: &str = themed!(
     "background: #2F4A85; :hover { background: #2F4A85; }",
 );
 
-/// Where a palette row is (a place's folders, a command's keys).
+/// Where a switcher row is (a branch's detail).
 pub(crate) const PALETTE_DETAIL: &str = themed!(
     "flex-shrink: 0; margin-left: 10px; font-size: 12px; white-space: nowrap;",
     "color: #7A8594;",
@@ -584,7 +566,7 @@ pub(crate) const PALETTE_DETAIL: &str = themed!(
     "color: #8C8C8C;",
 );
 
-/// The keys at the palette's foot.
+/// The keys at the switcher's foot.
 pub(crate) const PALETTE_FOOT: &str = themed!(
     "flex-shrink: 0; padding: 6px 14px; font-size: 12px;",
     "color: #7A8594; border-top: 1px solid #E2E6EB;",
