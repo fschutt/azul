@@ -193,33 +193,30 @@ fn led(width: Option<f32>, groups: usize, style: TabStyle) -> Ribbon {
     Ribbon::new(RibbonTabVec::from_vec(vec![tab])).with_tab_style(style).with_theme(UiTheme::Flat)
 }
 
-/// The width the node declares, in px.
-fn width_of(node: &Dom) -> Option<f32> {
-    declared(node).iter().rev().find_map(|p| match p {
-        CssProperty::Width(v) => v.get_property().and_then(|w| match w {
-            LayoutWidth::Px(px) => Some(px.number.get()),
-            _ => None,
-        }),
-        _ => None,
-    })
-}
-
 #[test]
 fn a_location_leads_the_groups_of_its_tab() {
     let dom = led(Some(300.0), 2, TabStyle::Pills).dom_desktop();
     let kids = child_with(&dom, CONTENT).children.as_ref();
     assert!(has_class(&kids[0], RIBBON_LOCATION_CLASS), "the lead comes first");
     assert!(has_class(&kids[0].children.as_ref()[0], "test-lead"), "the app's block inside");
-    assert_eq!(width_of(&kids[0]), Some(300.0), "as wide as the block declares");
+    assert_eq!(declared_width_px(&kids[0]), Some(300.0), "as wide as the block declares");
     assert_eq!(kids.iter().filter(|k| has_class(k, GROUP)).count(), 2, "the groups follow it");
     assert!(kids[1..].iter().all(|k| !has_class(k, RIBBON_LOCATION_CLASS)));
+}
+
+#[test]
+fn the_declared_width_is_the_last_unconditional_one_of_the_root() {
+    let node = Dom::create_div().with_css("width: 100px; width: 250px; :hover { width: 500px; }");
+    assert_eq!(declared_width_px(&node), Some(250.0));
+    assert_eq!(declared_width_px(&Dom::create_div().with_css("width: 50%;")), None, "only px count");
+    assert_eq!(declared_width_px(&Dom::create_div()), None);
 }
 
 #[test]
 fn a_lead_that_declares_no_width_is_360_px_wide() {
     let dom = led(None, 1, TabStyle::Pills).dom_desktop();
     let kids = child_with(&dom, CONTENT).children.as_ref();
-    assert_eq!(width_of(&kids[0]), Some(360.0));
+    assert_eq!(declared_width_px(&kids[0]), Some(360.0));
 }
 
 #[test]

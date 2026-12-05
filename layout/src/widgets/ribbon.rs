@@ -5034,23 +5034,27 @@ fn location_host(location: Dom) -> Dom {
 /// The room the lead of a tab with groups gets when its root declares no width, in px.
 const LEAD_DEFAULT_PX: f32 = 360.0;
 
-/// The width in px the root of `dom` declares (`width: 380px`, outside every `@media`), if it declares one.
+/// The width in px the root of `dom` declares (`width: 380px`, outside every `@media`), if it declares one. The last declaration wins. Both
+/// kinds of inline style count: the scoped one of `Dom::with_css` and the node's own of `Dom::with_css_props`.
 fn declared_width_px(dom: &Dom) -> Option<f32> {
-    dom.root
-        .style
-        .rules
+    use azul_css::css::{CssDeclaration, CssPathSelector};
+    let scoped = dom
+        .css
         .as_ref()
         .iter()
-        .rev()
-        .filter(|rule| rule.conditions.as_ref().is_empty())
-        .find_map(|rule| {
-            rule.declarations.as_ref().iter().rev().find_map(|declaration| match declaration {
-                azul_css::css::CssDeclaration::Static(P::Width(css::CssPropertyValue::Exact(LayoutWidth::Px(px)))) => {
-                    px.to_pixels_absolute().into_option()
-                }
-                _ => None,
-            })
+        .flat_map(|css| css.rules.as_ref().iter())
+        // a nested rule (`:hover`, a child) is no declaration of the root itself
+        .filter(|rule| matches!(rule.path.selectors.as_ref(), [] | [CssPathSelector::Global]));
+    let own = dom.root.style.rules.as_ref().iter();
+    let rules: Vec<_> = scoped.chain(own).filter(|rule| rule.conditions.as_ref().is_empty()).collect();
+    rules.iter().rev().find_map(|rule| {
+        rule.declarations.as_ref().iter().rev().find_map(|declaration| match declaration {
+            CssDeclaration::Static(P::Width(css::CssPropertyValue::Exact(LayoutWidth::Px(px)))) => {
+                px.to_pixels_absolute().into_option()
+            }
+            _ => None,
         })
+    })
 }
 
 /// The width of the lead of a tab with groups across, in px.
