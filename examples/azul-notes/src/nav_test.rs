@@ -434,3 +434,9 @@ fn the_exports_and_the_history_need_a_page_and_nothing_else_does() {
         assert!(!needs_page(action), "{action:?}");
     }
 }
+
+#[test]
+fn a_phones_drawer_starts_with_the_pages_open_and_the_notebooks_and_tags_shut() {
+    assert_eq!(groups_at_start(false), [true, true, true]);
+    assert_eq!(groups_at_start(true), [false, true, false]);
+}

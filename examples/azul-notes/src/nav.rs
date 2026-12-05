@@ -29,6 +29,13 @@ pub(crate) const MAX_TAGS: usize = 500;
 /// The most pages one section lists; a longer one ends with a row that says how many are left.
 pub(crate) const MAX_PAGES: usize = 1_000;
 
+/// Which groups of the sidebar (Notebooks, Pages, Tags) start open. A phone's drawer is one short column:
+/// the pages are what it is opened for, so the Notebooks and the Tags start shut and open with a tap.
+#[must_use]
+pub(crate) fn groups_at_start(phone: bool) -> [bool; 3] {
+    [!phone, true, !phone]
+}
+
 /// The tags of the library rows.
 const ALL_TAG: usize = 1;
 const PINNED_TAG: usize = 2;

@@ -3,9 +3,15 @@
 //! the sample through this op. It exists only where the debug server does: a shipped build has no
 //! server to call it.
 
-use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString};
-
-use azul::widgets::SidebarState;
+use azul::{
+    callbacks::{TimerCallbackInfo, TimerCallbackReturn},
+    error::CustomE2eOpResult,
+    json::Json,
+    prelude::*,
+    str::String as AzString,
+    time::{Duration, SystemTimeDiff},
+    widgets::SidebarState,
+};
 
 use crate::{jobs, store::Job, AppState, Overlay, Sheet};
 
@@ -23,6 +29,10 @@ pub const LONG_OP_NAME: &str = "aznotes_load_long";
 /// The op that reports what the window holds (the pages, the open page, the shown section, the notice, the
 /// sidebar, the sheet), so that a scenario asserts the state and not only the words on the screen.
 pub const STATE_OP_NAME: &str = "aznotes_state";
+
+/// The op that shows a tab of the ribbon (0 File, 1 Home, 2 Insert, 3 View), as a tap on its header does. A phone's
+/// headers are icons a script can tap only where the strip puts them; the op does not depend on that.
+pub const SHOW_TAB_OP_NAME: &str = "aznotes_show_tab";
 
 /// The op that delivers three files to the app as the system would (`sample::ARRIVALS`: a Markdown
 /// note, a text list, a picture named like a note), through the same function the drop, File's
@@ -53,6 +63,12 @@ pub fn register_ops(config: &mut AppConfig) {
             "what the window holds: the pages, the open page, the shown section, the notice, the sidebar, the sheet",
             "Answers one JSON object: loaded, pages, pinned, trash, open_title, open_blank, scope, notice, phone, sidebar (expanded, rail or handle), overlay (none, palette, new_notebook, link, confirm_delete, rename_notebook or confirm_trash_notebook), sheet (none, page, file or notebook). A scenario reads one with assert_response and a path such as result.pages.",
             "[]",
+        ),
+        (
+            SHOW_TAB_OP_NAME,
+            "show a tab of the ribbon (0 File, 1 Home, 2 Insert, 3 View)",
+            "index: the tab, as a tap on its header shows it. The band shows only while it is not folded (toggle_tab_content).",
+            "[{\"name\":\"index\",\"type\":\"integer\"}]",
         ),
         (
             LONG_OP_NAME,
@@ -163,11 +179,16 @@ fn stage_files(args: &str) -> CustomE2eOpResult {
     }
 }
 
+/// The window is built again once, after an op changed what it shows.
+extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+    TimerCallbackReturn::terminate_and_refresh_dom()
+}
+
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     if name.as_str() == STAGE_OP_NAME {
         return stage_files(args.as_str());
     }
-    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME].contains(&name.as_str()) {
+    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME, SHOW_TAB_OP_NAME].contains(&name.as_str()) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
     if name.as_str() == STATE_OP_NAME {
@@ -181,6 +202,14 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         return answer("{\"success\":false,\"error\":\"no app state\"}");
     };
     let state = &mut *guard;
+    if name.as_str() == SHOW_TAB_OP_NAME {
+        state.ribbon_tab = number_of(args.as_str(), "index").min(3);
+        let tab = state.ribbon_tab;
+        let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
+            .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
+        info.add_timer(TimerId::unique(), timer);
+        return answer(&format!("{{\"success\":true,\"tab\":{tab}}}"));
+    }
     if name.as_str() == ARRIVE_OP_NAME {
         let dir = state.root.join(crate::sample::ARRIVALS_FOLDER);
         return match crate::sample::write_arrivals(&dir) {

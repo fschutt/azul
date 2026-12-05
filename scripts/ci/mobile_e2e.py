@@ -621,6 +621,15 @@ def e2e_session(args):
             s.check(f"the debug server answers again after {what}", took is not None, f"after {took:.1f} s" if took is not None else str(answer))
             return took is not None
 
+        if str(pkg or "").endswith("AzNotes"):
+            # A writing app's phone starts with the ribbon folded, and the steps before this one unfolded it (the landscape one). This step compares the
+            # running window with a cold start, so the running window is put back in the state a cold start has: the chevron's name and the band's texts
+            # are the state of the fold, not words of the language.
+            try:
+                srv.op("toggle_tab_content", hidden=True)
+                srv.op("wait_frame", timeout=15)
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"fold the band: {str(ex)[:100]}")
         base, pid0 = tree(), dev.pid()
         dev.sh(f"cmd locale set-app-locales {pkg} --locales de-DE")
         dev.settle(4.0)
@@ -1335,10 +1344,13 @@ def e2e_session(args):
         mark = dev.now_mark()
         srv.op("toggle_tab_content", hidden=False)         # a writing app's phone starts with the ribbon folded
         dev.settle(1.0)
-        file_pill = tap_node(s, ".__azul-native-tabs-icon-pill")
-        dev.settle(1.5)
+        # File is shown by the app's op: where the strip puts the pills of a window with a camera is the strip's, and a pill under the chevron
+        # cannot be tapped by a finger (the strip's own check says so)
+        shown = srv.op("aznotes_show_tab", index=0, timeout=30)
+        file_pill = "\"success\":true" in json.dumps(shown).replace(" ", "")
+        dev.settle(2.0)
         more = tap_node(s, ".__azul-native-location-more")
-        s.check("File, the first pill, shows the location with its ... button", bool(file_pill) and bool(more), f"pill {file_pill}, more {more}")
+        s.check("File, the first tab, shows the location with its ... button", bool(file_pill) and bool(more), f"shown {file_pill}, more {more}")
         dev.settle(1.5)
         device_shot(s, "notes-file-sheet")
         export = find_named("Export as Markdown", role="PushButton") or find_named("Export as Markdown")
@@ -1520,6 +1532,13 @@ def e2e_session(args):
             # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
             # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
             short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
+            # a page with nothing that overflows has nothing to scroll (an app that starts with no data): the swipe checks are informational there
+            try:
+                if not any(x.get("max_scroll_y", 0) > 100 for x in la.scroll_states(st1)):
+                    short_sample = True
+                    s.note("nothing on the page overflows (the app starts with no data): the swipe checks are informational")
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"scroll states: {str(ex)[:100]}")
             sx = w * 0.04
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)

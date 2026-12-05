@@ -312,6 +312,10 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                     s.query.search.clear();
                     println!("AZNOTES_SCOPE {}", scope.label());
                     ui::show_scope(info, app, s, scope);
+                    // a phone's drawer shows the chosen section's pages now: the notebooks fold away
+                    if phone {
+                        s.nav.groups_open[0] = false;
+                    }
                     // an icon of the rail asks for the pages of its section: the sidebar opens to show them
                     if s.sidebar == SidebarState::Rail {
                         s.sidebar = SidebarState::Expanded;

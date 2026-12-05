@@ -445,7 +445,10 @@ pub fn start(args: Args) {
         notice: String::new(),
         query: Query::default(),
         open: None,
-        nav: NavState::default(),
+        nav: NavState {
+            groups_open: nav::groups_at_start(phone_at_start),
+            ..NavState::default()
+        },
         editor: editor::state_for(&azul::widgets::RichTextDoc::create()),
         overlay,
         palette_query: String::new(),
