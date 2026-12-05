@@ -2017,7 +2017,7 @@ impl_display! {CssColorParseError<'a>, {
     FloatValueOutOfRange(v) => format!("CSS color component: Value not in range between 0.0 - 1.0: \"{}\"", v),
     MissingColorComponent(c) => format!("CSS color is missing {:?} component", c),
     ExtraArguments(a) => format!("Extra argument to CSS color: \"{}\"", a),
-    EmptyInput => format!("Empty color string."),
+    EmptyInput => "Empty color string.",
     UnclosedColor(i) => format!("Unclosed color: \"{}\"", i),
     DirectionParseError(e) => format!("Could not parse direction argument for CSS color: \"{}\"", e),
     UnsupportedDirection(d) => format!("Unsupported direction type for CSS color: \"{}\"", d),

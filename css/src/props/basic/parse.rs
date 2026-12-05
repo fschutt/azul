@@ -124,11 +124,11 @@ pub enum ParenthesisParseError<'a> {
 }
 
 impl_display! { ParenthesisParseError<'a>, {
-    UnclosedBraces => format!("Unclosed parenthesis"),
-    NoOpeningBraceFound => format!("Expected value in parenthesis (missing \"(\")"),
-    NoClosingBraceFound => format!("Missing closing parenthesis (missing \")\")"),
+    UnclosedBraces => "Unclosed parenthesis",
+    NoOpeningBraceFound => "Expected value in parenthesis (missing \"(\")",
+    NoClosingBraceFound => "Missing closing parenthesis (missing \")\")",
     StopWordNotFound(e) => format!("Stopword not found, found: \"{}\"", e),
-    EmptyInput => format!("Empty parenthesis"),
+    EmptyInput => "Empty parenthesis",
 }}
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size

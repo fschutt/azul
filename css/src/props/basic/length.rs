@@ -296,7 +296,7 @@ impl From<ParseFloatError> for PercentageParseError {
 
 impl_display! { PercentageParseError, {
     ValueParseErr(e) => format!("\"{}\"", e),
-    NoPercentSign => format!("No percent sign after number"),
+    NoPercentSign => "No percent sign after number",
     InvalidUnit(u) => format!("Error parsing percentage: invalid unit \"{}\"", u.as_str()),
 }}
 /// Owned parse error returned when parsing a CSS `percentage` value fails.
