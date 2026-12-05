@@ -985,3 +985,93 @@ fn a_struct_field_set_by_several_instances_calls_its_setter_once_for_each() {
         )
     );
 }
+
+#[test]
+fn two_list_fields_of_the_same_item_take_their_items_from_their_own_slots() {
+    let list = |name: &str| {
+        plain_field(
+            name,
+            ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::StructRef(
+                AzString::from("Action"),
+            ))),
+        )
+    };
+    let mut bar = def(
+        "widgets",
+        "bar",
+        "Bar",
+        vec![list("actions"), list("trailing")],
+        call_of("Bar", &["actions"], "dom"),
+    );
+    bar.codegen = ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from("Bar"),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(vec![AzString::from("actions")]),
+        setters: StringPairVec::from_vec(vec![AzStringPair {
+            key: AzString::from("trailing"),
+            value: AzString::from("with_trailing"),
+        }]),
+        finish: AzString::from("dom"),
+    });
+    let action = def(
+        "widgets",
+        "action",
+        "Action",
+        vec![string_field("label", "x")],
+        call_of("Action", &["label"], ""),
+    );
+    let map = ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![bar, action]),
+        ]
+        .into(),
+    };
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:bar",
+        &[],
+        vec![
+            el(
+                "slot",
+                &[("name", "trailing")],
+                vec![el("widgets:action", &[("label", "b")], vec![])],
+            ),
+            el(
+                "slot",
+                &[("name", "actions")],
+                vec![
+                    el("widgets:action", &[("label", "a")], vec![]),
+                    el("widgets:action", &[("label", "c")], vec![]),
+                ],
+            ),
+        ],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let action = |s: &str| Expr::call("Action", "create", vec![Expr::str(s)]);
+    assert_eq!(
+        item(&m, "render_x").value,
+        Expr::method(
+            Expr::method(
+                Expr::call(
+                    "Bar",
+                    "create",
+                    vec![Expr::vec(
+                        "ActionVec",
+                        "Action",
+                        vec![action("a"), action("c")]
+                    )]
+                ),
+                "Bar",
+                "with_trailing",
+                vec![Expr::vec("ActionVec", "Action", vec![action("b")])]
+            ),
+            "Bar",
+            "dom",
+            vec![]
+        )
+    );
+}
