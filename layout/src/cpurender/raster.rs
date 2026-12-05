@@ -7205,7 +7205,7 @@ fn backdrop_is_colour(pixmap: &AzulPixmap, rect: AzRect, bg: ColorU) -> bool {
     let want = [bg.r, bg.g, bg.b, 255];
     (y0..y1).all(|y| {
         data.get((y * w + x0) * 4..(y * w + x1) * 4)
-            .is_none_or(|row| row.as_chunks::<4>().0.iter().all(|p| p == want))
+            .is_none_or(|row| row.as_chunks::<4>().0.iter().all(|p| *p == want))
     })
 }
 
@@ -12392,7 +12392,7 @@ mod text_shadow_tests {
         let mut shadowed = 0usize;
         for (i, p) in pm.data().as_chunks::<4>().0.iter().enumerate() {
             let x = i % wide;
-            if x >= 60 && p != green {
+            if x >= 60 && *p != green {
                 touched.push((x, i / wide));
             } else if (40..60).contains(&x) && p[0] > 0 {
                 shadowed += 1;
@@ -20673,7 +20673,7 @@ mod audit_a1_tests {
         for (shadow, buffers) in [(&outer, 2_usize), (&inner, 1)] {
             clear();
             let first = draw(shadow, 20.0, 20.0);
-            assert!(first.data().as_chunks::<4>().0.iter().any(|p| p != [255, 255, 255, 255]), "premise: a shadow is painted");
+            assert!(first.data().as_chunks::<4>().0.iter().any(|p| *p != [255, 255, 255, 255]), "premise: a shadow is painted");
             assert_eq!(kept(), buffers);
             let moved = draw(shadow, 33.0, 27.0);
             assert_eq!(kept(), buffers, "moved by whole pixels: nothing new is made");

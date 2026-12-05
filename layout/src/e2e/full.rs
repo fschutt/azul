@@ -21859,7 +21859,7 @@ fn serve_debug_event(
 
                     nodes.push(HierarchyNodeInfo {
                         index: i,
-                        node_type: node_type,
+                        node_type,
                         tag,
                         id: id_attr,
                         classes,
