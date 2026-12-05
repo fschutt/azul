@@ -481,3 +481,42 @@ fn the_docs_page_has_the_docs_of_the_copy_before_the_readme() {
     assert!(html.contains("<h2>Getting started</h2>") && html.contains("Open a file."), "{html}");
     assert!(!html.contains("Old."), "{html}");
 }
+
+// ---- the screenshot job -------------------------------------------------------------------------
+
+fn scenes() -> toml::Value {
+    toml::from_str(include_str!("../../../scripts/site_screens.toml"))
+        .expect("scripts/site_screens.toml is valid")
+}
+
+/// The job writes its pictures to `<slug>/`, and the pages of the apps read them from there. The
+/// slug of an app of the front page is the same in the site map and in the scenes.
+#[test]
+fn the_slugs_of_the_front_page_apps_are_those_of_the_screenshot_job() {
+    let scenes = scenes();
+    let apps = scenes["app"].as_array().expect("[[app]] in site_screens.toml");
+    for front in &site_map().front_apps {
+        let scene = apps
+            .iter()
+            .find(|a| a["package"].as_str() == Some(front.package.as_str()))
+            .unwrap_or_else(|| panic!("{} has no scene", front.package));
+        assert_eq!(scene["slug"].as_str(), Some(front.slug.as_str()), "{}", front.package);
+    }
+}
+
+/// The placeholders have the size of the pictures of the job: the window of a platform in points,
+/// less the bands the picture cuts off.
+#[test]
+fn the_placeholders_have_the_size_of_the_pictures_of_the_job() {
+    let scenes = scenes();
+    let size = |platform: &str| {
+        let p = &scenes["platform"][platform];
+        let get = |key: &str| p.get(key).and_then(|v| v.as_integer()).unwrap_or(0) as u32;
+        (
+            get("width"),
+            get("height") - get("crop_top") - get("crop_bottom"),
+        )
+    };
+    assert_eq!(size("mobile"), PHONE_SIZE);
+    assert_eq!(size("desktop"), DESKTOP_SIZE);
+}

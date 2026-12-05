@@ -2410,7 +2410,7 @@ fn main() -> anyhow::Result<()> {
             }
             // The pictures of the apps. CI takes them from the real apps and unpacks them
             // into doc/target/site-screens. They are copied to /apps/<slug>/. A local build
-            // has none and the pages leave the strip out. CI sets AZ_REQUIRE_SITE_SCREENS,
+            // has none and the pages show the placeholders. CI sets AZ_REQUIRE_SITE_SCREENS,
             // and then a missing or unfit folder fails the build.
             docgen::site_screens::publish(&project_root, &root_dir)?;
             // The placeholders of the pictures of the apps, until the screenshot job has run.
