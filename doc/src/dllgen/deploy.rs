@@ -2930,9 +2930,11 @@ fn generate_nfpm_yaml_content(version: &str, package: &crate::api::PackageConfig
         }
     }
 
-    // RPM-specific configuration (only group is a valid field here)
+    // Packager settings. nfpm packs with gzip unless told otherwise.
+    // xz packs the six C++ headers, 11 MB each and nearly equal, much smaller.
+    yaml.push_str("\ndeb:\n  compression: xz\n");
+    yaml.push_str("\nrpm:\n  compression: xz\n");
     if !package.rpm.group.is_empty() {
-        yaml.push_str("\nrpm:\n");
         yaml.push_str(&format!("  group: {}\n", package.rpm.group));
     }
 
@@ -2975,6 +2977,29 @@ fn generate_nfpm_yaml_content(version: &str, package: &crate::api::PackageConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// nfpm packs with gzip unless the yaml names another codec.
+    /// The deb and the rpm ask for xz. An rpm group stays inside `rpm:`.
+    #[test]
+    fn nfpm_yaml_asks_for_xz_in_deb_and_rpm() {
+        let package = crate::api::PackageConfig {
+            name: "azul".to_string(),
+            rpm: crate::api::RpmPackageConfig {
+                group: "Development/Libraries".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let yaml = generate_nfpm_yaml_content("0.2.0", &package);
+        assert!(yaml.contains("\ndeb:\n  compression: xz\n"), "{yaml}");
+        assert!(
+            yaml.contains("\nrpm:\n  compression: xz\n  group: Development/Libraries\n"),
+            "{yaml}"
+        );
+        let plain = generate_nfpm_yaml_content("0.2.0", &crate::api::PackageConfig::default());
+        assert!(plain.contains("\nrpm:\n  compression: xz\n"), "{plain}");
+        assert!(!plain.contains("group:"), "{plain}");
+    }
 
     /// The Go package ships as a directory copied by glob — every `*.go` the
     /// generator wrote plus its `go.mod` and `azul.h` — and the hello-world's
