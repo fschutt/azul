@@ -1,4 +1,4 @@
 <widget class="Breadcrumb">
-  <field name="labels" value="One|Two|Three"/>
+  <field name="labels" value="Home|Projects|Azul"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

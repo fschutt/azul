@@ -1,12 +1,12 @@
 <widget class="Chart">
-  <field name="kind" value="Line"/>
-  <field name="width" value="0.5"/>
-  <field name="height" value="0.5"/>
-  <field name="categories"/>
+  <field name="kind" value="Bar"/>
+  <field name="width" value="480"/>
+  <field name="height" value="280"/>
+  <field name="categories" value="Jan|Feb|Mar|Apr|May|Jun"/>
   <field name="shell_accent"/>
   <field name="show_grid"/>
   <field name="show_legend"/>
   <field name="show_table"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="title"/>
+  <field name="title" value="Monthly revenue"/>
 </widget>

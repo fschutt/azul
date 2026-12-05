@@ -1,6 +1,6 @@
 <widget class="DetailsPane">
-  <field name="title" value="Title"/>
-  <field name="icon"/>
-  <field name="subtitle"/>
+  <field name="title" value="Quarterly report.pdf"/>
+  <field name="icon" value="picture_as_pdf"/>
+  <field name="subtitle" value="PDF document"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

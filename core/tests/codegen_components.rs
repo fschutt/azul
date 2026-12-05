@@ -634,3 +634,205 @@ fn rust_prints_a_text_list_and_an_enum_variant_of_a_widget() {
     has(&rust, "UiTheme::Flora");
     has(&rust, "\"Green\"");
 }
+
+// Children that fill the fields of a widget: slots, the items of a list
+
+fn plain_field(name: &str, field_type: ComponentFieldType) -> ComponentDataField {
+    ComponentDataField {
+        name: AzString::from(name),
+        field_type,
+        default_value: OptionComponentDefaultValue::None,
+        required: true,
+        description: AzString::from(""),
+    }
+}
+
+fn call_of(class: &str, args: &[&str], finish: &str) -> ComponentCodegen {
+    ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from(class),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(args.iter().map(|a| AzString::from(*a)).collect()),
+        setters: StringPairVec::from_vec(Vec::new()),
+        finish: AzString::from(finish),
+    })
+}
+
+/// `widgets:card(content: Dom)`, `widgets:popover(anchor: Dom, content: Dom)`,
+/// `widgets:ribbon(tabs: list of RibbonTab)` and `widgets:ribbon-tab(label)`, which builds a
+/// value and no `Dom`.
+fn slot_map() -> ComponentMap {
+    let card = def(
+        "widgets",
+        "card",
+        "Card",
+        vec![plain_field("content", ComponentFieldType::StyledDom)],
+        call_of("Card", &["content"], "dom"),
+    );
+    let popover = def(
+        "widgets",
+        "popover",
+        "Popover",
+        vec![
+            plain_field("anchor", ComponentFieldType::StyledDom),
+            plain_field("content", ComponentFieldType::StyledDom),
+        ],
+        call_of("Popover", &["anchor", "content"], "dom"),
+    );
+    let ribbon = def(
+        "widgets",
+        "ribbon",
+        "Ribbon",
+        vec![plain_field(
+            "tabs",
+            ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::StructRef(
+                AzString::from("RibbonTab"),
+            ))),
+        )],
+        call_of("Ribbon", &["tabs"], "dom"),
+    );
+    let tab = def(
+        "widgets",
+        "ribbon-tab",
+        "RibbonTab",
+        vec![string_field("label", "Tab")],
+        call_of("RibbonTab", &["label"], ""),
+    );
+    ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![card, popover, ribbon, tab]),
+        ]
+        .into(),
+    }
+}
+
+fn lowered_slots(nodes: Vec<XmlNodeChild>) -> Expr {
+    let map = slot_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    item(&m, "render_x").value.clone()
+}
+
+fn created(class: &str, args: Vec<Expr>, finish: &str) -> Expr {
+    Expr::method(Expr::call(class, "create", args), class, finish, vec![])
+}
+
+#[test]
+fn the_only_dom_field_of_a_widget_takes_its_children() {
+    let one = lowered_slots(vec![el(
+        "widgets:card",
+        &[],
+        vec![el("p", &[], vec![txt("Hi")])],
+    )]);
+    assert_eq!(
+        one,
+        created("Card", vec![dom("create_p_with_text", vec![Expr::str("Hi")])], "dom")
+    );
+    let none = lowered_slots(vec![el("widgets:card", &[], vec![])]);
+    assert_eq!(none, created("Card", vec![dom("create_div", vec![])], "dom"));
+    let two = lowered_slots(vec![el(
+        "widgets:card",
+        &[],
+        vec![
+            el("p", &[], vec![txt("a")]),
+            el("p", &[], vec![txt("b")]),
+        ],
+    )]);
+    assert_eq!(
+        two,
+        created(
+            "Card",
+            vec![with(
+                with(
+                    dom("create_div", vec![]),
+                    "with_child",
+                    vec![dom("create_p_with_text", vec![Expr::str("a")])]
+                ),
+                "with_child",
+                vec![dom("create_p_with_text", vec![Expr::str("b")])]
+            )],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn a_slot_element_names_the_dom_field_it_fills() {
+    let popover = lowered_slots(vec![el(
+        "widgets:popover",
+        &[],
+        vec![
+            el("slot", &[("name", "content")], vec![el("p", &[], vec![txt("body")])]),
+            el("slot", &[("name", "anchor")], vec![el("p", &[], vec![txt("hint")])]),
+        ],
+    )]);
+    // The arguments follow the constructor, not the order of the children.
+    assert_eq!(
+        popover,
+        created(
+            "Popover",
+            vec![
+                dom("create_p_with_text", vec![Expr::str("hint")]),
+                dom("create_p_with_text", vec![Expr::str("body")]),
+            ],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn the_instances_of_an_item_widget_are_the_items_of_a_list_field() {
+    let ribbon = lowered_slots(vec![el(
+        "widgets:ribbon",
+        &[],
+        vec![
+            el("widgets:ribbon-tab", &[("label", "Home")], vec![]),
+            el("widgets:ribbon-tab", &[("label", "View")], vec![]),
+        ],
+    )]);
+    // No `with_child`: the items are the argument, they are not appended to the Dom.
+    assert_eq!(
+        ribbon,
+        created(
+            "Ribbon",
+            vec![Expr::vec(
+                "RibbonTabVec",
+                "RibbonTab",
+                vec![
+                    Expr::call("RibbonTab", "create", vec![Expr::str("Home")]),
+                    Expr::call("RibbonTab", "create", vec![Expr::str("View")]),
+                ]
+            )],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn a_list_field_without_items_is_an_empty_list() {
+    assert_eq!(
+        lowered_slots(vec![el("widgets:ribbon", &[], vec![])]),
+        created("Ribbon", vec![Expr::vec("RibbonTabVec", "RibbonTab", vec![])], "dom")
+    );
+}
+
+#[test]
+fn rust_prints_the_items_of_a_list_and_the_slot_of_a_widget() {
+    let map = slot_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:ribbon",
+        &[],
+        vec![el("widgets:ribbon-tab", &[("label", "Home")], vec![])],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let rust = backend("rust").expect("rust").emit_module(&m);
+    has(&rust, "RibbonTab::create(");
+    has(&rust, "\"Home\"");
+}

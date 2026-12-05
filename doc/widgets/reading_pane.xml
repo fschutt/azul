@@ -1,7 +1,7 @@
-<widget class="ReadingPane">
-  <field name="subject" value="Subject"/>
-  <field name="sender" value="Sender"/>
-  <field name="date"/>
-  <field name="attachments"/>
+<widget class="ReadingPane" stage="520x360">
+  <field name="subject" value="Project kickoff on Monday"/>
+  <field name="sender" value="Maria Keller"/>
+  <field name="date" value="Tue, Dec 8, 9:41 AM"/>
+  <field name="attachments" value="agenda.pdf|budget.xlsx"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

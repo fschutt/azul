@@ -1,6 +1,6 @@
-<widget class="TabHeader">
-  <field name="tabs" value="One|Two|Three"/>
-  <field name="active_tab"/>
+<widget class="TabHeader" stage="420x0">
+  <field name="tabs" value="Overview|Activity|Settings|Members"/>
+  <field name="active_tab" value="1"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="style"/>
   <field name="flip"/>

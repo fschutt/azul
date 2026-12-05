@@ -153,6 +153,33 @@ impl Args {
         }
     }
 
+    /// An object of type `T`: a struct built by another call.
+    pub fn item<T: Any>(&mut self) -> Result<T, String> {
+        match self.next()? {
+            Value::Obj(object) => take::<T>(object, std::any::type_name::<T>()),
+            other => Err(self.mismatch("an object", &other)),
+        }
+    }
+
+    /// A list of objects of type `T`.
+    pub fn items<T: Any>(&mut self) -> Result<Vec<T>, String> {
+        match self.next()? {
+            Value::List(values) => {
+                let mut out = Vec::with_capacity(values.len());
+                for value in values {
+                    match value {
+                        Value::Obj(object) => {
+                            out.push(take::<T>(object, std::any::type_name::<T>())?);
+                        }
+                        other => return Err(self.mismatch("an object in the list", &other)),
+                    }
+                }
+                Ok(out)
+            }
+            other => Err(self.mismatch("a list of objects", &other)),
+        }
+    }
+
     /// Fails when the call got more arguments than the callee takes.
     pub fn finish(self) -> Result<(), String> {
         if self.values.len() > 0 {
@@ -170,6 +197,37 @@ pub fn take<T: Any>(recv: Box<dyn Any>, class: &str) -> Result<T, String> {
 }
 
 include!(concat!(env!("OUT_DIR"), "/widget_dispatch.rs"));
+
+/// Calls the constructor `class::method`.
+///
+/// # Errors
+/// The class or the method is unknown to the evaluator, or an argument has the wrong type.
+pub fn construct(class: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {
+    // The one constructor whose api.json body is more than a call: it parses a color.
+    if class == "ColorU" && method == "from_str" {
+        let mut a = Args::new(args, "ColorU::from_str");
+        let text = a.text()?;
+        a.finish()?;
+        return azul_css::props::basic::color::parse_css_color(text.as_str())
+            .map(Value::obj)
+            .map_err(|_| format!("{:?} is not a color", text.as_str()));
+    }
+    construct_generated(class, method, args)
+}
+
+/// Calls the by-value method `class::method` on `recv`.
+///
+/// # Errors
+/// The class or the method is unknown to the evaluator, `recv` is no `class`, or an argument has
+/// the wrong type.
+pub fn apply(
+    class: &str,
+    method: &str,
+    recv: Box<dyn Any>,
+    args: Vec<Value>,
+) -> Result<Value, String> {
+    apply_generated(class, method, recv, args)
+}
 
 /// The value of an IR expression.
 ///

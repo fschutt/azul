@@ -1,8 +1,8 @@
 <widget class="TimePicker">
-  <field name="hour" value="0"/>
-  <field name="minute" value="0"/>
-  <field name="24h"/>
-  <field name="pm"/>
-  <field name="accessibility_name"/>
+  <field name="hour" value="7"/>
+  <field name="minute" value="45"/>
+  <field name="24h" value="false"/>
+  <field name="pm" value="true"/>
+  <field name="accessibility_name" value="Alarm time"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

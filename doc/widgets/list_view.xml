@@ -1,4 +1,4 @@
-<widget class="ListView">
-  <field name="columns" value="One|Two|Three"/>
+<widget class="ListView" stage="480x200">
+  <field name="columns" value="Name|Type|Size|Modified"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

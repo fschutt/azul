@@ -14,6 +14,18 @@
 //! </widget>
 //! ```
 //!
+//! A field that holds content or structs has child elements instead of a value: the markup of
+//! a slot, or the instances of the items of a list.
+//!
+//! ```xml
+//! <widget class="Ribbon">
+//!   <field name="tabs">
+//!     <widgets:ribbon-tab label="Home"/>
+//!     <widgets:ribbon-tab label="View"/>
+//!   </field>
+//! </widget>
+//! ```
+//!
 //! The file is read by `azul_layout::xml::parse_xml_string`, the parser of the framework.
 
 use std::path::Path;
@@ -28,6 +40,9 @@ pub struct FieldUse {
     pub value: Option<String>,
     /// A default the widget cannot show by itself (see `catalog`); checked against the widget.
     pub default: Option<String>,
+    /// The sample content of a field given as child elements: the instances of the items of a
+    /// list, the content of a slot.
+    pub children: Vec<XmlNodeChild>,
 }
 
 /// A customization the page leaves out, with the reason.
@@ -50,8 +65,6 @@ pub struct WidgetDef {
     /// The size the preview is laid out in, in CSS pixels: `(width, height)`; 0 means the
     /// widget's own size.
     pub stage: (u32, u32),
-    /// The children of the sample instance, as markup (the content of a card).
-    pub content: Vec<XmlNodeChild>,
     /// The file name the definition came from, for messages.
     pub source: String,
 }
@@ -93,7 +106,6 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
 
     let mut fields = Vec::new();
     let mut omits = Vec::new();
-    let mut content = Vec::new();
     for child in root.children.as_ref() {
         let XmlNodeChild::Element(e) = child else {
             continue;
@@ -110,6 +122,16 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                     name: name.to_string(),
                     value: attr(e, "value").map(str::to_string),
                     default: attr(e, "default").map(str::to_string),
+                    children: e
+                        .children
+                        .as_ref()
+                        .iter()
+                        .filter(|c| match c {
+                            XmlNodeChild::Text(t) => !t.as_str().trim().is_empty(),
+                            XmlNodeChild::Element(_) => true,
+                        })
+                        .cloned()
+                        .collect(),
                 });
             }
             "omit" => {
@@ -124,7 +146,6 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                     reason: reason.to_string(),
                 });
             }
-            "content" => content.extend(e.children.as_ref().iter().cloned()),
             other => return Err(format!("{source}: unknown element <{other}>")),
         }
     }
@@ -134,7 +155,6 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         fields,
         omits,
         stage,
-        content,
         source: source.to_string(),
     })
 }

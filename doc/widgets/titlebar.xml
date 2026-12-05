@@ -1,4 +1,4 @@
-<widget class="Titlebar">
-  <field name="title" value="Title"/>
+<widget class="Titlebar" stage="480x0">
+  <field name="title" value="Quarterly report - AzWriter"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

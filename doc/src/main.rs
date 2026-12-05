@@ -2068,9 +2068,20 @@ fn main() -> anyhow::Result<()> {
                 "https://azul.rs"
             };
             println!("Generating documentation (inline_css={})...", inline_css);
-            for (path, html) in
-                docgen::generate_docs(&api_data, &image_path, &image_url, inline_css, hostname)?
-            {
+            let mut generated =
+                docgen::generate_docs(&api_data, &image_path, &image_url, inline_css, hostname)?;
+            // The widgets page: its code files and pictures, built with the real widgets.
+            let widgets_site = docgen::widgets::build(&api_data, &settings)
+                .map_err(|e| anyhow::anyhow!("widgets page: {e}"))?;
+            generated.extend(widgets_site.docs);
+            for (path, bytes) in &widgets_site.images {
+                let target = output_dir.join(path);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&target, bytes)?;
+            }
+            for (path, html) in generated {
                 let path_real = output_dir.join(&path);
                 if let Some(parent) = path_real.parent() {
                     let _ = fs::create_dir_all(parent);

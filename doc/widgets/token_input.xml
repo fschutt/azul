@@ -1,10 +1,10 @@
-<widget class="TokenInput">
-  <field name="tokens" value="One|Two|Three"/>
-  <field name="accessibility_name" value="Accessibility Name"/>
+<widget class="TokenInput" stage="420x0">
+  <field name="tokens" value="Maria Keller|Jonas Weber|Ines Costa"/>
+  <field name="accessibility_name" value="To"/>
   <field name="allow_duplicates"/>
   <field name="max_suggestions"/>
-  <field name="placeholder"/>
-  <field name="suggestions"/>
+  <field name="placeholder" value="Add people"/>
+  <field name="suggestions" value="Maria Keller|Jonas Weber|Ines Costa|Paul Novak|Sara Lindqvist"/>
   <field name="text"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

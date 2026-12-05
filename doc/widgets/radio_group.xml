@@ -1,7 +1,7 @@
 <widget class="RadioGroup">
-  <field name="options" value="One|Two|Three"/>
-  <field name="selected_index"/>
+  <field name="options" value="Daily|Weekly|Monthly"/>
+  <field name="selected_index" value="1"/>
   <field name="horizontal"/>
-  <field name="accessibility_name"/>
+  <field name="accessibility_name" value="Backup schedule"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

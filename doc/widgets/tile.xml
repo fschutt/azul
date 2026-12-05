@@ -1,7 +1,7 @@
-<widget class="Tile">
-  <field name="title" value="Title"/>
-  <field name="icon"/>
-  <field name="detail"/>
-  <field name="selected"/>
+<widget class="Tile" stage="260x0">
+  <field name="title" value="Photos archive"/>
+  <field name="icon" value="cloud"/>
+  <field name="detail" value="S3 bucket"/>
+  <field name="selected" value="true"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

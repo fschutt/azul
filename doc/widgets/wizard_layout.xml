@@ -1,13 +1,13 @@
 <widget class="WizardLayout">
-  <field name="title" value="Title"/>
-  <field name="steps" value="One|Two|Three"/>
-  <field name="current_step"/>
+  <field name="title" value="AzOffice Setup"/>
+  <field name="steps" value="License|Folder|Install"/>
+  <field name="current_step" value="1"/>
   <field name="can_go_next"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="can_go_back"/>
   <field name="validation"/>
-  <field name="subtitle"/>
+  <field name="subtitle" value="Where should AzOffice be installed?"/>
   <field name="icon"/>
-  <field name="style"/>
-  <field name="size"/>
+  <field name="style" value="Banner"/>
+  <field name="size" value="Compact"/>
 </widget>

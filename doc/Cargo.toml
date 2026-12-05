@@ -56,6 +56,8 @@ azul-core = { version = "0.0.22", path = "../core", default-features = false, fe
 azul-css = { version = "0.0.22", path = "../css", default-features = false, features = ["parser"]}
 chrono = "0.4.40"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+# The preview pictures of the widgets page are indexed PNGs (docgen/widgets/images.rs); image writes none.
+png = { version = "0.18", default-features = false }
 base64 = "0.22.1"
 serde_yaml = "0.9"
 # For source code parsing and analysis (from gem project)

@@ -1,9 +1,9 @@
-<widget class="PathInput">
-  <field name="path" value="/home/user/file.txt"/>
+<widget class="PathInput" stage="460x0">
+  <field name="path" value="/home/anna/Documents/report.pdf"/>
   <field name="placeholder"/>
-  <field name="browse_label"/>
-  <field name="dialog_title"/>
-  <field name="accessibility_name"/>
-  <field name="directory"/>
+  <field name="browse_label" value="Choose file..."/>
+  <field name="dialog_title" value="Choose a report to open"/>
+  <field name="accessibility_name" value="Report file"/>
+  <field name="directory" value="false"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

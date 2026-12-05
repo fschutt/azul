@@ -1,10 +1,10 @@
-<widget class="ToDoBar">
-  <field name="year" value="0"/>
-  <field name="month" value="0"/>
-  <field name="day" value="0"/>
-  <field name="appointments"/>
+<widget class="ToDoBar" stage="300x480">
+  <field name="year" value="2026"/>
+  <field name="month" value="12"/>
+  <field name="day" value="10"/>
+  <field name="appointments" value="09:30 Team sync|13:00 Lunch with Ines|16:00 Design review"/>
   <field name="appointments_empty"/>
-  <field name="accessibility_name"/>
+  <field name="accessibility_name" value="Agenda"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="week_start"/>
+  <field name="week_start" value="Monday"/>
 </widget>

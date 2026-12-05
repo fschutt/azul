@@ -1,7 +1,7 @@
-<widget class="WizardDestinationPage">
-  <field name="path" value="/home/user/file.txt"/>
-  <field name="required_bytes" value="0"/>
-  <field name="available"/>
-  <field name="intro"/>
+<widget class="WizardDestinationPage" stage="480x0">
+  <field name="path" value="/opt/AzOffice"/>
+  <field name="required_bytes" value="1073741824"/>
+  <field name="available" value="53687091200"/>
+  <field name="intro" value="Setup will install AzOffice into the following folder."/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

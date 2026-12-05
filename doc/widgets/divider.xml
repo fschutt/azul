@@ -1,4 +1,4 @@
-<widget class="Divider">
+<widget class="Divider" stage="320x0">
   <field name="orientation"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

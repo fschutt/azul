@@ -1,8 +1,8 @@
-<widget class="WizardProgressPage">
-  <field name="percent" value="0.5"/>
-  <field name="status"/>
-  <field name="current_item"/>
-  <field name="log"/>
-  <field name="show_log"/>
+<widget class="WizardProgressPage" stage="480x0">
+  <field name="percent" value="60"/>
+  <field name="status" value="Installing AzOffice..."/>
+  <field name="current_item" value="Copying azword.dll"/>
+  <field name="log" value="Copying azword.dll|Copying azsheets.dll|Registering file types"/>
+  <field name="show_log" value="true"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

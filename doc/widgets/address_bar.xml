@@ -1,12 +1,12 @@
-<widget class="AddressBar">
-  <field name="crumbs" value="One|Two|Three"/>
+<widget class="AddressBar" stage="760x0">
+  <field name="crumbs" value="This PC|Documents|Projects|Azul"/>
   <field name="path"/>
   <field name="search"/>
-  <field name="search_placeholder"/>
+  <field name="search_placeholder" value="Search Projects"/>
   <field name="editing"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="recent"/>
-  <field name="icon"/>
+  <field name="recent" value="true"/>
+  <field name="icon" value="folder"/>
   <field name="available_width"/>
-  <field name="search_shortcut"/>
+  <field name="search_shortcut" value="Ctrl+F"/>
 </widget>

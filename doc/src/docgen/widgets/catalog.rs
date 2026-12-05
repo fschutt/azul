@@ -20,7 +20,10 @@ use azul_core::{
         ComponentLibrary, ComponentMap, ComponentSource, OptionComponentDefaultValue, XmlNodeChild,
     },
 };
-use azul_css::{codegen::ir::Module, AzString, StringVec};
+use azul_css::{
+    codegen::ir::{Expr, Module},
+    AzString, StringVec,
+};
 
 use super::{
     def::{Omit, WidgetDef},
@@ -47,6 +50,20 @@ pub enum FieldType {
     },
     /// Texts separated by `|`.
     TextList,
+    /// A color as text: `#336699`.
+    Color,
+    /// A `Dom`: the children of the instance.
+    Slot,
+    /// A list of `Dom`: one child each.
+    DomList,
+    /// A list of structs: the instances of the struct, as children.
+    Items {
+        elem: String,
+    },
+    /// A struct: its instance, as a child.
+    Struct {
+        class: String,
+    },
 }
 
 impl FieldType {
@@ -58,15 +75,39 @@ impl FieldType {
             "u32" | "u64" | "usize" | "i32" | "i64" => Self::Int(ty.to_string()),
             "f32" | "f64" => Self::Float(ty.to_string()),
             "StringVec" => Self::TextList,
+            "ColorU" => Self::Color,
+            "Dom" => Self::Slot,
+            "DomVec" => Self::DomList,
             other => {
-                let (_, _, class) = version.find_class(other)?;
-                let variants = unit_variants(class)?;
-                Self::Enum {
-                    name: other.to_string(),
-                    variants,
+                let (module, _, class) = version.find_class(other)?;
+                if let Some(variants) = unit_variants(class) {
+                    return Some(Self::Enum {
+                        name: other.to_string(),
+                        variants,
+                    });
                 }
+                if other.ends_with("Vec") {
+                    let elem = vec_element(class)?;
+                    return item_class_ok(&elem).then_some(Self::Items { elem });
+                }
+                let is_widget = class
+                    .functions
+                    .as_ref()
+                    .is_some_and(|f| f.contains_key("dom"));
+                (module == "widgets" && !is_widget && item_class_ok(other)).then(|| Self::Struct {
+                    class: other.to_string(),
+                })
             }
         })
+    }
+
+    /// `true` for a field the instance gives as child elements, not as an attribute.
+    #[must_use]
+    pub const fn is_child(&self) -> bool {
+        matches!(
+            self,
+            Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. }
+        )
     }
 
     /// The word the reader sees.
@@ -79,6 +120,11 @@ impl FieldType {
             Self::Float(_) => "number".to_string(),
             Self::Enum { name, .. } => name.clone(),
             Self::TextList => "list of texts".to_string(),
+            Self::Color => "color, #rrggbb".to_string(),
+            Self::Slot => "content".to_string(),
+            Self::DomList => "list of content".to_string(),
+            Self::Items { elem } => format!("list of {elem}"),
+            Self::Struct { class } => class.clone(),
         }
     }
 
@@ -99,6 +145,15 @@ impl FieldType {
             Self::TextList => {
                 ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::String))
             }
+            Self::Color => ComponentFieldType::ColorU,
+            Self::Slot => ComponentFieldType::StyledDom,
+            Self::DomList => ComponentFieldType::VecType(ComponentFieldTypeBox::new(
+                ComponentFieldType::StyledDom,
+            )),
+            Self::Items { elem } => ComponentFieldType::VecType(ComponentFieldTypeBox::new(
+                ComponentFieldType::StructRef(AzString::from(elem.as_str())),
+            )),
+            Self::Struct { class } => ComponentFieldType::StructRef(AzString::from(class.as_str())),
         }
     }
 
@@ -130,8 +185,11 @@ impl FieldType {
             Self::Float(_) => number
                 .parse()
                 .map_or(ComponentDefaultValue::None, ComponentDefaultValue::F32),
-            Self::Text | Self::Enum { .. } | Self::TextList => {
+            Self::Text | Self::Enum { .. } | Self::TextList | Self::Color => {
                 ComponentDefaultValue::String(AzString::from(text))
+            }
+            Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
+                ComponentDefaultValue::None
             }
         }
     }
@@ -141,6 +199,11 @@ impl FieldType {
         let t = text.trim();
         match self {
             Self::Text | Self::TextList => Ok(()),
+            Self::Color if t.starts_with('#') && matches!(t.len(), 7 | 9) => Ok(()),
+            Self::Color => Err(format!("`{text}` is not a color like #336699")),
+            Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
+                Err("is given as child elements, not as an attribute".to_string())
+            }
             Self::Bool if t == "true" || t == "false" => Ok(()),
             Self::Bool => Err(format!("`{text}` is not true or false")),
             Self::Int(ty) => {
@@ -176,8 +239,23 @@ impl FieldType {
             Self::Float(_) => Value::Float(t.parse::<f64>().map_err(|e| e.to_string())?),
             Self::Enum { .. } => Value::Variant(t.to_string()),
             Self::TextList => Value::List(split_list(text).into_iter().map(Value::Text).collect()),
+            Self::Color => eval::construct("ColorU", "from_str", vec![Value::Text(t.to_string())])?,
+            Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
+                return Err("a child field has no text value".to_string())
+            }
         })
     }
+}
+
+/// The element type of a vec class: `RibbonTabVec` holds `RibbonTab`.
+fn vec_element(class: &ClassData) -> Option<String> {
+    let field = class.struct_fields.as_ref()?.first()?.get("ptr")?;
+    Some(field.r#type.clone())
+}
+
+/// `true` if the evaluator builds `class` with its `create` constructor.
+fn item_class_ok(class: &str) -> bool {
+    class != "Dom" && eval::SUPPORTED.contains(&(class, "create"))
 }
 
 /// The items of a text list value: `a|b|c`, trimmed, empty ones dropped.
@@ -205,7 +283,7 @@ fn unit_variants(class: &ClassData) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// One field of a widget: an attribute of its XML tag.
+/// One field of a widget: an attribute of its XML tag, or its child elements.
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,
@@ -216,6 +294,8 @@ pub struct Field {
     pub setter: Option<String>,
     /// The sample value of the definition.
     pub value: Option<String>,
+    /// The sample children of a field that is given as child elements.
+    pub children: Vec<XmlNodeChild>,
     /// The default of the widget, `None` for a constructor argument or when it could not be read.
     pub default: Option<String>,
     /// The first sentence of the API docs of the field.
@@ -233,21 +313,22 @@ impl Field {
     }
 }
 
-/// A widget of api.json with its definition resolved.
+/// A widget of api.json with its definition resolved. Also the structs a widget takes as items:
+/// they have no card, no sample and `finish` is empty (they build a value, not a `Dom`).
 #[derive(Debug, Clone)]
 pub struct Widget {
     pub class: String,
     /// The tag of the XML element, `button` for `Button` (`ProgressBar` is `progress-bar`).
     pub tag: String,
     pub constructor: String,
+    /// The method that makes the `Dom` (`dom`), empty for a struct.
+    pub finish: String,
     /// The first sentence of the API docs of the class.
     pub summary: String,
     pub fields: Vec<Field>,
     pub omits: Vec<Omit>,
     pub stage: (u32, u32),
-    pub content: Vec<XmlNodeChild>,
-    /// How many builder methods of the class the XML cannot express (callbacks, styles,
-    /// nested values).
+    /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
 }
 
@@ -255,6 +336,8 @@ pub struct Widget {
 #[derive(Debug, Clone)]
 pub struct Catalog {
     pub widgets: Vec<Widget>,
+    /// The structs the widgets take as items (`RibbonTab`).
+    pub items: Vec<Widget>,
     pub map: ComponentMap,
 }
 
@@ -339,6 +422,12 @@ fn doc_of(f: &FunctionData) -> String {
     f.doc.as_deref().map(first_sentence).unwrap_or_default()
 }
 
+/// The file name of a definition: `ProgressBar` -> `progress_bar`.
+#[must_use]
+pub fn file_stem(class: &str) -> String {
+    kebab(class).replace('-', "_")
+}
+
 /// Resolves every definition against api.json, and checks that the definitions and the widgets
 /// of api.json match one to one.
 ///
@@ -371,9 +460,29 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
             Err(mut e) => errors.append(&mut e),
         }
     }
+
+    // The structs the widgets take as items, and those they take in turn.
+    let mut items: Vec<Widget> = Vec::new();
+    let mut queue: Vec<String> = Vec::new();
+    for w in &widgets {
+        queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
+    }
+    while let Some(class) = queue.pop() {
+        if items.iter().any(|i| i.class == class) {
+            continue;
+        }
+        match resolve_item(version, &class) {
+            Ok(w) => {
+                queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
+                items.push(w);
+            }
+            Err(mut e) => errors.append(&mut e),
+        }
+    }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
+    items.sort_by(|a, b| a.class.cmp(&b.class));
     // The page lists widgets in the order of api.json.
     widgets.sort_by_key(|w| classes.iter().position(|c| c == &w.class));
     let library = ComponentLibrary {
@@ -382,7 +491,8 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         description: AzString::from("The widgets of azul-layout."),
         components: widgets
             .iter()
-            .map(|w| w.component())
+            .chain(items.iter())
+            .map(Widget::component)
             .collect::<Vec<_>>()
             .into(),
         exportable: false,
@@ -393,13 +503,120 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
     let map = ComponentMap {
         libraries: vec![register_builtin_components(), library].into(),
     };
-    Ok(Catalog { widgets, map })
+    // What a widget holds after its constructor: read from the widget the sample builds.
+    for w in &mut widgets {
+        if let Err(e) = w.read_defaults(&map) {
+            errors.push(e);
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(Catalog {
+        widgets,
+        items,
+        map,
+    })
 }
 
-/// The file name of a definition: `ProgressBar` -> `progress_bar`.
-#[must_use]
-pub fn file_stem(class: &str) -> String {
-    kebab(class).replace('-', "_")
+impl FieldType {
+    /// The struct class an item or a struct field builds.
+    fn item_class(&self) -> Option<String> {
+        match self {
+            Self::Items { elem } => Some(elem.clone()),
+            Self::Struct { class } => Some(class.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// The one argument of a setter: its name and type. A setter that takes more than one argument
+/// has no field of its own: only code calls it.
+fn setter_arg(f: &FunctionData) -> Option<(&String, &String)> {
+    let mut args = f
+        .fn_args
+        .iter()
+        .filter_map(|a| a.iter().next())
+        .filter(|(n, _)| n.as_str() != "self");
+    let first = args.next()?;
+    args.next().is_none().then_some(first)
+}
+
+/// The struct `class` as a widget that builds a value: its `create` constructor and every
+/// builder method the page can express. It has no definition file; its instances give the
+/// values.
+fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<String>> {
+    let Some((_, _, class)) = version.find_class(class_name) else {
+        return Err(vec![format!("no class {class_name}")]);
+    };
+    let Some(ctor) = class.constructors.as_ref().and_then(|c| c.get("create")) else {
+        return Err(vec![format!("{class_name} has no constructor `create`")]);
+    };
+    let mut fields = Vec::new();
+    let mut errors = Vec::new();
+    for arg in &ctor.fn_args {
+        let Some((name, ty)) = arg.iter().next() else {
+            continue;
+        };
+        match FieldType::of(ty, version) {
+            Some(field_type) => fields.push(Field {
+                name: name.clone(),
+                ty: field_type,
+                ctor_arg: true,
+                setter: None,
+                value: None,
+                children: Vec::new(),
+                default: None,
+                note: ctor
+                    .arg_docs
+                    .as_ref()
+                    .and_then(|d| d.get(name))
+                    .map(|l| first_sentence(l))
+                    .unwrap_or_default(),
+            }),
+            None => errors.push(format!(
+                "{class_name}::create takes a {ty}, which the page cannot build"
+            )),
+        }
+    }
+    let mut code_only = 0usize;
+    for (name, f) in class.functions.iter().flatten() {
+        let Some(field) = name.strip_prefix("with_") else {
+            continue;
+        };
+        let supported = eval::SUPPORTED.contains(&(class_name, name.as_str()));
+        let typed = setter_arg(f).and_then(|(_, ty)| FieldType::of(ty, version));
+        match (supported, typed) {
+            (true, Some(field_type)) if !fields.iter().any(|x| x.name == field) => {
+                fields.push(Field {
+                    name: field.to_string(),
+                    ty: field_type,
+                    ctor_arg: false,
+                    setter: Some(name.clone()),
+                    value: None,
+                    children: Vec::new(),
+                    default: None,
+                    note: doc_of(f),
+                });
+            }
+            (true, Some(_)) => {}
+            _ => code_only += 1,
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(Widget {
+        class: class_name.to_string(),
+        tag: kebab(class_name),
+        constructor: "create".to_string(),
+        finish: String::new(),
+        summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
+        fields,
+        omits: Vec::new(),
+        stage: (0, 0),
+        code_only,
+    })
 }
 
 fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>> {
@@ -418,8 +635,8 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
     };
     if !eval::SUPPORTED.contains(&(def.class.as_str(), def.constructor.as_str())) {
         return Err(vec![format!(
-            "{src}: the evaluator cannot call {}::{} (its arguments are not text, bool, numbers, \
-             enums or text lists)",
+            "{src}: the evaluator cannot call {}::{} (an argument is not text, bool, a number, an \
+             enum, a list of texts, a color, content or a struct it can build)",
             def.class, def.constructor
         )]);
     }
@@ -449,14 +666,20 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             continue;
         };
         let use_ = def.fields.iter().find(|f| &f.name == name);
-        let Some(value) = use_.and_then(|u| u.value.clone()) else {
-            errors.push(format!(
-                "{src}: constructor argument `{name}` needs a value: <field name=\"{name}\" value=\"..\"/>"
-            ));
-            continue;
+        let (value, children) = match (&field_type, use_) {
+            (t, Some(u)) if t.is_child() => (None, u.children.clone()),
+            (_, Some(u)) if u.value.is_some() => (u.value.clone(), Vec::new()),
+            _ => {
+                errors.push(format!(
+                    "{src}: constructor argument `{name}` needs a value: <field name=\"{name}\" value=\"..\"/>"
+                ));
+                continue;
+            }
         };
-        if let Err(e) = field_type.check(&value) {
-            errors.push(format!("{src}: field `{name}`: {e}"));
+        if let Some(v) = &value {
+            if let Err(e) = field_type.check(v) {
+                errors.push(format!("{src}: field `{name}`: {e}"));
+            }
         }
         let note = ctor
             .arg_docs
@@ -470,7 +693,8 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             ty: field_type,
             ctor_arg: true,
             setter: None,
-            value: Some(value),
+            value,
+            children,
             default: None,
             note,
         });
@@ -490,12 +714,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             ));
             continue;
         };
-        let Some((_, ty)) = f
-            .fn_args
-            .iter()
-            .filter_map(|a| a.iter().next())
-            .find(|(n, _)| n.as_str() != "self")
-        else {
+        let Some((_, ty)) = setter_arg(f) else {
             errors.push(format!("{src}: `{setter}` takes no argument"));
             continue;
         };
@@ -527,6 +746,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             ctor_arg: false,
             setter: Some(setter),
             value: use_.value.clone(),
+            children: use_.children.clone(),
             default: use_.default.clone(),
             note,
         });
@@ -558,11 +778,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
                 continue;
             }
             let expressible = eval::SUPPORTED.contains(&(def.class.as_str(), name.as_str()))
-                && f.fn_args
-                    .iter()
-                    .filter_map(|a| a.iter().next())
-                    .filter(|(n, _)| n.as_str() != "self")
-                    .all(|(_, ty)| FieldType::of(ty, version).is_some());
+                && setter_arg(f).is_some_and(|(_, ty)| FieldType::of(ty, version).is_some());
             if expressible {
                 errors.push(format!(
                     "{src}: `{name}` is neither a field nor omitted: <field name=\"{field}\"/> or \
@@ -577,41 +793,52 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         return Err(errors);
     }
 
-    // The defaults are what the widget holds after the constructor.
-    let mut widget = Widget {
+    Ok(Widget {
         class: def.class.clone(),
         tag: kebab(&def.class),
         constructor: def.constructor.clone(),
+        finish: "dom".to_string(),
         summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
         fields,
         omits: def.omits.clone(),
         stage: def.stage,
-        content: def.content.clone(),
         code_only,
-    };
-    widget
-        .read_defaults()
-        .map_err(|e| vec![format!("{src}: {e}")])?;
-    Ok(widget)
+    })
 }
 
 impl Widget {
-    /// Fills the defaults of the fields from a widget built with the sample constructor
-    /// arguments.
-    fn read_defaults(&mut self) -> Result<(), String> {
-        let mut args = Vec::new();
-        for f in self.fields.iter().filter(|f| f.ctor_arg) {
-            args.push(f.ty.value(f.value.as_deref().unwrap_or_default())?);
-        }
-        let built = eval::construct(&self.class, &self.constructor, args)?;
-        let Value::Obj(object) = built else {
-            return Err(format!(
-                "{}::{} built no object",
-                self.class, self.constructor
-            ));
+    /// Fills the defaults of the fields from the widget the sample builds: the instance is
+    /// lowered to the IR and everything but the last call, `dom`, is evaluated.
+    fn read_defaults(&mut self, map: &ComponentMap) -> Result<(), String> {
+        let nodes = self.nodes(false)?;
+        let components = Components {
+            map,
+            template: &|_: &ComponentDef| None,
+        };
+        let module = lower_components_fragment(
+            &nodes,
+            "",
+            &render_fn_name(&self.tag),
+            Vec::new(),
+            &components,
+        );
+        let root = module
+            .items
+            .last()
+            .ok_or_else(|| format!("{}: the instance lowers to nothing", self.class))?;
+        let Expr::Method { recv, .. } = &root.value else {
+            return Err(format!("{}: the instance is no widget call", self.class));
+        };
+        let Value::Obj(object) = eval::eval(recv).map_err(|e| format!("{}: {e}", self.class))?
+        else {
+            return Err(format!("{}: the sample built no object", self.class));
         };
         let debug = eval::debug_of(&self.class, &*object).unwrap_or_default();
-        for f in self.fields.iter_mut().filter(|f| !f.ctor_arg) {
+        for f in self
+            .fields
+            .iter_mut()
+            .filter(|f| !f.ctor_arg && !f.ty.is_child())
+        {
             if f.default.is_none() {
                 f.default = debug_field(&debug, &f.name).and_then(|raw| decode_debug(&f.ty, &raw));
             }
@@ -628,10 +855,10 @@ impl Widget {
                     name: AzString::from(f.name.as_str()),
                     field_type: f.ty.component_type(),
                     default_value: match shown {
-                        Some(text) => {
+                        Some(text) if !f.ty.is_child() => {
                             OptionComponentDefaultValue::Some(f.ty.component_default(text))
                         }
-                        None => OptionComponentDefaultValue::None,
+                        _ => OptionComponentDefaultValue::None,
                     },
                     required: f.ctor_arg,
                     description: AzString::from(f.note.as_str()),
@@ -676,18 +903,19 @@ impl Widget {
                 constructor: AzString::from(self.constructor.as_str()),
                 args: StringVec::from_vec(args),
                 setters: StringPairVec::from_vec(setters),
-                finish: AzString::from("dom"),
+                finish: AzString::from(self.finish.as_str()),
             }),
             render_fn_source: None.into(),
         }
     }
 
     /// The instance XML: `full` sets every field (at its sample or default), otherwise only
-    /// the constructor arguments and the fields the sample customizes.
+    /// the constructor arguments and the fields the sample customizes. Fields given as
+    /// children are in both.
     #[must_use]
     pub fn instance_xml(&self, full: bool) -> String {
         let mut attrs: Vec<(String, String)> = Vec::new();
-        for f in &self.fields {
+        for f in self.fields.iter().filter(|f| !f.ty.is_child()) {
             let value = if f.ctor_arg {
                 f.value.clone()
             } else if full {
@@ -699,18 +927,42 @@ impl Widget {
                 attrs.push((f.name.clone(), v));
             }
         }
+        let slots = self
+            .fields
+            .iter()
+            .filter(|f| matches!(f.ty, FieldType::Slot))
+            .count();
+        let mut body = String::new();
+        for f in self.fields.iter().filter(|f| f.ty.is_child()) {
+            if f.children.is_empty() {
+                continue;
+            }
+            if matches!(f.ty, FieldType::Slot) && slots > 1 {
+                body.push_str(&format!("    <slot name=\"{}\">\n", f.name));
+                write_children(&mut body, &f.children, 2);
+                body.push_str("    </slot>\n");
+            } else {
+                write_children(&mut body, &f.children, 1);
+            }
+        }
         let tag = format!("{LIBRARY}:{}", self.tag);
         let mut out = format!("<{tag}");
         if attrs.len() <= 1 {
             for (k, v) in &attrs {
                 out.push_str(&format!(" {k}=\"{}\"", escape_attr(v)));
             }
-            out.push_str("/>");
         } else {
             for (k, v) in &attrs {
                 out.push_str(&format!("\n    {k}=\"{}\"", escape_attr(v)));
             }
-            out.push_str("\n/>");
+            if body.is_empty() {
+                out.push('\n');
+            }
+        }
+        if body.is_empty() {
+            out.push_str("/>");
+        } else {
+            out.push_str(&format!(">\n{body}</{tag}>"));
         }
         out
     }
@@ -721,8 +973,12 @@ impl Widget {
     pub fn documented_xml(&self) -> String {
         let mut out = String::new();
         for f in &self.fields {
-            let default = if f.ctor_arg {
-                "required".to_string()
+            let default = if f.ctor_arg || f.ty.is_child() {
+                if f.ty.is_child() {
+                    "child elements".to_string()
+                } else {
+                    "required".to_string()
+                }
             } else {
                 match &f.default {
                     Some(d) if d.is_empty() => "default empty".to_string(),
@@ -825,6 +1081,53 @@ fn escape_attr(s: &str) -> String {
     out
 }
 
+fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Writes `nodes` as XML, one element per line, `depth` levels in (four spaces each).
+fn write_children(out: &mut String, nodes: &[XmlNodeChild], depth: usize) {
+    let pad = "    ".repeat(depth);
+    for node in nodes {
+        match node {
+            XmlNodeChild::Text(t) => {
+                let t = t.as_str().trim();
+                if !t.is_empty() {
+                    out.push_str(&format!("{pad}{}\n", escape_text(t)));
+                }
+            }
+            XmlNodeChild::Element(e) => {
+                out.push_str(&format!("{pad}<{}", e.node_type.as_str()));
+                for pair in e.attributes.as_ref() {
+                    out.push_str(&format!(
+                        " {}=\"{}\"",
+                        pair.key.as_str(),
+                        escape_attr(pair.value.as_str())
+                    ));
+                }
+                let kids = e.children.as_ref();
+                let only_text = kids.iter().all(|k| matches!(k, XmlNodeChild::Text(_)));
+                if kids.is_empty() {
+                    out.push_str("/>\n");
+                } else if only_text {
+                    let text: String = kids.iter().filter_map(XmlNodeChild::as_text).collect();
+                    out.push_str(&format!(
+                        ">{}</{}>\n",
+                        escape_text(text.trim()),
+                        e.node_type.as_str()
+                    ));
+                } else {
+                    out.push_str(">\n");
+                    write_children(out, kids, depth + 1);
+                    out.push_str(&format!("{pad}</{}>\n", e.node_type.as_str()));
+                }
+            }
+        }
+    }
+}
+
 /// The value text of field `name` in a pretty `Debug` dump: the shallowest line `name: value,`
 /// whose value fits on the line.
 fn debug_field(debug: &str, name: &str) -> Option<String> {
@@ -868,7 +1171,12 @@ fn decode_debug(ty: &FieldType, raw: &str) -> Option<String> {
             .iter()
             .any(|v| v == inner)
             .then(|| inner.to_string()),
-        FieldType::TextList => None,
+        FieldType::TextList
+        | FieldType::Color
+        | FieldType::Slot
+        | FieldType::DomList
+        | FieldType::Items { .. }
+        | FieldType::Struct { .. } => None,
     }
 }
 

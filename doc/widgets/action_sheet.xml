@@ -1,6 +1,6 @@
-<widget class="ActionSheet">
-  <field name="form"/>
-  <field name="open"/>
-  <field name="surface"/>
+<widget class="ActionSheet" stage="360x240">
+  <field name="form" value="Phone"/>
+  <field name="open" value="true"/>
+  <field name="surface" value="Vellum"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

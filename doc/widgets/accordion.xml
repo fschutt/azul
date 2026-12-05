@@ -1,4 +1,4 @@
 <widget class="Accordion">
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="variant"/>
+  <field name="variant" value="Groups"/>
 </widget>

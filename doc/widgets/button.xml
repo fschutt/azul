@@ -1,8 +1,8 @@
 <widget class="Button">
-  <field name="label" value="Label"/>
-  <field name="button_type"/>
-  <field name="icon"/>
-  <field name="trailing_icon"/>
+  <field name="label" value="Save changes"/>
+  <field name="button_type" value="Primary"/>
+  <field name="icon" value="save"/>
+  <field name="trailing_icon" value="arrow_drop_down"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="form_action"/>
   <field name="toggled"/>

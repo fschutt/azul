@@ -1,6 +1,6 @@
-<widget class="WizardFinishPage">
-  <field name="title" value="Title"/>
-  <field name="text" value="Text"/>
-  <field name="logo"/>
+<widget class="WizardFinishPage" stage="480x0">
+  <field name="title" value="Completing the AzOffice Setup Wizard"/>
+  <field name="text" value="AzOffice is now installed. Click Finish to close the wizard."/>
+  <field name="logo" value="install_desktop"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

@@ -1,5 +1,5 @@
 <widget class="HiddenInput">
-  <field name="name" value="Name"/>
-  <field name="value" value="Value"/>
+  <field name="name" value="csrf_token"/>
+  <field name="value" value="a3f9c2d1e7b4"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

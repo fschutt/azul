@@ -1,0 +1,239 @@
+//! The preview of a widget: its `Dom`, laid out and drawn by the CPU renderer of the engine, in
+//! each look of the page.
+//!
+//! A look is a widget theme (Flora or flat) and a color mode (light or dark). The widget is built
+//! inside a `ThemeScope` of the theme, the window gets the same theme and mode, and the widget
+//! stands on `system:window-background`, so the stage is the ground of the look. The size of
+//! the picture is the size the widget takes (`measure_styled_dom_shrink_to_fit`) plus a margin.
+
+use std::collections::BTreeMap;
+
+use azul_core::{
+    app_theme::ThemeScope,
+    dom::{Dom, DomId},
+    geom::LogicalSize,
+    window::{DarkLightMode, OptionDarkLightMode},
+};
+use azul_css::{codegen::ir::Module, AzString};
+use azul_layout::{
+    callbacks::ExternalSystemCallbacks,
+    cpurender::{render_with_font_manager_and_scroll, CpuRenderState, RenderOptions, ScrollOffsetMap},
+    window_state::FullWindowState,
+    LayoutWindow,
+};
+
+use super::eval;
+use crate::settings::ToolSettings;
+
+/// Device pixels per CSS pixel of the pictures. The page declares the CSS size, so a screen of
+/// twice the density gets one device pixel per picture pixel.
+pub const SCALE: u32 = 2;
+
+/// The widest stage a widget is laid out in, in CSS pixels, when its definition names none.
+const DEFAULT_BOUND: f32 = 560.0;
+/// The tallest a picture may get, in CSS pixels.
+const MAX_HEIGHT: f32 = 720.0;
+/// The margin around the widget, in CSS pixels.
+const MARGIN: u32 = 8;
+
+/// A look of the page: a widget theme and a color mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Look {
+    pub flora: bool,
+    pub dark: bool,
+}
+
+impl Look {
+    /// Every look, in the order the page lists them.
+    pub const ALL: [Self; 4] = [
+        Self {
+            flora: true,
+            dark: false,
+        },
+        Self {
+            flora: true,
+            dark: true,
+        },
+        Self {
+            flora: false,
+            dark: false,
+        },
+        Self {
+            flora: false,
+            dark: true,
+        },
+    ];
+
+    /// The name of the widget theme, as `AppConfig::with_theme` takes it.
+    #[must_use]
+    pub const fn theme(self) -> &'static str {
+        if self.flora {
+            "flora"
+        } else {
+            "flat"
+        }
+    }
+
+    /// `flora-light`, `flat-dark`: the part of the file name and of the `data-look` attribute.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match (self.flora, self.dark) {
+            (true, false) => "flora-light",
+            (true, true) => "flora-dark",
+            (false, false) => "flat-light",
+            (false, true) => "flat-dark",
+        }
+    }
+
+    const fn mode(self) -> DarkLightMode {
+        if self.dark {
+            DarkLightMode::Dark
+        } else {
+            DarkLightMode::Light
+        }
+    }
+}
+
+/// One drawn preview: straight RGBA, `SCALE` device pixels per CSS pixel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shot {
+    /// Width in device pixels.
+    pub width: u32,
+    /// Height in device pixels.
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Shot {
+    /// The width in CSS pixels, as the page declares it.
+    #[must_use]
+    pub const fn css_width(&self) -> u32 {
+        self.width / SCALE
+    }
+
+    /// The height in CSS pixels, as the page declares it.
+    #[must_use]
+    pub const fn css_height(&self) -> u32 {
+        self.height / SCALE
+    }
+}
+
+/// The fonts, the icons and the settings every preview shares.
+pub struct Renderer {
+    fonts: azul_layout::FontContext,
+    icons: azul_core::icon::SharedIconProvider,
+    settings: ToolSettings,
+}
+
+impl Renderer {
+    /// Loads the fonts and registers the Material icons (heavy: once per run).
+    ///
+    /// # Errors
+    /// The font context cannot be built.
+    pub fn new(settings: &ToolSettings) -> Result<Self, String> {
+        let fonts = crate::reftest::autodoc::init_screenshot_font_context()?;
+        let mut handle = azul_layout::icon::create_default_icon_provider();
+        if !azul_layout::icon::register_embedded_material_icons(&mut handle, material_icons::FONT) {
+            return Err("the Material icons font could not be registered".to_string());
+        }
+        Ok(Self {
+            fonts,
+            icons: azul_core::icon::SharedIconProvider::from_handle(handle),
+            settings: settings.clone(),
+        })
+    }
+
+    /// Draws the `Dom` the IR `module` builds, in `look`. `stage` is the width and height the
+    /// widget is laid out in (0 for the widget's own).
+    ///
+    /// # Errors
+    /// The IR cannot be evaluated, or layout or rendering fails.
+    pub fn render(&self, module: &Module, stage: (u32, u32), look: Look) -> Result<Shot, String> {
+        // The widget is built for the theme: a widget without a pinned theme follows the scope.
+        let widget = {
+            let _scope = ThemeScope::enter(AzString::from(look.theme()));
+            eval::eval_dom(module)?
+        };
+        let mut css = format!(
+            "margin: 0; padding: {MARGIN}px; background: system:window-background; \
+             overflow: hidden;"
+        );
+        if stage.0 > 0 {
+            css.push_str(&format!(" width: {}px;", stage.0));
+        }
+        if stage.1 > 0 {
+            css.push_str(&format!(" height: {}px;", stage.1));
+        }
+        let page = Dom::create_body().with_css(&css).with_child(widget);
+
+        let mut lw = LayoutWindow::from_font_context(&self.fonts)
+            .map_err(|e| format!("LayoutWindow: {e:?}"))?;
+        lw.set_settings(self.settings.layout.clone());
+        lw.app_theme = AzString::from(look.theme());
+        lw.mode = OptionDarkLightMode::Some(look.mode());
+        lw.set_icon_provider(self.icons.clone());
+
+        let bound_w = if stage.0 > 0 {
+            (stage.0 + 2 * MARGIN) as f32
+        } else {
+            DEFAULT_BOUND
+        };
+        let mut ws = FullWindowState::default();
+        ws.mode = look.mode();
+        ws.size.dimensions = LogicalSize {
+            width: bound_w,
+            height: MAX_HEIGHT,
+        };
+        ws.size.dpi = 96;
+        lw.current_window_state = ws.clone();
+
+        let styled = lw.style_user_dom_for(page, &ws);
+        let size = lw
+            .measure_styled_dom_shrink_to_fit(&styled, ws.size.dimensions)
+            .ok_or_else(|| "layout failed while measuring the preview".to_string())?;
+        let width = size.width.ceil().max(1.0).min(bound_w);
+        let height = size.height.ceil().max(1.0).min(MAX_HEIGHT);
+        ws.size.dimensions = LogicalSize { width, height };
+        lw.current_window_state = ws.clone();
+
+        let rr = azul_core::resources::RendererResources::default();
+        let ext = ExternalSystemCallbacks::rust_internal();
+        let mut debug_messages = None;
+        lw.layout_and_generate_display_list(styled, &ws, &rr, &ext, &mut debug_messages)
+            .map_err(|e| format!("layout: {e}"))?;
+
+        let mut results = std::mem::take(&mut lw.layout_results);
+        let root = results
+            .remove(&DomId::ROOT_ID)
+            .ok_or_else(|| "no layout result".to_string())?;
+        // The display lists of the nested views (maps, terminals, lists) draw over their
+        // placeholders.
+        let views: BTreeMap<DomId, std::sync::Arc<_>> = results
+            .iter()
+            .map(|(id, r)| (*id, r.display_list.clone()))
+            .collect();
+        lw.layout_results = results;
+
+        let mut cache = azul_layout::glyph_cache::GlyphCache::new();
+        cache.set_text_aa(self.settings.text_aa.into());
+        let state = CpuRenderState::new(ScrollOffsetMap::new()).with_virtual_view_display_lists(views);
+        let pixmap = render_with_font_manager_and_scroll(
+            &root.display_list,
+            &rr,
+            &lw.font_manager,
+            RenderOptions {
+                width,
+                height,
+                dpi_factor: SCALE as f32,
+            },
+            &mut cache,
+            &state,
+        )
+        .map_err(|e| format!("render: {e}"))?;
+        Ok(Shot {
+            width: pixmap.width,
+            height: pixmap.height,
+            rgba: pixmap.data().to_vec(),
+        })
+    }
+}

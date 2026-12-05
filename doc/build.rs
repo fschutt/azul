@@ -42,6 +42,13 @@ enum Kind {
     Enum(String),
     TextList,
     Dom,
+    /// A struct of the widgets module (or `ColorU`) that has a constructor.
+    Item(String),
+    /// A vec of such structs: the vec type and the element type.
+    Items {
+        vec: String,
+        elem: String,
+    },
 }
 
 fn main() {
@@ -55,10 +62,17 @@ fn main() {
     fs::write(dir.join("widget_dispatch.rs"), out).expect("write widget_dispatch.rs");
 }
 
-/// One class of api.json with the module it lives in.
+/// One class of api.json.
 struct Class<'a> {
     name: &'a str,
     json: &'a Json,
+}
+
+/// What `kind_of` and `arm` look classes up in.
+struct Ctx<'a> {
+    types: &'a BTreeMap<&'a str, Class<'a>>,
+    /// The api.json module of each class.
+    modules: &'a BTreeMap<&'a str, &'a str>,
 }
 
 fn generate(root: &Json) -> String {
@@ -80,20 +94,34 @@ fn generate(root: &Json) -> String {
         }
     }
 
-    // The widget classes: those of the `widgets` module that build a `Dom`; plus `Dom` itself.
-    let mut classes: Vec<&Class<'_>> = Vec::new();
+    let modules: BTreeMap<&str, &str> = api
+        .iter()
+        .flat_map(|(module, m)| {
+            m["classes"]
+                .as_object()
+                .into_iter()
+                .flat_map(move |c| c.keys().map(move |name| (name.as_str(), module.as_str())))
+        })
+        .collect();
+    let ctx = Ctx {
+        types: &types,
+        modules: &modules,
+    };
+
+    // The classes: the widgets (those of the `widgets` module that build a `Dom` and have a
+    // constructor), `Dom` and `ColorU`, then every struct a widget takes as an argument, which
+    // may take structs in turn.
+    let mut queue: Vec<String> = Vec::new();
     if let Some(widgets) = api["widgets"]["classes"].as_object() {
         for name in widgets.keys() {
             let c = &types[name.as_str()];
             if c.json["functions"]["dom"].is_object() {
-                classes.push(c);
+                queue.push(name.clone());
             }
         }
     }
-    if let Some(dom) = types.get("Dom") {
-        classes.push(dom);
-    }
-    classes.sort_by_key(|c| c.name);
+    queue.push("Dom".to_string());
+    queue.push("ColorU".to_string());
 
     let mut construct = String::new();
     let mut apply = String::new();
@@ -101,8 +129,15 @@ fn generate(root: &Json) -> String {
     let mut supported = String::new();
     let mut enums_used: BTreeSet<String> = BTreeSet::new();
     let mut class_names = String::new();
+    let mut done: BTreeSet<String> = BTreeSet::new();
 
-    for class in &classes {
+    while let Some(name) = queue.pop() {
+        if !done.insert(name.clone()) {
+            continue;
+        }
+        let Some(class) = types.get(name.as_str()) else {
+            continue;
+        };
         let external = class.json["external"].as_str().unwrap_or_default();
         if external.is_empty() {
             continue;
@@ -119,9 +154,19 @@ fn generate(root: &Json) -> String {
             );
         }
 
+        let mut refs: Vec<String> = Vec::new();
         if let Some(ctors) = class.json["constructors"].as_object() {
             for (method, f) in ctors {
-                if let Some(arm) = arm(class, external, method, f, true, &types, &mut enums_used) {
+                if let Some(arm) = arm(
+                    class,
+                    external,
+                    method,
+                    f,
+                    true,
+                    &ctx,
+                    &mut enums_used,
+                    &mut refs,
+                ) {
                     construct.push_str(&arm);
                     let _ = writeln!(supported, "    ({:?}, {:?}),", class.name, method);
                 }
@@ -129,12 +174,22 @@ fn generate(root: &Json) -> String {
         }
         if let Some(funcs) = class.json["functions"].as_object() {
             for (method, f) in funcs {
-                if let Some(arm) = arm(class, external, method, f, false, &types, &mut enums_used) {
+                if let Some(arm) = arm(
+                    class,
+                    external,
+                    method,
+                    f,
+                    false,
+                    &ctx,
+                    &mut enums_used,
+                    &mut refs,
+                ) {
                     apply.push_str(&arm);
                     let _ = writeln!(supported, "    ({:?}, {:?}),", class.name, method);
                 }
             }
         }
+        queue.extend(refs);
     }
 
     let mut enum_fns = String::new();
@@ -182,11 +237,11 @@ fn generate(root: &Json) -> String {
     out.push('\n');
     let _ = writeln!(
         out,
-        "/// Calls the constructor `class::method`.\npub fn construct(class: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {{\n    match (class, method) {{\n{construct}        _ => Err(format!(\"the evaluator has no constructor {{class}}::{{method}}\")),\n    }}\n}}\n"
+        "/// Calls the constructor `class::method`.\nfn construct_generated(class: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {{\n    match (class, method) {{\n{construct}        _ => Err(format!(\"the evaluator has no constructor {{class}}::{{method}}\")),\n    }}\n}}\n"
     );
     let _ = writeln!(
         out,
-        "/// Calls the by-value method `class::method` on `recv`.\npub fn apply(class: &str, method: &str, recv: Box<dyn core::any::Any>, args: Vec<Value>) -> Result<Value, String> {{\n    match (class, method) {{\n{apply}        _ => Err(format!(\"the evaluator has no method {{class}}::{{method}}\")),\n    }}\n}}\n"
+        "/// Calls the by-value method `class::method` on `recv`.\nfn apply_generated(class: &str, method: &str, recv: Box<dyn core::any::Any>, args: Vec<Value>) -> Result<Value, String> {{\n    match (class, method) {{\n{apply}        _ => Err(format!(\"the evaluator has no method {{class}}::{{method}}\")),\n    }}\n}}\n"
     );
     let _ = writeln!(
         out,
@@ -210,7 +265,32 @@ fn unit_variants(class: &Json) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn kind_of(ty: &str, types: &BTreeMap<&str, Class<'_>>) -> Option<Kind> {
+/// The element type of a vec class: `RibbonTabVec` holds `RibbonTab`.
+fn vec_element(class: &Json) -> Option<String> {
+    let fields = class["struct_fields"].as_array()?;
+    let ptr = fields.first()?["ptr"]["type"].as_str()?;
+    Some(ptr.to_string())
+}
+
+/// `true` for a struct the evaluator builds with a constructor: `Dom`, `ColorU` and the structs
+/// of the `widgets` module that are no enum, no vec and no callback wrapper.
+fn is_item(name: &str, ctx: &Ctx<'_>) -> bool {
+    if name == "Dom" || name == "ColorU" {
+        return true;
+    }
+    let Some(class) = ctx.types.get(name) else {
+        return false;
+    };
+    ctx.modules.get(name) == Some(&"widgets")
+        && class.json["enum_fields"].is_null()
+        && class.json["struct_fields"].is_array()
+        && class.json["callback_typedef"].is_null()
+        && class.json["constructors"]
+            .as_object()
+            .is_some_and(|c| !c.is_empty())
+}
+
+fn kind_of(ty: &str, ctx: &Ctx<'_>) -> Option<Kind> {
     Some(match ty {
         "String" => Kind::Text,
         "bool" => Kind::Bool,
@@ -221,10 +301,26 @@ fn kind_of(ty: &str, types: &BTreeMap<&str, Class<'_>>) -> Option<Kind> {
         "StringVec" => Kind::TextList,
         "Dom" => Kind::Dom,
         other => {
-            let c = types.get(other)?;
-            unit_variants(c.json).filter(|v| !v.is_empty())?;
-            c.json["external"].as_str().filter(|e| !e.is_empty())?;
-            Kind::Enum(other.to_string())
+            let c = ctx.types.get(other)?;
+            if unit_variants(c.json).is_some_and(|v| !v.is_empty()) {
+                c.json["external"].as_str().filter(|e| !e.is_empty())?;
+                return Some(Kind::Enum(other.to_string()));
+            }
+            if other.ends_with("Vec") {
+                let elem = vec_element(c.json)?;
+                if is_item(&elem, ctx) {
+                    c.json["external"].as_str().filter(|e| !e.is_empty())?;
+                    return Some(Kind::Items {
+                        vec: other.to_string(),
+                        elem,
+                    });
+                }
+                return None;
+            }
+            if is_item(other, ctx) {
+                return Some(Kind::Item(other.to_string()));
+            }
+            return None;
         }
     })
 }
@@ -236,8 +332,9 @@ fn arm(
     method: &str,
     f: &Json,
     constructor: bool,
-    types: &BTreeMap<&str, Class<'_>>,
+    ctx: &Ctx<'_>,
     enums_used: &mut BTreeSet<String>,
+    refs: &mut Vec<String>,
 ) -> Option<String> {
     let fn_args = f["fn_args"].as_array()?;
     let mut args: Vec<(String, Kind)> = Vec::new();
@@ -259,7 +356,7 @@ fn arm(
         {
             return None;
         }
-        args.push((name.clone(), kind_of(ty, types)?));
+        args.push((name.clone(), kind_of(ty, ctx)?));
     }
     if constructor == has_self {
         return None;
@@ -314,6 +411,17 @@ fn arm(
             Kind::Float(t) => format!("__a.float::<{t}>()?"),
             Kind::TextList => "__a.text_list()?".to_string(),
             Kind::Dom => "__a.dom()?".to_string(),
+            Kind::Item(c) => {
+                refs.push(c.clone());
+                let ext = ctx.types[c.as_str()].json["external"].as_str()?;
+                format!("__a.item::<{ext}>()?")
+            }
+            Kind::Items { vec, elem } => {
+                refs.push(elem.clone());
+                let vec_ext = ctx.types[vec.as_str()].json["external"].as_str()?;
+                let elem_ext = ctx.types[elem.as_str()].json["external"].as_str()?;
+                format!("{vec_ext}::from_vec(__a.items::<{elem_ext}>()?)")
+            }
             Kind::Enum(e) => {
                 enums_used.insert(e.clone());
                 format!("e_{e}(&__a.variant({e:?})?)?")

@@ -1,9 +1,9 @@
-<widget class="LocationBar">
-  <field name="name" value="Name"/>
+<widget class="LocationBar" stage="360x106">
+  <field name="name" value="Documents"/>
   <field name="editable"/>
   <field name="form"/>
-  <field name="more"/>
-  <field name="placeholder"/>
+  <field name="more" value="true"/>
+  <field name="placeholder" value="Type a path or a name"/>
   <field name="separator"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="name_as_placeholder"/>
