@@ -97,6 +97,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "text_input",
         "text": "/"
       },
@@ -119,8 +128,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "print",

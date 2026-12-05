@@ -41,6 +41,13 @@
         "selector": "#__azbar_input"
       },
       {
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
+      },
+      {
         "op": "print",
         "text": "SHOT The bar at the foot: the placeholder says what is searched and that a slash lists the commands"
       },
@@ -86,6 +93,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "assert_exists",
         "selector": "#__azbar_input"
       },
@@ -119,12 +135,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_row_0"
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "print",
@@ -156,8 +171,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_row_0"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "print",
@@ -252,6 +270,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "text_input",
         "text": "/co"
       },
@@ -274,8 +301,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "key_down",
@@ -304,8 +334,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
       },
       {
         "op": "print",
@@ -341,8 +374,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
       },
       {
         "op": "print",
@@ -437,6 +473,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "text_input",
         "text": "/refr"
       },
@@ -459,8 +504,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "key_down",
@@ -489,8 +537,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
       },
       {
         "op": "print",
@@ -522,8 +573,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "print",
@@ -559,8 +613,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
       },
       {
         "op": "key_down",
@@ -667,6 +724,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "text_input",
         "text": "txt"
       },
@@ -689,8 +755,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azbar_list"
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
       },
       {
         "op": "print",
