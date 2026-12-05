@@ -121516,7 +121516,7 @@
                     },
                     "SummaryList": {
                         "doc": [
-                            "The message list: a search row, the sort header and the rows in view."
+                            "The message list: a search row, the sort header (both optional) and the rows in view."
                         ],
                         "external": "azul_layout::widgets::summary_list::SummaryList",
                         "custom_impls": [
