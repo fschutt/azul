@@ -231,6 +231,11 @@ pub(crate) struct MailApp {
     /// The form the sidebar's state was last decided for (`ui_frame::follow_form`); `None` before
     /// the first layout.
     pub(crate) form_seen: Option<bool>,
+    /// Whether a message has been shown in the reading pane yet. A phone starts with the first one
+    /// (`ui_main::on_start_peek`) unless a message was shown before.
+    pub(crate) peeked: bool,
+    /// Whether the timer of that start peek is running.
+    pub(crate) peek_armed: bool,
     /// The Preview's size as a drag left it (0: the widget's default).
     pub(crate) preview_size: f32,
     /// The list's scroll: the rows in view as the list last reported them, the choice that holds
@@ -500,6 +505,8 @@ impl MailApp {
             sidebar: azul::widgets::SidebarState::Rail,
             phone: false,
             form_seen: None,
+            peeked: false,
+            peek_armed: false,
             preview_size: 0.0,
             scroll: nav::ListScroll::new(),
             sheet: None,
@@ -793,6 +800,7 @@ impl MailApp {
     /// [`Self::open_message`] / [`Self::peek_message`]: `mark_read` says whether the message is
     /// marked read.
     fn open_message_as(&mut self, uid: u32, mark_read: bool) -> Option<LocalFlags> {
+        self.peeked = true;
         let folder = self.folder.clone()?;
         let entry = self.entries.iter().find(|e| e.uid == uid).cloned()?;
         let store = self.message_store(&folder);

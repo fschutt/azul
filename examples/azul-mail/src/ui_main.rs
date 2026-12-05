@@ -223,6 +223,11 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
             on_main_key,
         )
         .with_callback(
+            EventFilter::Window(WindowEventFilter::Resized),
+            app.clone(),
+            on_main_resized,
+        )
+        .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app,
             on_main_close_requested,
@@ -297,46 +302,80 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
             _ => azul_appkit::ui::on_window_created(&s.kit, &mut info),
         }
         // a phone shows the message at the top of the list from the start (`on_start_peek`)
-        let get_time = info.get_system_time_fn();
-        info.add_timer(
-            TimerId::unique(),
-            Timer::create(for_the_first_message, on_start_peek, get_time)
-                .with_interval(Duration::System(SystemTimeDiff::from_millis(START_PEEK_MS))),
-        );
+        s.peek_armed = true;
+        arm_start_peek(&mut info, for_the_first_message);
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
 }
 
-/// How often the first message waits for the first layout, ms.
+/// How often the first message waits for a layout that is a phone's, ms.
 const START_PEEK_MS: u64 = 50;
 /// How many times it waits before it gives up (the window never had a layout).
 const START_PEEK_TRIES: usize = 40;
+/// How many times it waits for a window that is no phone's yet.
+const START_PEEK_GRACE: usize = 6;
+
+/// Starts the timer of [`on_start_peek`].
+fn arm_start_peek(info: &mut CallbackInfo, app: RefAny) {
+    let get_time = info.get_system_time_fn();
+    info.add_timer(
+        TimerId::unique(),
+        Timer::create(app, on_start_peek, get_time)
+            .with_interval(Duration::System(SystemTimeDiff::from_millis(START_PEEK_MS))),
+    );
+}
+
+/// The window was resized: a window that was no phone's when it opened and is one now (a display
+/// preset, a window made narrow) still gets its first message, so the timer starts again while
+/// none was shown.
+extern "C" fn on_main_resized(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    let due = with_app(&mut data, |s, _| {
+        let due = !s.peeked && !s.peek_armed && s.module == 0;
+        s.peek_armed |= due;
+        due
+    })
+    .unwrap_or(false);
+    if due {
+        arm_start_peek(&mut info, app);
+    }
+    Update::DoNothing
+}
 
 /// A phone starts with the message at the top edge of the list in the Preview, as the wireframe has
 /// it: the pane is never an empty hint. The message is shown without being marked read.
 ///
-/// The first layout says whether the window is a phone's, so the timer waits for it. A tap or a
-/// scroll before the tick has opened a message already, and then nothing happens.
+/// A layout says whether the window is a phone's, so the timer waits for one that is. A tap or a
+/// scroll before the tick has shown a message already, and then nothing happens. A window that is
+/// no phone's ends the timer: [`on_main_resized`] starts it again when the window changes.
 extern "C" fn on_start_peek(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let tries = info.call_count;
     let mut callback_info = info.callback_info;
     let outcome = with_app(&mut data, |s, app| {
         s.form_seen?;
-        let first = crate::nav::first_message(&s.rows).filter(|_| s.phone && s.open.is_none() && s.module == 0);
-        if let Some((row, uid)) = first {
-            s.selection = azul::widgets::ListSelection::create().apply(row as u64, false, false);
-            follow_top(s, &mut callback_info, &app, uid);
-            return Some(true);
+        if s.peeked || s.module != 0 {
+            return Some(false);
         }
-        Some(false)
+        // a window that is no phone's yet gets a moment: a resize is on its way to the layout
+        if !s.phone {
+            return (tries >= START_PEEK_GRACE).then_some(false);
+        }
+        // a phone whose list has no message yet waits for the sync
+        let (row, uid) = crate::nav::first_message(&s.rows)?;
+        s.selection = azul::widgets::ListSelection::create().apply(row as u64, false, false);
+        follow_top(s, &mut callback_info, &app, uid);
+        Some(true)
     })
     .flatten();
+    let done = outcome.is_some() || tries > START_PEEK_TRIES;
+    if done {
+        let _ = with_app(&mut data, |s, _| s.peek_armed = false);
+    }
     match outcome {
         Some(true) => TimerCallbackReturn::terminate_and_refresh_dom(),
-        Some(false) => TimerCallbackReturn::terminate_unchanged(),
-        None if tries > START_PEEK_TRIES => TimerCallbackReturn::terminate_unchanged(),
-        None => TimerCallbackReturn::continue_unchanged(),
+        _ if done => TimerCallbackReturn::terminate_unchanged(),
+        _ => TimerCallbackReturn::continue_unchanged(),
     }
 }
 
