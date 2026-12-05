@@ -166,6 +166,10 @@ pub fn sample_events(today: NaiveDate, work: &str, mut ids: impl FnMut() -> Stri
     out
 }
 
+/// One timed event of [`showcase`]: its title, weekday, start and end (hour, minute), the calendar (an index into the showcase's
+/// calendars, none: the default one), its place, its people and its notes.
+type Timed = (&'static str, Weekday, (u32, u32), (u32, u32), Option<usize>, &'static str, &'static [&'static str], &'static str);
+
 /// The calendars of [`showcase`], with ids drawn from `ids`: Work, Product, Events and Family.
 #[must_use]
 pub fn showcase_calendars(mut ids: impl FnMut() -> String) -> Vec<Calendar> {
@@ -195,7 +199,7 @@ pub fn showcase(today: NaiveDate, calendars: &[Calendar], mut ids: impl FnMut() 
     let people = |who: &[&str]| -> Vec<String> { who.iter().map(|n| format!("{n}@example.org")).collect() };
     let mut out = Vec::new();
     // (title, weekday, from, to, calendar index or none = the default calendar, place, who, notes)
-    let timed: [(&str, Weekday, (u32, u32), (u32, u32), Option<usize>, &str, &[&str], &str); 13] = [
+    let timed: [Timed; 13] = [
         ("Roadmap planning", Weekday::Mon, (10, 30), (12, 0), Some(1), "Room 2", &["anna.berger", "bernd.keller", "carla.novak"], "Q1 themes, the release train, what we drop."),
         ("Design review", Weekday::Mon, (14, 0), (15, 0), Some(1), "Room 4", &["anna.berger", "dario.silva"], ""),
         ("Interview: front-end role", Weekday::Mon, (14, 30), (15, 30), Some(0), "Room 1", &["carla.novak"], ""),
