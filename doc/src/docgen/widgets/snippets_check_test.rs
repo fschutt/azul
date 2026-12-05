@@ -280,10 +280,19 @@ fn dump_the_ir_for_a_look() {
     let Some(dir) = std::env::var_os("AZ_WIDGET_IR_DIR").map(PathBuf::from) else {
         return;
     };
-    let catalog = catalog();
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
-        let module = catalog.module(w, false).expect("lowers");
-        std::fs::write(dir.join(format!("{}.txt", w.class)), format!("{module:#?}")).expect("write");
-    }
+    // The debug print of the IR is deeply nested: a big stack, as the catalog build needs one.
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            let catalog = catalog();
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+                let module = catalog.module(w, false).expect("lowers");
+                std::fs::write(dir.join(format!("{}.txt", w.class)), format!("{module:#?}"))
+                    .expect("write");
+            }
+        })
+        .expect("spawns")
+        .join()
+        .expect("dumps");
 }
