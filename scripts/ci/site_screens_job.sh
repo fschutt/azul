@@ -16,7 +16,8 @@
 #
 # On a runner, from any ref that has this file:
 #   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/ci/site_screens_job.sh' --codegen --artifacts 'site-screens/**
-#   site-screens-work/shots/**'
+#   site-screens-work/shots/**
+#   site-screens-work/contact/**'
 set -euo pipefail
 OUT="${SITE_SCREENS_OUT:-site-screens}"
 WORK="${SITE_SCREENS_WORK:-site-screens-work}"
@@ -68,5 +69,7 @@ if [ "$status" -ne 0 ]; then
 fi
 
 python3 scripts/site_screens.py pack "$WORK/shots" "$OUT"
+# One picture per app, the phone screens then the desktop screens in a row, for a look at the set (not part of the site).
+python3 scripts/site_screens.py contact "$OUT" "$WORK/contact"
 phase pack
 du -ab "$OUT" | sort -k2

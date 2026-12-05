@@ -7,6 +7,7 @@
     site_screens.py run <bins> <dir> <shots>      every scenario of <dir> in its app (<bins>/<package>); the pictures land in <shots>
     site_screens.py pack <shots> <out>            the pictures of a run into <out>/<slug>/<platform>-<n>.webp and screens.json
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
+    site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
 
 A scene is one picture of one real app. `scenarios` writes the steps that set the window up (the size of the
 platform, the scale, the look), then the steps of the scene, then one take_screenshot. The CI job runs each
@@ -489,6 +490,30 @@ def cmd_check(m, out):
     return 0
 
 
+def cmd_contact(m, out, dest):
+    """One picture per app for a look at the set as the front page shows it: the phone screens first, then the desktop
+    screens, in one row of equal height. A tool for review (the CI job keeps them next to the artifact), not part of the site."""
+    Image = need_pillow()
+    out, dest = pathlib.Path(out), pathlib.Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    gap, height = 24, 900
+    for app in m["app"]:
+        manifest = json.loads((out / app["slug"] / "screens.json").read_text(encoding="utf-8"))
+        tiles = []
+        for entry in manifest["screens"]:
+            with Image.open(out / app["slug"] / entry["file"]) as img:
+                img = img.convert("RGB")
+                tiles.append(img.resize((round(img.width * height / img.height), height), Image.LANCZOS))
+        sheet = Image.new("RGB", (sum(t.width for t in tiles) + gap * (len(tiles) + 1), height + 2 * gap), (214, 218, 224))
+        x = gap
+        for tile in tiles:
+            sheet.paste(tile, (x, gap))
+            x += tile.width + gap
+        sheet.save(dest / (app["slug"] + ".png"))
+        print("%s: %d pictures, %dx%d" % (app["slug"], len(tiles), sheet.width, sheet.height))
+    return 0
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__)
@@ -519,6 +544,8 @@ def main(argv):
         return cmd_pack(m, argv[2], argv[3])
     if cmd == "check" and len(argv) == 3:
         return cmd_check(m, argv[2])
+    if cmd == "contact" and len(argv) == 4:
+        return cmd_contact(m, argv[2], argv[3])
     print(__doc__, file=sys.stderr)
     return 2
 

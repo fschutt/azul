@@ -147,7 +147,7 @@ class Data(unittest.TestCase):
         self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (status, navigation))
 
     def test_a_desktop_has_no_bands_to_crop(self):
-        self.assert_refused(broken("[platform.desktop]\n    width = 120", "[platform.desktop]\n    crop_top = 3\n    width = 120"), "crops the bands of a preset, and it has none")
+        self.assert_refused(broken("[platform.desktop]\nwidth = 120", "[platform.desktop]\ncrop_top = 3\nwidth = 120"), "crops the bands of a preset, and it has none")
 
     def test_more_than_2x_is_refused(self):
         self.assert_refused(broken("scale = 2", "scale = 3"), "at most 2x")
@@ -336,6 +336,16 @@ class Pictures(unittest.TestCase):
         self.assertNotIn((255, 0, 0), [cropped.getpixel((x, 0)) for x in range(80)])
         self.assertNotIn((0, 0, 255), [cropped.getpixel((x, 159)) for x in range(80)])
         self.assertIsNone(ss.crop_bands(picture(80, 160), scene))
+
+    def test_the_contact_sheet_has_every_picture_of_an_app_in_a_row(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_contact(self.m, self.out, self.tmp.name + "/contact")
+        with Image.open(self.tmp.name + "/contact/docs.png") as sheet:
+            # three tiles of 900 points height: 40 x 80 phone, two 120 x 70 desktop pictures; 24 px gaps all round
+            self.assertEqual(sheet.height, 900 + 48)
+            self.assertGreater(sheet.width, 24 * 4)
 
     def test_a_transparent_render_is_flattened_to_white(self):
         img = Image.new("RGBA", (120, 70), (0, 0, 0, 0))
