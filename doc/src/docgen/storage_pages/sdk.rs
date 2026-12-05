@@ -92,7 +92,8 @@ pub fn sections(snips: &Snippets, langbar: &str) -> String {
              <div class=\"sp-code\">\n\
              <div class=\"sp-code-bar\"><button type=\"button\" class=\"copy-btn sp-copy\" \
              data-target=\"sp-code-{id}\" aria-label=\"Copy the example: {title_attr}\">Copy</button></div>\n\
-             <pre class=\"sp-pre\" tabindex=\"0\"><code id=\"sp-code-{id}\">{code}</code></pre>\n\
+             <pre class=\"sp-pre\" tabindex=\"0\" role=\"group\" aria-labelledby=\"sp-title-{id}\">\
+             <code id=\"sp-code-{id}\">{code}</code></pre>\n\
              </div>\n\
              </article>\n",
             title = esc_html(&case.title),
