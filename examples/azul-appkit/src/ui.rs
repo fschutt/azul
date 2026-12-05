@@ -418,19 +418,26 @@ pub fn trusted_roots_pem() -> Vec<String> {
     }
 }
 
-/// The icons every Azlin app draws with besides azul's Material ones:
-/// Haiku's (`azul_icons_haiku`), the flora theme's - searched before the
-/// Material icons while the app theme is flora, a theme switch from the
-/// settings page included, and not at all under flat. [`app_config`] adds
-/// them; an app that builds its own `AppConfig` calls this on it.
+/// Adds the kit's icons to azul's Material ones. Without the `haiku-icons` feature there are
+/// none: every theme draws Material icons. With it, Haiku's icons (`azul_icons_haiku`) come
+/// before the Material ones while the app theme is flora. A theme switch in the settings page
+/// changes them at once. Under flat they are not used. [`app_config`] calls this. An app that
+/// builds its own `AppConfig` calls it too.
 pub fn add_kit_icons(config: &mut AppConfig) {
+    #[cfg(feature = "haiku-icons")]
     azul_icons_haiku::register(&mut config.icon_provider);
+    #[cfg(not(feature = "haiku-icons"))]
+    let _ = config;
 }
 
 /// Takes the kit's icons out of `config` again: for an app whose design draws azul's
-/// monochrome Material icons under flora too.
+/// monochrome Material icons under flora too. Without the `haiku-icons` feature there is
+/// nothing to take out.
 pub fn remove_kit_icons(config: &mut AppConfig) {
+    #[cfg(feature = "haiku-icons")]
     config.icon_provider.unregister_pack(azul_icons_haiku::PACK);
+    #[cfg(not(feature = "haiku-icons"))]
+    let _ = config;
 }
 
 /// The main window: the app's title, `NoTitle` (the app draws the title row), a minimum size,

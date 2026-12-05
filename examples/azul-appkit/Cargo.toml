@@ -32,9 +32,9 @@ csv = "1.4"
 # No link mode here: the `azul` feature below adds link-dynamic; `look` alone leaves it to the
 # app's own azul dependency (AzMeet links statically on android / ios).
 azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }
-# Haiku's icons, the flora theme's icon pack: `ui::app_config` registers them for every app
-# (the `azul` feature); the About rows credit them.
-azul-icons-haiku = { path = "../azul-icons-haiku" }
+# Haiku's icons: an optional pack for the flora theme. Only the `haiku-icons` feature builds it in.
+# Then `ui::app_config` registers it and the About rows credit it.
+azul-icons-haiku = { path = "../azul-icons-haiku", optional = true }
 # What azul-pim knows to say (a repeat rule's words, `l10n::t_said`): in the tree, as chrono
 # (the version and features azul-pim builds it with). No new crates.
 azul-pim = { path = "../azul-pim" }
@@ -60,7 +60,11 @@ default = []
 look = ["dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azul-icons-haiku/azul"]
+azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul"]
+# Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
+# registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
+# Material icons.
+haiku-icons = ["dep:azul-icons-haiku"]
 # `TrustPems::certificates_pem`: the trust section's roots for a TLS client of a process that
 # links no libazul (an app with libazul asks azul's `TrustRoots` itself).
 trust = ["dep:azul-core", "dep:azul-css"]
