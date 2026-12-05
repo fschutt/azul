@@ -82,6 +82,8 @@ fn run(lib: &str, op: &str, input: &str, bytes: &[u8], output: Option<&str>) -> 
         ("silurus_xlsx", "read") => silurus::xlsx(bytes),
         #[cfg(feature = "silurus")]
         ("silurus_pptx", "read") => silurus::pptx(bytes),
+        #[cfg(feature = "silurus")]
+        ("silurus_docx" | "silurus_xlsx" | "silurus_pptx", "dump") => silurus::dump(lib, bytes, output),
         #[cfg(feature = "oxide")]
         ("oxide_docx", "read") => oxide::read(bytes, oxide::Kind::Docx, None),
         #[cfg(feature = "oxide")]
@@ -102,6 +104,14 @@ fn run(lib: &str, op: &str, input: &str, bytes: &[u8], output: Option<&str>) -> 
         ("oxide_pptx", "sample") => oxide::sample(oxide::Kind::Pptx, output),
         #[cfg(feature = "oxide")]
         ("oxide_docx", "html") => oxide::html(bytes, output),
+        #[cfg(feature = "oxide")]
+        ("oxide_docx", "dump") => oxide::dump(bytes, oxide::Kind::Docx, output),
+        #[cfg(feature = "oxide")]
+        ("oxide_xlsx", "dump") => oxide::dump(bytes, oxide::Kind::Xlsx, output),
+        #[cfg(feature = "oxide")]
+        ("oxide_pptx", "dump") => oxide::dump(bytes, oxide::Kind::Pptx, output),
+        #[cfg(feature = "calamine")]
+        ("calamine_xlsx", "cmp") => calamine_probe::compare(input, output),
         #[cfg(feature = "docxrs")]
         ("docxrs_docx", "read") => docxrs::read(bytes, None),
         #[cfg(feature = "docxrs")]
@@ -193,6 +203,21 @@ mod silurus {
         Ok(format!("sheets={} rows={rows} cells={cells}", names.len()))
     }
 
+    pub fn dump(lib: &str, bytes: &[u8], output: Option<&str>) -> Result<String, String> {
+        let json = match lib {
+            "silurus_docx" => serde_json::to_string_pretty(&docx_parser::parse_docx_model_native(bytes)?),
+            "silurus_xlsx" => {
+                let wb = xlsx_parser::parse_workbook_model_native(bytes)?;
+                let first = xlsx_parser::parse_sheet_model_native(bytes, 0, "")?;
+                serde_json::to_string_pretty(&(wb, first))
+            }
+            _ => serde_json::to_string_pretty(&pptx_parser::parse_pptx_model_native(bytes)?),
+        }
+        .map_err(|e| e.to_string())?;
+        let n = super::write_out(output, json.as_bytes())?;
+        Ok(format!("json_bytes={n}"))
+    }
+
     pub fn pptx(bytes: &[u8]) -> Result<String, String> {
         let model = pptx_parser::parse_pptx_model_native(bytes)?;
         let v = serde_json::to_value(&model).map_err(|e| e.to_string())?;
@@ -242,6 +267,13 @@ mod oxide {
         let html = doc.to_html();
         let n = super::write_out(output, html.as_bytes())?;
         Ok(format!("html_bytes={n}"))
+    }
+
+    pub fn dump(bytes: &[u8], k: Kind, output: Option<&str>) -> Result<String, String> {
+        let doc = Document::from_reader(Cursor::new(bytes.to_vec()), fmt(k)).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string_pretty(&doc.to_ir()).map_err(|e| e.to_string())?;
+        let n = super::write_out(output, json.as_bytes())?;
+        Ok(format!("json_bytes={n}"))
     }
 
     const MD: &str = "# Quarterly review\n\nA paragraph with **bold**, *italic*, ~~strike~~ and `code` text.\n\n## Lists\n\n- first item\n- second item\n\n1. one\n2. two\n\n| Region | Sales |\n| --- | --- |\n| North | 10 |\n| South | 20 |\n\nThe end.\n";
@@ -346,6 +378,36 @@ mod calamine_probe {
             }
         }
         Ok(format!("sheets={} cells={cells} formulas={formulas}", names.len()))
+    }
+
+    /// Reads two workbooks and says how many cells of the first have the same value in the second.
+    pub fn compare(a: &str, b: Option<&str>) -> Result<String, String> {
+        let b = b.ok_or("no second file")?;
+        let mut wa: calamine::Xlsx<_> = calamine::open_workbook(a).map_err(|e| format!("a: {e}"))?;
+        let mut wb: calamine::Xlsx<_> = calamine::open_workbook(b).map_err(|e| format!("b: {e}"))?;
+        let (mut total, mut same, mut formulas_a, mut formulas_b) = (0usize, 0usize, 0usize, 0usize);
+        for name in wa.sheet_names() {
+            let ra = wa.worksheet_range(&name).map_err(|e| e.to_string())?;
+            let rb = wb.worksheet_range(&name).ok();
+            for (row, col, cell) in ra.cells() {
+                if matches!(cell, Data::Empty) {
+                    continue;
+                }
+                total += 1;
+                let other = rb.as_ref().and_then(|r| r.get_value((row as u32, col as u32)));
+                let eq = match (cell, other) {
+                    (Data::Float(x), Some(Data::Float(y))) => (x - y).abs() <= 1e-9 * x.abs().max(1.0),
+                    (Data::Float(x), Some(Data::Int(y))) => (x - *y as f64).abs() < 1e-9,
+                    (Data::Int(x), Some(Data::Float(y))) => (*x as f64 - y).abs() < 1e-9,
+                    (x, Some(y)) => x == y,
+                    (_, None) => false,
+                };
+                same += usize::from(eq);
+            }
+            formulas_a += wa.worksheet_formula(&name).map(|f| f.rows().flatten().filter(|c| !c.is_empty()).count()).unwrap_or(0);
+            formulas_b += wb.worksheet_formula(&name).map(|f| f.rows().flatten().filter(|c| !c.is_empty()).count()).unwrap_or(0);
+        }
+        Ok(format!("cells={total} same={same} formulas_a={formulas_a} formulas_b={formulas_b}"))
     }
 }
 

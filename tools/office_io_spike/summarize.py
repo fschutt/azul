@@ -79,3 +79,20 @@ print(table(["lib", "round trips", "LibreOffice opened", "median word ratio", "r
 print("\n## Samples written from scratch\n")
 sm = rows("samples.tsv")
 print(table(["sample", "bytes", "pdf words", "pdf pages", "expected words found"], [(r["sample"], r["bytes"], r["pdf_words"], r["pdf_pages"], r["found"]) for r in sm]) if sm else "none")
+
+print("\n## Cell values after an xlsx round trip (calamine reads both files)\n")
+cm = rows("cmp_xlsx.tsv")
+agg = collections.defaultdict(lambda: [0, 0, 0, 0, 0, 0])
+for r in cm:
+    res = r["result"]
+    if not res.startswith("OK"):
+        agg[r["lib"]][5] += 1
+        continue
+    kv = dict(x.split("=") for x in res.split("\t")[-1].split() if "=" in x)
+    a = agg[r["lib"]]
+    a[0] += 1
+    a[1] += int(kv.get("cells", 0))
+    a[2] += int(kv.get("same", 0))
+    a[3] += int(kv.get("formulas_a", 0))
+    a[4] += int(kv.get("formulas_b", 0))
+print(table(["lib", "files compared", "cells", "same value after", "formulas before", "formulas after", "could not compare"], [(k, *v) for k, v in sorted(agg.items())]))

@@ -40,6 +40,8 @@ cd "$ROOT" || exit 1
 echo "=== probes"
 python3 "$SPIKE/run_probes.py" "$BIN" "$WORK/corpus" "$WORK/hostile" "$OUT" --roundtrip 2>&1 | tail -5
 
+python3 "$SPIKE/cmp_xlsx.py" "$BIN" "$WORK/corpus" "$OUT" 2>&1 | tail -3
+
 echo "=== samples"
 for spec in "oxide:oxide_docx:docx" "oxide:oxide_xlsx:xlsx" "oxide:oxide_pptx:pptx" "docxrs:docxrs_docx:docx" "xlsxwriter:xlsxwriter_xlsx:xlsx" "ironcalc:ironcalc_xlsx:xlsx" "pptxrs:pptxrs_pptx:pptx"; do
   IFS=: read -r feat lib ext <<<"$spec"
@@ -53,6 +55,18 @@ wait $APT; cat "$WORK/apt.log" | tail -2
 python3 "$SPIKE/lo_checks.py" "$WORK" "$OUT" 2>&1 | tail -20
 # the HTML a docx becomes in office_oxide, for a look
 [ -x "$BIN/probe_oxide" ] && "$BIN/probe_oxide" oxide_docx html "$(ls "$WORK/corpus/docx/"* | head -1)" "$OUT/sample_oxide.html" | tee -a "$OUT/samples.log"
+
+echo "=== dumps"
+mkdir -p "$OUT/dumps"
+for fmt in docx xlsx pptx; do
+  # the five smallest real files that are over 20 KB: enough to have formatting in them
+  for f in $(find "$WORK/corpus/$fmt" -type f -size +20k -size -300k | sort | head -5); do
+    b=$(basename "$f")
+    [ -x "$BIN/probe_silurus" ] && "$BIN/probe_silurus" "silurus_$fmt" dump "$f" "$OUT/dumps/silurus__$b.json" >/dev/null
+    [ -x "$BIN/probe_oxide" ] && "$BIN/probe_oxide" "oxide_$fmt" dump "$f" "$OUT/dumps/oxide__$b.json" >/dev/null
+  done
+done
+ls "$OUT/dumps" | head -40
 
 echo "=== summary"
 python3 "$SPIKE/summarize.py" "$OUT" > "$OUT/summary.md" 2>"$OUT/summary.err"

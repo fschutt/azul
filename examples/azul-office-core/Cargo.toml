@@ -1,0 +1,26 @@
+[package]
+name = "azul-office-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The file formats of AzWriter, AzSheets and AzShow without azul types: what
+    is inside an OOXML package (and what a hostile one may do), Word documents
+    read into and written from a small document model, PowerPoint decks the
+    same way, and the plain-words list of what the apps do not keep. No libazul,
+    so its tests run in seconds on any machine.
+"""
+publish = false
+
+[dependencies]
+# The package container. Deflate only, the same features IronCalc and azul-doc use (one zip in the lock file).
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+
+[lib]
+name = "azoffice"
+path = "src/lib.rs"
+
+[dev-dependencies]
+# Every part the writer makes must be well-formed XML (already in the lock file through the viewer's parsers).
+roxmltree = "0.20"
