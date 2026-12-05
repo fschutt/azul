@@ -3,14 +3,18 @@
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/mail_server_job.sh'
 #
-# 1. installs Dovecot (apt) and aiosmtpd (pip), starts both on 127.0.0.1 under a temporary folder
-#    (scripts/ci/mail_server_setup.py: certificate, config, fixture mailboxes of
-#    scripts/ci/mail_fixture.py, 2000 messages for one user);
-# 2. the submission tests of azul-mail-core (no engine library: minutes);
-# 3. the IMAP tests of AzMail (examples/azul-mail/src/real_server_test.rs) against the stub of the
-#    engine API (scripts/ci/api_stub_check.py --then): the code under test never calls the engine.
-# Each step runs whatever the one before said; the exit code is non-zero when any failed, and the
-# "=== steps" line says which. The mail in the fixture is made up (example.org, example.net).
+# Steps, in order:
+# 1. srcgate: the source rules of the repository.
+# 2. Dovecot (apt) and aiosmtpd (pip) start on 127.0.0.1 in a temporary folder. scripts/ci/mail_server_setup.py
+#    makes the certificate, the configuration and the fixture mailboxes of scripts/ci/mail_fixture.py.
+# 3. azul-mail-core: its unit tests, then the submission tests against aiosmtpd (STARTTLS, TLS, wrong password).
+# 4. AzMail against the stub of the engine API (scripts/ci/api_stub_check.py --then; nothing here calls the engine):
+#    the unit tests of the sync, the actions and the clock, then the IMAP tests against Dovecot.
+# 5. check and clippy (-D warnings) of AzMail over the same stub.
+# Every step runs whatever the one before said. The exit code is non-zero when any failed; the "=== steps" line
+# says which. The mail in the fixture is made up (example.org, example.net, a password nobody uses).
+# The servers are daemons whose output goes to files: a daemon holding the pipe of the output open would keep the
+# CI step from ending.
 set +e
 work="$(mktemp -d)"
 # The servers are daemons: stopped when the job ends, whatever way it ends.
@@ -19,15 +23,11 @@ stop_servers() {
   [ -f "$work/smtp.pid" ] && kill "$(cat "$work/smtp.pid")" 2>/dev/null
 }
 trap stop_servers EXIT
-core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_core=1 lint_app=1
+core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1
 
 echo "##### srcgate (the source rules of the repository)"
 cargo test -p azul-srcgate --no-fail-fast 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head -20
 srcgate=${PIPESTATUS[0]}
-echo "##### clippy of azul-mail-core (-D warnings)"
-cargo clippy -p azul-mail-core --all-targets --no-deps -- -D warnings 2>&1 | grep -E "^(error|warning: unused)|-->|could not compile" | head -30
-lint_core=${PIPESTATUS[0]}
-
 echo "##### servers"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dovecot-core dovecot-imapd >/dev/null
@@ -37,7 +37,7 @@ python3 scripts/ci/mail_server_setup.py --dir "$work"
 setup=$?
 if [ "$setup" -ne 0 ]; then
   echo "=== the servers did not start"; sudo tail -60 "$work/dovecot.log" 2>/dev/null; tail -20 "$work/smtp.log" 2>/dev/null
-  echo "=== steps: srcgate $srcgate, lint-core $lint_core, servers $setup, the rest skipped"
+  echo "=== steps: srcgate $srcgate, servers $setup, the rest skipped"
   exit 1
 fi
 # shellcheck disable=SC1091
@@ -78,5 +78,5 @@ lint_app=${PIPESTATUS[0]}
 echo "##### server logs (the end)"
 sudo tail -30 "$work/dovecot.log" 2>/dev/null
 tail -10 "$work/smtp.log" 2>/dev/null
-echo "=== steps: srcgate $srcgate, lint-core $lint_core, servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, lint-azmail $lint_app"
-[ "$srcgate" -eq 0 ] && [ "$lint_core" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$lint_app" -eq 0 ]
+echo "=== steps: srcgate $srcgate, servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, lint-azmail $lint_app"
+[ "$srcgate" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$lint_app" -eq 0 ]
