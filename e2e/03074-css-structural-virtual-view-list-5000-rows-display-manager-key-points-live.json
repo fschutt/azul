@@ -76,6 +76,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

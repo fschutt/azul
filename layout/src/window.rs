@@ -2809,8 +2809,9 @@ pub struct LayoutWindow {
     /// the exact inputs `reconcile_dom` needs, nothing more — lets
     /// `reconcile_rematerialized_child` drive the exhaustive
     /// [`Self::remap_node_ids`] driver for child doms the same way root
-    /// migration does. Rebuilt from scratch each funnel pass; consumed
-    /// (removed) per dom at re-materialization.
+    /// migration does. Kept while the child's view is registered, so a view that stays
+    /// hidden for several passes still returns to its arena; consumed (removed) per dom
+    /// at re-materialization, and dropped with the host that unmounts.
     pub previous_child_arenas: BTreeMap<
         DomId,
         (
@@ -5239,20 +5240,30 @@ impl LayoutWindow {
         // again (below, after the layout). Every arena used to be deep-copied HERE, on
         // every pass that did not keep its view: 12,470 nodes of a map view per rebuild
         // of the window's DOM, for a copy of what the retired result holds anyway.
-        // Emptied each pass so a vanished host cannot leak a stale stash. A kept
-        // view's child stays live, where the reconcile finds it anyway.
-        self.previous_child_arenas.clear();
+        // A stash stays while its view is registered: a hidden view returns, in a later pass,
+        // to the arena it left. The stash of a view whose host unmounted goes with it
+        // (`forget_unmounted_child`), and a child that is live again needs none.
+        self.previous_child_arenas.retain(|child, _| {
+            self.virtual_view_manager.host_of_nested_dom(*child).is_some()
+                && !self.layout_results.contains_key(child)
+        });
 
         // Clear previous results for a full relayout - all but the kept
         // views' children. A child rendered again starts from fresh content,
         // unless its view builds the very same DOM again: the others' results
         // are set aside for this pass to take back.
         self.retired_child_results.clear();
-        let retired: Vec<DomId> = self
+        // The children that enter the pass: the ones without a result at its end are hidden.
+        let child_doms_before_layout: Vec<DomId> = self
             .layout_results
             .keys()
             .copied()
-            .filter(|d| *d != DomId::ROOT_ID && !kept_doms.contains(d))
+            .filter(|d| *d != DomId::ROOT_ID)
+            .collect();
+        let retired: Vec<DomId> = child_doms_before_layout
+            .iter()
+            .copied()
+            .filter(|d| !kept_doms.contains(d))
             .collect();
         for dom_id in retired {
             if let Some(result) = self.layout_results.remove(&dom_id) {
@@ -5293,31 +5304,20 @@ impl LayoutWindow {
         // the re-materialization that comes later (`previous_child_arenas`).
         for (dom_id, retired) in core::mem::take(&mut self.retired_child_results) {
             if !self.layout_results.contains_key(&dom_id) {
-                self.previous_child_arenas.insert(
-                    dom_id,
-                    (
-                        retired.styled_dom.node_data.as_ref().to_vec(),
-                        retired.styled_dom.node_hierarchy.as_ref().to_vec(),
-                    ),
-                );
+                self.stash_child_arena(dom_id, &retired);
             }
         }
-        // A DOM that has no result after the pass has no generation (`DomGenerations`): one
-        // that comes back gets a new value from the clock.
-        self.dom_generations.forget_all_but(&self.layout_results);
-        self.font_resolutions.forget_all_but(&self.layout_results);
-        let live = &self.layout_results;
-        self.css_dirty_waiting.retain(|dom_id, _| live.contains_key(dom_id));
         // A kept view this pass never reached (its host laid out no box for
-        // it any more - hidden by a restyle) keeps nothing: its child result
-        // goes, as the clear above took it before views were kept, and the
-        // view renders afresh when its box comes back.
-        // The views inside such a child go with it.
+        // it any more - hidden by a restyle) keeps no layout result: it renders
+        // afresh when its box comes back, against the arena it leaves here, as
+        // a view that no pass rendered again does. The views inside such a
+        // child go with it.
         let mut unreached = self.virtual_view_manager.take_all_carried();
         while let Some((host, node)) = unreached.pop() {
             let _ = self.virtual_view_manager.force_reinvoke(host, node);
             if let Some(nested) = self.virtual_view_manager.get_nested_dom_id(host, node) {
-                if self.layout_results.remove(&nested).is_some() {
+                if let Some(hidden) = self.layout_results.remove(&nested) {
+                    self.stash_child_arena(nested, &hidden);
                     unreached.extend(
                         self.virtual_view_manager
                             .all_view_keys()
@@ -5327,6 +5327,22 @@ impl LayoutWindow {
                 }
             }
         }
+        // A hidden child is not a dead one: its scroll offsets, selections, focus and
+        // mounted nodes stay for the view's return. What it keeps only to draw goes
+        // now. A failed pass does not tell which views are hidden.
+        if result.is_ok() {
+            for dom in child_doms_before_layout {
+                if !self.layout_results.contains_key(&dom) {
+                    self.release_child_render_state(dom);
+                }
+            }
+        }
+        // A DOM that has no result after the pass has no generation (`DomGenerations`): one
+        // that comes back gets a new value from the clock.
+        self.dom_generations.forget_all_but(&self.layout_results);
+        self.font_resolutions.forget_all_but(&self.layout_results);
+        let live = &self.layout_results;
+        self.css_dirty_waiting.retain(|dom_id, _| live.contains_key(dom_id));
         // Mirror AFTER the build: the marker describes THIS pass's DL build
         // (patched splice vs full emission), not the previous one.
         self.frame_report.last_dl_build_patched = self.layout_cache.last_build_was_patched;
@@ -36667,19 +36683,45 @@ impl LayoutWindow {
         // Only the thread owners heard about these DOMs before, so a page whose
         // DOM shared nothing with the old one (a ProgressBar's child DOM under
         // the e2e `mount`) kept the child's GPU cache forever.
-        let gone = crate::managers::NodeIdMap::default();
         for child in dropped_child_doms {
-            self.remap_node_ids(child, &gone);
-            self.gpu_state_manager.caches.remove(&child);
-            self.gpu_state_manager.scrollbar_fade_left_ms.remove(&child);
-            self.gpu_state_manager.scrollbar_fade_ends.remove(&child);
-            self.gl_texture_cache.solved_textures.remove(&child);
-            // A9-04: and what is kept per child DOM: a remounted view gets a new nested
-            // `DomId`, so nothing reads these again (a 12.5k-node child: 200 KB of
-            // fingerprints and its whole layout cache, per unmount).
-            self.child_dom_fingerprints.remove(&child);
-            self.child_layout_caches.remove(&child);
+            self.forget_unmounted_child(child);
         }
+    }
+
+    /// Everything the window keeps for the child DOM of a `VirtualView` whose host unmounted:
+    /// every manager drops what it held for it (this same driver, with every node of the child
+    /// unmounted), and the state keyed by the DOM itself goes too.
+    fn forget_unmounted_child(&mut self, child: DomId) {
+        self.remap_node_ids(child, &crate::managers::NodeIdMap::default());
+        self.release_child_render_state(child);
+        // A9-04: and what is kept per child DOM: a remounted view gets a new nested
+        // `DomId`, so nothing reads these again (a 12.5k-node child: 200 KB of
+        // fingerprints and its whole layout cache, per unmount).
+        self.child_dom_fingerprints.remove(&child);
+        self.child_layout_caches.remove(&child);
+        self.previous_child_arenas.remove(&child);
+    }
+
+    /// What the window keeps for a child DOM only to draw it: its GPU value cache, its
+    /// scrollbar fades and its solved textures. A child that no pass lays out draws no frame.
+    fn release_child_render_state(&mut self, child: DomId) {
+        self.gpu_state_manager.caches.remove(&child);
+        self.gpu_state_manager.scrollbar_fade_left_ms.remove(&child);
+        self.gpu_state_manager.scrollbar_fade_ends.remove(&child);
+        self.gl_texture_cache.solved_textures.remove(&child);
+    }
+
+    /// Leaves the arena of a child DOM whose result is gone for the render that comes
+    /// later: the exact inputs `reconcile_dom` needs, nothing more
+    /// (`previous_child_arenas`).
+    fn stash_child_arena(&mut self, child: DomId, result: &DomLayoutResult) {
+        self.previous_child_arenas.insert(
+            child,
+            (
+                result.styled_dom.node_data.as_ref().to_vec(),
+                result.styled_dom.node_hierarchy.as_ref().to_vec(),
+            ),
+        );
     }
 }
 
