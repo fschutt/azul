@@ -10,7 +10,7 @@ pub mod lang;
 pub mod model;
 pub mod parse;
 
-use model::{Api, Case};
+use model::Case;
 
 /// The planned API, as the build reads it.
 pub static API_TEXT: &str = include_str!("../../../storage_sdk/api.txt");
@@ -20,7 +20,6 @@ pub static USE_CASES_TEXT: &str = include_str!("../../../storage_sdk/use_cases.t
 
 /// Every use case printed in every language.
 pub struct Snippets {
-    pub api: Api,
     pub cases: Vec<Case>,
     /// One entry per language of [`lang::LANGS`], in its order: the id of the language and one
     /// program per use case, in the order of `cases`.
@@ -38,7 +37,7 @@ pub fn build(api_text: &str, cases_text: &str) -> Result<Snippets, String> {
             (l.id, l.ext, programs)
         })
         .collect();
-    Ok(Snippets { api, cases, rows })
+    Ok(Snippets { cases, rows })
 }
 
 /// The examples of the files in the repository.

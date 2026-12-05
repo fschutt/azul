@@ -198,7 +198,6 @@ struct RawCase {
 
 fn parse_nodes<'a>(
     iter: &mut std::iter::Peekable<std::vec::IntoIter<(usize, &'a str)>>,
-    in_each: bool,
 ) -> Result<Vec<Node>, String> {
     let mut out = Vec::new();
     loop {
@@ -209,12 +208,11 @@ fn parse_nodes<'a>(
             return Ok(out);
         }
         if let Some(head) = line.strip_prefix("each ") {
-            let body = parse_nodes(iter, true)?;
+            let body = parse_nodes(iter)?;
             out.push(Node::Each(no, head.trim().to_string(), body));
         } else {
             out.push(Node::Line(no, line.to_string()));
         }
-        let _ = in_each;
     }
 }
 
@@ -237,7 +235,7 @@ fn raw_cases(text: &str) -> Result<Vec<RawCase>, String> {
             }
             iter.next();
         }
-        let body = parse_nodes(&mut iter, false).map_err(|e| format!("use case `{id}`: {e}"))?;
+        let body = parse_nodes(&mut iter).map_err(|e| format!("use case `{id}`: {e}"))?;
         cases.push(RawCase {
             id: id.trim().to_string(),
             title: title.ok_or_else(|| format!("use case `{id}` has no title"))?,

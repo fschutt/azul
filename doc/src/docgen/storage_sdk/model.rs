@@ -171,44 +171,6 @@ pub struct Case {
     pub steps: Vec<Stmt>,
 }
 
-impl Case {
-    /// True when some step can fail, so that a printer has to show the handling of the error.
-    pub fn has_fallible(&self) -> bool {
-        fn any(steps: &[Stmt]) -> bool {
-            steps.iter().any(|s| match s {
-                Stmt::Let { call, .. } | Stmt::Do { call } => call.fallible,
-                Stmt::Each { body, .. } => any(body),
-                Stmt::Say { .. } => false,
-            })
-        }
-        any(&self.steps)
-    }
-
-    /// The enums the steps use, once each, in the order of first use.
-    pub fn enums_used(&self) -> Vec<String> {
-        fn walk(steps: &[Stmt], out: &mut Vec<String>) {
-            for s in steps {
-                match s {
-                    Stmt::Let { call, .. } | Stmt::Do { call } => {
-                        for a in &call.args {
-                            if let Arg::Enum { ty, .. } = a {
-                                if !out.contains(ty) {
-                                    out.push(ty.clone());
-                                }
-                            }
-                        }
-                    }
-                    Stmt::Each { body, .. } => walk(body, out),
-                    Stmt::Say { .. } => {}
-                }
-            }
-        }
-        let mut out = Vec::new();
-        walk(&self.steps, &mut out);
-        out
-    }
-}
-
 /// What a variable holds while the steps are checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarTy {
