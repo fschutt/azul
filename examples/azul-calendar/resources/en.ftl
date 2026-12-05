@@ -209,6 +209,7 @@ azcalendar-program-missing = { $path } does not exist
 azcalendar-program-folder-unknown = the AzCalendar program's folder is unknown
 azcalendar-opening-azmeet = Opening AzMeet for "{ $title }"…
 azcalendar-azmeet-not-started = AzMeet could not be started ({ $why }), so the meeting link was copied: { $link }
+azcalendar-azmeet-no-handler = no app on this device opens the link
 
 ## The event window
 
