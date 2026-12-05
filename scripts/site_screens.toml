@@ -1,0 +1,281 @@
+# scripts/site_screens.toml: the scenes of the app screenshots on the website.
+#
+# A scene is one picture of one app: a name, a platform (the window size), the sample content and the steps
+# that bring the app to the state worth showing. scripts/site_screens.py reads this file. It writes one
+# scenario per scene, the CI job (scripts/ci/site_screens_job.sh) runs each scenario on the real app over
+# the headless backend, and the script packs the pictures as <slug>/<platform>-<n>.webp with one
+# <slug>/screens.json per app. The site generator reads those files and nothing else.
+#
+# To give another app screenshots, add an [[app]] block here. Its package must be in scripts/demo_apps.toml
+# and be built for linux, where the pictures are taken. `python3 scripts/site_screens.py check-data` tells what
+# is missing. The library of the job has the engine's E2E scripting, so the app needs no scripted build of its own.
+#
+# Texts: `name` and `alt` are the only words this file adds to the site. Keep them plain and short.
+# The content of the pictures is the sample content of the apps (`--sample`). It is fake: no real names,
+# addresses, keys or prices.
+
+schema = 1
+
+# The window of a platform, in logical points. `scale` is the device pixels per point (1 or 2).
+# A phone window is a Pixel 8 (412 x 915 points at 2x; one preset for every picture of the site). It is made to
+# look like a phone (`preset`): the apps then use their phone layout. The preset keeps
+# the status bar and the gesture bar clear, and the engine leaves those two bands empty because the system draws
+# them. `crop_top` and `crop_bottom` cut them from the picture. They are the insets of the preset
+# (ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs); a test holds them to it.
+# `quality` is the lossy WebP quality; `max_bytes` is the budget of one picture.
+[platform.mobile]
+width = 412
+height = 915
+scale = 2
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
+quality = 75
+max_bytes = 100000
+
+[platform.desktop]
+width = 1280
+height = 800
+scale = 2
+preset = "off"
+quality = 72
+max_bytes = 150000
+
+# The bytes of all pictures of one app. The three first apps stay under 1.5 MB together.
+[budget]
+app_bytes = 600000
+
+# The look of every scene unless it says otherwise.
+[look]
+theme = "flora"
+mode = "light"
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzWriter"
+slug = "docs"
+name = "Azlin Docs"
+
+[[app.scene]]
+platform = "mobile"
+name = "Document"
+alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar on a phone, with the open documents, the outline and the styles."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Home"
+alt = "The Home tab of the ribbon on a phone above the trip plan."
+steps = [
+  { op = "click", selector = ".__azul-native-tabs-icon-pill:nth-child(2)" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Document"
+alt = "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
+
+[[app.scene]]
+platform = "desktop"
+name = "Home"
+alt = "The Home tab of the ribbon with the styles gallery above the trip plan."
+steps = [
+  { op = "click", text = "HOME" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Pages"
+alt = "The trip plan laid out as a page."
+steps = [
+  { op = "click", x = 680.0, y = 14.0 },
+  { op = "click", text = "Page layout" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzSheets"
+slug = "sheets"
+name = "Azlin Sheets"
+
+[[app.scene]]
+platform = "mobile"
+name = "Workbook"
+alt = "A budget workbook on a phone: a table of numbers with totals."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Monthly"
+alt = "The monthly sheet of the budget workbook on a phone."
+steps = [
+  { op = "click", text = "Monthly" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar on a phone, with the open workbooks, the sheets and the names."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Workbook"
+alt = "A budget workbook with the sheets in the sidebar and the formula band above the grid."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Home"
+alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "click", text = "HOME" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Chart"
+alt = "The chart pane beside the workbook, with the chart types and a preview of the selected range."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzShow"
+slug = "present"
+name = "Azlin Present"
+
+[[app.scene]]
+platform = "mobile"
+name = "Slide"
+alt = "A slide deck on a phone: the title slide of a festival plan."
+
+[[app.scene]]
+platform = "mobile"
+name = "Notes"
+alt = "The speaker notes on a phone, in a pane under the slide."
+steps = [
+  { op = "key_down", key = "n", modifiers = { ctrl = true, meta = true, shift = true } },
+  { op = "key_up", key = "n", modifiers = { ctrl = true, meta = true, shift = true } },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sorter"
+alt = "The slides of a deck as a grid of thumbnails on a phone."
+steps = [
+  { op = "click", selector = ".__azul-native-tabs-icon-pill:nth-child(5)" },
+  { op = "click", text = "Slide Sorter" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The list of slides on a phone."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Title"
+alt = "A slide deck with the slide list at the left and the title slide in the middle."
+
+[[app.scene]]
+platform = "desktop"
+name = "Slide"
+alt = "A slide with bullets and a bar chart, with the slide list at the left."
+steps = [
+  { op = "click", text = "Three days on the waterfront" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Notes"
+alt = "The speaker notes beside a slide, with the slide list at the left."
+steps = [
+  { op = "click", text = "Three days on the waterfront" },
+  { op = "click", text = "NOTES (HIDDEN)" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Sorter"
+alt = "The slides of the deck as a grid of thumbnails."
+steps = [
+  { op = "click", text = "PRESENT" },
+  { op = "click", text = "Slide Sorter" },
+]
