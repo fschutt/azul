@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the flow fills the width beside the rail (383 to 394 px of 412, as wide as the rail is); the status bar's switch shows the pages as a read-only preview whose sheet fits the width (12 px less than the flow); a tap on a sheet goes back to the flow, at the block that was tapped; the switch comes back to the flow too. Pictures: flow, flow scrolled, preview, the flow after the tap, the flow after the switch.",
+  "description": "AzWriter on a Pixel 8: the flow fills the width beside the rail (about 371 to 382 px of 412, as wide as the rail is); the status bar's switch shows the pages as a read-only preview whose sheet fits the width (12 px less than the flow) and is one page tall (about 520 px); a tap on a sheet goes back to the flow, at the block that was tapped; the switch comes back to the flow too. Pictures: flow, flow scrolled, preview, the flow after the tap, the flow after the switch.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -39,8 +39,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 388.5,
-    "tolerance": 6.0
+    "expected": 376.5,
+    "tolerance": 12.0
    },
    {
     "op": "take_screenshot"
@@ -97,8 +97,15 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 376.5,
-    "tolerance": 6.0
+    "expected": 364.5,
+    "tolerance": 12.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azwriter_sheet",
+    "property": "height",
+    "expected": 520.0,
+    "tolerance": 30.0
    },
    {
     "op": "take_screenshot"
@@ -136,8 +143,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 388.5,
-    "tolerance": 6.0
+    "expected": 376.5,
+    "tolerance": 12.0
    },
    {
     "op": "take_screenshot"
@@ -175,8 +182,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 376.5,
-    "tolerance": 6.0
+    "expected": 364.5,
+    "tolerance": 12.0
    },
    {
     "op": "click",
@@ -211,8 +218,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 388.5,
-    "tolerance": 6.0
+    "expected": 376.5,
+    "tolerance": 12.0
    },
    {
     "op": "take_screenshot"

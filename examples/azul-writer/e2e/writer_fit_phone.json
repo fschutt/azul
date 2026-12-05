@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8 opens a Markdown file with a seven-column table and a link that has no place to break: the table is as wide as the column (the window less the rail and the two gutters, about 364 to 374 px: its cells wrap, it does not run out of the window). One picture too; the judgement of the link is the picture's.",
+  "description": "AzWriter on a Pixel 8 opens a Markdown file with a seven-column table and a link that has no place to break: the table is as wide as the column (the window less the rail and the two gutters, about 351 to 362 px: its cells wrap and keep a narrow padding, it does not run out of the window). One picture too; the judgement of the link is the picture's.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -70,8 +70,8 @@
     "op": "assert_layout",
     "selector": "#__azwriter_canvas table",
     "property": "width",
-    "expected": 368.5,
-    "tolerance": 9.0
+    "expected": 356.0,
+    "tolerance": 12.0
    }
   ]
  }

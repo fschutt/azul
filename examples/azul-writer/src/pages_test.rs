@@ -22,7 +22,7 @@ fn a_phone_shows_the_pages_as_a_preview_that_fits_its_width() {
         assert!(preview, "a phone's pages are a preview");
         assert!((zoom * 794.0 + 2.0 * PREVIEW_SIDE - width).abs() < 0.01, "the sheet fills the width: {zoom} at {width}");
     }
-    assert!((fit_zoom(394.0) - 0.476).abs() < 0.001, "394 px beside the rail: about half a sheet");
+    assert!((fit_zoom(394.0) - 0.481).abs() < 0.001, "394 px beside the rail: about half a sheet");
 }
 
 #[test]
