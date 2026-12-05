@@ -351,6 +351,8 @@ pub struct AppState {
     pub images_requested: BTreeSet<String>,
     /// Storage jobs on the way.
     pub running: usize,
+    /// Notebook moves on the way (`Job::MoveTrees`): the drive is half changed until they answer, so it is not read.
+    pub moving: usize,
 }
 
 impl AppState {
@@ -470,6 +472,7 @@ pub fn start(args: Args) {
         images: HashMap::new(),
         images_requested: BTreeSet::new(),
         running: 0,
+        moving: 0,
     };
     App::create(RefAny::new(state), config).run(window);
 }

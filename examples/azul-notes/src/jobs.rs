@@ -153,8 +153,19 @@ pub extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> U
     Update::DoNothing
 }
 
-/// Reads the drive again: the notes whose file changed, the notes that are gone, the markers.
+/// Moves notebooks in storage (a rename, a notebook sent to the Trash): the drive is read again only
+/// once the answer is in.
+pub fn spawn_move(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, moves: Vec<(String, String)>) {
+    state.moving += 1;
+    spawn(info, app, state, Job::MoveTrees { moves });
+}
+
+/// Reads the drive again: the notes whose file changed, the notes that are gone, the markers. Not while
+/// a notebook moves: the drive is half changed then, and what it lists would put pages back.
 pub fn rescan(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
+    if state.moving > 0 {
+        return;
+    }
     let known = state
         .library
         .notes
@@ -646,15 +657,19 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             state.library.notes.retain(|n| n.id != id);
             Update::RefreshDom
         }
-        Outcome::Moved { result } => match result {
-            Ok(_) => Update::DoNothing,
-            Err(why) => {
-                // the memory moved and the files did not: read the drive again, which puts the pages back
-                state.notice = azul_appkit::l10n::t_args("aznotes-move-failed", &[("why", azul_appkit::l10n::Arg::from(why))]);
-                rescan(info, app, state);
-                Update::RefreshDom
+        Outcome::Moved { result } => {
+            state.moving = state.moving.saturating_sub(1);
+            match result {
+                Ok(_) => Update::DoNothing,
+                Err(why) => {
+                    // the memory moved and the files did not: read the drive again, which puts the pages back
+                    state.notice =
+                        azul_appkit::l10n::t_args("aznotes-move-failed", &[("why", azul_appkit::l10n::Arg::from(why))]);
+                    rescan(info, app, state);
+                    Update::RefreshDom
+                }
             }
-        },
+        }
         Outcome::Done { what, result } => match result {
             Ok(()) => Update::DoNothing,
             Err(e) => {

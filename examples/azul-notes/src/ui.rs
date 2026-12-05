@@ -413,7 +413,7 @@ pub(crate) fn rename_notebook(
             s.query.scope = Scope::Notebook(now);
         }
     }
-    jobs::spawn(info, app, s, Job::MoveTrees { moves: crate::store::rename_moves(from, &to) });
+    jobs::spawn_move(info, app, s, crate::store::rename_moves(from, &to));
     s.notice = t_args("aznotes-notebook-renamed", &[("name", Arg::from(to.as_str()))]);
     println!("AZNOTES_NOTEBOOK_RENAMED {from} {to} {moved}");
     Ok(())
@@ -445,7 +445,7 @@ fn trash_notebook_now(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, p
     if matches!(&s.query.scope, Scope::Notebook(shown) if model::is_inside(shown, path)) {
         s.query.scope = Scope::All;
     }
-    jobs::spawn(info, app, s, Job::MoveTrees { moves: crate::store::trash_moves(path) });
+    jobs::spawn_move(info, app, s, crate::store::trash_moves(path));
     if open_went {
         let id = s.open.clone().unwrap_or_default();
         open_next(info, app, s, &id);
