@@ -1,0 +1,68 @@
+{
+  "_source_hash": "de974acbf5e26b42",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_override_repaints_sound_stacked_translucent_de974acb",
+  "description": "Mount two z-index stacked translucent boxes in a flex row, switch flex-direction to column via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div id=\"a\" class=\"box\"></div>",
+        "    <div id=\"b\" class=\"box\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; }",
+        ".box { width: 120px; height: 80px; flex-shrink: 0; }",
+        "#a { background: rgba(255, 0, 0, 0.5); z-index: 1; }",
+        "#b { background: rgba(0, 0, 255, 0.5); z-index: 2; margin-left: -40px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

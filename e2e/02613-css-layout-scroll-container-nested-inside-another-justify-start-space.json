@@ -1,0 +1,108 @@
+{
+  "_source_hash": "afd59c8062bdc757",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its justify-content from flex-start to space-between via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "justify_content_override_damages_then_settles_nested_scroll_flex_afd59c80",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner one's justify-content from flex-start to space-between via set_node_css_override, assert the change first produces non-empty damage with changed pixels and the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "<div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div>",
+        "</div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "<div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div><div class=\"o\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { display: flex; flex-direction: column; justify-content: flex-start; width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".r { height: 3px; flex-shrink: 0; background: red; }",
+        ".o { height: 18px; margin-bottom: 2px; background: lightgray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".r",
+      "expected": 40
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".o",
+      "expected": 39
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "_source_hash": "24ac4b7cec6eb18b",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "justify_content_override_repaint_sound_nested_12_flex_chain_24ac4b7c",
+  "description": "Mount a 12-level nested div chain with a leaf, change the innermost flex container's justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted and the damage covers every pixel that differs, with no stale under-paint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"lvl\" id=\"l1\">",
+        "<div class=\"lvl\" id=\"l2\">",
+        "<div class=\"lvl\" id=\"l3\">",
+        "<div class=\"lvl\" id=\"l4\">",
+        "<div class=\"lvl\" id=\"l5\">",
+        "<div class=\"lvl\" id=\"l6\">",
+        "<div class=\"lvl\" id=\"l7\">",
+        "<div class=\"lvl\" id=\"l8\">",
+        "<div class=\"lvl\" id=\"l9\">",
+        "<div class=\"lvl\" id=\"l10\">",
+        "<div class=\"lvl\" id=\"l11\">",
+        "<div class=\"lvl\" id=\"l12\">",
+        "<div id=\"leaf\"></div>",
+        "<div id=\"sib\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".lvl { display: flex; flex-direction: row; width: 380px; height: 150px; }",
+        "#l1 { background: white; }",
+        "#l12 { background: #dddddd; justify-content: flex-start; }",
+        "#leaf { width: 40px; height: 40px; background: red; flex-shrink: 0; }",
+        "#sib { width: 40px; height: 40px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#l12",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "_source_hash": "d205e8b12435d769",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its flex-direction from row to column via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_direction_override_damages_then_settles_nested_chain_d205e8b1",
+  "description": "Mount a 12-level nested div chain, change the innermost container's flex-direction from row to column via set_node_css_override, assert the change produces non-empty damage with different pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div class=\"lvl\" id=\"l1\">",
+        "<div class=\"lvl\" id=\"l2\">",
+        "<div class=\"lvl\" id=\"l3\">",
+        "<div class=\"lvl\" id=\"l4\">",
+        "<div class=\"lvl\" id=\"l5\">",
+        "<div class=\"lvl\" id=\"l6\">",
+        "<div class=\"lvl\" id=\"l7\">",
+        "<div class=\"lvl\" id=\"l8\">",
+        "<div class=\"lvl\" id=\"l9\">",
+        "<div class=\"lvl\" id=\"l10\">",
+        "<div class=\"lvl\" id=\"l11\">",
+        "<div class=\"lvl\" id=\"l12\">",
+        "<div id=\"leaf\"></div>",
+        "<div id=\"mate\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#l1 { width: 400px; height: 300px; background: white; }",
+        "#l1 { display: flex; flex-direction: row; padding: 2px; }",
+        "#l2, #l3, #l4, #l5, #l6, #l7, #l8, #l9, #l10, #l11, #l12 { display: flex; flex-direction: row; padding: 2px; }",
+        "#l12 { flex-direction: row; }",
+        "#leaf { width: 40px; height: 30px; background: red; flex-shrink: 0; }",
+        "#mate { width: 40px; height: 30px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#l12",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

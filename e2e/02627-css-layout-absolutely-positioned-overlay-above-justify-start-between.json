@@ -1,0 +1,62 @@
+{
+  "_source_hash": "9080b21be6ad0f86",
+  "_source": "[css/layout] mount an absolutely positioned overlay above the content and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "justify_content_override_one_layout_pass_abs_overlay_9080b21b",
+  "description": "Mount an absolutely positioned flex overlay above content, override its justify-content from flex-start to space-between, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\">",
+        "    <div class=\"item\" id=\"i1\"></div>",
+        "    <div class=\"item\" id=\"i2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 300px; background: #dddddd; }",
+        "#overlay { position: absolute; top: 20px; left: 20px; width: 300px; height: 60px; display: flex; flex-direction: row; justify-content: flex-start; background: #333333; }",
+        ".item { width: 40px; height: 40px; background: red; }",
+        "#i2 { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}
