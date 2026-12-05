@@ -890,7 +890,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Reply all"
+        "text": "Reply All"
       },
       {
         "op": "assert_response",
