@@ -195,7 +195,11 @@ fn json_str(s: &str) -> String {
 #[must_use]
 pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
     let mut body = String::new();
-    for c in cards {
+    // The widgets with a picture first, the ones that have none after them.
+    for c in cards.iter().filter(|c| c.gap.is_none()) {
+        body.push_str(&card_html(c, version));
+    }
+    for c in cards.iter().filter(|c| c.gap.is_some()) {
         body.push_str(&card_html(c, version));
     }
     let css = crate::live_templates::get(

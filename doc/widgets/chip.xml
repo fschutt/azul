@@ -1,4 +1,4 @@
-<widget class="Chip">
+<widget class="Chip" stage="120x0">
   <field name="label" value="Design"/>
   <field name="chip_kind" value="Primary"/>
   <field name="removable" value="true"/>

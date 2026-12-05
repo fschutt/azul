@@ -153,6 +153,7 @@
     padding: 0;
     white-space: pre;
 }
+.wg-code .wg-pre { padding-top: 44px; }
 .wg-copy {
     position: absolute;
     top: 8px;

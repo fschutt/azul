@@ -1,4 +1,4 @@
-<widget class="TreeView">
+<widget class="TreeView" stage="320x190">
   <field name="root">
     <widgets:tree-view-node label="my-app" icon="folder" expanded="true">
       <widgets:tree-view-node label="src" icon="folder" expanded="true">
