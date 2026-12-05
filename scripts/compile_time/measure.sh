@@ -183,6 +183,8 @@ if [ "$mode" = doc ] && [ "$status" = 0 ]; then
   "$CARGO_TARGET_DIR/release/azul-doc" codegen all > "$out/codegen.log" 2>&1
   e2=$(date +%s)
   echo "azul-doc codegen all: $((e2 - s2)) s" | tee -a "$out/summary.txt"
+  # one digest of the whole generated tree, to compare binaries built in different ways
+  (cd target/codegen && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | sed 's/ .*//; s/^/codegen tree digest: /') | tee -a "$out/summary.txt"
   { echo "generated sources (lines):"; find target/codegen -name '*.rs' -size +0 -print0 | xargs -0 wc -l | sort -n | tail -15; } > "$out/generated-lines.txt"
   { echo "files by kind:"; find target/codegen -type f | sed 's/.*\.//' | sort | uniq -c | sort -rn | head; du -sh target/codegen; } >> "$out/generated-lines.txt"
 fi
