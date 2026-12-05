@@ -47,7 +47,7 @@ Both directions follow the same table. The one exception is `Result`: it only go
 - Every such class derives from `azul.AzulError`, which derives from `Exception`.
 - The exception carries the error value as `.error`. Its message is the text of that value.
 - An error of type `String` raises `AzulError` itself. Its `.error` is the `str`.
-- A callback that returns a `Result` returns the `Ok` value. It raises the error exception to return `Err`.
+- No callback of the API returns a `Result`. A callback cannot say `Err`, so the binding would report it and keep the default.
 - A `Result` field raises when it is read and holds an `Err`. It has no setter.
 
 ## Strings
@@ -68,6 +68,8 @@ Both directions follow the same table. The one exception is `Result`: it only go
 - No pyclass is generated for the four kinds. Their classes, methods and registrations are gone.
 - `FromPyObject` and `IntoPyObject` are implemented on the C ABI types themselves.
 - The implementations are one macro line per type. The macros and their helper functions are hand-written in `dll/src/python_native.rs`.
+- A slice is not implemented as a value. An argument is a `Lent` sequence that the method keeps alive for the call.
+  A return value is copied into a list inside the method, before its owner can go away.
 - A type that cannot cross is not implemented. That is a payload with no Python value, such as a raw pointer.
   A method that names such a type is not generated.
 - The exception classes are created when the module loads and stored in the module. No static state holds them.

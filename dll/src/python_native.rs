@@ -282,7 +282,7 @@ fn new_exception<'py>(
 ) -> PyResult<Bound<'py, PyType>> {
     let qualified = CString::new(format!("{MODULE}.{name}")).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let doc = CString::new(doc).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(PyErr::new_type(py, &qualified, Some(&doc), Some(base), None)?.into_bound(py))
+    Ok(PyErr::new_type(py, qualified.as_c_str(), Some(doc.as_c_str()), Some(base), None)?.into_bound(py))
 }
 
 // ---------------------------------------------------------------------------------------------------
