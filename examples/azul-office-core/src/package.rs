@@ -12,8 +12,9 @@ use zip::{result::ZipError, ZipArchive};
 /// The first bytes of an OLE2 compound file: what an encrypted Office file and every old binary `.doc`, `.xls` and `.ppt` is.
 pub const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
-/// The ceilings a package is held to. Realistic for one person's documents: a book of a thousand pages, a workbook of a
-/// million cells and a deck of a thousand slides fit with room; anything above is a file nobody typed.
+/// The ceilings a package is held to. They fit one person's documents with room.
+/// A book of a thousand pages, a workbook of a million cells and a deck of a thousand slides are all below them.
+/// A file above them is one nobody typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The most bytes of the file itself.
@@ -22,8 +23,9 @@ pub struct Limits {
     pub max_entries: usize,
     /// The most bytes one part may inflate to.
     pub max_part_bytes: u64,
-    /// The most bytes one XML part (`.xml`, `.rels`) may inflate to. A reader holds the whole tree of a part in memory, 40 to 80 times the
-    /// size of the text (measured on real files), so this is the limit that keeps a phone alive.
+    /// The most bytes one XML part (`.xml`, `.rels`) may inflate to.
+    /// A reader holds the whole tree of a part in memory, 40 to 80 times the size of the text (measured on real files).
+    /// This limit keeps a phone alive.
     pub max_xml_bytes: u64,
     /// The most bytes all parts inflate to together.
     pub max_total_bytes: u64,
@@ -33,8 +35,9 @@ pub struct Limits {
     pub ratio_from_bytes: u64,
 }
 
-/// The limits of the apps: 64 MiB of file (the kit's own cap), 10 000 entries, 128 MiB a part and 24 MiB an XML part (a thousand pages of
-/// Word are about 20 MiB of XML), 512 MiB together, 250 to one.
+/// The limits of the apps.
+/// File: 64 MiB, the kit's own cap. Entries: 10 000. One part: 128 MiB. One XML part: 24 MiB, as a thousand pages of Word are about 20 MiB of XML.
+/// All parts together: 512 MiB. Unpack ratio: 250 to one.
 pub static STANDARD: Limits = Limits {
     max_file_bytes: 64 << 20,
     max_entries: 10_000,
