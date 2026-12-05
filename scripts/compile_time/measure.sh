@@ -19,6 +19,7 @@
 #   CT_TOOLCHAIN       rustup toolchain, default 1.91.0 (what CI pins); "nightly" is installed on demand
 #   CT_CONFIG          cargo --config values, one per line
 #   CT_RUSTFLAGS       RUSTFLAGS
+#   CT_ENV             VAR=value lines exported after the CT_CI_ENV reset
 #   CT_CI_ENV=1        undo the remote workflow's CARGO_INCREMENTAL=0 and DEBUG=0, so a dev build is as rust.yml has it
 #   CT_TIME_PASSES=1   add -Ztime-passes to every rustc call (the compiler gets RUSTC_BOOTSTRAP for that call)
 #   CT_SELF_PROFILE=1  add -Zself-profile to every rustc call
@@ -64,6 +65,10 @@ export CT_LOG="$out/rustc.tsv"; : > "$CT_LOG"
 export RUSTC_WRAPPER="$root/scripts/compile_time/rustc_wrap.sh"
 if [ -n "${CT_RUSTFLAGS:-}" ]; then export RUSTFLAGS="$CT_RUSTFLAGS"; fi
 if [ "${CT_CI_ENV:-0}" = 1 ]; then unset CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG; fi
+# CT_ENV: VAR=value lines, set after the CT_CI_ENV reset (a variable on the command line would be reset with it)
+if [ -n "${CT_ENV:-}" ]; then
+  while IFS= read -r line; do [ -n "$line" ] && export "$line"; done <<< "$CT_ENV"
+fi
 if [ "${CT_TIME_PASSES:-0}" = 1 ]; then export CT_TIME_PASSES_DIR="$work/time-passes"; mkdir -p "$CT_TIME_PASSES_DIR"; fi
 if [ "${CT_SELF_PROFILE:-0}" = 1 ]; then export CT_SELF_PROFILE_DIR="$work/self-profile"; mkdir -p "$CT_SELF_PROFILE_DIR"; fi
 
