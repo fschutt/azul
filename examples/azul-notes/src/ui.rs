@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, LayoutCallbackInfo, RefAny, SegmentedOnChangeCallbackType,
-        ShellCommandPaletteOnQueryCallbackType, ShellCommandPaletteOnRunCallbackType,
         StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType, Update,
     },
@@ -19,7 +18,7 @@ use azul::{
     dialog::{FileDialog, FileOpenResult},
     dom::{Dom, VirtualKeyCode},
     option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
-    shells::{ShellCommandPalette, ShellEmptyState, ShellPaletteCommand, ShellThemeAccent, ShellThemeScope},
+    shells::{ShellEmptyState, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     vec::StringVec,
     widgets::{
@@ -153,16 +152,6 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         (VirtualKeyCode::N, true, false) => {
             info.prevent_default();
             jobs::new_note(info, app, s);
-            Update::RefreshDom
-        }
-        (VirtualKeyCode::K, true, false) => {
-            info.prevent_default();
-            s.overlay = if s.overlay == Overlay::Palette {
-                Overlay::None
-            } else {
-                s.palette_query.clear();
-                Overlay::Palette
-            };
             Update::RefreshDom
         }
         (VirtualKeyCode::K, true, true) => {
@@ -677,7 +666,6 @@ fn sheet_button(app: &RefAny, id: AzString, text: &str, kind: ButtonType, action
 fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
     match &s.overlay {
         Overlay::None => Dom::create_div(),
-        Overlay::Palette => palette_dom(s, app),
         Overlay::NewNotebook { name, error } => {
             let mut body = Dom::create_div()
                 .with_css("display: flex; flex-direction: column;")
@@ -954,126 +942,7 @@ fn sheet_ok(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) -> Update {
             trash_notebook_now(info, app, s, &path);
             Update::RefreshDom
         }
-        Overlay::None | Overlay::Palette => Update::DoNothing,
-    }
-}
-
-// ==== The command palette ====
-
-/// The palette's table: `(action, label, category, icon, shortcut)`, built
-/// from the state alone (a run names a row of the same table).
-pub(crate) fn palette_actions(s: &AppState) -> Vec<(Action, String, &'static str, &'static str, &'static str)> {
-    let mut out = vec![
-        (Action::NewPage, t("aznotes-new-page"), "aznotes-notes", "note_add", "Ctrl+N"),
-        (Action::NewNotebook, t("aznotes-new-notebook"), "aznotes-notes", "create_new_folder", ""),
-    ];
-    if let Some(note) = s.open_note() {
-        out.push((
-            Action::Pin,
-            t(if note.meta.pinned { "aznotes-unpin-note" } else { "aznotes-pin-note" }),
-            "aznotes-palette-note",
-            "push_pin",
-            "Ctrl+Shift+P",
-        ));
-        out.push((Action::History, t("aznotes-version-history"), "aznotes-palette-note", "history", "Ctrl+Shift+H"));
-        out.push((Action::ExportPdf, t("aznotes-export-pdf"), "aznotes-palette-note", "picture_as_pdf", ""));
-        out.push((Action::ExportMarkdown, t("aznotes-export-markdown"), "aznotes-palette-note", "file_download", ""));
-        out.push((Action::ExportText, t("aznotes-export-text"), "aznotes-palette-note", "description", ""));
-        out.push((Action::Trash, t("aznotes-move-to-trash"), "aznotes-palette-note", "delete", ""));
-        let here = note.home_notebook().to_string();
-        for path in s.library.notebook_paths() {
-            if path != here {
-                out.push((Action::MoveTo(path.clone()), t_args("aznotes-palette-move-to", &[("path", Arg::from(path.as_str()))]), "aznotes-palette-move", "drive_file_move", ""));
-            }
-        }
-    }
-    // the notebook the sidebar shows: what a right click or a long press on its row offers
-    if let Scope::Notebook(path) = &s.query.scope {
-        let named = |key: &str| t_args(key, &[("path", Arg::from(path.as_str()))]);
-        out.push((Action::NewNotebookIn(path.clone()), named("aznotes-palette-new-notebook-inside"), "aznotes-notes", "create_new_folder", ""));
-        out.push((Action::RenameNotebook(path.clone()), named("aznotes-palette-rename-notebook"), "aznotes-notes", "drive_file_rename_outline", ""));
-        out.push((Action::TrashNotebook(path.clone()), named("aznotes-palette-trash-notebook"), "aznotes-notes", "delete", ""));
-    }
-    out.push((Action::ShowScope(Scope::All), t("aznotes-palette-show-all"), "aznotes-palette-go", "notes", ""));
-    out.push((Action::ShowScope(Scope::Pinned), t("aznotes-palette-show-pinned"), "aznotes-palette-go", "push_pin", ""));
-    out.push((Action::ShowScope(Scope::Trash), t("aznotes-palette-show-trash"), "aznotes-palette-go", "delete", ""));
-    for path in s.library.notebook_paths() {
-        out.push((Action::ShowScope(Scope::Notebook(path.clone())), t_args("aznotes-palette-show", &[("what", Arg::from(path.as_str()))]), "aznotes-palette-go", "folder", ""));
-    }
-    for (tag, _) in s.library.tags() {
-        out.push((Action::ShowScope(Scope::Tag(tag.clone())), t_args("aznotes-palette-show", &[("what", Arg::from(format!("#{tag}")))]), "aznotes-palette-go", "tag", ""));
-    }
-    out.push((Action::Settings, t("aznotes-settings"), "aznotes-palette-app", "settings", "Ctrl+,"));
-    out.push((Action::Shortcuts, t("aznotes-palette-shortcuts"), "aznotes-palette-app", "keyboard", "F1"));
-    out.push((Action::About, t("aznotes-about-aznotes"), "aznotes-palette-app", "info", ""));
-    out.push((Action::SetTheme("flat"), t("aznotes-palette-theme-flat"), "aznotes-palette-app", "palette", ""));
-    out.push((Action::SetTheme("flora"), t("aznotes-palette-theme-flora"), "aznotes-palette-app", "palette", ""));
-    out.push((Action::SetMode("light"), t("aznotes-palette-mode-light"), "aznotes-palette-app", "light_mode", ""));
-    out.push((Action::SetMode("dark"), t("aznotes-palette-mode-dark"), "aznotes-palette-app", "dark_mode", ""));
-    out.push((Action::SetMode("system"), t("aznotes-palette-mode-system"), "aznotes-palette-app", "contrast", ""));
-    // Jump to a note: the most recently edited first.
-    let mut notes: Vec<&model::Note> = s.library.notes.iter().filter(|n| !n.is_trashed()).collect();
-    notes.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified));
-    for note in notes.into_iter().take(500) {
-        out.push((Action::Open(note.id.clone()), note.display_title().to_string(), "aznotes-open", "description", ""));
-    }
-    out
-}
-
-fn palette_dom(s: &AppState, app: &RefAny) -> Dom {
-    let commands: Vec<ShellPaletteCommand> = palette_actions(s)
-        .into_iter()
-        .map(|(_, name, category, icon, shortcut)| {
-            let mut c = ShellPaletteCommand::create(name).with_category(label(category)).with_icon(icon);
-            if !shortcut.is_empty() {
-                c = c.with_shortcut(shortcut);
-            }
-            c
-        })
-        .collect();
-    ShellCommandPalette::create()
-        .with_commands(commands)
-        .with_query(s.palette_query.as_str())
-        .with_placeholder(label("aznotes-open-note-move-run"))
-        .with_open(true)
-        .with_on_query(app.clone(), on_palette_query as ShellCommandPaletteOnQueryCallbackType)
-        .with_on_run(app.clone(), on_palette_run as ShellCommandPaletteOnRunCallbackType)
-        .with_on_close(app.clone(), on_palette_close as ButtonOnClickCallbackType)
-        .dom()
-}
-
-extern "C" fn on_palette_query(mut data: RefAny, mut info: CallbackInfo, query: AzString) -> Update {
-    let query = query.as_str().to_string();
-    with_state(&mut data, &mut info, |s, _, _| {
-        s.palette_query = query;
-        Update::RefreshDom
-    })
-}
-
-extern "C" fn on_palette_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |s, _, _| {
-        s.overlay = Overlay::None;
-        Update::RefreshDom
-    })
-}
-
-extern "C" fn on_palette_run(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    // The palette closes, then the command runs (an export renders with the state let go).
-    let chosen = match data.downcast_mut::<AppState>() {
-        Some(mut s) => {
-            let chosen = palette_actions(&s).into_iter().nth(index);
-            if let Some((_, name, ..)) = &chosen {
-                println!("AZNOTES_RUN {name}");
-                s.overlay = Overlay::None;
-                s.palette_query.clear();
-            }
-            chosen
-        }
-        None => None,
-    };
-    match chosen {
-        Some((action, ..)) => actions::run(&mut data, &mut info, action),
-        None => Update::DoNothing,
+        Overlay::None => Update::DoNothing,
     }
 }
 

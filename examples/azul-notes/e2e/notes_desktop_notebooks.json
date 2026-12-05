@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_a_notebook_is_renamed_and_sent_to_the_trash_with_its_pages",
-    "description": "The shown notebook is renamed by a new path (its pages and the Trash's twin move in one storage job), then sent to the Trash: a notebook with pages asks first, says how many go and that they can come back, and the status line keeps the answer. The commands are the palette's (a right click on the notebook's row and a long press on a phone offer the same).",
+    "description": "The bar's commands manage a notebook: /show opens it, /rename notebook renames it by a new path (its pages and the Trash's twin move in one storage job), /trash notebook sends it to the Trash with its pages (a notebook with pages asks first, says how many go and that they can come back). The status line keeps the answer. A right click on the notebook's row and a long press on a phone offer the same.",
     "only_on": [
       "linux",
       "windows",
@@ -56,34 +56,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "key_down",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "key_up",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "click",
-        "selector": ".__azul-native-command-palette-input"
+        "selector": "#__azbar_input"
       },
       {
         "op": "text_input",
-        "text": "Show Work/Offsite"
+        "text": "/show Work/Offsite"
       },
       {
         "op": "wait_frame"
@@ -99,8 +77,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": ".__azul-native-command-palette-row"
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
       },
       {
         "op": "wait_frame"
@@ -125,40 +107,18 @@
       },
       {
         "op": "print",
-        "text": "SHOT The notebook Work/Offsite is shown: the pages section lists its one page"
+        "text": "SHOT The bar ran /show Work/Offsite: the pages section lists the notebook's one page"
       },
       {
         "op": "take_screenshot"
       },
       {
-        "op": "key_down",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "key_up",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "click",
-        "selector": ".__azul-native-command-palette-input"
+        "selector": "#__azbar_input"
       },
       {
         "op": "text_input",
-        "text": "Rename notebook"
+        "text": "/rename notebook"
       },
       {
         "op": "wait_frame"
@@ -174,8 +134,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": ".__azul-native-command-palette-row"
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
       },
       {
         "op": "wait_frame"
@@ -196,7 +160,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Rename notebook: the sheet asks for the new name or path, the field holds the path of the notebook"
+        "text": "SHOT /rename notebook: the sheet asks for the new name or path, the field holds the path of the notebook"
       },
       {
         "op": "take_screenshot"
@@ -284,34 +248,12 @@
         "op": "take_screenshot"
       },
       {
-        "op": "key_down",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "key_up",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "click",
-        "selector": ".__azul-native-command-palette-input"
+        "selector": "#__azbar_input"
       },
       {
         "op": "text_input",
-        "text": "Move notebook"
+        "text": "/trash notebook"
       },
       {
         "op": "wait_frame"
@@ -327,8 +269,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": ".__azul-native-command-palette-row"
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
       },
       {
         "op": "wait_frame"
@@ -349,7 +295,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Move notebook to Trash: the sheet says how many pages go with it and that they can be restored"
+        "text": "SHOT /trash notebook: the sheet says how many pages go with it and that they can be restored"
       },
       {
         "op": "take_screenshot"

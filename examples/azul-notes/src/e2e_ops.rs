@@ -61,7 +61,7 @@ pub fn register_ops(config: &mut AppConfig) {
         (
             STATE_OP_NAME,
             "what the window holds: the pages, the open page, the shown section, the notice, the sidebar, the sheet",
-            "Answers one JSON object: loaded, pages, pinned, trash, open_title, open_blank, scope, notice, phone, sidebar (expanded, rail or handle), overlay (none, palette, new_notebook, link, confirm_delete, rename_notebook or confirm_trash_notebook), sheet (none, page, file or notebook). A scenario reads one with assert_response and a path such as result.pages.",
+            "Answers one JSON object: loaded, pages, pinned, trash, open_title, open_blank, scope, notice, phone, sidebar (expanded, rail or handle), overlay (none, new_notebook, link, confirm_delete, rename_notebook or confirm_trash_notebook), sheet (none, page, file or notebook). A scenario reads one with assert_response and a path such as result.pages.",
             "[]",
         ),
         (
@@ -140,7 +140,6 @@ fn state_json(s: &AppState) -> String {
     };
     let overlay = match &s.overlay {
         Overlay::None => "none",
-        Overlay::Palette => "palette",
         Overlay::NewNotebook { .. } => "new_notebook",
         Overlay::Link { .. } => "link",
         Overlay::ConfirmDelete { .. } => "confirm_delete",

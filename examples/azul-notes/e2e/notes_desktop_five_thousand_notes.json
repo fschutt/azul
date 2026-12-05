@@ -85,7 +85,7 @@
       },
       {
         "op": "click",
-        "selector": "#__aznotes_search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "text_input",

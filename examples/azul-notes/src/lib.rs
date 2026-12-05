@@ -14,8 +14,8 @@
 //!
 //! The page's text is azul's shared rich-text editor (`editor.rs`) with Markdown shortcuts. As in
 //! Apple Notes a note has no title or tag field: its first line is its title, the `#tags` in its
-//! text are its tags. Ctrl/Cmd+K opens the command palette (open a page, new page, move to a
-//! notebook, ...).
+//! text are its tags. The bar (azul-appkit's `command_bar`, Ctrl/Cmd+F) searches the pages, and
+//! a `/` in it runs a command (open a page, new page, move to a notebook, ...: `commands.rs`).
 //!
 //! Every note is a Markdown file with a small front matter,
 //! `notes/<notebook>/<uuid>.md`, its images next to it, a version per save
@@ -54,8 +54,10 @@ pub mod sample;
 pub mod store;
 mod actions;
 mod arrive;
+mod commands;
 mod nav;
 mod ui;
+mod ui_bar;
 mod ui_frame;
 mod ui_location;
 mod ui_more;
@@ -118,7 +120,7 @@ pub const APP_CATEGORIES: [&str; 2] = ["Editor", "Storage"];
 /// The keyboard shortcuts (the settings page and F1 list them).
 pub const SHORTCUTS: [Shortcut; 16] = [
     Shortcut::new("aznotes-notes", "Mod+N", "aznotes-new-note"),
-    Shortcut::new("aznotes-notes", "Mod+K", "aznotes-shortcut-palette"),
+    Shortcut::new("aznotes-notes", "Mod+F", "aznotes-shortcut-palette"),
     Shortcut::new("aznotes-notes", "Mod+S", "aznotes-shortcut-save"),
     Shortcut::new("aznotes-notes", "Mod+Shift+P", "aznotes-shortcut-pin"),
     Shortcut::new("aznotes-notes", "Mod+Shift+H", "aznotes-version-history"),
@@ -151,8 +153,6 @@ pub enum Screen {
 pub enum Overlay {
     #[default]
     None,
-    /// The command palette (Ctrl/Cmd+K).
-    Palette,
     /// The name of a new notebook.
     NewNotebook { name: String, error: String },
     /// The URL to link the selection to.
@@ -316,7 +316,10 @@ pub struct AppState {
     /// caret (azul's shared rich-text editor; `editor.rs`).
     pub editor: azul::widgets::RichTextEditorState,
     pub overlay: Overlay,
-    pub palette_query: String,
+    /// The bar's state: the text, the popup, the history (azul-appkit's `command_bar`).
+    pub bar: azul_appkit::command_bar::BarState,
+    /// An action the bar left to run once its own call is over (an export renders with the state let go).
+    pub(crate) deferred: Option<actions::Action>,
     pub screen: Screen,
     pub history: Option<HistoryView>,
     pub settings: Settings,
@@ -417,13 +420,9 @@ pub fn start(args: Args) {
             Screen::Notes
         }
         args::Screen::History => Screen::History,
-        args::Screen::Notes | args::Screen::Palette => Screen::Notes,
+        args::Screen::Notes => Screen::Notes,
     };
-    let overlay = if args.screen == args::Screen::Palette {
-        Overlay::Palette
-    } else {
-        Overlay::None
-    };
+    let overlay = Overlay::None;
     let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzNotes");
     crate::l10n::register(&mut config);
     e2e_ops::register_ops(&mut config);
@@ -453,7 +452,8 @@ pub fn start(args: Args) {
         },
         editor: editor::state_for(&azul::widgets::RichTextDoc::create()),
         overlay,
-        palette_query: String::new(),
+        bar: azul_appkit::command_bar::BarState::default(),
+        deferred: None,
         screen,
         history: None,
         settings,

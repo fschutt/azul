@@ -77,7 +77,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__aznotes_search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "assert_exists",

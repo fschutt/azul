@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_the_search_lists_the_pages_that_hold_the_words",
-    "description": "The search field in the sidebar's header lists every page that holds the words, whatever the notebook; the pages section says what it lists.",
+    "description": "The bar's search (Ctrl+F or a click) lists every page that holds the words, whatever the notebook; the pages section says what it lists and the bar counts the matches.",
     "only_on": [
       "linux",
       "windows",
@@ -57,7 +57,7 @@
       },
       {
         "op": "click",
-        "selector": "#__aznotes_search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "text_input",

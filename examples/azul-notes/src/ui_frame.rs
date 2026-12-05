@@ -43,9 +43,11 @@ pub(crate) fn phone_now(s: &AppState) -> bool {
 /// page out and keeps the frame clear of the system's bars and of the keyboard; the pieces are AzNotes'.
 pub(crate) fn frame(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo, look: &Look) -> Dom {
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
-    let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
+    let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, info.get_window_width()), info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip);
     let body = ui_page::body(s, app, look);
-    shell.frame(header, body, ui_status::footer(s), None, ui_sheet::sheet(s, app, s.phone), ids::FRAME)
+    let root = shell.frame(header, body, ui_status::footer(s), None, ui_sheet::sheet(s, app, s.phone), ids::FRAME);
+    // Ctrl or Cmd with F takes the keyboard to the bar from anywhere in the window
+    azul_appkit::command_bar::attach_shortcut::<AppState>(root, app)
 }

@@ -55,9 +55,9 @@ pub(crate) enum Action {
     SortDirection,
     /// The editor's text size.
     TextSize(TextSize),
-    /// The command palette (Ctrl+K).
+    /// The bar takes the keyboard (Ctrl+F).
     Palette,
-    /// The command palette opened on "Move to": the notebooks the open page can go to.
+    /// The bar takes the keyboard and says how to move the page: type /move and a notebook.
     MovePage,
     Settings,
     Shortcuts,
@@ -189,13 +189,13 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
             s.settings.text_size = size;
             ui::save_settings(info, app, s);
         }
+        // the bar takes the keyboard; Move to... tells what to type
         Action::Palette => {
-            s.palette_query.clear();
-            s.overlay = Overlay::Palette;
+            let _ = azul_appkit::command_bar::focus_bar(s, info, app);
         }
         Action::MovePage => {
-            s.palette_query = azul_appkit::l10n::t("aznotes-move-prefix");
-            s.overlay = Overlay::Palette;
+            s.bar.say(azul_appkit::l10n::t("aznotes-cmd-move-hint"));
+            let _ = azul_appkit::command_bar::focus_bar(s, info, app);
         }
         Action::Settings => {
             kit::open_settings(&s.kit, None);

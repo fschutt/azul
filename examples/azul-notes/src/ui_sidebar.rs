@@ -1,4 +1,4 @@
-//! The main window's sidebar (azul's `Sidebar`): a search field, the library (All notes, Pinned,
+//! The main window's sidebar (azul's `Sidebar`): the bar, the library (All notes, Pinned,
 //! Trash), the notebooks as a tree, the PAGES of the shown section and the tags. What the sidebar
 //! shows and what its tags mean is `nav.rs`; this file turns it into widgets and runs what the
 //! sidebar reports.
@@ -11,14 +11,15 @@
 //! sidebar is a drawer that pushes the page aside, and choosing a PAGE closes it.
 
 use azul::{
-    callbacks::{SidebarOnEventCallbackType, TextInputOnTextInputCallbackType},
+    callbacks::SidebarOnEventCallbackType,
     prelude::*,
     widgets::{
-        OnTextInputReturn, PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarRow,
-        SidebarSection, SidebarState, SidebarStatus, SidebarSurface, TextInput, TextInputState, TextInputValid,
+        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarRow, SidebarSection, SidebarState,
+        SidebarStatus, SidebarSurface,
     },
 };
 use azul_appkit::{
+    command_bar::command_bar,
     flow::{self, Quick},
     form::after_choice,
     l10n::{label, t, t_args, Arg},
@@ -150,10 +151,10 @@ pub(crate) fn sections_of(s: &AppState) -> Vec<nav::NavSection> {
 }
 
 /// The sidebar of the window now.
-pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
+pub(crate) fn sidebar(s: &AppState, app: &RefAny, window_width: f32) -> Sidebar {
     let sections: Vec<SidebarSection> = sections_of(s).iter().map(section).collect();
     let mut sidebar = Sidebar::create()
-        .with_header(search_header(s, app))
+        .with_header(bar_header(s, app, window_width))
         .with_sections(sections)
         .with_quick_access(quick_actions(s))
         .with_help(label("aznotes-help"))
@@ -199,32 +200,15 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
     built
 }
 
-// ---- the search field in the sidebar's header ----
+// ---- the bar in the sidebar's header ----
 
-/// The search over the pages: the field over the rows, so that a phone's drawer holds it with its
-/// results (the rail drops the header).
-fn search_header(s: &AppState, app: &RefAny) -> Dom {
-    TextInput::create_search()
-        .with_text(s.query.search.as_str())
-        .with_placeholder(label("aznotes-search"))
-        .with_accessibility_name(label("aznotes-search"))
-        .with_on_text_input(app.clone(), on_search as TextInputOnTextInputCallbackType)
-        .dom()
-        .with_id(ids::SEARCH)
-        .with_css("margin: 4px 8px 8px 8px;")
-}
-
-/// The search field changed: the pages the sidebar lists follow it.
-extern "C" fn on_search(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let text = state.get_text().as_str().to_string();
-    let update = with_state(&mut data, &mut info, |s, _, _| {
-        s.query.search = text;
-        Update::RefreshDom
-    });
-    OnTextInputReturn {
-        update,
-        valid: TextInputValid::Yes,
-    }
+/// The bar over the rows (the search over the pages and the commands, azul-appkit's `command_bar`), so that
+/// a phone's drawer holds it with its results (the rail drops the header). It stands here until the Home band
+/// has a third row for it.
+fn bar_header(s: &AppState, app: &RefAny, window_width: f32) -> Dom {
+    Dom::create_div()
+        .with_css("margin: 4px 8px 8px 8px; display: flex; flex-direction: column;")
+        .with_child(command_bar::<AppState>(app, s, window_width))
 }
 
 // ---- the status slot ----
