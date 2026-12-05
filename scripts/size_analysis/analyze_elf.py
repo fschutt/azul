@@ -242,50 +242,12 @@ def table(title, rows, headers, widths, limit):
         print("  ".join((str(c).rjust(w) if i else str(c)[:w].ljust(w)) for i, (c, w) in enumerate(zip(r, widths))))
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("lib")
-    ap.add_argument("--out")
-    ap.add_argument("--top", type=int, default=45)
-    args = ap.parse_args()
-    top = args.top
-    data = open(args.lib, "rb").read()
-    secs = read_sections(args.lib)
-    by_name = {s.name: s for s in secs}
-    alloc = sorted((s for s in secs if "A" in s.flags and s.type != "NOBITS" or s.name in (".bss",)), key=lambda s: s.addr)
-    starts = [s.addr for s in alloc]
-
-    def sec_of(addr):
-        i = bisect.bisect_right(starts, addr) - 1
-        if i >= 0 and alloc[i].addr <= addr < alloc[i].addr + max(alloc[i].size, 1):
-            return alloc[i]
-        return None
-
-    print(f"{args.lib}: {len(data):,} bytes")
-    print("\n== 1. SECTIONS (bytes, MB)")
-    tot = 0
-    for s in sorted(secs, key=lambda s: -s.size)[:24]:
-        print(f"  {s.name:24} {s.type:12} {s.size:12,} {mb(s.size)}  {s.flags}")
-        tot += s.size
-    print(f"  (top 24 sections {tot:,}; file {len(data):,})")
-
-    syms = read_symbols(args.lib)
-    for s in syms:
-        s.sec = sec_of(s.addr)
-    sized = [s for s in syms if s.size and s.sec is not None]
-    print(f"\n{len(syms):,} symbols, {len(sized):,} with a size")
-    if args.out:
-        os.makedirs(args.out, exist_ok=True)
-        with open(os.path.join(args.out, "symbols.tsv"), "w") as f:
-            for s in syms:
-                f.write(f"{s.addr:x}\t{s.size}\t{s.kind}\t{s.sec.name if s.sec else '-'}\t{s.name}\n")
-
+def analyze_text(text, text_section_size, top):
+    """Sections 2 to 4 for a list of sized symbols in the code section."""
     # ---- 2. text by cause
-    text = [s for s in sized if s.sec.name == ".text"]
     text_total = sum(s.size for s in text)
-    sec_text = by_name.get(".text")
-    print(f"\n== 2. TEXT BY CAUSE: {len(text):,} functions, {text_total:,} bytes of {sec_text.size:,} in .text "
-          f"({sec_text.size - text_total:,} not in a sized symbol)")
+    print(f"\n== 2. TEXT BY CAUSE: {len(text):,} functions, {text_total:,} bytes of {text_section_size:,} in .text "
+          f"({text_section_size - text_total:,} not in a sized symbol)")
     fam = collections.defaultdict(lambda: [0, 0])
     keyed = collections.defaultdict(lambda: [0, 0, set()])
     ty_by_crate = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
@@ -351,6 +313,48 @@ def main():
     print(f"\n  functions of one generic with the SAME size (a hint for merging: not proof): {dup:,} bytes beyond the first copies")
     for sv, n, size, k in dups[:25]:
         print(f"  {sv:10,}  {n:5} x {size:7,}  {k[:120]}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("lib")
+    ap.add_argument("--out")
+    ap.add_argument("--top", type=int, default=45)
+    args = ap.parse_args()
+    top = args.top
+    data = open(args.lib, "rb").read()
+    secs = read_sections(args.lib)
+    by_name = {s.name: s for s in secs}
+    alloc = sorted((s for s in secs if "A" in s.flags and s.type != "NOBITS" or s.name in (".bss",)), key=lambda s: s.addr)
+    starts = [s.addr for s in alloc]
+
+    def sec_of(addr):
+        i = bisect.bisect_right(starts, addr) - 1
+        if i >= 0 and alloc[i].addr <= addr < alloc[i].addr + max(alloc[i].size, 1):
+            return alloc[i]
+        return None
+
+    print(f"{args.lib}: {len(data):,} bytes")
+    print("\n== 1. SECTIONS (bytes, MB)")
+    tot = 0
+    for s in sorted(secs, key=lambda s: -s.size)[:24]:
+        print(f"  {s.name:24} {s.type:12} {s.size:12,} {mb(s.size)}  {s.flags}")
+        tot += s.size
+    print(f"  (top 24 sections {tot:,}; file {len(data):,})")
+
+    syms = read_symbols(args.lib)
+    for s in syms:
+        s.sec = sec_of(s.addr)
+    sized = [s for s in syms if s.size and s.sec is not None]
+    print(f"\n{len(syms):,} symbols, {len(sized):,} with a size")
+    if args.out:
+        os.makedirs(args.out, exist_ok=True)
+        with open(os.path.join(args.out, "symbols.tsv"), "w") as f:
+            for s in syms:
+                f.write(f"{s.addr:x}\t{s.size}\t{s.kind}\t{s.sec.name if s.sec else '-'}\t{s.name}\n")
+
+    text = [s for s in sized if s.sec.name == ".text"]
+    analyze_text(text, by_name[".text"].size, top)
 
     # ---- 5. data sections
     print("\n== 5. DATA SECTIONS")
