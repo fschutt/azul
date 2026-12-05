@@ -3984,6 +3984,54 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-card-text { margin: 0 0 14px; }
 .app-card-text p { margin: 0; }
 .app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
+/* ---- FEATURE SECTIONS of an app page ----------------------------------------------------
+   The features one under the other: a heading and text beside a large picture, the next
+   section mirrored. The markup comes from docgen::app_copy::sections_html. The text stands
+   first in the page, so a narrow screen shows the text and then the pictures. A phone picture
+   and a desktop picture of one section stand side by side at the same height: their widths
+   are in the ratio of the pictures, 412 x 843 and 1280 x 800. */
+.app-features { display: flex; flex-direction: column; gap: 64px; margin: 40px 0; }
+.app-feature {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+    gap: 48px;
+    align-items: center;
+}
+.app-feature-text-right { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+.app-feature-text-right .app-feature-text { order: 2; }
+.app-feature-text { min-width: 0; }
+.app-feature-text h2 { margin: 0 0 12px; }
+.app-feature-text ul { padding-left: 1.2em; }
+.app-feature-text > :last-child { margin-bottom: 0; }
+.app-feature-cta { margin: 18px 0 0; }
+.app-feature-shots { min-width: 0; }
+.app-feature-shot {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--fl-bd);
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-shadow-2);
+}
+.app-feature-shots:not(.app-feature-shots-pair) .app-feature-shot-mobile {
+    width: min(100%, 300px);
+    margin: 0 auto;
+}
+.app-feature-shots-pair { display: flex; align-items: flex-end; gap: 16px; }
+.app-feature-shots-pair .app-feature-shot { width: auto; min-width: 0; }
+.app-feature-shots-pair .app-feature-shot-mobile { flex: 489 1 0; }
+.app-feature-shots-pair .app-feature-shot-desktop { flex: 1600 1 0; }
+.app-feature-text-right .app-feature-shots-pair { flex-direction: row-reverse; }
+@media (max-width: 700px) {
+    .app-features { gap: 44px; }
+    .app-feature,
+    .app-feature-text-right { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+    .app-feature-text-right .app-feature-text { order: 0; }
+}
+/* Room between the parts of an app page. */
+.app-section .shots { margin: 24px 0 28px; }
+.app-section .app-actions { margin: 4px 0 0; }
+.app-section .app-links { margin-top: 20px; }
 /* The buttons of an app stand below its card. */
 .app-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
 
