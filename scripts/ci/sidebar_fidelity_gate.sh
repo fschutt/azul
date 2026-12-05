@@ -56,8 +56,18 @@ clippy_features() {
 }
 run clippy_features clippy_features
 
+# the runner's disk is 14 GB: what the steps before built is not needed by the heavy ones after (the generated bindings in
+# target/codegen stay)
+reclaim() {
+  df -h / | tail -1
+  cargo clean --profile dev >/dev/null 2>&1 || true
+  cargo clean --profile test >/dev/null 2>&1 || true
+  df -h / | tail -1
+}
+
 dll() {
   local code=0
+  reclaim
   bash scripts/ci/dll_contracts.sh 2>&1 | tee gate-out/dll-contracts.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   cargo test -p azul-dll --lib --no-fail-fast csd 2>&1 | tee gate-out/dll-csd.txt
@@ -67,12 +77,14 @@ dll() {
 run dll dll
 
 appkit() {
+  reclaim
   DOCAPPS_ONLY=lib,tests DOCAPPS_APPS=AzWidgets bash scripts/ci/docapps_gate.sh 2>&1 | tee gate-out/appkit.txt
   return "${PIPESTATUS[0]}"
 }
 run appkit appkit
 
 android() {
+  reclaim
   bash scripts/ci/android_check.sh 2>&1 | tee gate-out/android.txt
   return "${PIPESTATUS[0]}"
 }
