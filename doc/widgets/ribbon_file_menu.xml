@@ -1,8 +1,10 @@
 <widget class="RibbonFileMenu">
   <field name="commands">
-    <widgets:ribbon-file-menu-command icon="home" label="Home"/>
-    <widgets:ribbon-file-menu-command icon="Icon 2" label="Label 2"/>
-    <widgets:ribbon-file-menu-command icon="Icon 3" label="Label 3"/>
+    <widgets:ribbon-file-menu-command icon="open_in_new" label="Open new window"/>
+    <widgets:ribbon-file-menu-command icon="terminal" label="Open command prompt"/>
+    <widgets:ribbon-file-menu-command icon="history" label="Delete history"/>
+    <widgets:ribbon-file-menu-command icon="help" label="Help"/>
+    <widgets:ribbon-file-menu-command icon="close" label="Close" separator_before="true"/>
   </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="command"/>

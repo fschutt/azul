@@ -1,8 +1,10 @@
 <widget class="Frame">
   <field name="content">
-    <p>Content</p>
+    <p>Name: report.pdf</p>
+    <p>Size: 48 KB</p>
+    <p>Modified: Dec 8, 2026</p>
   </field>
-  <field name="title" value="Title"/>
+  <field name="title" value="Details"/>
   <field name="flex_grow"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

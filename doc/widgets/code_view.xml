@@ -9,5 +9,9 @@
   <field name="show_line_numbers"/>
   <field name="tab_width"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="view"/>
+  <field name="view">
+    <widgets:code-view-view>
+      <widgets:code-view-position line="2" column="0"/>
+    </widgets:code-view-view>
+  </field>
 </widget>

@@ -1,7 +1,9 @@
 <widget class="Form">
   <field name="children">
-    <p>First</p>
-    <p>Second</p>
+    <h3>Contact us</h3>
+    <p>Name: Ada Lovelace</p>
+    <p>Email: ada@example.com</p>
+    <p>Message: Please send me the invoice.</p>
   </field>
   <field name="accessibility_name"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>

@@ -1,8 +1,8 @@
 <widget class="MoneyInput">
   <field name="currency">
-    <widgets:money-currency code="Code 1" symbol="Symbol 1"/>
+    <widgets:money-currency code="USD" symbol="$" minor_digits="2"/>
   </field>
-  <field name="amount" value="0"/>
+  <field name="amount" value="123456"/>
   <field name="accessibility_name"/>
   <field name="allow_negative"/>
   <field name="max"/>
@@ -10,5 +10,7 @@
   <field name="placeholder"/>
   <field name="show_currency"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="locale"/>
+  <field name="locale">
+    <widgets:money-locale decimal_separator="46" group_separator="44" symbol_position="Before"/>
+  </field>
 </widget>

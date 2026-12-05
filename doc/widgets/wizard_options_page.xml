@@ -1,8 +1,9 @@
-<widget class="WizardOptionsPage">
+<widget class="WizardOptionsPage" stage="480x0">
   <field name="options">
-    <widgets:wizard-option label="Home" checked="false"/>
-    <widgets:wizard-option label="Label 2" checked="false"/>
-    <widgets:wizard-option label="Label 3" checked="false"/>
+    <widgets:wizard-option label="Create a desktop shortcut" checked="true"/>
+    <widgets:wizard-option label="Open .docx, .xlsx and .pptx files with AzOffice" checked="true" description="You can change this later in the settings"/>
+    <widgets:wizard-option label="Install for all users" checked="true" group="1" description="Needs administrator rights"/>
+    <widgets:wizard-option label="Install for the current user only" checked="false" group="1"/>
   </field>
   <field name="intro"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>

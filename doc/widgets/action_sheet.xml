@@ -3,5 +3,7 @@
   <field name="open" value="true"/>
   <field name="surface" value="Vellum"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="item"/>
+  <field name="item">
+    <widgets:action-sheet-item label="Share" icon="share" tag="1"/>
+  </field>
 </widget>

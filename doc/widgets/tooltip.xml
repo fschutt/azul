@@ -1,7 +1,7 @@
 <widget class="Tooltip">
   <field name="anchor">
-    <p>Anchor</p>
+    <p>Save</p>
   </field>
-  <field name="text" value="Text"/>
+  <field name="text" value="Save the document (Ctrl+S)"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

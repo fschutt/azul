@@ -1,8 +1,8 @@
 <widget class="Modal">
   <field name="content">
-    <p>Content</p>
+    <p>The report was exported to your Documents folder.</p>
   </field>
-  <field name="title"/>
+  <field name="title" value="Export complete"/>
   <field name="open"/>
   <field name="close_button"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>

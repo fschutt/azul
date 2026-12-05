@@ -10,5 +10,9 @@
   <field name="icon"/>
   <field name="style" value="Banner"/>
   <field name="size" value="Compact"/>
-  <field name="page"/>
+  <field name="page">
+    <p>AzOffice will be installed in the following folder.</p>
+    <p>C:/Program Files/AzOffice</p>
+    <p>Space required: 412 MB. Space available: 128 GB.</p>
+  </field>
 </widget>

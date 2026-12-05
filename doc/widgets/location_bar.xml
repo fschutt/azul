@@ -9,5 +9,8 @@
   <field name="name_as_placeholder"/>
   <field name="dom_id"/>
   <field name="parent"/>
-  <field name="parents"/>
+  <field name="parents">
+    <widgets:location-crumb label="Home" tag="1"/>
+    <widgets:location-crumb label="Work" tag="2"/>
+  </field>
 </widget>

@@ -1,8 +1,9 @@
 <widget class="TabOverview">
   <field name="items">
-    <widgets:tab-overview-item icon="home" name="Name" path="documents/report.txt" key="key"/>
-    <widgets:tab-overview-item icon="Icon 2" name="Name 2" path="Path 2" key="Key 2"/>
-    <widgets:tab-overview-item icon="Icon 3" name="Name 3" path="Path 3" key="Key 3"/>
+    <widgets:tab-overview-item icon="folder" name="Documents" path="~/Documents" key="Ctrl1"/>
+    <widgets:tab-overview-item icon="download" name="Downloads" path="~/Downloads" key="Ctrl2"/>
+    <widgets:tab-overview-item icon="photo_library" name="Pictures" path="~/Pictures" key="Ctrl3"/>
+    <widgets:tab-overview-item icon="storage" name="Backup" path="/Volumes/Backup" key="Ctrl4"/>
   </field>
   <field name="current" value="0"/>
   <field name="highlighted"/>

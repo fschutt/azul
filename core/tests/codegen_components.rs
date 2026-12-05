@@ -6,17 +6,15 @@
 use azul_core::{
     codegen::{
         backend,
-        dom::{
-            lower_component_library, lower_components_fragment, ComponentMarkup, Components,
-        },
+        dom::{lower_component_library, lower_components_fragment, ComponentMarkup, Components},
     },
     window::{AzStringPair, StringPairVec},
     xml::{
         register_builtin_components, user_defined_render_fn, ComponentCallCodegen,
         ComponentCodegen, ComponentDataField, ComponentDataModel, ComponentDef,
         ComponentDefaultValue, ComponentFieldType, ComponentFieldTypeBox, ComponentId,
-        ComponentLibrary, ComponentMap,
-        ComponentSource, OptionComponentDefaultValue, XmlAttributeMap, XmlNode, XmlNodeChild,
+        ComponentLibrary, ComponentMap, ComponentSource, OptionComponentDefaultValue,
+        XmlAttributeMap, XmlNode, XmlNodeChild,
     },
 };
 use azul_css::{
@@ -147,7 +145,13 @@ fn map() -> ComponentMap {
                         vec![string_field("text", "New")],
                         ComponentCodegen::RenderFunction,
                     ),
-                    def("user", "loop", "Loop", vec![], ComponentCodegen::RenderFunction),
+                    def(
+                        "user",
+                        "loop",
+                        "Loop",
+                        vec![],
+                        ComponentCodegen::RenderFunction,
+                    ),
                 ],
             ),
             library("widgets", vec![button]),
@@ -201,8 +205,12 @@ fn lowered_page() -> Module {
 }
 
 fn item<'a>(m: &'a Module, name: &str) -> &'a Item {
-    m.item(&Ident::from_text(name))
-        .unwrap_or_else(|| panic!("no item {name} in {:?}", m.items.iter().map(|i| &i.name).collect::<Vec<_>>()))
+    m.item(&Ident::from_text(name)).unwrap_or_else(|| {
+        panic!(
+            "no item {name} in {:?}",
+            m.items.iter().map(|i| &i.name).collect::<Vec<_>>()
+        )
+    })
 }
 
 // IR assertions
@@ -229,7 +237,10 @@ fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_componen
     let card = item(&m, "render_card");
     assert_eq!(
         card.params,
-        vec![ItemParam::string("title", "Hello"), ItemParam::string("tag", "New")]
+        vec![
+            ItemParam::string("title", "Hello"),
+            ItemParam::string("tag", "New")
+        ]
     );
     // The nested component is a call inside the call, its argument the
     // card's own parameter.
@@ -237,12 +248,19 @@ fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_componen
         card.value,
         with(
             with(
-                with(dom("create_div", vec![]), "with_class", vec![Expr::str("card")]),
+                with(
+                    dom("create_div", vec![]),
+                    "with_class",
+                    vec![Expr::str("card")]
+                ),
                 "with_child",
                 vec![dom("create_h2_with_text", vec![Expr::param("title")])]
             ),
             "with_child",
-            vec![Expr::item_call("render_badge", vec![("text", Expr::param("tag"))])]
+            vec![Expr::item_call(
+                "render_badge",
+                vec![("text", Expr::param("tag"))]
+            )]
         )
     );
 
@@ -275,9 +293,21 @@ fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_componen
 fn nothing_of_a_component_is_inlined_into_its_caller() {
     let m = lowered_page();
     let flat = |name: &str| format!("{:?}", item(&m, name).value);
-    assert!(!flat("render_ui").contains("create_span_with_text"), "{}", flat("render_ui"));
-    assert!(!flat("render_ui").contains("create_h2_with_text"), "{}", flat("render_ui"));
-    assert!(!flat("render_card").contains("create_span_with_text"), "{}", flat("render_card"));
+    assert!(
+        !flat("render_ui").contains("create_span_with_text"),
+        "{}",
+        flat("render_ui")
+    );
+    assert!(
+        !flat("render_ui").contains("create_h2_with_text"),
+        "{}",
+        flat("render_ui")
+    );
+    assert!(
+        !flat("render_card").contains("create_span_with_text"),
+        "{}",
+        flat("render_card")
+    );
 }
 
 #[test]
@@ -327,7 +357,10 @@ fn a_missing_field_is_passed_as_its_default_and_the_text_field_takes_the_instanc
     assert!(
         flat.contains(&format!(
             "{:?}",
-            Expr::item_call("render_card", vec![("title", Expr::str("Hello")), ("tag", Expr::str("New"))])
+            Expr::item_call(
+                "render_card",
+                vec![("title", Expr::str("Hello")), ("tag", Expr::str("New"))]
+            )
         )),
         "{flat}"
     );
@@ -357,10 +390,16 @@ fn a_component_that_uses_itself_is_cut_with_a_note_instead_of_recursing_forever(
     let lp = item(&m, "render_loop");
     assert_eq!(
         lp.value,
-        with(dom("create_div", vec![]), "with_child", vec![dom("create_div", vec![])])
+        with(
+            dom("create_div", vec![]),
+            "with_child",
+            vec![dom("create_div", vec![])]
+        )
     );
     assert!(
-        lp.doc.iter().any(|d| d.contains("user:loop") && d.contains("recursive")),
+        lp.doc
+            .iter()
+            .any(|d| d.contains("user:loop") && d.contains("recursive")),
         "{:?}",
         lp.doc
     );
@@ -489,14 +528,21 @@ fn rust_prints_one_function_per_component_and_calls() {
 fn c_prints_one_function_per_component_before_its_callers_and_calls() {
     let c = print("c");
     has(&c, "static AzDom render_badge(const char* text) {");
-    has(&c, "static AzDom render_card(const char* title, const char* tag) {");
+    has(
+        &c,
+        "static AzDom render_card(const char* title, const char* tag) {",
+    );
     has(&c, "render_badge(tag)");
     has(&c, "render_card(\"Hi\", \"Beta\")");
     has(
         &c,
         "AzButton_dom(AzButton_create(AzString_copyFromBytes((const uint8_t*)\"OK\", 0, 2)))",
     );
-    before(&c, "static AzDom render_badge(", "static AzDom render_card(");
+    before(
+        &c,
+        "static AzDom render_badge(",
+        "static AzDom render_card(",
+    );
     before(&c, "static AzDom render_card(", "static AzDom render_ui(");
     assert_eq!(c.matches("AzDom_createSpanWithText").count(), 1, "{c}");
 }
@@ -554,7 +600,11 @@ fn segmented_map() -> ComponentMap {
         }),
     );
     ComponentMap {
-        libraries: vec![register_builtin_components(), library("widgets", vec![segmented])].into(),
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![segmented]),
+        ]
+        .into(),
     }
 }
 
@@ -729,17 +779,21 @@ fn the_only_dom_field_of_a_widget_takes_its_children() {
     )]);
     assert_eq!(
         one,
-        created("Card", vec![dom("create_p_with_text", vec![Expr::str("Hi")])], "dom")
+        created(
+            "Card",
+            vec![dom("create_p_with_text", vec![Expr::str("Hi")])],
+            "dom"
+        )
     );
     let none = lowered_slots(vec![el("widgets:card", &[], vec![])]);
-    assert_eq!(none, created("Card", vec![dom("create_div", vec![])], "dom"));
+    assert_eq!(
+        none,
+        created("Card", vec![dom("create_div", vec![])], "dom")
+    );
     let two = lowered_slots(vec![el(
         "widgets:card",
         &[],
-        vec![
-            el("p", &[], vec![txt("a")]),
-            el("p", &[], vec![txt("b")]),
-        ],
+        vec![el("p", &[], vec![txt("a")]), el("p", &[], vec![txt("b")])],
     )]);
     assert_eq!(
         two,
@@ -765,8 +819,16 @@ fn a_slot_element_names_the_dom_field_it_fills() {
         "widgets:popover",
         &[],
         vec![
-            el("slot", &[("name", "content")], vec![el("p", &[], vec![txt("body")])]),
-            el("slot", &[("name", "anchor")], vec![el("p", &[], vec![txt("hint")])]),
+            el(
+                "slot",
+                &[("name", "content")],
+                vec![el("p", &[], vec![txt("body")])],
+            ),
+            el(
+                "slot",
+                &[("name", "anchor")],
+                vec![el("p", &[], vec![txt("hint")])],
+            ),
         ],
     )]);
     // The arguments follow the constructor, not the order of the children.
@@ -815,7 +877,11 @@ fn the_instances_of_an_item_widget_are_the_items_of_a_list_field() {
 fn a_list_field_without_items_is_an_empty_list() {
     assert_eq!(
         lowered_slots(vec![el("widgets:ribbon", &[], vec![])]),
-        created("Ribbon", vec![Expr::vec("RibbonTabVec", "RibbonTab", vec![])], "dom")
+        created(
+            "Ribbon",
+            vec![Expr::vec("RibbonTabVec", "RibbonTab", vec![])],
+            "dom"
+        )
     );
 }
 
@@ -835,4 +901,87 @@ fn rust_prints_the_items_of_a_list_and_the_slot_of_a_widget() {
     let rust = backend("rust").expect("rust").emit_module(&m);
     has(&rust, "RibbonTab::create(");
     has(&rust, "\"Home\"");
+}
+
+#[test]
+fn a_struct_field_set_by_several_instances_calls_its_setter_once_for_each() {
+    // `widgets:tree` takes its root as a constructor argument and every child through
+    // `with_child`, one call for each instance.
+    let node = |name: &str| {
+        def(
+            "widgets",
+            name,
+            "Node",
+            vec![string_field("label", "n")],
+            call_of("Node", &["label"], ""),
+        )
+    };
+    let mut tree = def(
+        "widgets",
+        "tree",
+        "Tree",
+        vec![
+            plain_field(
+                "root",
+                ComponentFieldType::StructRef(AzString::from("Node")),
+            ),
+            plain_field(
+                "child",
+                ComponentFieldType::StructRef(AzString::from("Node")),
+            ),
+        ],
+        call_of("Tree", &["root"], "dom"),
+    );
+    tree.codegen = ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from("Tree"),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(vec![AzString::from("root")]),
+        setters: StringPairVec::from_vec(vec![AzStringPair {
+            key: AzString::from("child"),
+            value: AzString::from("with_child"),
+        }]),
+        finish: AzString::from("dom"),
+    });
+    let map = ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![tree, node("node")]),
+        ]
+        .into(),
+    };
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:tree",
+        &[],
+        vec![
+            el("widgets:node", &[("label", "a")], vec![]),
+            el("widgets:node", &[("label", "b")], vec![]),
+            el("widgets:node", &[("label", "c")], vec![]),
+        ],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let n = |s: &str| Expr::call("Node", "create", vec![Expr::str(s)]);
+    // The first instance is the root. The others are children, one `with_child` call each.
+    assert_eq!(
+        item(&m, "render_x").value,
+        Expr::method(
+            Expr::method(
+                Expr::method(
+                    Expr::call("Tree", "create", vec![n("a")]),
+                    "Tree",
+                    "with_child",
+                    vec![n("b")]
+                ),
+                "Tree",
+                "with_child",
+                vec![n("c")]
+            ),
+            "Tree",
+            "dom",
+            vec![]
+        )
+    );
 }

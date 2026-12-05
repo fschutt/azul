@@ -9,10 +9,32 @@
   <field name="state" value="Expanded"/>
   <field name="surface"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="header"/>
-  <field name="quick_access"/>
+  <field name="header">
+    <p>maria@example.com</p>
+  </field>
+  <field name="quick_access">
+    <widgets:sidebar-quick-action label="Search" icon="search"/>
+    <widgets:sidebar-quick-action label="Mark all read" icon="done_all"/>
+    <widgets:sidebar-quick-action label="New message" icon="edit"/>
+  </field>
   <field name="quick_action"/>
-  <field name="section"/>
-  <field name="sections"/>
-  <field name="status"/>
+  <field name="section">
+    <widgets:sidebar-section title="Favorites">
+      <widgets:sidebar-row label="Inbox" icon="inbox" badge="329" tint="#2f6fed" selected="true"/>
+      <widgets:sidebar-row label="Sent" icon="send"/>
+      <widgets:sidebar-row label="Drafts" icon="drafts" badge="3"/>
+      <widgets:sidebar-row label="Flagged" icon="flag"/>
+    </widgets:sidebar-section>
+  </field>
+  <field name="sections">
+    <widgets:sidebar-section title="Mailboxes" collapsible="true">
+      <widgets:sidebar-row label="Archive" icon="archive" disclosure="true"/>
+      <widgets:sidebar-row label="2026" depth="1" badge="4"/>
+      <widgets:sidebar-row label="2025" depth="1"/>
+      <widgets:sidebar-row label="Trash" icon="delete"/>
+    </widgets:sidebar-section>
+  </field>
+  <field name="status">
+    <widgets:sidebar-status label="Sync" fraction="0.82" tone="Good" text="82 %" detail="Last synced two minutes ago"/>
+  </field>
 </widget>

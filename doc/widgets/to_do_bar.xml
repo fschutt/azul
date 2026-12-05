@@ -7,5 +7,10 @@
   <field name="accessibility_name" value="Agenda"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="week_start" value="Monday"/>
-  <field name="tasks"/>
+  <field name="tasks">
+    <widgets:to-do-task id="1" title="Reply to Maria" due="Today"/>
+    <widgets:to-do-task id="2" title="Send the quarterly report" due="Fri"/>
+    <widgets:to-do-task id="3" title="Book the train to Berlin" due="Mon"/>
+    <widgets:to-do-task id="4" title="Renew the parking permit" done="true"/>
+  </field>
 </widget>

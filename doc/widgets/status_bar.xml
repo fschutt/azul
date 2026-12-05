@@ -1,10 +1,14 @@
-<widget class="StatusBar">
+<widget class="StatusBar" stage="520x0">
   <field name="segments">
-    <widgets:status-bar-segment label="Home"/>
-    <widgets:status-bar-segment label="Label 2"/>
-    <widgets:status-bar-segment label="Label 3"/>
+    <widgets:status-bar-segment label="Page 1 of 3"/>
+    <widgets:status-bar-segment label="412 words"/>
+    <widgets:status-bar-segment label="English (United States)" icon="spellcheck"/>
   </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="zoom"/>
-  <field name="sync"/>
+  <field name="zoom">
+    <widgets:status-bar-zoom percent="100" min="10" max="400"/>
+  </field>
+  <field name="sync">
+    <widgets:status-bar-sync label="Saved to cloud" kind="Connected"/>
+  </field>
 </widget>

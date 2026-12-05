@@ -6,5 +6,9 @@
   <field name="id"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="view"/>
-  <field name="groups"/>
+  <field name="groups">
+    <widgets:icon-grid-group start="0" label="Today"/>
+    <widgets:icon-grid-group start="8" label="This week"/>
+    <widgets:icon-grid-group start="16" label="Earlier"/>
+  </field>
 </widget>

@@ -91,14 +91,16 @@ impl FieldType {
                 }
                 if other.ends_with("Vec") {
                     let elem = vec_element(class)?;
-                    return item_class_ok(&elem).then_some(Self::Items { elem });
+                    return item_class_ok(&elem, version).then_some(Self::Items { elem });
                 }
                 let is_widget = class
                     .functions
                     .as_ref()
                     .is_some_and(|f| f.contains_key("dom"));
-                (module == "widgets" && !is_widget && item_class_ok(other)).then(|| Self::Struct {
-                    class: other.to_string(),
+                (module == "widgets" && !is_widget && item_class_ok(other, version)).then(|| {
+                    Self::Struct {
+                        class: other.to_string(),
+                    }
                 })
             }
         }
@@ -272,34 +274,35 @@ fn vec_element(class: &ClassData) -> Option<String> {
     Some(field.r#type.clone())
 }
 
-/// `true` if the evaluator builds `class` with its `create` constructor.
-fn item_class_ok(class: &str) -> bool {
-    class != "Dom" && eval::SUPPORTED.contains(&(class, "create"))
-}
-
-/// The items of a text list value: `a|b|c`, trimmed, empty ones dropped.
-#[must_use]
-pub fn split_list(text: &str) -> Vec<String> {
-    text.split('|')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// The variants of an enum whose variants carry no payload.
-fn unit_variants(class: &ClassData) -> Option<Vec<String>> {
-    let entries = class.enum_fields.as_ref()?;
-    let mut out = Vec::new();
-    for entry in entries {
-        for (name, variant) in entry {
-            if variant.r#type.is_some() {
-                return None;
-            }
-            out.push(name.clone());
+/// The constructor of struct `class` the page uses: `create` if the evaluator and the page can
+/// call it, else the first one they can (`MoneyCurrency::from_code`).
+fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
+    if class == "Dom" {
+        return None;
+    }
+    let (_, _, data) = version.find_class(class)?;
+    let ctors = data.constructors.as_ref()?;
+    let usable = |name: &str, f: &FunctionData| {
+        eval::SUPPORTED.contains(&(class, name))
+            && f.fn_args
+                .iter()
+                .filter_map(|a| a.iter().next())
+                .all(|(_, ty)| FieldType::of(ty, version).is_some())
+    };
+    if let Some(f) = ctors.get("create") {
+        if usable("create", f) {
+            return Some("create".to_string());
         }
     }
-    (!out.is_empty()).then_some(out)
+    ctors
+        .iter()
+        .find(|(name, f)| usable(name, f))
+        .map(|(name, _)| name.clone())
+}
+
+/// `true` if the page can build struct `class`.
+fn item_class_ok(class: &str, version: &VersionData) -> bool {
+    item_constructor(class, version).is_some()
 }
 
 /// One field of a widget: an attribute of its XML tag, or its child elements.
@@ -525,6 +528,20 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
     let map = ComponentMap {
         libraries: vec![register_builtin_components(), library].into(),
     };
+    // The instances inside the definitions name widgets and fields that exist.
+    for w in &widgets {
+        for f in &w.fields {
+            check_instances(
+                &f.children,
+                &map,
+                &format!("{}.{}", w.class, f.name),
+                &mut errors,
+            );
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
     // What a widget holds after its constructor: read from the widget the sample builds.
     for w in widgets.iter_mut().filter(|w| w.gap.is_none()) {
         if let Err(e) = w.read_defaults(&map) {
@@ -539,6 +556,51 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         items,
         map,
     })
+}
+
+/// Checks the instances of widgets (`<widgets:ribbon-tab label="Home"/>`) among `nodes`: the
+/// widget exists, every attribute is a field of it, every constructor argument is given.
+fn check_instances(nodes: &[XmlNodeChild], map: &ComponentMap, at: &str, errors: &mut Vec<String>) {
+    for node in nodes {
+        let XmlNodeChild::Element(e) = node else {
+            continue;
+        };
+        let tag = e.node_type.as_str();
+        if let Some(name) = tag.strip_prefix(&format!("{LIBRARY}:")) {
+            let Some(def) = map.get(LIBRARY, name) else {
+                errors.push(format!("{at}: no widget <{tag}>"));
+                continue;
+            };
+            let fields = def.data_model.fields.as_ref();
+            for pair in e.attributes.as_slice() {
+                let key = pair.key.as_str();
+                let known = fields.iter().any(|f| f.name.as_str() == key);
+                if !known {
+                    errors.push(format!("{at}: <{tag}> has no field `{key}`"));
+                }
+            }
+            for f in fields.iter().filter(|f| f.required) {
+                let is_child = matches!(
+                    f.field_type,
+                    ComponentFieldType::StyledDom
+                        | ComponentFieldType::VecType(_)
+                        | ComponentFieldType::StructRef(_)
+                );
+                let given = if is_child {
+                    true
+                } else {
+                    e.attributes.get_key(f.name.as_str()).is_some()
+                };
+                if !given {
+                    errors.push(format!(
+                        "{at}: <{tag}> needs the field `{}`",
+                        f.name.as_str()
+                    ));
+                }
+            }
+        }
+        check_instances(e.children.as_ref(), map, at, errors);
+    }
 }
 
 impl FieldType {
@@ -571,8 +633,15 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
     let Some((_, _, class)) = version.find_class(class_name) else {
         return Err(vec![format!("no class {class_name}")]);
     };
-    let Some(ctor) = class.constructors.as_ref().and_then(|c| c.get("create")) else {
-        return Err(vec![format!("{class_name} has no constructor `create`")]);
+    let Some(ctor_name) = item_constructor(class_name, version) else {
+        return Err(vec![format!(
+            "{class_name} has no constructor the page can call"
+        )]);
+    };
+    let Some(ctor) = class.constructors.as_ref().and_then(|c| c.get(&ctor_name)) else {
+        return Err(vec![format!(
+            "{class_name} has no constructor `{ctor_name}`"
+        )]);
     };
     let mut fields = Vec::new();
     let mut errors = Vec::new();
@@ -597,7 +666,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
                     .unwrap_or_default(),
             }),
             None => errors.push(format!(
-                "{class_name}::create takes a {ty}, which the page cannot build"
+                "{class_name}::{ctor_name} takes a {ty}, which the page cannot build"
             )),
         }
     }
@@ -631,7 +700,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
     Ok(Widget {
         class: class_name.to_string(),
         tag: kebab(class_name),
-        constructor: "create".to_string(),
+        constructor: ctor_name,
         finish: String::new(),
         summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
         fields,
@@ -652,11 +721,13 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
     let functions = class.functions.as_ref();
     if let Some(reason) = &def.gap {
         // A gap must be real: the evaluator builds no constructor of the class.
-        let buildable = ctors
-            .iter()
-            .copied()
-            .flatten()
-            .any(|(name, _)| eval::SUPPORTED.contains(&(def.class.as_str(), name.as_str())));
+        let buildable = ctors.iter().copied().flatten().any(|(name, f)| {
+            eval::SUPPORTED.contains(&(def.class.as_str(), name.as_str()))
+                && f.fn_args
+                    .iter()
+                    .filter_map(|a| a.iter().next())
+                    .all(|(_, ty)| FieldType::of(ty, version).is_some())
+        });
         if buildable {
             return Err(vec![format!(
                 "{src}: {} has a constructor the page can call; remove its <gap>",
@@ -987,7 +1058,13 @@ impl Widget {
             if f.children.is_empty() {
                 continue;
             }
-            if matches!(f.ty, FieldType::Slot) && slots > 1 {
+            let shares_class = f.ty.item_class().is_some_and(|c| {
+                self.fields
+                    .iter()
+                    .filter(|g| g.name != f.name && !g.children.is_empty())
+                    .any(|g| g.ty.item_class().as_deref() == Some(c.as_str()))
+            });
+            if (matches!(f.ty, FieldType::Slot) && slots > 1) || shares_class {
                 body.push_str(&format!("    <slot name=\"{}\">\n", f.name));
                 write_children(&mut body, &f.children, 2);
                 body.push_str("    </slot>\n");

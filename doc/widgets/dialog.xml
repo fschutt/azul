@@ -1,6 +1,6 @@
 <widget class="Dialog">
   <field name="content">
-    <p>Content</p>
+    <p>Do you want to delete report.pdf? You can restore it from the trash.</p>
   </field>
   <field name="anchor"/>
   <field name="close_button"/>
@@ -8,7 +8,11 @@
   <field name="modal"/>
   <field name="open"/>
   <field name="return_value"/>
-  <field name="title"/>
+  <field name="title" value="Delete file"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="invoker"/>
+  <field name="invoker">
+    <div style="padding:6px 16px;border:1px solid #8a8a8a;border-radius:6px">
+      <span>Delete file</span>
+    </div>
+  </field>
 </widget>

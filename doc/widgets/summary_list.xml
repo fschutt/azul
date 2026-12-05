@@ -1,8 +1,9 @@
-<widget class="SummaryList">
+<widget class="SummaryList" stage="420x420">
   <field name="rows">
-    <widgets:summary-row id="1" from="From 1" subject="Subject 1"/>
-    <widgets:summary-row id="2" from="From 2" subject="Subject 2"/>
-    <widgets:summary-row id="3" from="From 3" subject="Subject 3"/>
+    <widgets:summary-row id="1" from="Maria Keller" subject="Release plan for Friday" preview="Here is the plan for the release, please check the dates." date="9:41 AM" icon="mail" unread="true" selected="true"/>
+    <widgets:summary-row id="2" from="Jonas Weber" subject="Invoice 2026-114" preview="The invoice for November is attached." date="8:15 AM" icon="drafts" attachment="true"/>
+    <widgets:summary-row id="3" from="Ines Costa" subject="Lunch on Thursday?" preview="Are you free around noon? The new place near the station is open." date="Yesterday" icon="drafts" flagged="true"/>
+    <widgets:summary-row id="4" from="Paul Novak" subject="Design review notes" preview="Thanks for joining. The notes and the open points are below." date="Mon" icon="drafts"/>
   </field>
   <field name="row_height"/>
   <field name="search"/>

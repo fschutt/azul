@@ -1,9 +1,17 @@
-<widget class="SplitPane">
+<widget class="SplitPane" stage="480x200">
   <field name="first">
-    <p>First</p>
+    <div style="padding:8px">
+      <h3>Folders</h3>
+      <p>Inbox</p>
+      <p>Sent</p>
+      <p>Drafts</p>
+    </div>
   </field>
   <field name="second">
-    <p>Second</p>
+    <div style="padding:8px">
+      <h3>Weekly update</h3>
+      <p>The release is on track for Friday.</p>
+    </div>
   </field>
   <field name="direction" value="Horizontal"/>
   <field name="ratio"/>

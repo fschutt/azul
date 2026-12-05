@@ -652,6 +652,8 @@ fn component_tag(raw: &str) -> Option<(&str, &str)> {
 #[derive(Default)]
 struct ChildValues {
     exprs: BTreeMap<String, Expr>,
+    /// More instances for a struct field: the setter is called once more for each.
+    extras: BTreeMap<String, Vec<Expr>>,
     consumed: Vec<usize>,
 }
 
@@ -1314,6 +1316,9 @@ impl Lower<'_, '_> {
             let field = setter.key.as_str();
             if node.attributes.get_key(field).is_some() || taken.exprs.contains_key(field) {
                 e = Expr::method(e, class, setter.value.as_str(), vec![value(field)]);
+                for more in taken.extras.get(field).into_iter().flatten() {
+                    e = Expr::method(e, class, setter.value.as_str(), vec![more.clone()]);
+                }
             }
         }
         if !call.finish.as_str().is_empty() {
@@ -1339,50 +1344,64 @@ impl Lower<'_, '_> {
         let children = node.children.as_ref();
         let fields = def.data_model.fields.as_ref();
         // Instances of other widgets: the items of a list field, the value of a struct field.
+        // A `<slot name="field">` holds them when two fields take the same kind of instance;
+        // otherwise they are direct children.
         for f in fields {
-            match &f.field_type {
-                ComponentFieldType::VecType(item) => {
-                    let ComponentFieldType::StructRef(elem) = item.as_ref() else {
-                        continue;
-                    };
-                    let mut items = Vec::new();
-                    for (i, c) in children.iter().enumerate() {
-                        let XmlNodeChild::Element(el) = c else {
-                            continue;
-                        };
-                        if !out.consumed.contains(&i)
-                            && value_class(reg, el).as_deref() == Some(elem.as_str())
-                        {
-                            items.push(self.value_instance(reg, el, matcher, depth + 1, in_pre));
-                            out.consumed.push(i);
-                        }
-                    }
-                    if !items.is_empty() {
-                        out.exprs.insert(
-                            f.name.as_str().to_string(),
-                            Expr::vec(&format!("{}Vec", elem.as_str()), elem.as_str(), items),
-                        );
-                    }
+            let (class, many) = match &f.field_type {
+                ComponentFieldType::VecType(item) => match item.as_ref() {
+                    ComponentFieldType::StructRef(elem) => (elem.as_str(), true),
+                    _ => continue,
+                },
+                ComponentFieldType::StructRef(class) => (class.as_str(), false),
+                _ => continue,
+            };
+            let slot = children.iter().enumerate().find_map(|(i, c)| match c {
+                XmlNodeChild::Element(el)
+                    if el.node_type.as_str() == "slot"
+                        && el.attributes.get_key("name").map(AzString::as_str)
+                            == Some(f.name.as_str())
+                        && !out.consumed.contains(&i) =>
+                {
+                    Some((i, el))
                 }
-                ComponentFieldType::StructRef(class) => {
-                    for (i, c) in children.iter().enumerate() {
-                        let XmlNodeChild::Element(el) = c else {
-                            continue;
-                        };
-                        if !out.consumed.contains(&i)
-                            && value_class(reg, el).as_deref() == Some(class.as_str())
-                        {
-                            out.exprs.insert(
-                                f.name.as_str().to_string(),
-                                self.value_instance(reg, el, matcher, depth + 1, in_pre),
-                            );
-                            out.consumed.push(i);
-                            break;
-                        }
-                    }
+                _ => None,
+            });
+            let (scope, base): (&[XmlNodeChild], Option<usize>) = match slot {
+                Some((i, el)) => (el.children.as_ref(), Some(i)),
+                None => (children, None),
+            };
+            let mut items = Vec::new();
+            let mut used = Vec::new();
+            for (i, c) in scope.iter().enumerate() {
+                let XmlNodeChild::Element(el) = c else {
+                    continue;
+                };
+                // A direct child may already belong to another field.
+                if base.is_none() && out.consumed.contains(&i) {
+                    continue;
                 }
-                _ => {}
+                if value_class(reg, el).as_deref() == Some(class) {
+                    items.push(self.value_instance(reg, el, matcher, depth + 1, in_pre));
+                    used.push(i);
+                }
             }
+            if items.is_empty() {
+                continue;
+            }
+            match base {
+                Some(slot_index) => out.consumed.push(slot_index),
+                None => out.consumed.extend(used),
+            }
+            let expr = if many {
+                Expr::vec(&format!("{class}Vec"), class, items)
+            } else {
+                let first = items.remove(0);
+                if !items.is_empty() {
+                    out.extras.insert(f.name.as_str().to_string(), items);
+                }
+                first
+            };
+            out.exprs.insert(f.name.as_str().to_string(), expr);
         }
         // The `Dom` fields (slots).
         let slots: Vec<&ComponentDataField> = fields

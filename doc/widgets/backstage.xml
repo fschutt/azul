@@ -1,11 +1,24 @@
-<widget class="Backstage">
+<widget class="Backstage" stage="560x0">
   <field name="nav_items">
-    <widgets:backstage-nav-item label="Home"/>
-    <widgets:backstage-nav-item label="Label 2"/>
-    <widgets:backstage-nav-item label="Label 3"/>
+    <widgets:backstage-nav-item label="Info"/>
+    <widgets:backstage-nav-item label="New"/>
+    <widgets:backstage-nav-item label="Open"/>
+    <widgets:backstage-nav-item label="Save"/>
+    <widgets:backstage-nav-item label="Print"/>
+    <widgets:backstage-nav-item label="Options"/>
   </field>
   <field name="active_item"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="content"/>
-  <field name="title_strip"/>
+  <field name="content">
+    <div style="padding:24px">
+      <h3>Info</h3>
+      <p>Quarterly report.docx</p>
+      <p>Last saved today at 9:41 AM.</p>
+    </div>
+  </field>
+  <field name="title_strip">
+    <div style="padding:6px 16px">
+      <span>Quarterly report.docx - AzWriter</span>
+    </div>
+  </field>
 </widget>

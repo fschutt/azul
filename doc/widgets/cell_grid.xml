@@ -11,8 +11,15 @@
   <field name="fill_handle"/>
   <field name="read_only"/>
   <field name="grid_dots"/>
-  <field name="view"/>
-  <field name="column_widths"/>
+  <field name="view">
+    <widgets:cell-grid-view>
+      <widgets:cell-grid-cell-ref row="1" column="1"/>
+    </widgets:cell-grid-view>
+  </field>
+  <field name="column_widths">
+    <widgets:cell-grid-size index="0" size="160"/>
+    <widgets:cell-grid-size index="2" size="120"/>
+  </field>
   <field name="row_heights"/>
   <field name="merges"/>
 </widget>

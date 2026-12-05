@@ -1,13 +1,22 @@
-<widget class="AppFrame">
+<widget class="AppFrame" stage="520x240">
   <field name="header">
-    <p>Header</p>
+    <div style="padding:8px 16px">
+      <h3>Quarterly report</h3>
+    </div>
   </field>
   <field name="body">
-    <p>Body</p>
+    <div style="padding:16px">
+      <h3>Overview</h3>
+      <p>Sales grew in every region this quarter.</p>
+    </div>
   </field>
   <field name="dom_id"/>
   <field name="form"/>
   <field name="rail_top"/>
-  <field name="footer"/>
+  <field name="footer">
+    <div style="padding:6px 16px">
+      <span>Page 1 of 12</span>
+    </div>
+  </field>
   <field name="sheet"/>
 </widget>
