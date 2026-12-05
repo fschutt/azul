@@ -78,10 +78,12 @@ where
     let mut out = Vec::with_capacity(ob.len().unwrap_or(0).min(RESERVE_LIMIT));
     for (index, item) in items.enumerate() {
         let item = item?;
-        match item.extract::<W>() {
-            Ok(value) => out.push(value),
+        // The result borrows `item`, so it is consumed before the end of the loop body.
+        let value = match item.extract::<W>() {
+            Ok(value) => value,
             Err(err) => return Err(at_item(ob.py(), err.into(), index)),
-        }
+        };
+        out.push(value);
     }
     Ok(out)
 }
@@ -332,9 +334,11 @@ macro_rules! py_option_out {
                 self,
                 py: ::pyo3::Python<'py>,
             ) -> ::core::result::Result<Self::Output, Self::Error> {
+                // A qualified path is not a stable pattern; a type alias is.
+                type Mirror = $option;
                 let value = match self {
-                    <$option>::None => ::core::option::Option::None,
-                    <$option>::Some(payload) => ::core::option::Option::Some(payload),
+                    Mirror::None => ::core::option::Option::None,
+                    Mirror::Some(payload) => ::core::option::Option::Some(payload),
                 };
                 $crate::python_native::option_to_py::<_, $wrap>(value, py)
             }
@@ -448,32 +452,32 @@ macro_rules! py_bytes_vec_in {
 macro_rules! py_result_out {
     ($result:ty, ok($ok:ty), err($err:ty), $exception:literal) => {
         $crate::python_native::py_result_impl!($result, py, {
-            <$result>::Ok(payload) => $crate::python_native::value_to_py::<_, $ok>(payload, py),
-            <$result>::Err(error) => ::core::result::Result::Err(
+            Mirror::Ok(payload) => $crate::python_native::value_to_py::<_, $ok>(payload, py),
+            Mirror::Err(error) => ::core::result::Result::Err(
                 $crate::python_native::raise_value::<_, $err>(py, $exception, error)
             ),
         });
     };
     ($result:ty, ok(), err($err:ty), $exception:literal) => {
         $crate::python_native::py_result_impl!($result, py, {
-            <$result>::Ok => $crate::python_native::unit_to_py(py),
-            <$result>::Err(error) => ::core::result::Result::Err(
+            Mirror::Ok => $crate::python_native::unit_to_py(py),
+            Mirror::Err(error) => ::core::result::Result::Err(
                 $crate::python_native::raise_value::<_, $err>(py, $exception, error)
             ),
         });
     };
     ($result:ty, ok($ok:ty), err(), $exception:literal) => {
         $crate::python_native::py_result_impl!($result, py, {
-            <$result>::Ok(payload) => $crate::python_native::value_to_py::<_, $ok>(payload, py),
-            <$result>::Err => ::core::result::Result::Err(
+            Mirror::Ok(payload) => $crate::python_native::value_to_py::<_, $ok>(payload, py),
+            Mirror::Err => ::core::result::Result::Err(
                 $crate::python_native::raise_unit(py, $exception)
             ),
         });
     };
     ($result:ty, ok(), err(), $exception:literal) => {
         $crate::python_native::py_result_impl!($result, py, {
-            <$result>::Ok => $crate::python_native::unit_to_py(py),
-            <$result>::Err => ::core::result::Result::Err(
+            Mirror::Ok => $crate::python_native::unit_to_py(py),
+            Mirror::Err => ::core::result::Result::Err(
                 $crate::python_native::raise_unit(py, $exception)
             ),
         });
@@ -481,7 +485,8 @@ macro_rules! py_result_out {
 }
 
 /// The `IntoPyObject` impl shared by the arms of `py_result_out!`. The caller names the `py` binding,
-/// so the arms and the signature agree on it.
+/// so the arms and the signature agree on it. The arms name the result as `Mirror`: a qualified path
+/// is not a stable pattern, a type alias is.
 macro_rules! py_result_impl {
     ($result:ty, $py:ident, { $($arm:tt)* }) => {
         impl<'py> ::pyo3::IntoPyObject<'py> for $result {
@@ -493,6 +498,7 @@ macro_rules! py_result_impl {
                 self,
                 $py: ::pyo3::Python<'py>,
             ) -> ::core::result::Result<Self::Output, Self::Error> {
+                type Mirror = $result;
                 match self {
                     $($arm)*
                 }
