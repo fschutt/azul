@@ -9,6 +9,7 @@ fn the_rows_of_a_pages_sheet_run_the_commands_of_the_ribbon() {
     assert_eq!(command(SheetAction::History, false), Action::History);
     assert_eq!(command(SheetAction::ExportPdf, false), Action::ExportPdf);
     assert_eq!(command(SheetAction::ExportMarkdown, false), Action::ExportMarkdown);
+    assert_eq!(command(SheetAction::ExportText, false), Action::ExportText);
 }
 
 #[test]

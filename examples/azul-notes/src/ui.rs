@@ -480,6 +480,24 @@ pub(crate) fn export_markdown(data: &mut RefAny, info: &mut CallbackInfo) -> Upd
     }
 }
 
+/// The open note's words without any marks: the title, a blank line, then the text as the editor
+/// shows it (a checklist's boxes and a list's bullets are the text's own).
+pub(crate) fn export_text(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
+    let mut file: Option<(String, Vec<u8>)> = None;
+    let update = with_state(data, info, |s, info, _| {
+        let _ = editor::sync(s, info);
+        if let Some(note) = s.open_note() {
+            let text = note.doc.to_plain_text();
+            file = Some((export_name(note.display_title(), "txt"), text.as_str().as_bytes().to_vec()));
+        }
+        Update::DoNothing
+    });
+    match file {
+        Some((name, bytes)) => export_bytes(data, info, &name, "text/plain", bytes, "txt"),
+        None => update,
+    }
+}
+
 /// How an export reaches the user: ONE function, so that every export does the same. A desktop shows
 /// the save dialog. A phone has none (`FileDialog::save_bytes` answers false there): the file is
 /// written into `<data>/exports` and handed to the system's share sheet (`azul_appkit::handover`), from which the
@@ -808,6 +826,7 @@ pub(crate) fn palette_actions(s: &AppState) -> Vec<(Action, String, &'static str
         out.push((Action::History, t("aznotes-version-history"), "aznotes-palette-note", "history", "Ctrl+Shift+H"));
         out.push((Action::ExportPdf, t("aznotes-export-pdf"), "aznotes-palette-note", "picture_as_pdf", ""));
         out.push((Action::ExportMarkdown, t("aznotes-export-markdown"), "aznotes-palette-note", "file_download", ""));
+        out.push((Action::ExportText, t("aznotes-export-text"), "aznotes-palette-note", "description", ""));
         out.push((Action::Trash, t("aznotes-move-to-trash"), "aznotes-palette-note", "delete", ""));
         let here = note.home_notebook().to_string();
         for path in s.library.notebook_paths() {

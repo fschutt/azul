@@ -421,6 +421,7 @@ pub(crate) enum SheetAction {
     History,
     ExportPdf,
     ExportMarkdown,
+    ExportText,
     /// Move to the Trash; in the Trash: delete for good.
     Delete,
 }
@@ -437,12 +438,13 @@ pub(crate) struct SheetRow {
 
 /// The rows, in the order the sheet draws them (the destructive one last). The system's share
 /// sheet joins them with WP-F's API (`CallbackInfo::share`).
-pub(crate) static SHEET: [SheetRow; 6] = [
+pub(crate) static SHEET: [SheetRow; 7] = [
     SheetRow { action: SheetAction::TogglePin, icon: "push_pin", label: "aznotes-pin-page", danger: false },
     SheetRow { action: SheetAction::Move, icon: "drive_file_move", label: "aznotes-move-page", danger: false },
     SheetRow { action: SheetAction::History, icon: "history", label: "aznotes-version-history", danger: false },
     SheetRow { action: SheetAction::ExportPdf, icon: "picture_as_pdf", label: "aznotes-export-pdf", danger: false },
     SheetRow { action: SheetAction::ExportMarkdown, icon: "file_download", label: "aznotes-export-markdown", danger: false },
+    SheetRow { action: SheetAction::ExportText, icon: "description", label: "aznotes-export-text", danger: false },
     SheetRow { action: SheetAction::Delete, icon: "delete", label: "aznotes-move-to-trash", danger: true },
 ];
 
@@ -469,6 +471,7 @@ pub(crate) enum MoreAction {
     OpenFile,
     ExportPdf,
     ExportMarkdown,
+    ExportText,
     History,
     Palette,
     Shortcuts,
@@ -492,13 +495,14 @@ pub(crate) enum MoreRow {
 
 /// The rows, in the order File had them: New and Open, Export, History, the palette and the keys,
 /// Options, About and Close.
-pub(crate) static MORE: [MoreRow; 14] = [
+pub(crate) static MORE: [MoreRow; 15] = [
     MoreRow::Item { label: "aznotes-new-page", icon: "note_add", action: MoreAction::NewPage },
     MoreRow::Item { label: "aznotes-new-notebook", icon: "create_new_folder", action: MoreAction::NewNotebook },
     MoreRow::Item { label: "aznotes-open-file", icon: "file_open", action: MoreAction::OpenFile },
     MoreRow::Separator,
     MoreRow::Item { label: "aznotes-export-pdf", icon: "picture_as_pdf", action: MoreAction::ExportPdf },
     MoreRow::Item { label: "aznotes-export-markdown", icon: "file_download", action: MoreAction::ExportMarkdown },
+    MoreRow::Item { label: "aznotes-export-text", icon: "description", action: MoreAction::ExportText },
     MoreRow::Item { label: "aznotes-version-history", icon: "history", action: MoreAction::History },
     MoreRow::Separator,
     MoreRow::Item { label: "aznotes-shortcut-palette", icon: "search", action: MoreAction::Palette },
@@ -512,7 +516,10 @@ pub(crate) static MORE: [MoreRow; 14] = [
 /// Whether `action` needs a page in the main view (the menu greys it, with the reason, without one).
 #[must_use]
 pub(crate) fn needs_page(action: MoreAction) -> bool {
-    matches!(action, MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::History)
+    matches!(
+        action,
+        MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::ExportText | MoreAction::History
+    )
 }
 
 /// Whether the phone's sheet lists `action`. The file picker answers on a desktop; on a phone it

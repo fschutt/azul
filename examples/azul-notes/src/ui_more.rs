@@ -22,6 +22,7 @@ pub(crate) fn action_of(action: MoreAction) -> Action {
         MoreAction::OpenFile => Action::OpenFile,
         MoreAction::ExportPdf => Action::ExportPdf,
         MoreAction::ExportMarkdown => Action::ExportMarkdown,
+        MoreAction::ExportText => Action::ExportText,
         MoreAction::History => Action::History,
         MoreAction::Palette => Action::Palette,
         MoreAction::Shortcuts => Action::Shortcuts,

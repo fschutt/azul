@@ -383,7 +383,7 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
             MoreRow::Separator => None,
         })
         .collect();
-    assert_eq!(actions.len(), 11);
+    assert_eq!(actions.len(), 12);
     for (i, a) in actions.iter().enumerate() {
         assert!(!actions[i + 1..].contains(a), "{a:?} twice");
     }
@@ -401,7 +401,7 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
 fn the_phone_sheet_has_the_same_items_without_the_lines_and_each_tag_leads_back() {
     let rows = more_sheet_rows();
     // the menu's items but the file picker's (a desktop's until the engine's open path is on master)
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 11);
     assert!(rows.iter().all(|r| r.2 != MoreAction::OpenFile));
     assert!(!on_phone(MoreAction::OpenFile));
     for action in [MoreAction::NewPage, MoreAction::ExportMarkdown, MoreAction::Close] {
@@ -416,7 +416,12 @@ fn the_phone_sheet_has_the_same_items_without_the_lines_and_each_tag_leads_back(
 
 #[test]
 fn the_exports_and_the_history_need_a_page_and_nothing_else_does() {
-    for action in [MoreAction::ExportPdf, MoreAction::ExportMarkdown, MoreAction::History] {
+    for action in [
+        MoreAction::ExportPdf,
+        MoreAction::ExportMarkdown,
+        MoreAction::ExportText,
+        MoreAction::History,
+    ] {
         assert!(needs_page(action), "{action:?}");
     }
     for action in [

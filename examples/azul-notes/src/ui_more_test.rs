@@ -12,7 +12,7 @@ fn every_row_of_the_menu_runs_a_different_command() {
             seen.push(command);
         }
     }
-    assert_eq!(seen.len(), 11);
+    assert_eq!(seen.len(), 12);
 }
 
 #[test]
@@ -22,4 +22,5 @@ fn the_close_row_closes_the_window_and_the_new_rows_make_pages_and_notebooks() {
     assert_eq!(action_of(MoreAction::NewNotebook), Action::NewNotebook);
     assert_eq!(action_of(MoreAction::OpenFile), Action::OpenFile);
     assert_eq!(action_of(MoreAction::ExportPdf), Action::ExportPdf);
+    assert_eq!(action_of(MoreAction::ExportText), Action::ExportText);
 }

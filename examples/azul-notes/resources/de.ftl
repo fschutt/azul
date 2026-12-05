@@ -118,6 +118,7 @@ aznotes-unpin = Lösen
 aznotes-pin = Anheften
 aznotes-export-pdf = Als PDF exportieren
 aznotes-export-markdown = Als Markdown exportieren
+aznotes-export-text = Als reinen Text exportieren
 aznotes-move-to-trash = In den Papierkorb verschieben
 aznotes-create = Erstellen
 aznotes-link-no-selection = Nichts ist ausgewählt: Der Link wird als eigener Text eingefügt.

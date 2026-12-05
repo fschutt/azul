@@ -32,6 +32,8 @@ pub(crate) enum Action {
     History,
     ExportPdf,
     ExportMarkdown,
+    /// The open page as plain text: the title, then the words without any marks.
+    ExportText,
     /// The open page goes to the Trash; a page in the Trash asks to be deleted for good.
     Trash,
     /// A page in the Trash goes back to its notebook.
@@ -108,6 +110,7 @@ pub(crate) fn run(data: &mut RefAny, info: &mut CallbackInfo, action: Action) ->
     match action {
         Action::ExportPdf => return ui::export_pdf(data, info),
         Action::ExportMarkdown => return ui::export_markdown(data, info),
+        Action::ExportText => return ui::export_text(data, info),
         _ => {}
     }
     with_state(data, info, |s, info, app| run_on(s, info, app, action))
@@ -238,8 +241,8 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
                 println!("AZNOTES_OPENED_LINK {url}");
             }
         }
-        // ExportPdf / ExportMarkdown ran in `run`
-        Action::ExportPdf | Action::ExportMarkdown => {}
+        // the exports ran in `run`
+        Action::ExportPdf | Action::ExportMarkdown | Action::ExportText => {}
     }
     Update::RefreshDom
 }

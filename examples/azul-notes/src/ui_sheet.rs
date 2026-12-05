@@ -30,6 +30,7 @@ pub(crate) fn command(action: SheetAction, trashed: bool) -> Action {
         SheetAction::History => Action::History,
         SheetAction::ExportPdf => Action::ExportPdf,
         SheetAction::ExportMarkdown => Action::ExportMarkdown,
+        SheetAction::ExportText => Action::ExportText,
         SheetAction::Delete if trashed => Action::DeleteForever,
         SheetAction::Delete => Action::Trash,
     }
