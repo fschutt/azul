@@ -846,6 +846,17 @@ fn root_overflow_x(dom: &Dom) -> Option<LayoutOverflow> {
         .last()
 }
 
+fn root_overflow_y(dom: &Dom) -> Option<LayoutOverflow> {
+    dom.root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(p, _)| match p {
+            CssProperty::OverflowY(v) => v.get_property().copied(),
+            _ => None,
+        })
+        .last()
+}
+
 fn writer() -> Sidebar {
     mail()
         .with_quick_action(SidebarQuickAction::create(AzString::from("Font colour"), AzString::from("format_color_text")).with_tag(1).with_swatch(ColorU::new_rgb(200, 30, 30)))
@@ -864,6 +875,20 @@ fn writer() -> Sidebar {
                 .with_tag(4)
                 .with_state(SidebarQuickState::Disabled),
         )
+}
+
+/// [`writer`] with every tool in the rail and in the tools zone.
+fn writer_zone() -> Sidebar {
+    let mut sidebar = writer();
+    let tools: Vec<SidebarQuickAction> = sidebar
+        .quick_access
+        .clone()
+        .into_library_owned_vec()
+        .into_iter()
+        .map(|t| t.with_place(SidebarToolPlace::Both))
+        .collect();
+    sidebar.set_quick_access(SidebarQuickActionVec::from_vec(tools));
+    sidebar
 }
 
 #[test]
@@ -1001,10 +1026,138 @@ fn a_rail_without_quick_access_has_no_quick_group_and_no_extra_hairline() {
 }
 
 #[test]
-fn an_expanded_sidebar_does_not_show_the_quick_access_buttons() {
+fn an_expanded_sidebar_leaves_out_the_tools_that_are_for_the_rail_only() {
     let dom = writer().with_state(SidebarState::Expanded).dom();
-    assert!(all(&dom, SIDEBAR_QUICK_BUTTON_CLASS).is_empty());
+    assert!(first(&dom, SIDEBAR_TOOLS_CLASS).is_none(), "the default place is the rail");
+    assert!(all(&dom, SIDEBAR_TOOL_BUTTON_CLASS).is_empty());
+    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 1, "the one over the foot");
+}
+
+#[test]
+fn an_expanded_sidebar_shows_the_tools_as_a_grid_under_the_list_and_not_as_the_rails_group() {
+    let dom = writer_zone().with_state(SidebarState::Expanded).dom();
+    assert!(all(&dom, SIDEBAR_QUICK_BUTTON_CLASS).is_empty(), "the rail's buttons are the rail's");
     assert!(first(&dom, SIDEBAR_QUICK_CLASS).is_none());
+    let names: Vec<String> = all(&dom, SIDEBAR_TOOL_BUTTON_CLASS).into_iter().map(name_of).collect();
+    assert_eq!(names, vec!["Font colour", "Bold", "Italic", "Undo"], "the app's order");
+    // the zone stands between the list and the foot
+    let order: Vec<&str> = dom
+        .children
+        .as_ref()
+        .iter()
+        .filter_map(|k| {
+            if has_class(k, SIDEBAR_LIST_CLASS) {
+                Some("list")
+            } else if has_class(k, SIDEBAR_TOOLS_CLASS) {
+                Some("tools")
+            } else if has_class(k, SIDEBAR_FOOT_CLASS) {
+                Some("foot")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(order, vec!["list", "tools", "foot"]);
+}
+
+#[test]
+fn a_sidebar_without_tools_has_no_zone_and_no_extra_hairline() {
+    let dom = mail().with_state(SidebarState::Expanded).dom();
+    assert!(first(&dom, SIDEBAR_TOOLS_CLASS).is_none());
+    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 1, "the one over the foot");
+    let rail = writer().with_state(SidebarState::Rail).dom();
+    assert!(first(&rail, SIDEBAR_TOOLS_CLASS).is_none(), "the rail has no zone");
+}
+
+#[test]
+fn a_tool_button_is_28_px_with_a_pointer_and_44_pt_under_a_finger() {
+    let desktop = writer_zone().with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
+    let phone = writer_zone().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
+    for (dom, side, glyph) in [(&desktop, 28.0, 16.0), (&phone, 44.0, 24.0)] {
+        for button in all(dom, SIDEBAR_TOOL_BUTTON_CLASS) {
+            assert!((width_px(button).expect("a width") - side).abs() < 0.001);
+            let icon = &button.children.as_ref()[0];
+            assert!((font_px(icon).expect("a glyph size") - glyph).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn tools_of_one_group_stand_together_under_the_groups_title() {
+    let tool = |name: &str, group: &str| {
+        SidebarQuickAction::create(AzString::from(name), AzString::from("star"))
+            .with_group(AzString::from(group))
+            .with_place(SidebarToolPlace::Zone)
+    };
+    let dom = mail()
+        .with_quick_action(tool("Bold", "Character"))
+        .with_quick_action(tool("Italic", "Character"))
+        .with_quick_action(tool("Left", "Paragraph"))
+        .with_quick_action(tool("Undo", ""))
+        .with_state(SidebarState::Expanded)
+        .dom();
+    let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
+    let titles: Vec<String> = all(zone, SIDEBAR_TOOLS_TITLE_CLASS).into_iter().map(text_of).collect();
+    assert_eq!(titles, vec!["Character", "Paragraph"], "a group without a name has no title");
+    // a title and a row of buttons for each of the two named groups, a row for the last
+    assert_eq!(zone.children.as_ref().len(), 5);
+    let rows: Vec<usize> = zone
+        .children
+        .as_ref()
+        .iter()
+        .filter(|c| !has_class(c, SIDEBAR_TOOLS_TITLE_CLASS))
+        .map(|c| c.children.as_ref().len())
+        .collect();
+    assert_eq!(rows, vec![2, 1, 1]);
+}
+
+#[test]
+fn the_tools_zone_takes_at_most_half_of_the_column_and_scrolls_inside() {
+    let dom = writer_zone().with_state(SidebarState::Expanded).dom();
+    let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
+    let max_h = zone.root.style.iter_inline_properties().find_map(|(p, _)| match p {
+        CssProperty::MaxHeight(v) => v.get_property().map(|h| (h.inner.metric, h.inner.number.get())),
+        _ => None,
+    });
+    assert_eq!(max_h, Some((SizeMetric::Percent, 50.0)));
+    assert_eq!(root_overflow_y(zone), Some(LayoutOverflow::Auto));
+}
+
+#[test]
+fn a_tool_shows_where_its_place_says_and_reports_its_place_in_the_apps_list() {
+    let tool = |name: &str, tag: usize, place: SidebarToolPlace| {
+        SidebarQuickAction::create(AzString::from(name), AzString::from("star")).with_tag(tag).with_place(place)
+    };
+    let sidebar = Sidebar::create()
+        .with_form(FormFactor::Desktop)
+        .with_quick_action(tool("A", 1, SidebarToolPlace::Rail))
+        .with_quick_action(tool("B", 2, SidebarToolPlace::Zone))
+        .with_quick_action(tool("C", 3, SidebarToolPlace::Both));
+    let rail = sidebar.clone().with_state(SidebarState::Rail).dom();
+    let in_rail: Vec<String> = all(&rail, SIDEBAR_QUICK_BUTTON_CLASS).into_iter().map(name_of).collect();
+    assert_eq!(in_rail, vec!["A", "C"]);
+    let expanded = sidebar.with_state(SidebarState::Expanded).dom();
+    let tools = all(&expanded, SIDEBAR_TOOL_BUTTON_CLASS);
+    let in_zone: Vec<String> = tools.iter().copied().map(name_of).collect();
+    assert_eq!(in_zone, vec!["B", "C"]);
+    // the index is the place in the list the app gave, in the zone and in the rail
+    let event = click_event(tools[1]).expect("the tool reports");
+    assert_eq!((event.kind, event.index, event.tag), (SidebarEventKind::QuickAction, 2, 3));
+    let rail_event = click_event(all(&rail, SIDEBAR_QUICK_BUTTON_CLASS)[1]).expect("the rail's tool reports");
+    assert_eq!((rail_event.index, rail_event.tag), (2, 3));
+}
+
+#[test]
+fn a_tool_button_says_its_state_to_a_screen_reader_in_the_zone_too() {
+    let dom = writer_zone().with_state(SidebarState::Expanded).dom();
+    let buttons = all(&dom, SIDEBAR_TOOL_BUTTON_CLASS);
+    let states = |d: &Dom| d.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
+    assert!(states(buttons[1]).contains(&AccessibilityState::CheckedFalse));
+    assert!(states(buttons[2]).contains(&AccessibilityState::CheckedTrue));
+    assert!(states(buttons[3]).contains(&AccessibilityState::Unavailable));
+    assert!(click_event(buttons[3]).is_none(), "a disabled tool reports nothing");
+    let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
+    assert_eq!(name_of(zone), "Tools");
 }
 
 #[test]
@@ -1043,14 +1196,24 @@ fn a_swatch_is_a_colour_bar_under_the_icon() {
 }
 
 #[test]
-fn more_quick_buttons_than_the_rail_has_room_for_are_dropped_and_the_first_are_kept() {
+fn more_pinned_tools_than_the_rail_has_room_for_leave_the_rail_and_the_first_are_kept() {
     let many: Vec<SidebarQuickAction> = (0..MAX_QUICK_ACTIONS + 4)
         .map(|i| SidebarQuickAction::create(AzString::from(format!("a{i}")), AzString::from("star")).with_tag(i))
         .collect();
-    let kept = limited_quick(many);
+    let kept = rail_tools(&many);
     assert_eq!(kept.len(), MAX_QUICK_ACTIONS);
-    assert_eq!(kept[0].tag, 0);
-    assert_eq!(kept[MAX_QUICK_ACTIONS - 1].tag, MAX_QUICK_ACTIONS - 1);
+    assert_eq!((kept[0].0, kept[0].1.tag), (0, 0));
+    assert_eq!(kept[MAX_QUICK_ACTIONS - 1].1.tag, MAX_QUICK_ACTIONS - 1);
+}
+
+#[test]
+fn more_tools_than_the_zone_holds_are_dropped_and_the_first_are_kept() {
+    let many: Vec<SidebarQuickAction> = (0..MAX_TOOLS + 3)
+        .map(|i| SidebarQuickAction::create(AzString::from(format!("a{i}")), AzString::from("star")).with_tag(i))
+        .collect();
+    let kept = limited_tools(many);
+    assert_eq!(kept.len(), MAX_TOOLS);
+    assert_eq!(kept[MAX_TOOLS - 1].tag, MAX_TOOLS - 1);
 }
 
 #[test]

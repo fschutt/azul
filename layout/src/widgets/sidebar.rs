@@ -36,12 +36,16 @@
 //!   a rounded highlight (macOS Mail's), an optional check mark (a calendar's coloured boxes).
 //!   Rows with an icon are the rail's NAVIGATION buttons, top-anchored; a row opts out with
 //!   `with_in_rail(false)`.
-//! - QUICK ACCESS ([`SidebarQuickAction`]): the app's own buttons for the collapsed rail
-//!   (`AzWriter`: font colour, bold, highlight, size, undo), bottom-anchored where the thumb of a
-//!   right-handed user holding the phone upright reaches; the app lists them in the order they
-//!   are drawn and puts the most used one LAST. Each has an icon, a tooltip, a state (plain, a
-//!   toggle off or on, disabled) and may carry a colour bar. The expanded sidebar does not show
-//!   them.
+//! - TOOLS ([`SidebarQuickAction`]): the app's own buttons (`AzWriter`: font colour, bold,
+//!   highlight, size, undo). They are the BOTTOM-ALIGNED half of the sidebar. The structure of the
+//!   document (sections and rows) is the top-aligned half. The tools stay at hand on every tab.
+//!   In the collapsed rail the tools sit at the bottom, where the thumb of a right-handed user
+//!   reaches. The app lists them in the order they are drawn and puts the most used one LAST.
+//!   Each tool has an icon, a tooltip and a state (plain, a toggle off or on, disabled). It may
+//!   carry a colour bar. A tool shows in the rail, in the tools zone or in both (`with_place`; the
+//!   default is the rail only). In the expanded sidebar and in the phone's drawer the tools zone is
+//!   a grid of buttons under the list, in groups (`with_group`). The zone takes at most half of the
+//!   column's height and scrolls inside itself.
 //! - DOCUMENT ROWS (`AzWriter`, `AzSheets`, `AzShow` list their open documents here): a row may
 //!   carry its own sync PIE and a COLLABORATION icon (off / on, a click asks to switch it,
 //!   [`SidebarCollab`]); in the rail the document keeps its icon and a small pie at its corner.
@@ -106,10 +110,11 @@ use super::{
         chrome_text_cap, column_width, controls_height, sidebar_edge, swipe_opens_at, Edge, SidebarColumnWidth,
         EXPANDED_WIDTH_DEFAULT_REM, EXPANDED_WIDTH_MAX_PERCENT,
         BUILT_FOR, TOUCH_PLATFORM,
-        INDENT_PER_DEPTH, MAX_DEPTH, MAX_QUICK_ACTIONS, MAX_ROWS, MAX_STATUSES,
+        INDENT_PER_DEPTH, MAX_DEPTH, MAX_QUICK_ACTIONS, MAX_ROWS, MAX_STATUSES, MAX_TOOLS,
         rail_icon_px, rail_status_px, rail_width, PHONE_SCALE,
         RAIL_BUTTON_DESKTOP, RAIL_BUTTON_PHONE, RAIL_SLOP,
-        ROW_HEIGHT_DESKTOP, ROW_HEIGHT_PHONE, STATUS_PIE_PX,
+        ROW_HEIGHT_DESKTOP, ROW_HEIGHT_PHONE, STATUS_PIE_PX, TOOLS_MAX_SHARE, TOOL_BUTTON_DESKTOP,
+        TOOL_BUTTON_PHONE, TOOL_GLYPH_DESKTOP, TOOL_GLYPH_PHONE,
     },
     themes::{OptionUiTheme, UiTheme},
     widget_p_with_text,
@@ -134,6 +139,13 @@ pub const SIDEBAR_LIST_CLASS: &str = "__azul-native-sidebar-list";
 pub const SIDEBAR_QUICK_CLASS: &str = "__azul-native-sidebar-quick";
 /// A quick-access button of the rail.
 pub const SIDEBAR_QUICK_BUTTON_CLASS: &str = "__azul-native-sidebar-quick-button";
+/// The tools zone of the expanded sidebar and the drawer: the app's quick-access buttons as a grid of
+/// buttons between the list and the foot.
+pub const SIDEBAR_TOOLS_CLASS: &str = "__azul-native-sidebar-tools";
+/// The title of a group of tools in the tools zone.
+pub const SIDEBAR_TOOLS_TITLE_CLASS: &str = "__azul-native-sidebar-tools-title";
+/// A tool button of the tools zone.
+pub const SIDEBAR_TOOL_BUTTON_CLASS: &str = "__azul-native-sidebar-tool-button";
 /// The invisible hit slop a button of the rail reaches inward over the main view.
 pub const SIDEBAR_SLOP_CLASS: &str = "__azul-native-sidebar-slop";
 /// A section's title row.
@@ -880,10 +892,41 @@ pub enum SidebarQuickState {
     Disabled,
 }
 
-/// Quick-access action button shown at the bottom of the collapsed rail above the status slot.
+/// Where a tool shows.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(C)]
+pub enum SidebarToolPlace {
+    /// Only in the collapsed rail. The expanded sidebar leaves the tool out.
+    #[default]
+    Rail,
+    /// Only in the tools zone of the expanded sidebar and the drawer.
+    Zone,
+    /// In the rail and in the tools zone.
+    Both,
+}
+
+impl SidebarToolPlace {
+    /// Whether the collapsed rail shows a tool with this place.
+    #[must_use]
+    pub(crate) const fn in_rail(self) -> bool {
+        matches!(self, Self::Rail | Self::Both)
+    }
+
+    /// Whether the tools zone shows a tool with this place.
+    #[must_use]
+    pub(crate) const fn in_zone(self) -> bool {
+        matches!(self, Self::Zone | Self::Both)
+    }
+}
+
+/// A tool of the sidebar: a button of the collapsed rail and of the tools zone of the expanded sidebar.
 ///
-/// Ordered top-to-bottom so the last item sits closest to the thumb on upright phones; omitted
-/// when the sidebar is expanded.
+/// The tools are the bottom-aligned half of the sidebar.
+/// They hold the formatting and the actions that stay at hand on every tab.
+/// The structure of the document is the list above them.
+/// In the rail the tools sit at the bottom, above the status slot.
+/// The last tool is the nearest to the thumb of an upright phone.
+/// In the expanded sidebar and in the phone's drawer the tools are a grid of buttons under the list, in groups.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct SidebarQuickAction {
@@ -898,6 +941,12 @@ pub struct SidebarQuickAction {
     /// A colour bar under the icon (the current font colour, the highlight colour); none for no
     /// bar.
     pub swatch: OptionColorU,
+    /// The group of the tool ("Character", "Paragraph"): the title over the group's buttons in the expanded sidebar.
+    /// Tools that follow each other with the same group form one group.
+    /// An empty group has no title. The rail shows no titles.
+    pub group: AzString,
+    /// Where the tool shows: in the rail only (the default), in the tools zone only, or in both.
+    pub place: SidebarToolPlace,
 }
 
 impl_option!(SidebarQuickAction, OptionSidebarQuickAction, copy = false, [Debug, Clone, PartialEq]);
@@ -933,6 +982,8 @@ impl SidebarQuickAction {
             tag: 0,
             state: SidebarQuickState::Plain,
             swatch: OptionColorU::None,
+            group: AzString::from_const_str(""),
+            place: SidebarToolPlace::Rail,
         }
     }
 
@@ -971,6 +1022,30 @@ impl SidebarQuickAction {
         self.set_swatch(swatch);
         self
     }
+
+    /// The group of the tool: the title over its buttons in the expanded sidebar.
+    pub fn set_group(&mut self, group: AzString) {
+        self.group = group;
+    }
+
+    /// [`Self::set_group`] for the builder chain.
+    #[must_use]
+    pub fn with_group(mut self, group: AzString) -> Self {
+        self.set_group(group);
+        self
+    }
+
+    /// Where the tool shows: in the rail only (the default), in the tools zone only, or in both.
+    pub const fn set_place(&mut self, place: SidebarToolPlace) {
+        self.place = place;
+    }
+
+    /// [`Self::set_place`] for the builder chain.
+    #[must_use]
+    pub const fn with_place(mut self, place: SidebarToolPlace) -> Self {
+        self.set_place(place);
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1001,8 +1076,9 @@ pub enum SidebarEventKind {
     /// A row's collaboration icon: `index` and `tag` name the row, `expand` says whether
     /// collaboration should be on now.
     RowCollabToggled,
-    /// A quick-access button of the rail: `index` is its place in the list the app gave, `tag` its
-    /// tag, `expand` says whether a toggle should be on now (a plain button: false).
+    /// A tool: a button of the rail or of the tools zone.
+    /// `index` is its place in the list the app gave, and `tag` its tag.
+    /// `expand` says whether a toggle should be on now (a plain button: false).
     QuickAction,
     /// A right click on a row (or its rail button): the app opens the row's menu there
     /// (`CallbackInfo::open_menu_for_hit_node`).
@@ -1081,8 +1157,9 @@ pub struct Sidebar {
     /// The status indicators above the toggle (held to `MAX_STATUSES`): the app's data, the widget
     /// has none of its own.
     pub statuses: SidebarStatusVec,
-    /// The quick-access buttons of the collapsed rail (held to `MAX_QUICK_ACTIONS`), drawn at the
-    /// bottom, the last one nearest to the thumb.
+    /// The tools (held to `MAX_TOOLS`).
+    /// The rail draws the first `MAX_QUICK_ACTIONS` of its tools at the bottom, the last nearest to the thumb.
+    /// The expanded sidebar draws the tools of its zone as a grid under the list.
     pub quick_access: SidebarQuickActionVec,
     /// The landmark's accessible name.
     pub label: AzString,
@@ -1187,7 +1264,7 @@ impl Sidebar {
         self
     }
 
-    /// Replaces the quick-access buttons of the collapsed rail.
+    /// Replaces the tools: the buttons of the rail and of the expanded sidebar's tools zone.
     pub fn set_quick_access(&mut self, quick_access: SidebarQuickActionVec) {
         self.quick_access = quick_access;
     }
@@ -1199,7 +1276,7 @@ impl Sidebar {
         self
     }
 
-    /// Appends a quick-access button (the last one added is the nearest to the thumb).
+    /// Appends a tool (the last one added is the nearest to the thumb in the rail).
     pub fn add_quick_action(&mut self, action: SidebarQuickAction) {
         let mut v = self.quick_access.clone().into_library_owned_vec();
         v.push(action);
@@ -2351,6 +2428,132 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     on_all(node, list)
 }
 
+/// The size of a tool button of the tools zone, and of the glyph in it.
+const fn tool_sizes(ctx: &Ctx) -> (f32, f32) {
+    if ctx.touch {
+        (TOOL_BUTTON_PHONE, TOOL_GLYPH_PHONE)
+    } else {
+        (TOOL_BUTTON_DESKTOP, TOOL_GLYPH_DESKTOP)
+    }
+}
+
+/// One tool of the tools zone: a square button with the tool's glyph.
+/// A toggle is lit while it is on. A swatch is a colour bar under the glyph.
+/// A disabled tool is dimmed and reports nothing.
+/// Its event is the rail button's: `QuickAction`, with the index in the app's list.
+fn tool_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
+    let disabled = action.state == SidebarQuickState::Disabled;
+    let on = action.state == SidebarQuickState::On;
+    let (side, glyph) = tool_sizes(ctx);
+    let mut css = format!(
+        "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; \
+         position: relative; width: {side}px; height: {side}px; margin: 2px; border-radius: 6px; cursor: pointer; "
+    );
+    if disabled {
+        css.push_str("opacity: 0.38; cursor: default; ");
+    } else {
+        face_states(ctx, &mut css, on);
+    }
+    let ink = if on { "system:text" } else { ctx.look.quiet };
+    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), glyph, ink)];
+    if let Some(c) = action.swatch.as_ref() {
+        face.push(styled(
+            Dom::create_div(),
+            &format!(
+                "position: absolute; left: 4px; right: 4px; bottom: 4px; height: 3px; border-radius: 1px; \
+                 background: {};",
+                rgb_css(*c)
+            ),
+        ));
+    }
+    let name = action.label.clone();
+    let states = match action.state {
+        SidebarQuickState::On => alloc::vec![AccessibilityState::CheckedTrue],
+        SidebarQuickState::Off => alloc::vec![AccessibilityState::CheckedFalse],
+        SidebarQuickState::Disabled => alloc::vec![AccessibilityState::Unavailable],
+        SidebarQuickState::Plain => Vec::new(),
+    };
+    let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
+        .with_ids_and_classes(classes(SIDEBAR_TOOL_BUTTON_CLASS, &[(on, SIDEBAR_SELECTED_CLASS)]))
+        .with_accessibility_info(AccessibilityInfo {
+            role: AccessibilityRole::PushButton,
+            accessibility_name: azul_css::OptionString::Some(name.clone()),
+            states: AccessibilityStateVec::from_vec(states),
+            ..Default::default()
+        })
+        .with_tab_index(if disabled { TabIndex::NoKeyboardFocus } else { TabIndex::Auto });
+    let mut list = Vec::new();
+    if !disabled {
+        list.push(callback(
+            EventFilter::Hover(HoverEventFilter::Click),
+            ctx.part(SidebarEvent {
+                kind: SidebarEventKind::QuickAction,
+                index,
+                tag: action.tag,
+                expand: action.state == SidebarQuickState::Off,
+                state: ctx.state,
+            }),
+            on_part_click,
+        ));
+    }
+    list.extend(tip_callbacks(&name, !disabled));
+    on_all(node, list)
+}
+
+/// The tools zone of the expanded sidebar and the drawer, between the list and the foot.
+/// The tools are a grid of buttons, each group under its title.
+/// The zone takes at most [`TOOLS_MAX_SHARE`] of the column's height and scrolls inside itself beyond it.
+fn tools_zone(ctx: &Ctx, tools: &[(usize, &SidebarQuickAction)]) -> Dom {
+    let mut groups: Vec<Dom> = Vec::new();
+    let mut run: Vec<Dom> = Vec::new();
+    let mut title: &str = "";
+    let close = |groups: &mut Vec<Dom>, run: &mut Vec<Dom>, title: &str| {
+        if run.is_empty() {
+            return;
+        }
+        if !title.is_empty() {
+            groups.push(
+                styled(
+                    widget_p_with_text(AzString::from(title)),
+                    &format!(
+                        "flex-shrink: 0; margin: {}px 2px 2px 2px; font-size: {}px; font-weight: 700; color: {}; \
+                         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \
+                         @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
+                        ctx.u(8.0),
+                        ctx.u(11.0),
+                        ctx.look.quiet
+                    ),
+                )
+                .with_ids_and_classes(classes(SIDEBAR_TOOLS_TITLE_CLASS, &[])),
+            );
+        }
+        groups.push(styled(
+            Dom::create_div().with_children(DomVec::from_vec(core::mem::take(run))),
+            "display: flex; flex-direction: row; flex-wrap: wrap; flex-shrink: 0; align-items: center;",
+        ));
+    };
+    for &(index, tool) in tools {
+        if tool.group.as_str() != title {
+            close(&mut groups, &mut run, title);
+            title = tool.group.as_str();
+        }
+        run.push(tool_button(ctx, tool, index));
+    }
+    close(&mut groups, &mut run, title);
+    styled(
+        Dom::create_div().with_children(DomVec::from_vec(groups)),
+        &format!(
+            "display: flex; flex-direction: column; flex-shrink: 0; box-sizing: border-box; width: 100%; \
+             max-height: {}%; overflow-y: auto; scrollbar-width: none; padding: 2px {}px 6px {}px;",
+            TOOLS_MAX_SHARE * 100.0,
+            ctx.row_margin(),
+            ctx.row_margin()
+        ),
+    )
+    .with_ids_and_classes(classes(SIDEBAR_TOOLS_CLASS, &[]))
+    .with_accessibility_info(AccessibilityInfo::named("Tools", AccessibilityRole::Toolbar))
+}
+
 /// A hairline across the column (between the sections of the rail, over the foot).
 fn rule(width_css: &str) -> Dom {
     styled(
@@ -2587,16 +2790,35 @@ fn width_css(col: SidebarColumnWidth) -> String {
     }
 }
 
-/// The quick-access buttons held to [`MAX_QUICK_ACTIONS`] (with one diagnostic).
-fn limited_quick(mut quick: Vec<SidebarQuickAction>) -> Vec<SidebarQuickAction> {
-    if quick.len() > MAX_QUICK_ACTIONS {
-        let extra = quick.len() - MAX_QUICK_ACTIONS;
-        quick.truncate(MAX_QUICK_ACTIONS);
+/// The tools held to [`MAX_TOOLS`] (with one diagnostic).
+fn limited_tools(mut tools: Vec<SidebarQuickAction>) -> Vec<SidebarQuickAction> {
+    if tools.len() > MAX_TOOLS {
+        let extra = tools.len() - MAX_TOOLS;
+        tools.truncate(MAX_TOOLS);
         azul_core::diagnostics::emit_once(0x51de_ba03, || {
-            format!("Sidebar: {extra} quick-access button(s) past the limit of {MAX_QUICK_ACTIONS} were dropped")
+            format!("Sidebar: {extra} tool(s) past the limit of {MAX_TOOLS} were dropped")
         });
     }
-    quick
+    tools
+}
+
+/// The tools the rail shows, held to [`MAX_QUICK_ACTIONS`] with one diagnostic.
+/// Each comes with its place in the list the app gave, which is the index of its event.
+fn rail_tools(tools: &[SidebarQuickAction]) -> Vec<(usize, &SidebarQuickAction)> {
+    let mut shown: Vec<(usize, &SidebarQuickAction)> = tools.iter().enumerate().filter(|(_, t)| t.place.in_rail()).collect();
+    if shown.len() > MAX_QUICK_ACTIONS {
+        let extra = shown.len() - MAX_QUICK_ACTIONS;
+        shown.truncate(MAX_QUICK_ACTIONS);
+        azul_core::diagnostics::emit_once(0x51de_ba04, || {
+            format!("Sidebar: {extra} tool(s) past the rail's limit of {MAX_QUICK_ACTIONS} were left out of the rail")
+        });
+    }
+    shown
+}
+
+/// The tools the tools zone shows, each with its place in the list the app gave.
+fn zone_tools(tools: &[SidebarQuickAction]) -> Vec<(usize, &SidebarQuickAction)> {
+    tools.iter().enumerate().filter(|(_, t)| t.place.in_zone()).collect()
 }
 
 /// What the app handed in, held to the limits (with one diagnostic per kind).
@@ -2664,7 +2886,7 @@ fn build(sb: Sidebar) -> Dom {
         };
     }
     let (sections, statuses) = limited(sections.into_library_owned_vec(), statuses.into_library_owned_vec());
-    let quick = limited_quick(quick_access.into_library_owned_vec());
+    let tools = limited_tools(quick_access.into_library_owned_vec());
 
     // the keyboard stop: the selected row, else the first
     let mut flat: Vec<(usize, usize)> = Vec::new(); // (section, row) in the app's order
@@ -2824,9 +3046,10 @@ fn build(sb: Sidebar) -> Dom {
             .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
             .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Outline)),
         );
+        let quick = rail_tools(&tools);
         if !quick.is_empty() {
             kids.push(rule("width: 12px;"));
-            let buttons: Vec<Dom> = quick.iter().enumerate().map(|(i, a)| quick_button(&ctx, a, i)).collect();
+            let buttons: Vec<Dom> = quick.iter().map(|&(i, a)| quick_button(&ctx, a, i)).collect();
             kids.push(
                 styled(
                     Dom::create_div().with_children(DomVec::from_vec(buttons)),
@@ -2932,6 +3155,13 @@ fn build(sb: Sidebar) -> Dom {
         .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
         .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Outline)),
     );
+
+    // ---- the tools zone: the bottom-aligned half, the app's buttons in groups ----
+    let zone = zone_tools(&tools);
+    if !zone.is_empty() {
+        kids.push(rule("width: calc(100% - 20px);"));
+        kids.push(tools_zone(&ctx, &zone));
+    }
 
     // ---- the foot: help, the status indicators, the toggle ----
     let mut foot: Vec<Dom> = Vec::new();
