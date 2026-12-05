@@ -1,27 +1,31 @@
-//! The command line at the window's foot (the frame's footer): the kit's search and command bar (`azul_appkit::command_bar`) with the
-//! status of the folder before it, the git chip of the folder at its start and, above it, the output of the last command.
+//! The command line at the window's foot (the frame's footer). It holds the git chip of the folder, how the folder stands, the kit's
+//! search and command bar (`azul_appkit::command_bar`) and, above it, the output of the last command.
 //!
-//! The bar searches by default: what is typed is searched for in the open folder and everything below it, while it is typed. The search
-//! view takes the folder's place and Escape ends it. A `/` as the first character lists the commands (`bar_commands`):
+//! The bar searches by default. What is typed is searched for in the open folder and everything below it, while it is typed.
+//! The search view takes the folder's place. Escape ends it.
 //!
-//! - `/go <path>` goes to a place, a folder of this computer or a folder relative to the open one (`/go Home/Documents`, `/go ~/Pictures`,
-//!   `/go /usr/share`, `/go ..`). It is the old path entry. An absolute path starts with a slash, so it needs the command in front.
-//! - `/sh <line>` runs the line in the user's login shell with the user's rights in the folder the view shows, on a PTY through
-//!   azul-termkit - AzTerm's and AzCode's terminal plumbing - so programs colour and behave as in a terminal. Its output streams into a
-//!   small pane above the line (azul's TerminalView: the colours, the selection, the copy, and the keys when the pane is clicked, for a
-//!   program that asks something). Ctrl+C (or Stop) interrupts; a second Stop ends the program. The arrow keys bring back earlier lines,
-//!   kept per profile in the data tree (`drive/command-history.txt`). When a command ends, the folder is listed again and the git chip
-//!   looks again. A plain `cd` moves the folder view.
-//! - the window's commands (`/options`, `/new window`, `/about`, `/add drive`, `/exit`, the items' commands) and the git shortcuts
+//! A `/` as the first character lists the commands (`bar_commands`):
+//!
+//! - `/go <path>` goes to a place, a folder of this computer or a folder relative to the open one. Examples: `/go Home/Documents`,
+//!   `/go ~/Pictures`, `/go /usr/share`, `/go ..`. An absolute path starts with a slash too, so it needs the command in front.
+//! - `/sh <line>` runs the line in the user's login shell, with the user's rights, in the folder the view shows. A plain `cd` moves the
+//!   folder view.
+//! - The window's commands (`/options`, `/new window`, `/about`, `/add drive`, `/exit`), the items' commands and the git shortcuts
 //!   (`/status`, `/log`, `/git`, `/switch`), `/clear` and `/terminal`. The kit adds `/help` and `/shortcuts`.
 //!
-//! A program that takes the whole screen (an editor, a pager) is named before it runs - or, should one switch to the alternate screen
-//! anyway, ended at once - with "Open in Terminal" for it. A cloud folder has no folder on this computer to run in: the line says so and
-//! runs nothing - a search, `/go` and the window's commands work there as anywhere.
+//! A shell line runs on a PTY through azul-termkit, the plumbing of AzTerm and AzCode. Programs colour and behave as in a terminal.
+//! The output streams into a small pane above the line. It is azul's TerminalView: colours, selection, copy, and keys when the pane is
+//! clicked, for a program that asks something. Ctrl+C or Stop interrupts. A second Stop ends the program.
+//! The arrow keys bring back earlier lines. They are kept per profile in the data tree (`drive/command-history.txt`).
+//! When a command ends, the folder is listed again and the git chip looks again.
+//!
+//! A program that takes the whole screen (an editor, a pager) is named before it runs. If one switches to the alternate screen anyway,
+//! it is ended at once. Both cases offer "Open in Terminal". A cloud folder has no folder on this computer to run in: the line says so
+//! and runs nothing. A search, `/go` and the window's commands work there as anywhere.
 //!
 //! On stdout, for scripts: `AZDRIVE_CLI_RUN <program>`, `AZDRIVE_CLI_DONE <code or ->`, `AZDRIVE_CLI_STOPPED`,
 //! `AZDRIVE_CLI_FULL_SCREEN <program>`, `AZDRIVE_CLI_COMMAND <name>`, `AZDRIVE_CLI_SEARCH <query>`, `AZDRIVE_CLI_PATH <place>` and the
-//! kit's `AZAPP_COMMAND <name>`. The line itself is never printed: it may hold a secret.
+//! kit's `AZAPP_COMMAND <name>`. The line itself is never printed, because it may hold a secret.
 
 use std::{path::PathBuf, sync::atomic::Ordering};
 
