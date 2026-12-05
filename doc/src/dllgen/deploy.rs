@@ -2672,7 +2672,7 @@ pub fn generate_releases_index(versions: &[String]) -> String {
 /// HTML body for a redirect stub: meta-refresh + JS replace + `rel=canonical`,
 /// preserving any query string / hash. `target` is a site-absolute clean URL
 /// (e.g. `/ui/guide/dom`).
-fn redirect_stub_html(target: &str) -> String {
+pub(crate) fn redirect_stub_html(target: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta \
          charset=\"utf-8\">\n<title>Redirecting\u{2026}</title>\n<link rel=\"canonical\" \
@@ -3180,7 +3180,7 @@ mod tests {
             assert_eq!(asset_url("0.2.0", name), format!("{base}/{name}"));
         }
         for name in ["azul-rust-0.2.0.tar.gz", "azul-0.2.0.crate", "azul.lua", "azul.h", "api.json"] {
-            assert_eq!(asset_url("0.2.0", name), format!("{HTML_ROOT}/release/0.2.0/{name}"));
+            assert_eq!(asset_url("0.2.0", name), format!("{UI_PATH}/release/0.2.0/{name}"));
         }
         // a single-file binding in a sub directory is not collected, so it stays on Pages
         assert!(!is_large("lib/azul.cr") && !is_large("azul/azul.jl"));
