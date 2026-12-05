@@ -647,13 +647,17 @@ pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> O
     } else {
         None
     };
-    if view.notice.is_empty() && open.is_none() {
+    // the start screen says that no meetings service is set on its own line, beside the button that sets it
+    let said_below = view.lobby.as_ref().is_some_and(|lobby| lobby.server_unset)
+        && view.notice == crate::data_tree::no_server_notice();
+    let notice = if said_below { "" } else { view.notice.as_str() };
+    if notice.is_empty() && open.is_none() {
         return None;
     }
     let mut bar = Dom::create_div()
         .with_id(ids::NOTICE_BAR)
         .with_css(TOP_BAR)
-        .with_child(text(&view.notice, NOTICE));
+        .with_child(text(notice, NOTICE));
     if let Some(callback) = open {
         bar = bar.with_child(
             Button::create(label("azmeet-open-settings"))
