@@ -597,7 +597,7 @@ pub fn start() {
             azul_appkit::args::ModePref::Dark => OptionDarkLightMode::Some(DarkLightMode::Dark),
             azul_appkit::args::ModePref::System => OptionDarkLightMode::None,
         });
-    // The kit's icons: Haiku's under flora, Material under flat.
+    // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     azul_appkit::ui::add_kit_icons(&mut config);
     // AzTasks' words after appkit's; the run's language (`--language`, else the file's).
     crate::l10n::register(&mut config);

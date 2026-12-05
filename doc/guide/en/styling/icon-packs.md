@@ -102,15 +102,16 @@ such as `flora:green` included) and sits out under any other theme, so a
 theme switch at runtime switches the icons with the next frame.
 
 ```rust,ignore
-// Haiku's icons under the Material names, the flora theme's.
+// Haiku's icons under the Material names, as a pack for the flora theme.
 config.icon_provider.set_pack_rank("haiku".into(), 0);
 config.icon_provider.set_pack_condition("haiku".into(), "theme=flora".into());
 ```
 
 A `pack:name` spec still reaches a conditional pack, the user's remap
 rules still come first, and a lookup without a window (`lookup`,
-`has_icon`) passes a conditional pack by. The Azlin apps get this pack
-from `azul-icons-haiku` through azul-appkit.
+`has_icon`) passes a conditional pack by. The Azlin apps draw Material
+icons under every theme. They get the Haiku pack only when azul-appkit is
+built with its `haiku-icons` feature, which is off by default.
 
 Colour: a full-colour icon (HVIF, an image, a multicoloured SVG) keeps its
 own colours; only a monochrome glyph - an icon-font glyph, a Material
@@ -198,8 +199,13 @@ artwork on the next frame.
 `register_svg_icon` is enough to use an SVG. `currentColor` in the
 document takes the `<icon>` node's cascaded `color`, like a font glyph
 does. A document whose only paint is `currentColor` follows the colour
-exactly, including a `color` it inherits from its container. A palette
-remap swaps literal paints as the document is drawn:
+exactly, including a `color` it inherits from its container.
+
+An SVG icon is as big as the glyph it stands in for. It is drawn at the
+font size its `<icon>` states inline. Where a stylesheet sets the size,
+it is as high as its text. The document's own size gives the proportions.
+
+A palette remap swaps literal paints as the document is drawn:
 
 ```rust,ignore
 let meta = IconMeta::create_for_image().with_recolor(IconRecolor::Palette(vec![

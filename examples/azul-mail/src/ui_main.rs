@@ -66,15 +66,19 @@ use crate::{
     ui_share, with_app, MailApp, SyncState,
 };
 
-/// The libraries AzMail is built on and their licences (the About box, File > Help).
-pub(crate) const CREDITS: [(&str, &str); 6] = [
-    ("azul", "MIT"),
-    azul_icons_haiku::CREDIT,
-    ("imap", "MIT / Apache-2.0"),
-    ("mail-parser", "MIT / Apache-2.0"),
-    ("micromail", "MIT"),
-    ("rustls", "MIT / Apache-2.0 / ISC"),
-];
+/// The libraries AzMail is built on and their licences (the About box, File > Help): the icon
+/// sets in the build are the kit's ([`azul_appkit::about::ICON_CREDITS`]).
+pub(crate) fn credits() -> Vec<(&'static str, &'static str)> {
+    let mut credits = vec![("azul", "MIT")];
+    credits.extend_from_slice(azul_appkit::about::ICON_CREDITS);
+    credits.extend([
+        ("imap", "MIT / Apache-2.0"),
+        ("mail-parser", "MIT / Apache-2.0"),
+        ("micromail", "MIT"),
+        ("rustls", "MIT / Apache-2.0 / ISC"),
+    ]);
+    credits
+}
 
 /// The view settings remembered across restarts (the kit's settings.json `values`).
 pub(crate) const SET_READING_PANE: &str = "reading_pane";
@@ -328,9 +332,9 @@ pub(crate) fn about_dialog(app: &RefAny) -> Dom {
         .with_description(azul_appkit::l10n::app_word("AzMail", "about-summary", about.summary))
         .with_labels(label("azmail-about-credits"), label("kit-button-ok"))
         .with_on_event(app.clone(), on_about_event as StandardDialogOnEventCallbackType);
-    let dialog = CREDITS
-        .iter()
-        .fold(dialog, |dialog, (name, license)| dialog.with_credit(*name, *license));
+    let dialog = credits()
+        .into_iter()
+        .fold(dialog, |dialog, (name, license)| dialog.with_credit(name, license));
     Modal::create(dialog.dom())
         .with_title(t_args("kit-about-title", &[("app", Arg::from(about.name))]))
         .with_open(true)

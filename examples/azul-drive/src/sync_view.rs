@@ -10,8 +10,8 @@
 //!   the files' - has its STATE as a small icon after its name: cloud only (`cloud_queue`),
 //!   downloading / uploading (`cloud_download` / `cloud_upload`), on this device
 //!   (`check_circle`), on this device encrypted (`lock`), always kept (`push_pin`), a conflict
-//!   (`warning`), an error (`error`) - the Material names of the icon set (Haiku's under
-//!   flora). A cloud-only file is listed in its folder as a row of its own; opening it
+//!   (`warning`), an error (`error`) - the Material names of the icon set (with
+//!   `azul-appkit/haiku-icons` flora draws Haiku's). A cloud-only file is listed in its folder as a row of its own; opening it
 //!   downloads (and decrypts) it first.
 //! - The drive's STATUS LINE - "Up to date", "Syncing 12 files (340 MB)", "Paused",
 //!   "Read-only (payment due)", "Waiting for you: 1 conflict" - is in the status bar of a

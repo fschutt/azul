@@ -4689,7 +4689,7 @@ pub fn start() {
     // The theme and mode: a switch for this run, else the ones saved on the Options' Appearance.
     let mut config = azul_appkit::ui::app_config(&state.kit);
     // The design draws azul's monochrome Material icons in the icon ink under flora as well,
-    // not the flora theme's colourful Haiku pack.
+    // not the colourful Haiku pack of `azul-appkit/haiku-icons`.
     azul_appkit::ui::remove_kit_icons(&mut config);
     // AzDrive's words, appkit's and the kit's error table for the engine's localization.
     l10n::register(&mut config);

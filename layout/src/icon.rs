@@ -652,8 +652,9 @@ fn create_font_icon_from_original(
 }
 
 /// Draw an SVG icon: the document is rasterised with the paints the metadata
-/// asks for, then placed exactly like an image icon (natural size, the call
-/// site's styles, the ink as `flood() composite(in)` where it applies).
+/// asks for, then placed like an image icon (the call site's styles, the ink as
+/// `flood() composite(in)` where it applies). Its size is the glyph's: the size its
+/// `<icon>` states inline, else the size of its text ([`stated_icon_size`]).
 ///
 /// `currentColor` in the document:
 /// - monochrome artwork with an ink ([`Ink::Color`] / [`Ink::CurrentColor`]) is drawn in opaque
@@ -708,17 +709,60 @@ fn create_svg_icon_from_original(
         current_color: Some(current_color),
         palette,
     };
+    // Sized as the glyph it stands in for: the `<icon>`'s own inline size is its height, else
+    // the picture is drawn at its natural size and scaled into a box as high as its text.
+    let stated = stated_icon_size(original);
+    let aspect = if svg.height > 0.0 && svg.width > 0.0 {
+        svg.width / svg.height
+    } else {
+        1.0
+    };
+    let (width, height) = stated.map_or((svg.width, svg.height), |size| (size * aspect, size));
     let device = |logical: f32| ((logical * SVG_ICON_OVERSAMPLE).ceil().max(1.0)) as u32;
     let Ok(image) = crate::cpurender::render_svg_to_imageref_painted(
         &svg.svg,
-        device(svg.width),
-        device(svg.height),
+        device(width),
+        device(height),
         &paint,
     ) else {
         return Dom::create_div();
     };
-    let as_image = ImageIconData::with_meta(image, svg.width, svg.height, svg.meta.clone());
-    create_image_icon_from_original(&as_image, original, system_style)
+    let as_image = ImageIconData::with_meta(image, width, height, svg.meta.clone());
+    if stated.is_some() {
+        return create_image_icon_from_original(&as_image, original, system_style);
+    }
+    image_icon_in_box(
+        &as_image,
+        LayoutWidth::Px(azul_css::props::basic::PixelValue::em(aspect)),
+        LayoutHeight::Px(azul_css::props::basic::PixelValue::em(1.0)),
+        original,
+        system_style,
+    )
+}
+
+/// The size in px an `<icon>` states inline: its font size, else its width. A glyph icon is
+/// as big as its font size, so a picture standing in for a glyph is drawn at that size. An
+/// `<icon>` sized by a stylesheet states none inline: the resolver runs before the cascade.
+#[cfg(feature = "cpurender")]
+fn stated_icon_size(original: &NodeData) -> Option<f32> {
+    let props = copy_appropriate_styles_vec(original);
+    let px = |value: &azul_css::props::basic::PixelValue| {
+        (value.metric == azul_css::props::basic::SizeMetric::Px).then(|| value.number.get())
+    };
+    let stated = props.iter().rev().find_map(|p| match &p.property {
+        CssProperty::FontSize(v) => v.get_property().and_then(|f| px(&f.inner)),
+        _ => None,
+    });
+    let stated = stated.or_else(|| {
+        props.iter().rev().find_map(|p| match &p.property {
+            CssProperty::Width(v) => v.get_property().and_then(|w| match w {
+                LayoutWidth::Px(value) => px(value),
+                _ => None,
+            }),
+            _ => None,
+        })
+    });
+    stated.filter(|s| s.is_finite() && *s > 0.0)
 }
 
 /// An HVIF icon as the image it draws at the size its `<icon>` is shown at:
@@ -740,24 +784,7 @@ fn create_hvif_icon_from_original(
     original: &NodeData,
     system_style: &SystemStyle,
 ) -> Dom {
-    let props = copy_appropriate_styles_vec(original);
-    let px = |value: &azul_css::props::basic::PixelValue| {
-        (value.metric == azul_css::props::basic::SizeMetric::Px).then(|| value.number.get())
-    };
-    let stated = props.iter().rev().find_map(|p| match &p.property {
-        CssProperty::FontSize(v) => v.get_property().and_then(|f| px(&f.inner)),
-        _ => None,
-    });
-    let stated = stated.or_else(|| {
-        props.iter().rev().find_map(|p| match &p.property {
-            CssProperty::Width(v) => v.get_property().and_then(|w| match w {
-                LayoutWidth::Px(value) => px(value),
-                _ => None,
-            }),
-            _ => None,
-        })
-    });
-    let stated = stated.filter(|s| s.is_finite() && *s > 0.0);
+    let stated = stated_icon_size(original);
     let logical = stated.unwrap_or(UNSIZED_HVIF_ICON_SIZE);
     let device = ((logical * SVG_ICON_OVERSAMPLE).ceil().max(1.0) as u32)
         .min(crate::cpurender::hvif::MAX_HVIF_SIZE);
@@ -2606,7 +2633,7 @@ mod autotest_generated {
 
     #[cfg(feature = "cpurender")]
     #[test]
-    fn a_resolved_svg_icon_is_an_image_at_its_natural_size() {
+    fn a_resolved_svg_icon_is_an_image_as_high_as_its_text() {
         let mut provider = create_default_icon_provider();
         register_svg_icon(
             &mut provider,
@@ -2618,8 +2645,10 @@ mod autotest_generated {
         let data = provider.lookup("dot").expect("registered");
         let out = resolve(data, &Dom::create_div().root, &SystemStyle::default());
         assert!(has_image_node(&out));
-        assert_eq!(width_px(&out), Some(16.0));
-        assert_eq!(height_px(&out), Some(16.0));
+        // No size stated inline: the stylesheet that sizes the text comes after the resolver,
+        // so the box is 1em high and as wide as the document's proportions say.
+        assert_eq!(width_px(&out), Some(1.0));
+        assert_eq!(height_px(&out), Some(1.0));
         assert_eq!(
             filters_of(&all_props(&out)),
             vec![
@@ -2628,6 +2657,34 @@ mod autotest_generated {
             ],
             "a monochrome currentColor document follows the node's `color` like a glyph"
         );
+    }
+
+    #[cfg(feature = "cpurender")]
+    #[test]
+    fn a_resolved_svg_icon_is_as_high_as_the_font_size_its_icon_states() {
+        use azul_css::props::basic::{font::StyleFontSize, PixelValue};
+
+        let mut provider = create_default_icon_provider();
+        register_svg_icon(
+            &mut provider,
+            "app",
+            "wide",
+            FULL_COLOUR_SVG,
+            default_svg_icon_meta(FULL_COLOUR_SVG),
+        );
+        let data = provider.lookup("wide").expect("registered");
+        let original = Dom::create_div()
+            .with_css_props(
+                vec![CssPropertyWithConditions::simple(CssProperty::font_size(StyleFontSize {
+                    inner: PixelValue::px(32.0),
+                }))]
+                .into(),
+            )
+            .root;
+        let out = resolve(data, &original, &SystemStyle::default());
+        assert!(has_image_node(&out));
+        assert_eq!(height_px(&out), Some(32.0), "the font size is the height");
+        assert_eq!(width_px(&out), Some(64.0), "a 24 x 12 document is twice as wide");
     }
 
     #[test]
