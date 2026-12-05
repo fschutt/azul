@@ -10,7 +10,7 @@
 //! |bar | date groups)         | itself     |      |i+------------------------+
 //! |    |                      | (?) banner |      |l| Preview (bottom pane)  |
 //! |    +----------------------+------------+      +-+------------------------+
-//! |    | status bar: items, unread, sync   |      | status bar               |
+//! |    | status bar: items, unread, sync   |      | search of the folder     |
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
@@ -24,7 +24,9 @@
 //!   (headers, attachments and the people are behind (?) buttons, held-back pictures are the
 //!   banner), docked at the right of the list, on a phone as a bottom pane that follows the
 //!   message at the TOP EDGE of the list while it scrolls.
-//! - The footer is the status bar. A phone's quick-action sheet (`ui_sheet`) lies over it all.
+//! - The footer is the status bar on a desktop and the search of the folder on a phone (the
+//!   wireframe's command line, `ui_main::phone_footer`). A phone's quick-action sheet
+//!   (`ui_sheet`) lies over it all.
 //! - File's old pages (Info, Print, Help, Options, Exit) are the backstage: `...` of the location
 //!   opens it under the tab strip ([`backstage_frame`]).
 

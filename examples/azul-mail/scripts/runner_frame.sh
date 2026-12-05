@@ -47,7 +47,20 @@ for scenario in $scenarios; do
   case "$file" in list_scroll*) export AZMAIL_SAMPLE_MESSAGES=2000 ;; *) unset AZMAIL_SAMPLE_MESSAGES ;; esac
   data=$(mktemp -d)
   mkdir -p "$out/e2e/$file"
-  AZ_E2E="$PWD/examples/azul-mail/$path.json" AZ_E2E_SHOT_DIR="$PWD/$out/e2e/$file" AZ_BACKEND=headless AZ_LOG=off \
+  scenario_file="$PWD/examples/azul-mail/$path.json"
+  # AZMAIL_DPI=192 draws the pictures at 2x: one `dpi_changed` step in front of every test of the file
+  if [ -n "${AZMAIL_DPI:-}" ]; then
+    scenario_file="$data/$file.json"
+    python3 - "$PWD/examples/azul-mail/$path.json" "$scenario_file" "$AZMAIL_DPI" <<'PY'
+import json, sys
+src, dst, dpi = sys.argv[1], sys.argv[2], int(sys.argv[3])
+tests = json.load(open(src, encoding="utf-8"))
+for test in tests:
+    test["steps"] = [{"op": "dpi_changed", "dpi": dpi}] + test["steps"]
+json.dump(tests, open(dst, "w", encoding="utf-8"), indent=1)
+PY
+  fi
+  AZ_E2E="$scenario_file" AZ_E2E_SHOT_DIR="$PWD/$out/e2e/$file" AZ_BACKEND=headless AZ_LOG=off \
     AZMAIL_DATA="$data/AzMail" AZLIN_DATA="$data" AZLIN_CONFIG=off AZMAIL_FORM="$form" \
     timeout 300 "$bin" --sample --size "$size" --mode light --language en > "$out/e2e-$file.txt" 2>&1
   code=$?
