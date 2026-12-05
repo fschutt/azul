@@ -8515,7 +8515,7 @@ fn eval_assert_dom(
 /// not depend on the order the boxes were listed in.
 fn innermost_scroll_box_at(
     boxes: &[(azul_core::dom::DomId, azul_core::id::NodeId, azul_core::geom::LogicalRect)],
-    point: LogicalPosition,
+    point: azul_core::geom::LogicalPosition,
 ) -> Option<(azul_core::dom::DomId, azul_core::id::NodeId)> {
     boxes
         .iter()
