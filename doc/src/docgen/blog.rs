@@ -1,6 +1,7 @@
 use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 
 use super::{azlin_page, AzlinPage, HTML_ROOT};
+
 use super::{blog_header, embed, notify, site_map::SiteMap};
 
 /// Blog post information structure
