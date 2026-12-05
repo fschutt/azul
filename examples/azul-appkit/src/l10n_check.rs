@@ -60,7 +60,7 @@ pub fn keys_in_source(text: &str, prefixes: &[&str]) -> BTreeSet<String> {
 
 /// `text` up to its test module (`#[cfg(test)]` before an inline `mod name {`; a declaration
 /// `mod name;` of a test file is no end).
-fn without_test_module(text: &str) -> &str {
+pub(crate) fn without_test_module(text: &str) -> &str {
     let mut from = 0;
     while let Some(at) = text[from..].find("#[cfg(test)]") {
         let at = from + at;
@@ -138,7 +138,7 @@ pub fn check(dir: &Path, prefixes: &[&str], en: &str, de: &str) -> Vec<String> {
     problems
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

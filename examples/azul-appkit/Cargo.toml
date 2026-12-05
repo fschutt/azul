@@ -76,6 +76,9 @@ trust = ["dep:azul-core", "dep:azul-css"]
 test-hooks = []
 
 [dev-dependencies]
+# The Material icon names azul registers (azul-layout's `icons` feature). The icon sweep checks
+# every app against them. In the tree already.
+material-icons = "0.3"
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azul-storage = { path = "../azul-storage", features = ["testing"] }
 # Throwaway roots for the trust section's tests (azul-core's tls_testing). Tests only.

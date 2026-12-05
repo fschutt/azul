@@ -132,6 +132,8 @@ pub mod window_place;
 mod l10n_tests;
 #[cfg(test)]
 mod danger_ink_tests;
+#[cfg(test)]
+mod icon_names_test;
 #[cfg(all(test, feature = "azul"))]
 mod l10n_switch_tests;
 #[cfg(all(test, feature = "azul"))]

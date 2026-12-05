@@ -1650,6 +1650,7 @@ dependencies = [
  "chrono",
  "csv",
  "fluent-syntax",
+ "material-icons",
  "minisign-verify",
  "serde",
  "serde_json",
