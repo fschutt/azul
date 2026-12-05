@@ -1,0 +1,6 @@
+<widget class="Alert" stage="480x0">
+  <field name="message" value="Your session expires in five minutes. Save your work to avoid losing changes."/>
+  <field name="alert_kind" value="Warning"/>
+  <field name="dismissible" value="true"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

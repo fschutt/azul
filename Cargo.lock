@@ -1846,6 +1846,7 @@ dependencies = [
  "nanospinner",
  "once_cell",
  "open",
+ "png",
  "proc-macro2",
  "quote",
  "rayon",

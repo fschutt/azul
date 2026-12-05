@@ -1,0 +1,10 @@
+<widget class="TreeView" stage="320x190">
+  <field name="root">
+    <widgets:tree-view-node label="my-app" icon="folder" expanded="true">
+      <widgets:tree-view-node label="src" icon="folder" expanded="true">
+        <widgets:tree-view-node label="main.rs" icon="description" selected="true"/>
+      </widgets:tree-view-node>
+    </widgets:tree-view-node>
+  </field>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

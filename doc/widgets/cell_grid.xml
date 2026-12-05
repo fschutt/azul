@@ -1,0 +1,25 @@
+<widget class="CellGrid" stage="540x0">
+  <field name="row_count" value="10"/>
+  <field name="column_count" value="6"/>
+  <field name="id"/>
+  <field name="accessibility_name" value="Budget 2026"/>
+  <field name="zoom" value="1.25"/>
+  <field name="font_size" value="14"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="show_headers"/>
+  <field name="show_grid_lines"/>
+  <field name="fill_handle"/>
+  <field name="read_only"/>
+  <field name="grid_dots"/>
+  <field name="view">
+    <widgets:cell-grid-view>
+      <widgets:cell-grid-cell-ref row="1" column="1"/>
+    </widgets:cell-grid-view>
+  </field>
+  <field name="column_widths">
+    <widgets:cell-grid-size index="0" size="160"/>
+    <widgets:cell-grid-size index="2" size="120"/>
+  </field>
+  <field name="row_heights"/>
+  <field name="merges"/>
+</widget>

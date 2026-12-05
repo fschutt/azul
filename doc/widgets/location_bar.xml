@@ -1,0 +1,25 @@
+<widget class="LocationBar" stage="360x106">
+  <field name="name" value="Documents"/>
+  <field name="editable"/>
+  <field name="form"/>
+  <field name="more" value="true"/>
+  <field name="placeholder" value="Type a path or a name"/>
+  <field name="separator"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="name_as_placeholder"/>
+  <field name="dom_id"/>
+  <field name="parent"/>
+  <field name="detail"/>
+  <field name="details">
+    <widgets:preview-detail label="Properties" icon="info">
+      <p>Folder with 12 items.</p>
+    </widgets:preview-detail>
+    <widgets:preview-detail label="History" icon="history">
+      <p>Opened on Dec 8, 2026.</p>
+    </widgets:preview-detail>
+  </field>
+  <field name="parents">
+    <widgets:location-crumb label="Home" tag="1"/>
+    <widgets:location-crumb label="Work" tag="2"/>
+  </field>
+</widget>
