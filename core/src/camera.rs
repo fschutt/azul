@@ -116,10 +116,16 @@ impl CameraConfig {
         }
     }
 
-    /// The preferred frame size in px. A `0` leaves that side to the backend.
+    /// The preferred frame width in px. A `0` leaves it to the backend.
     #[must_use]
-    pub const fn with_size(mut self, width: u32, height: u32) -> Self {
+    pub const fn with_width(mut self, width: u32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// The preferred frame height in px. A `0` leaves it to the backend.
+    #[must_use]
+    pub const fn with_height(mut self, height: u32) -> Self {
         self.height = height;
         self
     }
