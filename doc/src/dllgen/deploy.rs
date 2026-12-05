@@ -11,7 +11,7 @@ use anyhow::Result;
 use crate::{
     api::ApiData,
     dllgen::{bundles, demo_apps, license::License},
-    docgen::HTML_ROOT,
+    docgen::UI_PATH,
 };
 
 /// Verifies that all example files referenced in api.json exist on the filesystem.
@@ -1826,7 +1826,7 @@ pub fn create_java_bindings_zip(version_dir: &Path, codegen_dir: &Path) -> Resul
 }
 
 /// Render an unconditional `<li>` link into the per-release artifact dir
-/// (`https://azul.rs/ui/release/{version}/{filename}`).
+/// (`/ui/release/{version}/{filename}`).
 ///
 /// Unlike [`generate_asset_card`], this does NOT probe the filesystem: it always
 /// emits a live link. The release page is built by the website-skeleton job
@@ -2006,7 +2006,7 @@ pub(crate) fn is_tarred(filename: &str) -> bool {
 /// (GitHub flattens the path, and a tarred asset gains `.tar.gz`: the name `demos/AzMaps-linux`
 /// is the release asset `AzMaps-linux.tar.gz`, the name `mobile-apps/AzMaps-android-arm64.apk` the
 /// asset `AzMaps-android-arm64.apk`; both are names only, nothing is stored under those paths).
-/// SMALL → `https://azul.rs/ui/release/{version}/{filename}`.
+/// SMALL → `/ui/release/{version}/{filename}`, from the root of whatever serves the page.
 pub(crate) fn asset_url(version: &str, filename: &str) -> String {
     if is_large(filename) {
         // GitHub Release assets are flat — strip any `demos/` path prefix so the
@@ -2016,7 +2016,7 @@ pub(crate) fn asset_url(version: &str, filename: &str) -> String {
         let suffix = if is_tarred(filename) { ".tar.gz" } else { "" };
         format!("https://github.com/fschutt/azul/releases/download/{version}/{basename}{suffix}")
     } else {
-        format!("{HTML_ROOT}/release/{version}/{filename}")
+        format!("{UI_PATH}/release/{version}/{filename}")
     }
 }
 
@@ -2160,7 +2160,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
 
     // C++ header tiles (same present/missing handling + URLs as the asset
     // tiles: .hpp files are SMALL assets, so asset_url yields the identical
-    // {HTML_ROOT}/release/{version}/{filename} href as before)
+    // {UI_PATH}/release/{version}/{filename} href as before)
     let cpp_header_links: String = assets
         .cpp_headers
         .iter()
@@ -2381,7 +2381,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
         .map(|(lang, label)| {
             // No subtitle: every one of these said the same sentence, under
             // a card whose title is the language.
-            card(&format!("{HTML_ROOT}/guide/hello-world/{lang}"), label, "")
+            card(&format!("{UI_PATH}/guide/hello-world/{lang}"), label, "")
         })
         .collect::<Vec<_>>()
         .join("\n                ");
@@ -2441,11 +2441,11 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
 
               <h2 id='demos'>Demos</h2>
               <div class='release-builder'>
-                <img src='{HTML_ROOT}/guide/images/debugger-initial.png' alt='AzBuilder in the browser: the DOM explorer with the component palette, the inspector and the terminal' loading='lazy'>
+                <img src='{UI_PATH}/guide/images/debugger-initial.png' alt='AzBuilder in the browser: the DOM explorer with the component palette, the inspector and the terminal' loading='lazy'>
                 <div>
                   <h3>AzBuilder - the visual GUI builder</h3>
                   <p>Download AzBuilder for your OS below and run it: it opens a native window and, in your browser, a drag-and-drop editor for it - a palette of components with live native previews, a document tree with undo, convert-to-component, a project folder with a file tree and an editor, and export to code.</p>
-                  <p><a href='{HTML_ROOT}/guide/architecture/gui-builder'>GUI builder guide</a></p>
+                  <p><a href='{UI_PATH}/guide/architecture/gui-builder'>GUI builder guide</a></p>
                 </div>
               </div>
               {demos_section}
@@ -2466,13 +2466,13 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
               {cross_arch_section}
 
               <h2 id='debug-libraries'>Debug libraries</h2>
-              <p class='release-note'>For debugging desktop applications, see the <a href='{HTML_ROOT}/guide/debugging'>Debugging guide</a>.</p>
+              <p class='release-note'>For debugging desktop applications, see the <a href='{UI_PATH}/guide/debugging'>Debugging guide</a>.</p>
               <div class='docs-card-grid'>
                 {debug_library_links}
               </div>
 
               <h3>Mobile (iOS &amp; Android): drop-in libraries</h3>
-              <p class='release-note'>For shipping on mobile, see the <a href='{HTML_ROOT}/guide/deploying/mobile'>mobile deploy guide</a>.</p>
+              <p class='release-note'>For shipping on mobile, see the <a href='{UI_PATH}/guide/deploying/mobile'>mobile deploy guide</a>.</p>
               <div class='docs-card-grid'>
                 {mobile_library_cards}
               </div>
@@ -2497,12 +2497,12 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
               <div class='docs-card-grid'>
                 {binding_links}
               </div>
-              <p>For detailed installation instructions please see the main <a href='{HTML_ROOT}/'>/ui page</a>.</p>
+              <p>For detailed installation instructions please see the main <a href='{UI_PATH}/'>/ui page</a>.</p>
 
               <h2 id='docs-guide'>Docs &amp; Guide</h2>
               <div class='docs-card-grid'>
-                <a class='docs-card' href='{HTML_ROOT}/api/{version}'><h4>API documentation</h4></a>
-                <a class='docs-card' href='{HTML_ROOT}/guide'><h4>Online guide</h4></a>
+                <a class='docs-card' href='{UI_PATH}/api/{version}'><h4>API documentation</h4></a>
+                <a class='docs-card' href='{UI_PATH}/guide'><h4>Online guide</h4></a>
                 {pdf_link}
                 {api_json_link}
                 {examples_zip_link}
@@ -2510,13 +2510,13 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
 
               <h2 id='agentic'>Agentic</h2>
               <div class='docs-card-grid'>
-                <a class='docs-card' href='{HTML_ROOT}/skill.md'><h4>skill.md</h4></a>
-                <a class='docs-card' href='{HTML_ROOT}/llms.txt'><h4>llms.txt</h4></a>
-                <a class='docs-card' href='{HTML_ROOT}/llms-full.txt'><h4>llms-full.txt</h4></a>
+                <a class='docs-card' href='{UI_PATH}/skill.md'><h4>skill.md</h4></a>
+                <a class='docs-card' href='{UI_PATH}/llms.txt'><h4>llms.txt</h4></a>
+                <a class='docs-card' href='{UI_PATH}/llms-full.txt'><h4>llms-full.txt</h4></a>
               </div>
 
               <h3>Web Apps (experimental)</h3>
-              <p><a href='{HTML_ROOT}/guide/deploying/web'>Guide: deploying azul web apps</a></p>
+              <p><a href='{UI_PATH}/guide/deploying/web'>Guide: deploying azul web apps</a></p>
               <pre><code class='language-bash'>docker pull ghcr.io/fschutt/azul:{version}</code></pre>
 
               <h2 id='statistics'>Statistics</h2>
@@ -2631,7 +2631,7 @@ pub fn generate_releases_index(versions: &[String]) -> String {
         // notes" under it was a second link to the same page.
         let _ = meta;
         version_items.push_str(&format!(
-            "<a class='guide-card-btn' href='{HTML_ROOT}/release/{version}'>v{version}</a>\n      ",
+            "<a class='guide-card-btn' href='{UI_PATH}/release/{version}'>v{version}</a>\n      ",
         ));
     }
 
@@ -2698,7 +2698,7 @@ fn redirect_stub_html(target: &str) -> String {
 ///
 /// Non-HTML assets (release binaries, CSS, images) are NOT mirrored — a stray
 /// legacy link to `/release/...` can't be HTML-redirected sensibly; those are
-/// fixed at the source by routing asset URLs through `HTML_ROOT`.
+/// fixed at the source by routing asset URLs through `UI_PATH`.
 pub fn generate_redirect_stubs(root_dir: &Path, ui_dir: &Path) -> Result<usize> {
     let mut count = 0usize;
     let mut stack = vec![ui_dir.to_path_buf()];
@@ -3180,7 +3180,7 @@ mod tests {
             assert_eq!(asset_url("0.2.0", name), format!("{base}/{name}"));
         }
         for name in ["azul-rust-0.2.0.tar.gz", "azul-0.2.0.crate", "azul.lua", "azul.h", "api.json"] {
-            assert_eq!(asset_url("0.2.0", name), format!("{HTML_ROOT}/release/0.2.0/{name}"));
+            assert_eq!(asset_url("0.2.0", name), format!("{UI_PATH}/release/0.2.0/{name}"));
         }
         // a single-file binding in a sub directory is not collected, so it stays on Pages
         assert!(!is_large("lib/azul.cr") && !is_large("azul/azul.jl"));
