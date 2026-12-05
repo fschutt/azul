@@ -24,7 +24,15 @@ fi
 for profile in $PROFILES; do
   dir="$profile"
   start=$(date +%s)
-  if [ "$KIND" = android ]; then
+  if [ "$KIND" = android ] && [ -n "${SPLIT:-}" ]; then
+    cargo ndk -t "$ABI" --platform 24 rustc --profile "$profile" -p azul-dll \
+      --no-default-features --features "$FEATURES,android-activity" --lib --crate-type cdylib --crate-type rlib 2>&1 | tail -n 3
+    status=${PIPESTATUS[0]}
+    echo "[$profile] shared library built after $(( $(date +%s) - start )) s"
+    [ "$status" -eq 0 ] && cargo ndk -t "$ABI" --platform 24 rustc --profile "$profile" -p azul-dll \
+      --no-default-features --features "$FEATURES,android-activity" --lib --crate-type staticlib 2>&1 | tail -n 3
+    [ "$status" -eq 0 ] && status=${PIPESTATUS[0]}
+  elif [ "$KIND" = android ]; then
     cargo ndk -t "$ABI" --platform 24 build --profile "$profile" -p azul-dll \
       --no-default-features --features "$FEATURES,android-activity" 2>&1 | tail -n 5
     status=${PIPESTATUS[0]}

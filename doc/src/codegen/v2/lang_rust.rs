@@ -4724,6 +4724,7 @@ impl RustGenerator {
                 // the value and the address of the type's own `Debug::fmt`: a few instructions.
                 let string_path = ir
                     .type_to_external
+                    // allow-api-name: `_toDbgString` returns the API's String by definition.
                     .get("String")
                     .map(|p| config.transform_external_path(p))
                     .unwrap_or_else(|| "azul_css::corety::AzString".to_string());
