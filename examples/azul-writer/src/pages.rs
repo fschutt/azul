@@ -15,7 +15,6 @@ use azul::{
         ButtonOnClickCallbackType, CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType,
         StatusBarOnViewSelectCallbackType, Update,
     },
-    css::{EventFilter, HoverEventFilter},
     dom::Dom,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -226,19 +225,7 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         let starts = doc.pages.starts_for(doc.doc().block_count());
         let count = starts.len();
         let last_block = doc.doc().block_count().saturating_sub(1);
-        let mut pages = editor.page_doms_at(paginate::Pages::page_starts(&starts), 0, count).as_slice().to_vec();
-        if preview {
-            pages = pages
-                .into_iter()
-                .enumerate()
-                .map(|(index, page)| {
-                    let first = starts.get(index).map_or(0, |start| start.0 as usize);
-                    let last = starts.get(index + 1).map_or(last_block, |start| start.0 as usize);
-                    let tap = PageTap { app: app.clone(), first, last: last.max(first) };
-                    page.with_callback(EventFilter::Hover(HoverEventFilter::Click), RefAny::new(tap), on_page_tap)
-                })
-                .collect();
-        }
+        let pages = editor.page_doms_at(paginate::Pages::page_starts(&starts), 0, count).as_slice().to_vec();
         let o = FlowOptions {
             dom_id: ids::CANVAS.as_str().to_string(),
             paper_class: ids::SHEET.as_str().to_string(),
@@ -253,7 +240,16 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
             placeholder: String::new(),
             autofocus: autofocus && !preview,
         };
-        return flow::canvas_pages(pages, &o);
+        if !preview {
+            return flow::canvas_pages(pages, &o);
+        }
+        // A tap on a sheet of the preview leaves it. The sheet's box, margins included, takes the tap.
+        let data_of = |index: usize| {
+            let first = starts.get(index).map_or(0, |start| start.0 as usize);
+            let last = starts.get(index + 1).map_or(last_block, |start| start.0 as usize);
+            RefAny::new(PageTap { app: app.clone(), first, last: last.max(first) })
+        };
+        return flow::canvas_pages_clickable(pages, &o, &data_of, on_page_tap);
     }
     let pages = editor_at(app, doc, zoom, false).page_doms(vec![0u32], 0, 1);
     let page = pages.as_slice().first().cloned().unwrap_or_else(Dom::create_div);
