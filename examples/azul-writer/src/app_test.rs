@@ -49,6 +49,12 @@ fn the_ribbon_has_the_five_bands_of_the_card_after_file_and_every_tab_names_an_i
 }
 
 #[test]
+fn the_other_view_is_where_a_switch_goes() {
+    assert_eq!(View::Flow.other(), View::Pages);
+    assert_eq!(View::Pages.other(), View::Flow);
+}
+
+#[test]
 fn nothing_is_open_in_a_fresh_state() {
     let st = state();
     assert!(st.doc().is_none());

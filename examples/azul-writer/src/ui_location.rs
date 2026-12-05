@@ -46,15 +46,6 @@ pub(crate) fn where_text(st: &AppState) -> String {
     }
 }
 
-/// The view the other button of the band goes to.
-#[must_use]
-pub(crate) const fn other_view(view: View) -> View {
-    match view {
-        View::Flow => View::Pages,
-        View::Pages => View::Flow,
-    }
-}
-
 /// One button of the band: it runs `cmd`, a screen reader hears `name`. A `toggled` one is lit.
 fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: bool, phone: bool) -> Dom {
     band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, toggled, None, phone)

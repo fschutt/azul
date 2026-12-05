@@ -89,6 +89,15 @@ impl View {
         }
     }
 
+    /// The other view: where a switch from this one goes.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            View::Flow => View::Pages,
+            View::Pages => View::Flow,
+        }
+    }
+
     #[must_use]
     pub fn index(self) -> usize {
         VIEWS.iter().position(|v| *v == self).unwrap_or(0)

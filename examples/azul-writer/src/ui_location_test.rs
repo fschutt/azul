@@ -47,12 +47,6 @@ fn the_band_says_where_the_person_is_names_the_document_and_has_a_search_line() 
 }
 
 #[test]
-fn the_other_button_goes_to_the_view_that_is_not_shown() {
-    assert_eq!(other_view(View::Flow), View::Pages);
-    assert_eq!(other_view(View::Pages), View::Flow);
-}
-
-#[test]
 fn with_nothing_open_the_band_says_there_is_no_document() {
     crate::l10n::in_english();
     assert_eq!(where_text(&state()), "NO DOCUMENT");

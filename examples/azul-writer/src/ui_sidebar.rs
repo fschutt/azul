@@ -269,10 +269,7 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if event.kind == SidebarEventKind::QuickAction {
         if event.tag == VIEW_TAG {
-            let to = match data.downcast_ref::<AppState>().map(|st| st.view) {
-                Some(View::Flow) => View::Pages,
-                _ => View::Flow,
-            };
+            let to = data.downcast_ref::<AppState>().map_or(View::Pages, |st| st.view.other());
             return commands::run(&mut data, Command::View(to), &mut info);
         }
         return match Quick::of_tag(event.tag) {
