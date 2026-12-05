@@ -78,6 +78,7 @@ pub mod html;
 pub mod ids;
 pub mod imap_client;
 pub mod listing;
+mod mail_commands;
 pub mod pictures;
 pub mod sample;
 pub(crate) mod sample_showcase;
@@ -287,6 +288,9 @@ pub(crate) struct MailApp {
     pub(crate) sync: SyncState,
     /// A line for the user in the status bar (a saved setting, a refused action).
     pub(crate) notice: String,
+    /// What the phone's search line holds as typed: a search of the folder, or a "/" command
+    /// (`mail_commands`); `search` is the part of it that filters the list.
+    pub(crate) line: String,
     /// The Azlin accounts on a banned drive (ban contract v1), by account id: the banner over
     /// the account, and no sending from it.
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
@@ -523,6 +527,7 @@ impl MailApp {
             editor: None,
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
+            line: String::new(),
             azlin_bans: HashMap::new(),
             composes: Vec::new(),
             quitting: false,

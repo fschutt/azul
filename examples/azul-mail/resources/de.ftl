@@ -502,6 +502,7 @@ azmail-compose-tools = Nachrichtenwerkzeuge
 azmail-compose-formatting = Textformatierung
 azmail-compose-more-recipients = Cc und Bcc
 azmail-phone-commands = Nachrichtenbefehle
+azmail-command-unknown = Kein Befehl /{ $name }
 azmail-compose-link-address = Adresse:
 azmail-compose-insert-link = Link einfügen
 azmail-compose-save-question = Möchtest du die Änderungen an dieser Nachricht speichern?

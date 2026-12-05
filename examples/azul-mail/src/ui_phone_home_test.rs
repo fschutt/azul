@@ -26,3 +26,12 @@ fn the_big_line_is_the_subject_of_the_open_message_else_the_folder() {
     assert_eq!(big_line(Some(""), "Inbox"), "Inbox", "a message with no subject says the folder");
     assert_eq!(big_line(Some("   "), "Sent Items"), "Sent Items");
 }
+
+#[test]
+fn only_a_search_filters_the_list_a_command_or_nothing_does_not() {
+    assert_eq!(search_of("garden"), "garden");
+    assert_eq!(search_of("/reply"), "");
+    assert_eq!(search_of("  /archive now"), "");
+    assert_eq!(search_of(""), "");
+    assert_eq!(search_of("   "), "");
+}

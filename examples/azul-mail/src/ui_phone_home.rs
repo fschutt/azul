@@ -17,12 +17,15 @@
 //! tab's band and the chevron folds it away with the others.
 
 use azul::{
-    callbacks::{TextInputOnTextInputCallbackType, ToolbarOnEventCallbackType},
+    callbacks::{TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, ToolbarOnEventCallbackType},
+    dom::VirtualKeyCode,
     prelude::*,
     str::String as AzString,
     widgets::{OnTextInputReturn, TextInput, TextInputState, TextInputValid, Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
 };
 use azul_appkit::l10n::{label, t_args, Arg};
+
+use crate::mail_commands::{self, Line, Outcome};
 
 use crate::{
     ids, ui_location,
@@ -87,9 +90,10 @@ pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
         .with_child(line)
         .with_child(pen);
     let search = TextInput::create_search()
-        .with_text(s.search.as_str())
+        .with_text(s.line.as_str())
         .with_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
         .with_on_text_input(app.clone(), on_search as TextInputOnTextInputCallbackType)
+        .with_on_virtual_key_down(app.clone(), on_key as TextInputOnVirtualKeyDownCallbackType)
         .dom()
         .with_id(ids::SEARCH);
     let left = Dom::create_div()
@@ -150,18 +154,68 @@ extern "C" fn on_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEv
     }
 }
 
-/// The search field changed: the folder's list is searched, from its top.
+/// The part of what the line holds that searches the folder: the text of a search, nothing for a
+/// command or an empty line.
+#[must_use]
+pub(crate) fn search_of(line: &str) -> String {
+    match mail_commands::classify(line) {
+        Line::Search(text) => text.to_string(),
+        Line::Empty | Line::Command { .. } => String::new(),
+    }
+}
+
+/// The line changed: the folder is searched with the part that is a search, from its top, and a
+/// "/" command waits for Enter.
 extern "C" fn on_search(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let line = state.get_text().as_str().to_string();
     let update = with_app(&mut data, |s, _| {
-        s.search = state.get_text().as_str().to_string();
-        s.first_row = 0;
-        s.selection = azul::widgets::ListSelection::create();
-        s.rebuild_view();
+        let search = search_of(&line);
+        s.line = line;
+        if s.search != search {
+            s.search = search;
+            s.first_row = 0;
+            s.selection = azul::widgets::ListSelection::create();
+            s.rebuild_view();
+        }
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing);
     OnTextInputReturn {
         update,
+        valid: TextInputValid::Yes,
+    }
+}
+
+/// Enter in the line runs the "/" command it holds, on the open message; an unknown name says so.
+extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    let enter = matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter));
+    let line = state.get_text().as_str().to_string();
+    let Line::Command { name, .. } = mail_commands::classify(&line) else {
+        return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
+    };
+    if !enter {
+        return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
+    }
+    info.stop_propagation();
+    let Some(command) = mail_commands::find(name) else {
+        let update = with_app(&mut data, |s, _| {
+            s.notice = t_args("azmail-command-unknown", &[("name", Arg::from(name))]);
+            Update::RefreshDom
+        })
+        .unwrap_or(Update::DoNothing);
+        return OnTextInputReturn { update, valid: TextInputValid::Yes };
+    };
+    // the line is spent: the command runs on the open message
+    let _ = with_app(&mut data, |s, _| {
+        s.line.clear();
+        s.search.clear();
+    });
+    let update = match command.outcome {
+        Outcome::Do(action) => ui_main::run_action(&mut data, &mut info, action),
+    };
+    OnTextInputReturn {
+        update: if matches!(update, Update::DoNothing) { Update::RefreshDom } else { update },
         valid: TextInputValid::Yes,
     }
 }

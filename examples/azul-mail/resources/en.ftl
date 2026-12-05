@@ -502,6 +502,7 @@ azmail-compose-tools = Message tools
 azmail-compose-formatting = Text formatting
 azmail-compose-more-recipients = Cc and Bcc
 azmail-phone-commands = Message commands
+azmail-command-unknown = No command /{ $name }
 azmail-compose-link-address = Address:
 azmail-compose-insert-link = Insert Link
 azmail-compose-save-question = Do you want to save changes to this message?
