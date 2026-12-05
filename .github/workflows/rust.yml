@@ -1902,14 +1902,20 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true' && matrix.use_cross
         env:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
-        run: cross build --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist"
+        run: |
+          # The shared and the static library are built apart (see build_lib).
+          cross rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type cdylib --crate-type rlib
+          cross rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type staticlib
 
       - name: Build natively (Windows/macOS cross-arch)
         if: steps.cache-valid.outputs.skip != 'true' && !matrix.use_cross
         env:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target || '' }}
-        run: cargo build --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist"
+        run: |
+          # The shared and the static library are built apart (see build_lib).
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type cdylib --crate-type rlib
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type staticlib
 
       - name: Strip static lib (bitcode + debug)
         if: steps.cache-valid.outputs.skip != 'true' && (success() || matrix.experimental)
@@ -2941,9 +2947,18 @@ jobs:
             fi
           done
 
-      - name: Build DLL (for C/C++ examples)
+      # The shared and the static library are built apart. With the crate types cdylib, staticlib and rlib in one run,
+      # rustc exports every public Rust function of every crate, and an archive has no link step to drop them again:
+      # libazul.a was 280 MB, built alone it is 197 MB (Linux, 2026-12-05). The shared library keeps the rlib next to the
+      # cdylib: without it LLVM inlines and specialises more, and libazul.so is 9 MB larger. Together both builds take
+      # as long as the one did.
+      - name: Build the shared library (for C/C++ examples)
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --profile prod-release -p azul-dll --features="dist"
+        run: cargo rustc --profile prod-release -p azul-dll --features="dist" --lib --crate-type cdylib --crate-type rlib
+
+      - name: Build the static library
+        if: steps.cache-valid.outputs.skip != 'true'
+        run: cargo rustc --profile prod-release -p azul-dll --features="dist" --lib --crate-type staticlib
 
       - name: Strip static lib (.a/.lib)
         if: steps.cache-valid.outputs.skip != 'true'
@@ -3118,8 +3133,9 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         shell: bash
         run: |
-          cargo build --profile prod-release -p azul-dll \
-            --features build-dll,debug-server --target-dir target/azuldbg
+          # Only the shared library ships: no archive is built (the rlib stays, see build_lib).
+          cargo rustc --profile prod-release -p azul-dll \
+            --features build-dll,debug-server --target-dir target/azuldbg --lib --crate-type cdylib --crate-type rlib
           SRC=target/azuldbg/prod-release
           DST=dist-dbg
           mkdir -p "$DST"
@@ -4725,14 +4741,20 @@ jobs:
         run: |
           # prod-release, as the desktop libraries: thin LTO drops what no C function reaches. The same
           # arm64 libazul.so was 45 MB and its libazul.a 186 MB under `release` (2026-12-05).
-          cargo ndk -t ${{ matrix.abi }} --platform 24 build --profile prod-release -p azul-dll \
-            --no-default-features --features "$MOBILE_FEATURES,android-activity"
+          # The shared and the static library are built apart (see build_lib).
+          cargo ndk -t ${{ matrix.abi }} --platform 24 rustc --profile prod-release -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES,android-activity" --lib --crate-type cdylib --crate-type rlib
+          cargo ndk -t ${{ matrix.abi }} --platform 24 rustc --profile prod-release -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES,android-activity" --lib --crate-type staticlib
 
       - name: Build libazul (iOS)
         if: steps.cache-valid.outputs.skip != 'true' && startsWith(matrix.label, 'ios')
         run: |
-          cargo build --profile prod-release --target ${{ matrix.target }} -p azul-dll \
-            --no-default-features --features "$MOBILE_FEATURES"
+          # The shared and the static library are built apart (see build_lib).
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES" --lib --crate-type cdylib --crate-type rlib
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES" --lib --crate-type staticlib
 
       - name: Collect libazul + minimal link stubs
         shell: bash
