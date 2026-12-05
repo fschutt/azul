@@ -1,0 +1,57 @@
+# The planned API of the Sync SDK, in one place.
+#
+# Every example on the Sync SDK page is printed from this file and from use_cases.txt. A new
+# function, a renamed type or a changed argument is one edit here. The build fails when a use case
+# calls something that is not listed.
+#
+# Lines:
+#   enum <Name> <Variant> <Variant> ...
+#   class <Name>
+#     field <name> <string|u64>
+#     static <name>(<arg>: <type>, ...) -> <return>      a function of the type, no receiver
+#     method <name>(<arg>: <type>, ...) -> <return>      a method of a value
+# Types of an argument: string, u64 or the name of an enum.
+# Returns: unit, a class name, or "list <class>". A trailing "!" means the call can fail with a
+# StorageError.
+
+enum LinkAccess ReadOnly ReadWrite
+enum SpaceRole Reader Writer Admin
+enum SyncMode TwoWay UploadOnly DownloadOnly
+
+class StorageError
+  field message string
+
+class FileInfo
+  field path string
+  field size u64
+
+class StorageBytes
+  field size u64
+
+class ShareLink
+  field url string
+
+class SyncStatus
+  field pending u64
+  field conflicts u64
+
+class SyncFolder
+  method status() -> SyncStatus
+
+class StorageLog
+  method append(line: string) -> unit!
+
+class StorageSpace
+  method put_file(local_path: string, path: string) -> FileInfo!
+  method read_range(path: string, offset: u64, length: u64) -> StorageBytes!
+  method list(prefix: string) -> list FileInfo!
+  method restore_as_of(path: string, time: string) -> FileInfo!
+  method open_log(name: string) -> StorageLog!
+  method create_link(path: string, access: LinkAccess) -> ShareLink!
+  method grant(principal: string, role: SpaceRole) -> unit!
+  method add_sync_folder(local_path: string, path: string, mode: SyncMode) -> SyncFolder!
+
+class StorageClient
+  static connect(profile: string) -> StorageClient!
+  method open_space(name: string) -> StorageSpace!
+  method create_space(name: string) -> StorageSpace!
