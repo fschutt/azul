@@ -74,6 +74,8 @@ pub enum Refusal {
     Bomb { name: String },
     /// The zip is a package of another kind than the one asked for (a workbook given as a document).
     WrongKind { found: Kind },
+    /// A sheet of the workbook names a part that the file does not have.
+    SheetMissing,
 }
 
 impl Refusal {
@@ -91,6 +93,7 @@ impl Refusal {
             Self::TotalTooLarge { .. } => "kit-office-refuse-total-large",
             Self::Bomb { .. } => "kit-office-refuse-bomb",
             Self::WrongKind { .. } => "kit-office-refuse-wrong-kind",
+            Self::SheetMissing => "kit-office-refuse-sheet-missing",
         }
     }
 
@@ -106,7 +109,7 @@ impl Refusal {
             Self::TotalTooLarge { max } => vec![("max", mib(*max))],
             Self::Bomb { name } => vec![("part", name.clone())],
             Self::WrongKind { found } => vec![("found", found.name().to_string())],
-            Self::Empty | Self::OleContainer | Self::NotAZip => Vec::new(),
+            Self::Empty | Self::OleContainer | Self::NotAZip | Self::SheetMissing => Vec::new(),
         }
     }
 }

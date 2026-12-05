@@ -72,3 +72,20 @@ fn an_element_is_found_by_its_whole_name() {
     assert_eq!(find_element("<cellStyles count=\"1\"/>", "cellStyles"), Some(0));
     assert_eq!(find_element("<a><cellXfs>", "cellXfs"), Some(3));
 }
+
+#[test]
+fn a_sheet_that_names_a_missing_part_is_refused_before_the_importer_panics() {
+    let workbook = "<workbook><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"B\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>";
+    let rels = |ids: &[&str]| {
+        let items: String = ids.iter().map(|id| format!("<Relationship Id=\"{id}\" Target=\"worksheets/{id}.xml\"/>")).collect();
+        format!("<Relationships>{items}</Relationships>")
+    };
+    let whole = zip_of(&[("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", &rels(&["rId1", "rId2"]))]);
+    assert_eq!(check_sheets(&whole), Ok(()));
+    let broken = zip_of(&[("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", &rels(&["rId1"]))]);
+    assert_eq!(check_sheets(&broken), Err(Refusal::SheetMissing));
+    assert_eq!(check_sheets(&zip_of(&[("xl/workbook.xml", workbook)])), Err(Refusal::SheetMissing), "no relationships at all");
+    assert_eq!(check_sheets(b"not a zip"), Ok(()), "the importer says what is wrong with it");
+    assert_eq!(attribute("<sheet name=\"A\" r:id=\"rId9\"/>", "r:id"), Some("rId9"));
+    assert_eq!(attribute("<sheet name=\"A\"/>", "r:id"), None);
+}

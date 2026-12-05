@@ -1207,6 +1207,7 @@ static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
 fn checked_xlsx(bytes: &[u8]) -> Result<azoffice::report::Report, Text> {
     let package = azoffice::package::open(bytes, &WORKBOOK_LIMITS)
         .and_then(|p| p.expect(azoffice::package::Kind::Xlsx))
+        .and_then(|p| azoffice::xlsx::check_sheets(bytes).map(|()| p))
         .map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
     Ok(azoffice::report::xlsx(&package, &[]))
 }

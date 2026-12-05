@@ -10,7 +10,7 @@ use std::io::{Cursor, Write};
 
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::package::read_part;
+use crate::package::{read_part, Refusal};
 
 /// The collections of a style sheet in the order the schema asks for, each with the entry that stands in for a missing one.
 static COLLECTIONS: [(&str, &str); 8] = [
@@ -58,6 +58,40 @@ fn repaired_styles(xml: &str) -> Option<String> {
         changed = true;
     }
     changed.then_some(out)
+}
+
+/// The value of the attribute `name` in the start tag `tag` (`<sheet name="A" r:id="rId1"/>`).
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let from = tag.find(&key)? + key.len();
+    let to = tag[from..].find('"')?;
+    Some(&tag[from..from + to])
+}
+
+/// Whether every sheet of the workbook names a part the file has. IronCalc's importer indexes the relationships by the sheet's `r:id`
+/// and panics on one that is not there.
+///
+/// # Errors
+/// [`Refusal::SheetMissing`] for a sheet whose relationship is not in `xl/_rels/workbook.xml.rels`.
+pub fn check_sheets(bytes: &[u8]) -> Result<(), Refusal> {
+    let Some(workbook) = read_part(bytes, "xl/workbook.xml", STYLES_BYTES) else {
+        // a package without a workbook part is refused by the importer's own error
+        return Ok(());
+    };
+    let workbook = String::from_utf8_lossy(&workbook);
+    let rels = read_part(bytes, "xl/_rels/workbook.xml.rels", STYLES_BYTES).map(|r| String::from_utf8_lossy(&r).into_owned()).unwrap_or_default();
+    let mut rest: &str = &workbook;
+    while let Some(at) = rest.find("<sheet ") {
+        let tag_end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
+        let tag = &rest[at..tag_end];
+        if let Some(id) = attribute(tag, "r:id") {
+            if !rels.contains(&format!("Id=\"{id}\"")) {
+                return Err(Refusal::SheetMissing);
+            }
+        }
+        rest = &rest[tag_end..];
+    }
+    Ok(())
 }
 
 /// The workbook at `bytes` with its style sheet repaired; `None` when nothing needs it, the file is no zip, or the style sheet is missing

@@ -306,6 +306,7 @@ kit-office-refuse-part-large = One part of the file ({ $part }) is larger than t
 kit-office-refuse-total-large = Unpacked, the file is larger than the { $max } MiB this app opens.
 kit-office-refuse-bomb = One part of the file ({ $part }) unpacks to an unreasonable size. The app did not open it.
 kit-office-refuse-wrong-kind = This is a { $found } file, not the kind this app opens.
+kit-office-refuse-sheet-missing = A sheet of this workbook points to a part that is not in the file, so the file is damaged.
 kit-office-lost-intro = Not kept from this file: { $list }.
 kit-office-lost-notes = { $count ->
     [one] 1 footnote or endnote
