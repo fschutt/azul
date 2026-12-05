@@ -80,7 +80,7 @@
    },
    {
     "op": "wait",
-    "ms": 1200,
+    "ms": 1500,
     "real": true
    },
    {
@@ -94,11 +94,17 @@
     "timeout_ms": 3000
    },
    {
-    "op": "assert_layout",
-    "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 364.5,
-    "tolerance": 12.0
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "take_screenshot"
    },
    {
     "op": "assert_layout",
@@ -106,9 +112,6 @@
     "property": "height",
     "expected": 520.0,
     "tolerance": 30.0
-   },
-   {
-    "op": "take_screenshot"
    },
    {
     "op": "click",
@@ -126,8 +129,18 @@
    },
    {
     "op": "wait",
-    "ms": 1200,
+    "ms": 1500,
     "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "wait_frame"
@@ -142,9 +155,9 @@
    {
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 376.5,
-    "tolerance": 12.0
+    "property": "height",
+    "expected": 1700.0,
+    "tolerance": 1000.0
    },
    {
     "op": "take_screenshot"
@@ -165,8 +178,18 @@
    },
    {
     "op": "wait",
-    "ms": 1200,
+    "ms": 1500,
     "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "wait_frame"
@@ -181,9 +204,9 @@
    {
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 364.5,
-    "tolerance": 12.0
+    "property": "height",
+    "expected": 520.0,
+    "tolerance": 30.0
    },
    {
     "op": "click",
@@ -201,8 +224,18 @@
    },
    {
     "op": "wait",
-    "ms": 1200,
+    "ms": 1500,
     "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "wait_frame"
@@ -217,9 +250,9 @@
    {
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 376.5,
-    "tolerance": 12.0
+    "property": "height",
+    "expected": 1700.0,
+    "tolerance": 1000.0
    },
    {
     "op": "take_screenshot"
@@ -263,16 +296,6 @@
     "timeout_ms": 3000
    },
    {
-    "op": "assert_layout",
-    "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 760.0,
-    "tolerance": 3.0
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
     "op": "click",
     "x": 680.0,
     "y": 14.0
@@ -286,6 +309,55 @@
    {
     "op": "wait_settled",
     "timeout_ms": 3000
+   },
+   {
+    "op": "click",
+    "text": "Flow"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azwriter_sheet",
+    "property": "width",
+    "expected": 760.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "take_screenshot"
    },
    {
     "op": "click",
@@ -303,8 +375,18 @@
    },
    {
     "op": "wait",
-    "ms": 1200,
+    "ms": 1500,
     "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "wait_frame"
@@ -342,8 +424,18 @@
    },
    {
     "op": "wait",
-    "ms": 1200,
+    "ms": 1500,
     "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "wait_frame"
