@@ -209,7 +209,8 @@ pub fn pptx(bytes: &[u8], package: &Package, kept: &[Feature]) -> Report {
     for entry in package.entries.iter().filter(|e| e.name.starts_with("ppt/slides/slide") && e.name.ends_with(".xml")) {
         let slide = main_part(bytes, &entry.name);
         animations += usize::from(count_marker(&slide, b"<p:timing") > 0);
-        transitions += usize::from(count_marker(&slide, b"<p:transition") > 0);
+        // a fade, a push and a wipe are kept (`pptx::transition_in`); any other transition is lost
+        transitions += usize::from(count_marker(&slide, b"<p:transition") > 0 && crate::pptx::transition_in(&slide).is_none());
     }
     r.add(Feature::Animations, animations, kept);
     r.add(Feature::Transitions, transitions, kept);

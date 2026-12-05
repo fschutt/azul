@@ -64,8 +64,9 @@ fn a_workbook_and_a_deck_report_their_parts() {
     assert_eq!((r.count(Feature::Charts), r.count(Feature::PivotTables), r.count(Feature::CellNotes), r.count(Feature::Drawings)), (2, 1, 1, 1));
     let deck = zip_of(&[
         ("ppt/presentation.xml", b"<p/>"),
-        ("ppt/slides/slide1.xml", b"<p:sld><p:transition/><p:timing/></p:sld>"),
-        ("ppt/slides/slide2.xml", b"<p:sld/>"),
+        ("ppt/slides/slide1.xml", b"<p:sld><p:transition><p:cover/></p:transition><p:timing/></p:sld>"),
+        ("ppt/slides/slide2.xml", b"<p:sld><p:transition><p:fade/></p:transition></p:sld>"),
+        ("ppt/slides/slide3.xml", b"<p:sld/>"),
         ("ppt/media/media1.mp4", b"x"),
         ("ppt/media/image1.png", b"x"),
     ]);

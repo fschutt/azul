@@ -17,9 +17,17 @@ publish = false
 # The package container. Deflate only, the same features IronCalc and azul-doc use (one zip in the lock file).
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 
-# Reads Word, Excel and PowerPoint files into a typed intermediate representation: MIT or Apache-2.0, on crates.io, bounded by limits (see the spike in
-# tools/office_io_spike for how it fared on 2 100 real files and 160 hostile ones).
-office_oxide = { version = "=0.1.17", default-features = false }
+# Word files in: office_oxide reads them into a semantic intermediate representation (headings, lists, tables, runs): MIT or Apache-2.0, on crates.io, bounded by
+# limits. Off by default; AzWriter turns it on.
+office_oxide = { version = "=0.1.17", optional = true }
+# PowerPoint files in: the viewer's parser resolves masters, layouts and groups into shapes with their places (git, pinned; the model crates are not on
+# crates.io). Off by default; AzShow turns it on.
+pptx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", default-features = false, optional = true }
+pptx-model = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", optional = true }
+
+[features]
+docx = ["dep:office_oxide"]
+pptx = ["dep:pptx-parser", "dep:pptx-model"]
 
 [lib]
 name = "azoffice"

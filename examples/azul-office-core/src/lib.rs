@@ -13,6 +13,7 @@
 //! Every function takes bytes and returns bytes or a value; none touches a file, none panics on a hostile file.
 
 pub mod docx;
+#[cfg(feature = "docx")]
 pub mod docx_read;
 pub mod package;
 pub mod pptx;
