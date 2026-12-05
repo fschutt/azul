@@ -395,7 +395,12 @@ fn arm(
 
     // Only the plain shapes: `<external>::name(a, b)` and `object.name(a, b)`.
     let body = f["fn_body"].as_str()?;
-    let returns = f["returns"]["type"].as_str()?;
+    // A constructor that api.json gives no `returns` (autofix writes none) returns its class.
+    let returns = match f["returns"]["type"].as_str() {
+        Some(returns) => returns,
+        None if constructor => class.name,
+        None => return None,
+    };
     if returns != class.name && returns != "Dom" {
         return None;
     }

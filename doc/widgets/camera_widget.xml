@@ -1,5 +1,4 @@
 <widget class="CameraWidget">
-  <live reason="It shows a live camera, so the page makes no picture and opens no camera."/>
   <field name="config">
     <widgets:camera-config facing="Front" width="1280" height="720" fps="30"/>
   </field>

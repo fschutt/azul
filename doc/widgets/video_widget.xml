@@ -1,5 +1,4 @@
 <widget class="VideoWidget">
-  <live reason="It plays a video, so the page makes no picture and decodes no video."/>
   <field name="config">
     <widgets:video-config path="clip.mp4" autoplay="false" looping="true"/>
   </field>
