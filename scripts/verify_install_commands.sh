@@ -224,6 +224,8 @@ resolve_from_digests() { # $1 channel, $2 digest file -> sets ENTRY_PATH/ENTRY_S
 
 await_published_bytes() { # $1 channel
   local ch="$1" url="$BASE/$ENTRY_PATH" tmp got started deadline
+  # The digest file names the file in the staged site. The archive of the bindings is on the Release.
+  [ "$ch" = bindings ] && url="$(on_release "$(basename "$ENTRY_PATH")")"
   tmp="$(mktemp)"
   started="$(date +%s)"
   deadline=$(( started + FRESHNESS_TIMEOUT ))
@@ -281,6 +283,10 @@ e2e_run() { # $1 label, $2.. command — runs it headless through the counter sc
   note "$label: counter e2e passed"
 }
 rel() { printf '%s/ui/release/%s/%s' "$BASE" "$VERSION" "$1"; }
+# The binding archives sit on the GitHub Release, not on Pages (is_large() in deploy.rs, the LARGE
+# collector in rust.yml). AZUL_RELEASE_BASE points a staging run at another place.
+# The base is read at the call, because main() sets VERSION after this line.
+on_release() { printf '%s/%s' "${AZUL_RELEASE_BASE:-https://github.com/fschutt/azul/releases/download/$VERSION}" "$1"; }
 fetch() { # $1 url [$2 out] — the docs say `curl -O` / `curl -LO`; same thing, failing loudly
   if [ -n "${2:-}" ]; then run curl -fsSL --retry 3 -o "$2" "$1"; else run curl -fsSL --retry 3 -O "$1"; fi \
     || fail "${CHANNEL:-verify}: cannot download $1"
@@ -611,7 +617,7 @@ PY
   local line key tgz listing p missing n=0
   while IFS= read -r line; do
     key="${line%%	*}"; tgz="azul-$key-$VERSION.tar.gz"
-    fetch "$(rel "$tgz")"
+    fetch "$(on_release "$tgz")"
     listing="$(tar tzf "$tgz")" || fail "bindings: $tgz is not a readable tar.gz"
     missing=""
     for p in $(printf '%s' "${line#*	}" | tr '\t' ' '); do
@@ -627,7 +633,7 @@ PY
     [ -z "$missing" ] || fail "bindings: $tgz lacks what api.json's bundle map promises:$missing"
     n=$((n+1)); note "$tgz: $(printf '%s\n' "$listing" | wc -l | tr -d ' ') files, every mapped path present"
   done <<< "$plan"
-  fetch "$(rel "bindings-$VERSION.tar.gz")"
+  fetch "$(on_release "bindings-$VERSION.tar.gz")"
   listing="$(tar tzf "bindings-$VERSION.tar.gz")" || fail "bindings: bindings-$VERSION.tar.gz is not a readable tar.gz"
   for p in "bindings-$VERSION/api.json" "bindings-$VERSION/azul.h" "bindings-$VERSION/rust/azul-rust-$VERSION/Cargo.toml" "bindings-$VERSION/java/App.java"; do
     printf '%s\n' "$listing" | grep -qx "$p" || fail "bindings: bindings-$VERSION.tar.gz lacks $p"

@@ -191,5 +191,53 @@ class CheckTest(unittest.TestCase):
             self.assertNotIn(old, source)
 
 
+class ReleaseUrlContract(unittest.TestCase):
+    """A download URL names the place the file is: Pages or the GitHub Release, as the collector says."""
+
+    GH = "https://github.com/fschutt/azul/releases/download/$VERSION"
+
+    @classmethod
+    def setUpClass(cls):
+        workflow = (REAL_ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8")
+        cls.moves, cls.keeps = pf.collector_patterns(workflow)
+
+    def problems(self, text):
+        return pf.release_url_problems(text, "t", self.moves, self.keeps)
+
+    def test_the_collector_moves_the_archives_and_the_single_file_bindings(self):
+        for name in ("bindings-0.2.0.tar.gz", "azul-java.zip", "azul-cpp-0.2.0.tar.gz", "azul.js", "Azul.kt",
+                     "Azul.php", "libazul.a", "examples.zip"):
+            self.assertTrue(pf.collector_moves(name, self.moves, self.keeps), name)
+
+    def test_the_collector_keeps_the_crate_the_pinned_libraries_and_the_hello_worlds(self):
+        for name in ("azul-rust-0.2.0.tar.gz", "libazul.so", "azul.dll", "azul.dll.lib", "azul.h", "azul.lua",
+                     "hello-world.cs", "api.json", "azul-0.2.0.crate"):
+            self.assertFalse(pf.collector_moves(name, self.moves, self.keeps), name)
+
+    def test_a_pages_url_of_a_moved_file_is_a_problem(self):
+        self.assertEqual(len(self.problems("curl -LO $HOSTNAME/ui/release/$VERSION/azul-go-$VERSION.tar.gz")), 1)
+        self.assertEqual(len(self.problems("curl -O https://azul.rs/ui/release/0.2.0/azul.js")), 1)
+        self.assertEqual(len(self.problems("curl -LO %HOSTNAME%/ui/release/%VERSION%/azul-smalltalk-%VERSION%.tar.gz")), 1)
+
+    def test_a_pages_url_of_a_kept_file_is_fine(self):
+        for url in ("$HOSTNAME/ui/release/$VERSION/libazul.so", "$HOSTNAME/ui/release/$VERSION/azul-rust-$VERSION.tar.gz",
+                    "$HOSTNAME/ui/release/$VERSION/hello-world.cs", "$HOSTNAME/ui/release/$VERSION/azul/azul.jl"):
+            self.assertEqual(self.problems(f"curl -O {url}"), [], url)
+
+    def test_a_release_url_of_a_moved_file_is_fine_and_of_a_kept_file_is_a_problem(self):
+        self.assertEqual(self.problems(f"curl -LO {self.GH}/azul-go-$VERSION.tar.gz"), [])
+        self.assertEqual(self.problems(f"curl -LO {self.GH}/azul.js"), [])
+        self.assertEqual(self.problems(f"curl -LO {self.GH}/libazul-android-arm64.a.tar.gz"), [])
+        self.assertEqual(len(self.problems(f"curl -LO {self.GH}/azul-rust-$VERSION.tar.gz")), 1)
+        self.assertEqual(len(self.problems(f"curl -LO {self.GH}/libazul.so")), 1)
+
+    def test_the_tree_holds_the_contract(self):
+        pf.FAILURES.clear()
+        pf.check_release_urls()
+        failures = [f for f in pf.FAILURES if f.startswith("[release-urls]")]
+        pf.FAILURES.clear()
+        self.assertEqual(failures, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

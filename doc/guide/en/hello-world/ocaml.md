@@ -40,7 +40,7 @@ To get started, download the bundle, use `opam` to install its dependencies nati
 
 ```sh
 mkdir -p my_app && cd my_app
-curl -LO https://azul.rs/ui/release/$VERSION/azul-ocaml-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-ocaml-$VERSION.tar.gz
 tar xzf azul-ocaml-$VERSION.tar.gz
 
 # Automatically installs ctypes, ctypes-foreign, and dune

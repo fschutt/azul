@@ -1861,6 +1861,45 @@ const PAGES_PINNED: &[&str] = &[
     "azul.dll.lib",
 ];
 
+/// Single-file bindings that live on the GitHub Release only.
+///
+/// The install steps fetch the first eleven with `curl -LO` from the Release. Nothing fetches the rest:
+/// the per-language archive holds them, and the guides build from the archive.
+/// Every name here is one file in the top level of `release/{version}/`.
+/// The LARGE collector of rust.yml names the same files.
+static RELEASE_ONLY_BINDINGS: &[&str] = &[
+    "azul.js",
+    "Azul.kt",
+    "azul.pas",
+    "azul.d",
+    "azul.bi",
+    "azul.rkt",
+    "azul.nim",
+    "azul.cpy",
+    "azul.a68",
+    "azul.reds",
+    "azul.rb",
+    "Azul.php",
+    "azul.lisp",
+    "azul_cffi.lua",
+    "azul.zig",
+    "Azul.st",
+    "azul.ads",
+    "azul.adb",
+    "Azul.bas",
+    "Azul.pm",
+];
+
+/// The archives of the bindings: `bindings-<version>.tar.gz` holds every binding, and
+/// `azul-<key>-<version>.tar.gz` holds one language. `azul-java.zip` is the Java sources.
+/// The `azul` crate (`azul-rust-<version>.tar.gz`) stays on Pages: a cargo route reads it there.
+fn is_binding_archive(basename: &str) -> bool {
+    let tarball = basename.ends_with(".tar.gz");
+    (tarball && basename.starts_with("bindings-"))
+        || (tarball && basename.starts_with("azul-") && !basename.starts_with("azul-rust-"))
+        || basename == "azul-java.zip"
+}
+
 /// Is `filename` a LARGE asset that must be hosted on the GitHub Release rather
 /// than bundled into the GitHub Pages site?
 ///
@@ -1878,9 +1917,12 @@ const PAGES_PINNED: &[&str] = &[
 /// `.dll`, `.pyd`), system packages (`.deb`, `.rpm`), plus `examples.zip` and
 /// `guide.pdf` by name.
 ///
+/// The archives of the bindings and the single-file bindings are LARGE too
+/// ([`is_binding_archive`], [`RELEASE_ONLY_BINDINGS`]).
+///
 /// Everything else stays SMALL and on Pages: the pinned libs above, the C/C++
-/// headers, `api.json`, `azul-java.zip`, the per-language binding sources, the
-/// `LICENSE-*.txt` files, `statistics/`, `coverage/`.
+/// headers, `api.json`, the `azul` crate, the bindings that sit in a sub directory,
+/// the `LICENSE-*.txt` files, `statistics/`, `coverage/`.
 ///
 /// `demos/<file>` and `mobile-apps/<file>` are LARGE as well, but nothing is stored under those
 /// paths any more: they are only the NAMES the Demos table of the release page builds its links
@@ -1915,8 +1957,14 @@ pub(crate) fn is_large(filename: &str) -> bool {
     // with the rest of the large build output (2026-09-08: the Pages artifact
     // reached 917 MB against a 900 MB gate and GitHub's 1 GB hard cap, and
     // these two are 24 MB of it).
-    filename.ends_with(".cs")
+    //
+    // The binding archives and the single-file bindings follow them (2026-12-05: the Pages
+    // artifact was 1.4 GB against the 1 GB cap, and these are 150 MB of it). The install
+    // steps and the guides name the Release for them, and rust.yml's contracts keep it so.
+    basename == "Azul.cs"
         || filename.ends_with(".psm1")
+        || is_binding_archive(basename)
+        || (!filename.contains('/') && RELEASE_ONLY_BINDINGS.contains(&basename))
         || filename.ends_with(".lib")
         || filename.ends_with(".so")
         || filename.contains(".so.")
@@ -2999,6 +3047,97 @@ mod tests {
         let plain = generate_nfpm_yaml_content("0.2.0", &crate::api::PackageConfig::default());
         assert!(plain.contains("\nrpm:\n  compression: xz\n"), "{plain}");
         assert!(!plain.contains("group:"), "{plain}");
+    }
+
+    /// The names the LARGE collector in rust.yml moves, and the names it keeps.
+    /// It reads the `-name '...'` patterns of the `find` between `LARGE=()` and `UPLOADED_NAMES=()`.
+    fn collector_patterns() -> (Vec<String>, Vec<String>) {
+        let yml = include_str!("../../../.github/workflows/rust.yml");
+        let start = yml.find("LARGE=()").expect("the LARGE collector in rust.yml");
+        let end = start + yml[start..].find("UPLOADED_NAMES=()").expect("the end of the collector");
+        let (mut moves, mut keeps) = (Vec::new(), Vec::new());
+        for line in yml[start..end].lines() {
+            let mut rest = line;
+            while let Some(at) = rest.find("-name '") {
+                let after = &rest[at + "-name '".len()..];
+                let Some(close) = after.find('\'') else { break };
+                let pattern = after[..close].to_string();
+                if rest[..at].trim_end().ends_with('!') {
+                    keeps.push(pattern);
+                } else {
+                    moves.push(pattern);
+                }
+                rest = &after[close + 1..];
+            }
+        }
+        (moves, keeps)
+    }
+
+    /// A glob with `*` only, as `find -name` reads the patterns of the collector.
+    fn glob(pattern: &[u8], name: &[u8]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some((b'*', rest)) => (0..=name.len()).any(|i| glob(rest, &name[i..])),
+            Some((c, rest)) => name.first() == Some(c) && glob(rest, &name[1..]),
+        }
+    }
+
+    /// `is_large` decides where a link points, the collector decides where the file ends up.
+    /// A disagreement is a 404, so every top-level name of the release dir that either one knows
+    /// must get the same answer from both.
+    #[test]
+    fn the_collector_of_rust_yml_and_is_large_name_the_same_files() {
+        let (moves, keeps) = collector_patterns();
+        assert!(moves.len() > 30 && !keeps.is_empty(), "{moves:?} {keeps:?}");
+        let mut names: Vec<String> = BINDING_FILES
+            .iter()
+            .map(|b| b.dst)
+            .filter(|dst| !dst.contains('/'))
+            .map(String::from)
+            .collect();
+        names.extend(RELEASE_ONLY_BINDINGS.iter().map(|n| n.to_string()));
+        names.extend(PAGES_PINNED.iter().map(|n| n.to_string()));
+        for fixed in [
+            "azul.h", "azul11.hpp", "api.json", "examples.zip", "guide.pdf", "Azul.cs", "Azul.psm1",
+            "libazul.linux.a", "azul.cpython.so", "azul.lib", "azul_0.2.0_amd64.deb",
+            "azul-0.2.0-1.x86_64.rpm", "azul-0.2.0.crate", "azul-rust-0.2.0.tar.gz",
+            "bindings-0.2.0.tar.gz", "azul-java.zip", "azul-cpp-0.2.0.tar.gz",
+            "azul-haskell-0.2.0.tar.gz", "azul-powershell-0.2.0.tar.gz", "hello-world.cs",
+            "azul.lua", "azul.gemspec", "shard.yml",
+        ] {
+            names.push(fixed.to_string());
+        }
+        for name in &names {
+            let moved = moves.iter().any(|p| glob(p.as_bytes(), name.as_bytes()))
+                && !keeps.iter().any(|p| glob(p.as_bytes(), name.as_bytes()));
+            assert_eq!(
+                moved,
+                is_large(name),
+                "{name}: the collector in rust.yml and is_large() disagree"
+            );
+        }
+    }
+
+    /// The archives of the bindings go to the Release, the `azul` crate stays on Pages.
+    #[test]
+    fn the_binding_archives_link_to_the_release_and_the_crate_to_pages() {
+        let base = "https://github.com/fschutt/azul/releases/download/0.2.0";
+        for name in [
+            "bindings-0.2.0.tar.gz",
+            "azul-java.zip",
+            "azul-cpp-0.2.0.tar.gz",
+            "azul-go-0.2.0.tar.gz",
+            "azul.js",
+            "Azul.kt",
+            "Azul.php",
+        ] {
+            assert_eq!(asset_url("0.2.0", name), format!("{base}/{name}"));
+        }
+        for name in ["azul-rust-0.2.0.tar.gz", "azul-0.2.0.crate", "azul.lua", "azul.h", "api.json"] {
+            assert_eq!(asset_url("0.2.0", name), format!("{HTML_ROOT}/release/0.2.0/{name}"));
+        }
+        // a single-file binding in a sub directory is not collected, so it stays on Pages
+        assert!(!is_large("lib/azul.cr") && !is_large("azul/azul.jl"));
     }
 
     /// The Go package ships as a directory copied by glob — every `*.go` the

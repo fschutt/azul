@@ -145,6 +145,7 @@ jobs:
       - name: Tests of the link pruning, of the release contracts and of the Android and iOS gates
         run: >-
           python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_preflight_contracts.py
+          && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
 
       - name: Public tree (no credentials, no agent notes)
@@ -5194,6 +5195,7 @@ jobs:
             scripts/build_registry_mirrors.sh
             scripts/verify_install_commands.sh
             scripts/prune_dead_release_links.py
+            scripts/check_documented_downloads.py
             scripts/publish_upstream.sh
             scripts/dependency-justifications.toml
           sparse-checkout-cone-mode: false
@@ -6001,7 +6003,14 @@ jobs:
                    -o -name '*.deb' -o -name '*.rpm' -o -name '*.whl' -o -name '*.nupkg' \
                    -o -name '*.gem' -o -name '*.jar' -o -name '*.tgz' \
                    -o -name 'Azul.cs' -o -name '*.psm1' \
-                   -o -name 'examples.zip' -o -name 'guide.pdf' \) \
+                   -o -name 'examples.zip' -o -name 'guide.pdf' \
+                   -o -name 'bindings-*.tar.gz' -o -name 'azul-java.zip' \
+                   -o \( -name 'azul-*.tar.gz' ! -name 'azul-rust-*.tar.gz' \) \
+                   -o -name 'azul.js' -o -name 'Azul.kt' -o -name 'azul.pas' -o -name 'azul.d' \
+                   -o -name 'azul.bi' -o -name 'azul.rkt' -o -name 'azul.nim' -o -name 'azul.cpy' \
+                   -o -name 'azul.a68' -o -name 'azul.reds' -o -name 'azul.rb' -o -name 'Azul.php' \
+                   -o -name 'azul.lisp' -o -name 'azul_cffi.lua' -o -name 'azul.zig' -o -name 'Azul.st' \
+                   -o -name 'azul.ads' -o -name 'azul.adb' -o -name 'Azul.bas' -o -name 'Azul.pm' \) \
                 ! -name 'libazul.so' ! -name 'libazul.dylib' ! -name 'libazul.x86_64.dylib' \
                 ! -name 'azul.dll' ! -name 'azul.i686.dll' ! -name 'azul.dll.lib'
             } 2>/dev/null | sort -u
@@ -6109,6 +6118,16 @@ jobs:
             ${status_args[@]+"${status_args[@]}"} \
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
+
+      # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file
+      # in the tree and a Release URL needs its asset. The step above covers the release page only.
+      # A missing file is a warning: some files come from builds that may fail, and the checks after the
+      # deploy fail on those.
+      - name: Check that every documented download exists
+        run: |
+          set -euo pipefail
+          python3 scripts/check_documented_downloads.py website /tmp/release-asset-names.txt "${AZUL_VERSION}" \
+            --pages-missing warn --release-missing warn
 
       # Repack the Pages artifact as plain files. GitHub Pages rejects symlinks and hard links.
       # Drops broken symlinks and deep-copies to convert links into independent regular files.

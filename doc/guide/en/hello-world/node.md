@@ -59,7 +59,7 @@ Invoke-WebRequest -Uri https://azul.rs/ui/release/$VERSION/azul.dll -OutFile azu
 Then drop the generated `azul.js` binding next to your script:
 
 ```sh
-wget https://azul.rs/ui/release/$VERSION/azul.js
+wget https://github.com/fschutt/azul/releases/download/$VERSION/azul.js
 ```
 
 ### Building from source
