@@ -191,6 +191,17 @@ fn attachments_dom(s: &MailApp, app: &RefAny, view: &MessageView) -> Dom {
                 Dom::create_span_with_text(format!("{} ({size})", attachment.name))
                     .with_css("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; font-size: 0.75rem;"),
             );
+        // A desktop has no share sheet: the attachment is saved in a file the user names.
+        if s.form != azul::widgets::FormFactor::Phone {
+            row.add_child(
+                Button::with_type(label("azmail-cmd-save-attachment"), ButtonType::Secondary)
+                    .with_on_click(
+                        action_ref(app, Action::SaveAttachment(index)),
+                        on_action as ButtonOnClickCallbackType,
+                    )
+                    .dom(),
+            );
+        }
         if s.can_share {
             for (text, action) in [
                 ("azmail-cmd-open-with", Action::OpenAttachment(index)),
