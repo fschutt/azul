@@ -2,6 +2,7 @@
   {
     "name": "probe_icon_centering_phone",
     "description": "No assertion that should pass: every assert_layout asks for -1, its message carries the value found (x, y, width, height of a pill, a rail button and the glyph inside each). QA tool of the sidebar fidelity work.",
+    "config": {"continue_on_failure": true},
     "steps": [
       {
         "op": "resize",

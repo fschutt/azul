@@ -3754,16 +3754,32 @@ pub const ICON_PILL_GLYPH_CLASS: &str = "__azul-native-tabs-icon-pill-glyph";
 /// phone's scale (`PHONE_SCALE`).
 const ICON_PILL_GLYPH: isize = 24;
 
-/// The body of an icon pill: the `<p>` a label would stand in, holding the tab's icon instead of
-/// its text (the pill's accessible name, set by the caller, is still the tab's label).
+/// The CSS of the icon inside an icon pill: its size, a line as high as the icon is wide, and nothing that grows.
+#[must_use]
+pub(crate) fn icon_pill_glyph_css() -> String {
+    format!("font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;")
+}
+
+/// The body of an icon pill: the `<p>` a label would stand in, holding `glyph` (the tab's icon) instead of its text. The
+/// pill's accessible name, set by the caller, is still the tab's label.
+///
+/// The `<p>` is a box that centres its glyph and takes none of the pill's line height.
+/// The pill's own line (`side - 2` px) is made for a label.
+/// An icon in that line stands on the baseline of the label's font, about 6 px above the pill's middle.
+#[must_use]
+pub(crate) fn icon_pill_body_of(glyph: Dom) -> Dom {
+    crate::widgets::widget_p_chrome()
+        .with_css("display: flex; align-items: center; justify-content: center; line-height: 1;")
+        .with_child(glyph)
+}
+
+/// [`icon_pill_body_of`] the icon `icon`.
 #[must_use]
 pub(crate) fn icon_pill_body(icon: &str) -> Dom {
-    crate::widgets::widget_p_chrome().with_child(
+    icon_pill_body_of(
         Dom::create_icon(AzString::from(icon))
             .with_class(AzString::from_const_str(ICON_PILL_GLYPH_CLASS))
-            .with_css(&format!(
-                "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
-            )),
+            .with_css(&icon_pill_glyph_css()),
     )
 }
 

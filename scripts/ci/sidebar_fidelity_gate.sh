@@ -4,7 +4,11 @@
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/sidebar_fidelity_gate.sh' --codegen --artifacts 'gate-out/**'
 #
-# SF_GATE_ONLY names the steps (tests, clippy, clippy_features; none named = all of them).
+# SF_GATE_ONLY names the steps (none named = all of them):
+#   tests, clippy, clippy_features   azul-layout as the CI runs it
+#   dll       the source contracts of the shells and the unit tests of the window controls (dll/src/desktop/csd.rs)
+#   appkit    the tests of azul-appkit with its `azul` feature and of AzWidgets, over the real libazul (docapps_gate.sh lib, tests)
+#   android   the Android shell type-checks for a phone (scripts/ci/android_check.sh)
 set -uo pipefail
 mkdir -p gate-out
 if command -v apt-get >/dev/null 2>&1; then
@@ -51,6 +55,28 @@ clippy_features() {
   return "${PIPESTATUS[0]}"
 }
 run clippy_features clippy_features
+
+dll() {
+  local code=0
+  bash scripts/ci/dll_contracts.sh 2>&1 | tee gate-out/dll-contracts.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo test -p azul-dll --lib --no-fail-fast csd 2>&1 | tee gate-out/dll-csd.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
+}
+run dll dll
+
+appkit() {
+  DOCAPPS_ONLY=lib,tests DOCAPPS_APPS=AzWidgets bash scripts/ci/docapps_gate.sh 2>&1 | tee gate-out/appkit.txt
+  return "${PIPESTATUS[0]}"
+}
+run appkit appkit
+
+android() {
+  bash scripts/ci/android_check.sh 2>&1 | tee gate-out/android.txt
+  return "${PIPESTATUS[0]}"
+}
+run android android
 
 bad=0
 for i in "${!names[@]}"; do
