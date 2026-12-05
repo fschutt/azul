@@ -61,13 +61,15 @@ pub(super) fn collection_crossing(type_name: &str, ir: &CodegenIR) -> (bool, boo
 pub(super) fn collection_blocks_signature(func: &FunctionDef, ir: &CodegenIR) -> Option<&'static str> {
     let generator = PythonGenerator;
     let config = PythonConfig::python_extension();
+    // An optional borrowed slice has its own bridge (see `optional_slice`).
+    let blocks = |ty: &str| is_native(ty, ir) && optional_slice(ty, ir).is_none();
     for arg in &func.args {
-        if is_native(&arg.type_name, ir) && !generator.can_take(&arg.type_name, ir, &config) {
+        if blocks(&arg.type_name) && !generator.can_take(&arg.type_name, ir, &config) {
             return Some("takes a collection whose payload Python cannot supply");
         }
     }
     let ret = func.return_type.as_deref()?;
-    (is_native(ret, ir) && !generator.can_give(ret, ir, &config))
+    (blocks(ret) && !generator.can_give(ret, ir, &config))
         .then_some("returns a collection whose payload Python cannot hold")
 }
 

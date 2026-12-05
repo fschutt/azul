@@ -139,7 +139,11 @@ fn check_a_slice_is_lent_in_and_copied_out(out: &str) {
     let mut lent = 0;
     let mut copied = 0;
     for f in &ir.functions {
-        if f.fn_body.is_none() || generator.function_has_unsupported_args(f, ir, &config) {
+        // The methods of a collection class are not emitted: a list has its own.
+        if f.fn_body.is_none()
+            || is_native(&f.class_name, ir)
+            || generator.function_has_unsupported_args(f, ir, &config)
+        {
             continue;
         }
         lent += f
