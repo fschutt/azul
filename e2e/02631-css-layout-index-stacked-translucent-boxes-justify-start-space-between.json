@@ -1,0 +1,89 @@
+{
+  "_source_hash": "fa8ceba9a877563a",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its justify-content from flex-start to space-between via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "justify_content_override_damages_then_settles_zindex_translucent_fa8ceba9",
+  "description": "Mount two z-index stacked translucent boxes in a flex row, change justify-content from flex-start to space-between via set_node_css_override, assert the change produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#row { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 100px; background: #dddddd; }",
+        ".box { width: 60px; height: 60px; position: relative; }",
+        "#a { background: rgba(255, 0, 0, 0.5); z-index: 1; }",
+        "#b { background: rgba(0, 0, 255, 0.5); z-index: 2; margin-left: -20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}
