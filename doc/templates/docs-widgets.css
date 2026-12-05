@@ -1,7 +1,6 @@
 /* The widgets page. Layers on azul-docs.css and flora.css: colors come from their tokens, so
    the page follows the light and dark switch of the site without a rule of its own. */
 
-.wg-intro { max-width: 720px; }
 
 /* ---- toolbar: style toggle, filter, count ---- */
 .wg-toolbar {
@@ -68,19 +67,6 @@
     outline: 2px solid var(--fl-acc);
     outline-offset: 2px;
 }
-
-/* ---- the index of widgets ---- */
-.wg-index { margin: 0 0 32px; }
-.wg-index summary { cursor: pointer; font-size: 15px; color: var(--fl-ink); }
-.wg-index ul {
-    list-style: none;
-    margin: 12px 0 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 18px;
-}
-.wg-index a { font-size: 14px; }
 
 /* ---- the cards ---- */
 .wg-grid {
@@ -195,9 +181,6 @@
 
 .wg-xml summary { cursor: pointer; font-size: 14px; color: var(--fl-ink); padding: 2px 0; }
 .wg-xml .wg-pane { margin-top: 8px; }
-.wg-more { margin: 0; font-size: 13px; color: var(--fl-ink); }
-
-.wg-foot { margin-top: 36px; font-size: 14px; color: var(--fl-ink); max-width: 720px; }
 
 @media (max-width: 640px) {
     .wg-toolbar { position: static; }

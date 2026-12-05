@@ -29,8 +29,6 @@ pub struct Card {
     pub xml: String,
     /// How many fields the XML lists.
     pub fields: usize,
-    /// How many builder methods only code can call.
-    pub code_only: usize,
     pub shots: Vec<ShotRef>,
     /// `Some(reason)` for a widget no binding can build: the card says so and has no picture.
     pub gap: Option<String>,
@@ -68,6 +66,15 @@ fn inline(s: &str) -> String {
     out
 }
 
+/// The one-line description of a widget, from its API docs; nothing when the docs have none.
+fn summary_html(summary: &str) -> String {
+    if summary.trim().is_empty() {
+        String::new()
+    } else {
+        format!("        <p class=\"wg-sum\">{}</p>\n", inline(summary))
+    }
+}
+
 fn look_words(look: Look) -> String {
     format!(
         "{} style, {} theme",
@@ -83,12 +90,11 @@ fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
       <header class="wg-head">
         <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
-        <p class="wg-sum">{summary}</p>
-      </header>
-      <p class="wg-note">No picture and no code yet. {reason}</p>
+{summary}      </header>
+      <p class="wg-note">No picture and no code: {reason}</p>
     </article>
 "##,
-        summary = inline(&card.summary),
+        summary = summary_html(&card.summary),
         reason = inline(reason),
     )
 }
@@ -110,34 +116,22 @@ fn card_html(card: &Card, version: &str) -> String {
             words = look_words(s.look),
         );
     }
-    let more = if card.code_only == 0 {
-        String::new()
-    } else {
-        format!(
-            r#"      <p class="wg-more">{n} more builder {methods} need code: XML cannot set {them}. See the <a href="{UI_PATH}/api/{version}#st.{class}">API reference</a>.</p>
-"#,
-            n = card.code_only,
-            methods = if card.code_only == 1 { "method" } else { "methods" },
-            them = if card.code_only == 1 { "it" } else { "them" },
-        )
-    };
     format!(
         r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
         <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
-        <p class="wg-sum">{summary}</p>
-      </header>
+{summary}      </header>
       <div class="wg-stage">
 {shots}      </div>
-      <section class="wg-code" aria-label="{class} code"><p class="wg-note">The code loads when the card comes into view.</p></section>
+      <section class="wg-code" aria-label="{class} code"></section>
       <details class="wg-xml">
         <summary>XML definition with {fields} {customizations}</summary>
         <div class="wg-pane"><pre class="wg-pre" tabindex="0"><code class="language-markup">{xml}</code></pre></div>
       </details>
-{more}    </article>
+    </article>
 "##,
-        summary = inline(&card.summary),
+        summary = summary_html(&card.summary),
         fields = card.fields,
         customizations = if card.fields == 1 {
             "customization"
@@ -189,14 +183,8 @@ fn json_str(s: &str) -> String {
 /// The whole page.
 #[must_use]
 pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
-    let mut index = String::new();
     let mut body = String::new();
     for c in cards {
-        let _ = writeln!(
-            index,
-            r##"          <li><a href="#w-{0}">{0}</a></li>"##,
-            c.class
-        );
         body.push_str(&card_html(c, version));
     }
     let n = cards.len();
@@ -211,9 +199,7 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
     let main_html = format!(
         r##"    <section class="docs-hero">
       <div class="container">
-        <p class="docs-eyebrow">UI Framework</p>
         <h1>Widgets</h1>
-        <p class="docs-lede wg-intro">Every widget of the UI framework, drawn by the CPU renderer of the engine. Pick a style and a language once. The page remembers both.</p>
       </div>
     </section>
     <section class="docs-body">
@@ -228,14 +214,8 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
           <input id="wg-filter" type="search" placeholder="Name of a widget" autocomplete="off">
           <span id="wg-count" role="status">{n} widgets</span>
         </div>
-        <details class="wg-index">
-          <summary>All {n} widgets</summary>
-          <ul>
-{index}          </ul>
-        </details>
         <div class="wg-grid" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}        </div>
-        <p class="wg-foot">The pictures come from the CPU renderer of the engine. The code comes from the XML definition of each widget, printed by the code generators of the framework. Neither is written by hand.</p>
       </div>
     </section>
     <script type="application/json" id="wg-langs">{langs_json}</script>
