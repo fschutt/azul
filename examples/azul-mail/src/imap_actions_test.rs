@@ -637,7 +637,7 @@ fn a_search_asks_the_server_for_the_mail_below_the_floor_only() {
     state.not_downloaded = 2;
     store.put(&store::state_key("inbox"), state.to_json().as_bytes()).unwrap();
     assert_eq!(server_search(&mut server, &store, "inbox", "message").unwrap(), vec![1, 2]);
-    assert_eq!(server_search(&mut server, &store, "inbox", "message 2").unwrap(), vec![2]);
+    assert_eq!(server_search(&mut server, &store, "inbox", "message m2@example").unwrap(), vec![2], "every word, in the header or the text");
     assert!(server_search(&mut server, &store, "inbox", "elephant").unwrap().is_empty());
     assert!(server_search(&mut server, &store, "inbox", "   ").unwrap().is_empty());
     assert!(server_search(&mut server, &store, "nothing", "message").unwrap().is_empty());
