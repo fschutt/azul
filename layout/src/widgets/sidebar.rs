@@ -24,8 +24,8 @@
 //! down to the footer. On a phone its collapsed rail starts below the tab row (`AppFrame`), and its
 //! expanded state is a DRAWER that pushes the whole main view aside, never an overlay with a dim.
 //! It has three states ([`SidebarState`]): the icon RAIL is the collapsed one and the one an app
-//! starts in (18 px, with an invisible hit slop 18 px inward and an edge swipe that opens the
-//! drawer); the 16 px HANDLE is supported and never part of the toggle's round unless the app asks
+//! starts in (18 px on a desktop, 29 pt on a phone, with an invisible hit slop 18 px inward and an
+//! edge swipe that opens the drawer); the 16 px HANDLE is supported and never part of the toggle's round unless the app asks
 //! for it.
 //!
 //! # What the app gives it
@@ -65,8 +65,8 @@
 //!
 //! The expanded sidebar FOLLOWS the system's text size: a row, a section title and a foot row have a
 //! height that is a FLOOR (28 px, 48 px for a finger), so they grow with their text, and an icon's
-//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces, its glyphs and digits
-//! are capped at 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
+//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces (29 pt and 27 pt on a
+//! phone), its glyphs and digits are capped at 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
 //!
 //! # The surface
 //!
@@ -1799,7 +1799,7 @@ fn icon(name: &str, px: f32, color: &str) -> Dom {
 }
 
 /// The icon `name` at `px` of the COLLAPSED RAIL, in `color`: chrome, a box of `px + 2` in px (the rail is 18 px
-/// wide whatever the user's text size is).
+/// on a desktop and 29 pt on a phone whatever the user's text size is).
 fn rail_icon(name: &str, px: f32, color: &str) -> Dom {
     let css = if color.is_empty() {
         format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center;", px + 2.0)
@@ -1852,8 +1852,8 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // (so the icons of a level line up)
     if row.has_children {
         let tri = icon(if row.expanded { "expand_more" } else { "chevron_right" }, ctx.u(16.0), "");
-        let tri = styled(tri, &format!("opacity: 0.7; width: 18px; min-height: {h}px; display: flex; \
-             align-items: center; justify-content: center; margin-left: -4px;"))
+        let tri = styled(tri, &format!("opacity: 0.7; width: {}px; min-height: {h}px; display: flex; \
+             align-items: center; justify-content: center; margin-left: -4px;", ctx.u(18.0)))
         .with_ids_and_classes(classes(SIDEBAR_DISCLOSURE_CLASS, &[]))
         .with_accessibility_info(AccessibilityInfo::named(
             if row.expanded { "Collapse" } else { "Expand" },
