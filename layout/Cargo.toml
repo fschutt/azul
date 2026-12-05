@@ -29,6 +29,9 @@ exclude = [
     "benches",
     "examples",
     "fuzz",
+    # Two test modules read scenarios of the repository's e2e/ directory, which is not part of the package.
+    "src/e2e/select_all_ops_tests.rs",
+    "src/e2e/selection_drag_tests.rs",
     # The two ~5 KiB mock fonts (azul-mock-mono/wide) under assets/fonts/test/ are NOT
     # excluded: they're include_bytes!'d into the library (src/text3/mock_fonts.rs) and
     # also serve as the #[cfg(test)] positive-control face, so they must ship.

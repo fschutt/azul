@@ -7014,54 +7014,7 @@ jobs:
         run: cargo check -p azul-core -p azul-layout
 
       - name: Every include_bytes!/include_str! must live inside the package
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, pathlib, re, subprocess, sys
-
-          # `cargo package --list` answers "which files ship?" from the manifest
-          # alone. Building the .crate instead would make this step depend on the
-          # CURRENTLY PUBLISHED azul-core resolving against the local azul-layout,
-          # which is false for most of a release cycle: publish-crates.sh ships
-          # azul-css -> azul-core -> azul-layout in order, so azul-layout only
-          # ever resolves against an azul-core that went out in the same run.
-          md = json.loads(subprocess.run(
-              ["cargo", "metadata", "--format-version=1", "--no-deps"],
-              capture_output=True, text=True, check=True).stdout)
-          roots = {p["name"]: pathlib.Path(p["manifest_path"]).parent
-                   for p in md["packages"]}
-
-          bad = False
-          for crate in ("azul-core", "azul-layout"):
-              root = roots[crate]
-              listing = subprocess.run(
-                  ["cargo", "package", "-p", crate, "--list", "--allow-dirty"],
-                  capture_output=True, text=True, check=True).stdout
-              names = {ln.strip() for ln in listing.splitlines() if ln.strip()}
-              for rel_name in sorted(n for n in names if n.endswith(".rs")):
-                  f = root / rel_name
-                  if not f.is_file():
-                      continue
-                  src = f.read_text(encoding="utf-8", errors="replace")
-                  here = pathlib.PurePosixPath(rel_name).parent
-                  for macro, rel in re.findall(
-                          r'include_(bytes|str)!\s*\(\s*"([^"]+)"', src):
-                      parts = []
-                      for part in (here / rel).parts:
-                          if part == "..":
-                              if parts:
-                                  parts.pop()
-                          else:
-                              parts.append(part)
-                      resolved = "/".join(parts)
-                      if resolved not in names:
-                          print(f"::error::{crate}: {rel_name} "
-                                f"include_{macro}!(\"{rel}\") resolves outside the "
-                                f"package ({resolved}) - it will not ship.")
-                          bad = True
-              print(f"checked {crate} ({len(names)} packaged files)")
-          sys.exit(1 if bad else 0)
-          PY
+        run: python3 scripts/check_package_includes.py
 
   crates-io:
     # Publishes pure-Rust libraries to crates.io (azul-css, azul-core, azul-layout).
