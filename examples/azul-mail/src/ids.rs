@@ -64,6 +64,7 @@ pub const OPTION_NEWEST_FIRST: AzString = AzString::from_const_str("__azmail_opt
 pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_option_plain_text");
 pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
 pub const OPTION_THREADS: AzString = AzString::from_const_str("__azmail_option_threads");
+pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_option_isp_database");
 
 // ==== File > Info > Add Account / Account Settings ====
 

@@ -121,6 +121,8 @@ pub(crate) struct AccountEditor {
     azlin_marker_sent: bool,
     /// The Azlin Bridge's settings ("Other programs"), read when Account Settings opened.
     pub(crate) bridge: crate::ui_bridge::BridgeView,
+    /// The address discovery was last started for (once per address).
+    discovery_asked: String,
 }
 
 impl AccountEditor {
@@ -146,6 +148,7 @@ impl AccountEditor {
             azlin_code_saved: false,
             azlin_marker_sent: false,
             bridge: crate::ui_bridge::BridgeView::default(),
+            discovery_asked: String::new(),
         }
     }
 
@@ -1266,7 +1269,7 @@ extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
 
 /// Leaving the address field redraws the page when the address changed what the empty fields
 /// stand for (the provider's servers and note).
-extern "C" fn on_email_done(mut data: RefAny, _info: CallbackInfo, _state: TextInputState) -> Update {
+extern "C" fn on_email_done(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> Update {
     let Some(mut app) = data.downcast_ref::<FieldRef>().map(|r| r.app.clone()) else {
         return Update::DoNothing;
     };
@@ -1276,12 +1279,44 @@ extern "C" fn on_email_done(mut data: RefAny, _info: CallbackInfo, _state: TextI
     let Some(editor) = s.editor.as_mut() else {
         return Update::DoNothing;
     };
+    // The servers of an address nobody has told us: asked for once, on a thread (documents and DNS).
+    let email = editor.form.email.trim().to_string();
+    let ask = !editor.form.azlin
+        && account::is_email(&email)
+        && !email.eq_ignore_ascii_case(&editor.discovery_asked)
+        && account::provider_for(&email).is_none();
+    if ask {
+        editor.discovery_asked.clone_from(&email);
+        let job = IoJob::Discover {
+            email,
+            isp_database: s.isp_database,
+        };
+        crate::spawn_io(&mut info, app.clone(), job);
+    }
+    let Some(editor) = s.editor.as_mut() else {
+        return Update::DoNothing;
+    };
     let now = editor.form.defaults();
     if now == editor.drawn {
         return Update::DoNothing;
     }
     editor.drawn = now;
     Update::RefreshDom
+}
+
+/// Discovery came back (on the UI thread): its servers are the defaults of the form while it has that address.
+pub(crate) fn discovered(s: &mut MailApp, email: &str, found: Option<azmail_core::autoconfig::Found>) {
+    let Some(editor) = s.editor.as_mut() else {
+        return;
+    };
+    let Some(found) = found else {
+        return;
+    };
+    if editor.form.email.trim().eq_ignore_ascii_case(email) {
+        println!("AZMAIL_DISCOVERED {} {:?}", found.imap.host, found.source);
+        editor.form.discovered = Some((email.to_string(), found));
+        editor.drawn = editor.form.defaults();
+    }
 }
 
 fn set_flag(data: &mut RefAny, checked: Option<bool>) -> Update {

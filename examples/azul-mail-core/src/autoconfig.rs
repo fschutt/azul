@@ -373,7 +373,12 @@ pub fn discover(email: &str, options: Options, transport: &dyn Transport) -> Opt
         (reply.status == 200).then(|| String::from_utf8_lossy(&reply.body).into_owned())
     };
     let mut srv = |name: &str| {
-        microdns::lookup_dns_records(name, 33, None)
+        // Two seconds a server: a wizard that waits for a name server that is down is worse than none.
+        let dns = microdns::DnsConfig {
+            timeout: 2,
+            ..microdns::DnsConfig::default()
+        };
+        microdns::lookup_dns_records(name, 33, Some(dns))
             .map(|packet| parse_srv_answers(&packet))
             .unwrap_or_default()
     };

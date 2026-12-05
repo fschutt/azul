@@ -89,6 +89,7 @@ pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
 /// Download only recent mail at the first Send/Receive of a folder (default on), how many months and how
 /// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
 pub(crate) const SET_THREADS: &str = "threads";
+pub(crate) const SET_ISP_DATABASE: &str = "isp_database";
 pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
 pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
 pub(crate) const SET_WINDOW_MAX: &str = "window_max";
@@ -138,6 +139,7 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.show_todo = view(SET_TODO_BAR, true);
     s.plain_text = view(SET_PLAIN_TEXT, false);
     s.threads = view(SET_THREADS, true);
+    s.isp_database = view(SET_ISP_DATABASE, false);
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
         settings.get(SET_WINDOW_MONTHS),
@@ -426,6 +428,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-newest-on-top", s.newest_first, Action::ReverseSort, ids::OPTION_NEWEST_FIRST),
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
                 check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
+                check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
@@ -538,6 +541,8 @@ pub(crate) enum Action {
     DeleteAll,
     /// Home > Copy to: the menu of the folders to copy the selected messages into.
     CopyMenu,
+    /// Ask Mozilla's database of mail providers when nothing else knows a domain (the Mail options' switch).
+    IspDatabase,
     /// Group the messages of a folder by conversation (the Mail options' switch).
     ToggleThreads,
     /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
@@ -1205,6 +1210,10 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::PlainText => {
                 s.plain_text = !s.plain_text;
                 remember(s, info, SET_PLAIN_TEXT, s.plain_text);
+            }
+            Action::IspDatabase => {
+                s.isp_database = !s.isp_database;
+                remember(s, info, SET_ISP_DATABASE, s.isp_database);
             }
             Action::ToggleThreads => {
                 s.threads = !s.threads;

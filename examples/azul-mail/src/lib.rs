@@ -302,6 +302,9 @@ pub(crate) struct MailApp {
     pub(crate) ask: Option<ui_ask::Ask>,
     /// How much of a folder its first Send/Receive downloads (the Mail options); `None`: all of it.
     pub(crate) window: Option<sync::Window>,
+    /// Ask Mozilla's database of mail providers for a domain nothing else knows (Mail options; off until the
+    /// owner decides: the request tells that service the domain).
+    pub(crate) isp_database: bool,
     /// How many messages the shown folder has on the server that are not downloaded (its state file).
     pub(crate) not_downloaded: u64,
     /// Group the messages of a folder by conversation: one row each, the newest message (`thread.rs`).
@@ -547,6 +550,7 @@ impl MailApp {
             watching: ui_watch::Watching::default(),
             ask: None,
             window: Some(sync::Window::RECENT),
+            isp_database: false,
             not_downloaded: 0,
             threads: true,
             thread_open: None,
@@ -2434,6 +2438,8 @@ pub(crate) enum IoJob {
     /// The account page has the new drive's recovery code: the marker says so and stays, for the
     /// next start to tell a code that was shown from one that never was (X-DELTA-APPS3-5).
     MarkCodeShown { root: DriveFolder, drive_id: String },
+    /// The wizard asks which servers an address has (autoconfig, SRV; Mozilla's database when allowed).
+    Discover { email: String, isp_database: bool },
     /// A new DKIM key for the account editor (making an RSA key takes a moment).
     DkimKey,
     /// The DKIM / DMARC / SPF records in DNS, for the account editor.
@@ -2479,6 +2485,11 @@ pub(crate) enum IoDone {
     PendingCodeCleared(Result<(), String>),
     /// The marker of a recovery code now says the page showed it (or why not).
     PendingCodeMarked(Result<(), String>),
+    /// What discovery found for an address, if anything.
+    Discovered {
+        email: String,
+        found: Option<azmail_core::autoconfig::Found>,
+    },
     DkimKey(Result<dkim::KeyPair, String>),
     DkimChecked(dkim::DnsReport),
     /// The PDF of File > Print is written: its key and its file.
@@ -2599,6 +2610,12 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
         }
         IoJob::MarkCodeShown { root, drive_id } => {
             IoDone::PendingCodeMarked(pending_code::shown(&root.path(), &drive_id))
+        }
+        IoJob::Discover { email, isp_database } => {
+            let transport = AzulTransport::foreign(USER_AGENT);
+            let options = azmail_core::autoconfig::Options { isp_database };
+            let found = azmail_core::autoconfig::discover(&email, options, &transport);
+            IoDone::Discovered { email, found }
         }
         IoJob::DkimKey => IoDone::DkimKey(dkim::generate_key()),
         IoJob::DkimCheck {
@@ -2728,6 +2745,10 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 println!("AZMAIL_PENDING_CODE_KEPT {why}");
             }
             Update::DoNothing
+        }
+        IoDone::Discovered { email, found } => {
+            ui_account::discovered(s, &email, found);
+            Update::RefreshDom
         }
         IoDone::DkimKey(result) => {
             ui_account::dkim_key_made(s, result);

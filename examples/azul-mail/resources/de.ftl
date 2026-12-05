@@ -641,3 +641,4 @@ azmail-cmd-conversation = Unterhaltung öffnen
 azmail-list-conversation = { $who } ({ $count })
 azmail-acct-signature = Signatur
 azmail-acct-signature-hint = Unter jeder neuen Nachricht, Antwort und Weiterleitung (reiner Text)
+azmail-option-isp-database = Für eine neue Adresse, die sonst niemand kennt, Mozillas Datenbank der Mailanbieter fragen (sie erfährt die Domain)
