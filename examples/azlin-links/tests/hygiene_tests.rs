@@ -169,7 +169,7 @@ fn crate_hygiene() {
     );
     assert_eq!(
         section_value(&manifest, "[package]", "rust-version").as_deref(),
-        Some("\"1.91\"")
+        Some("\"1.100\"")
     );
     assert_eq!(
         section_value(&manifest, "[package]", "publish").as_deref(),
