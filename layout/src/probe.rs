@@ -172,7 +172,7 @@ mod imp {
                     || azul_core::profile::memory_enabled()
                     || azul_core::profile::heap_enabled();
                 let resolved = if on { 1 } else { 2 };
-                let _ = RECORDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                let _ = RECORDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                     (old & MODE_MASK == 0).then_some(old | resolved)
                 });
                 on
@@ -182,7 +182,7 @@ mod imp {
 
     /// Stores the mode bits of [`RECORDING`], keeping [`THREAD_CHOICES`] and [`NO_ADDR2LINE`].
     fn store_mode(mode: u8) {
-        let _ = RECORDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        let _ = RECORDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
             Some((old & (THREAD_CHOICES | NO_ADDR2LINE)) | mode)
         });
     }

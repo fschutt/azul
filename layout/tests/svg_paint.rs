@@ -72,7 +72,7 @@ fn centre(r: &azul_layout::cpurender::ComponentPreviewResult) -> [u8; 4] {
 /// with the font. A test that samples one pixel breaks for reasons that have
 /// nothing to do with what it checks.
 fn count_of(r: &azul_layout::cpurender::ComponentPreviewResult, want: [u8; 4]) -> usize {
-    r.rgba.as_chunks::<4>().0.iter().filter(|p| *p == want).count()
+    r.rgba.as_chunks::<4>().0.iter().filter(|p| **p == want).count()
 }
 
 /// THE regression: a filled path must produce pixels.
@@ -170,7 +170,7 @@ fn geometry_scales_from_the_view_box_into_the_painted_box() {
 fn an_svgs_own_style_element_styles_it_and_nothing_else() {
     const GREEN: [u8; 4] = [0, 255, 0, 255];
     let green = |r: &azul_layout::cpurender::ComponentPreviewResult| {
-        r.rgba.as_chunks::<4>().0.iter().filter(|p| *p == GREEN).count()
+        r.rgba.as_chunks::<4>().0.iter().filter(|p| **p == GREEN).count()
     };
 
     let alone = render(
@@ -294,7 +294,7 @@ fn fill_and_stroke_are_independent_paints() {
             </svg>"##,
         16.0,
     );
-    let count = |pred: fn(&&[u8]) -> bool| r.rgba.as_chunks::<4>().0.iter().filter(pred).count();
+    let count = |pred: fn(&&[u8; 4]) -> bool| r.rgba.as_chunks::<4>().0.iter().filter(pred).count();
     let green = count(|p| p[1] > 200 && p[0] < 60 && p[3] > 200);
     let red = count(|p| p[0] > 200 && p[1] < 60 && p[3] > 200);
     assert!(green > 0, "the fill must paint");

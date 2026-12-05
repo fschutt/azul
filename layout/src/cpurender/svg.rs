@@ -572,7 +572,7 @@ fn parse_svg_dash_array(value: Option<&str>) -> Vec<(f64, f64)> {
     if period < 1e-3 || lengths.len() > 32 {
         return Vec::new();
     }
-    lengths.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect()
+    lengths.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)).collect()
 }
 
 #[cfg(all(feature = "std", feature = "xml"))]
