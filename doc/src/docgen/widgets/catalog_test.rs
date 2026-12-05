@@ -189,3 +189,24 @@ fn every_card_links_to_an_entry_of_the_api_page() {
         "the API page has no entry for {missing:?}"
     );
 }
+
+#[test]
+fn the_xml_a_reader_copies_is_xml_and_says_every_field() {
+    let api = api();
+    let catalog = load(&api);
+    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+        let text = w.documented_xml();
+        let nodes = azul_layout::xml::parse_xml_string(&text)
+            .unwrap_or_else(|e| panic!("the XML of {} does not parse: {e}\n{text}", w.class));
+        let roots = nodes.iter().filter(|n| n.as_element().is_some()).count();
+        assert_eq!(roots, 1, "{}: one root element", w.class);
+        for f in &w.fields {
+            assert!(
+                text.contains(&format!("<!-- {} (", f.name)),
+                "{}: no note for the field {}",
+                w.class,
+                f.name
+            );
+        }
+    }
+}
