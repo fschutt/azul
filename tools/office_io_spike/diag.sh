@@ -9,6 +9,7 @@ cd "$SPIKE" || exit 1
 echo "=== samples"
 cargo build --release --features samples --bin make_samples 2>&1 | tail -5
 "$CARGO_TARGET_DIR/release/make_samples" "$OUT/samples"
+[ -n "${SAMPLES_ONLY:-}" ] && exit 0
 echo "=== ironcalc panics"
 cargo build --release --features ironcalc --bin probe 2>&1 | tail -3
 cd "$ROOT" || exit 1

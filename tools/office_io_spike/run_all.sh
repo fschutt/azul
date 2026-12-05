@@ -12,8 +12,12 @@ BIN="$WORK/bin"
 mkdir -p "$OUT/samples" "$WORK" "$BIN"
 
 echo "=== packages"
-( sudo apt-get update -qq || true; sudo apt-get install -y -qq libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils time >"$WORK/apt.log" 2>&1; echo "apt exit $?" >>"$WORK/apt.log" ) &
-APT=$!
+if [ -z "${NO_LO:-}" ]; then
+  ( sudo apt-get update -qq || true; sudo apt-get install -y -qq libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils time >"$WORK/apt.log" 2>&1; echo "apt exit $?" >>"$WORK/apt.log" ) &
+  APT=$!
+else
+  APT=""
+fi
 
 echo "=== corpus"
 bash "$SPIKE/fetch_corpus.sh" "$WORK/corpus" 2>&1 | tee "$OUT/corpus.txt" | tail -20
@@ -52,8 +56,10 @@ for spec in "oxide:oxide_docx:docx" "oxide:oxide_xlsx:xlsx" "oxide:oxide_pptx:pp
 done
 
 echo "=== libreoffice"
-wait $APT; cat "$WORK/apt.log" | tail -2
-python3 "$SPIKE/lo_checks.py" "$WORK" "$OUT" 2>&1 | tail -20
+if [ -z "${NO_LO:-}" ]; then
+  wait $APT; cat "$WORK/apt.log" | tail -2
+  python3 "$SPIKE/lo_checks.py" "$WORK" "$OUT" 2>&1 | tail -20
+fi
 # the HTML a docx becomes in office_oxide, for a look
 [ -x "$BIN/probe_oxide" ] && "$BIN/probe_oxide" oxide_docx html "$(ls "$WORK/corpus/docx/"* | head -1)" "$OUT/sample_oxide.html" | tee -a "$OUT/samples.log"
 
