@@ -28,7 +28,7 @@ use crate::mime;
 pub const TOKEN_LEN: usize = 32;
 
 /// How long a staged share is kept: the receiver may read late (a mail draft that is sent an hour later), so not at once.
-pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MAX_AGE: Duration = Duration::from_hours(24);
 
 /// The file of a staged share that records the MIME type of each file (`name<TAB>type` per line).
 ///

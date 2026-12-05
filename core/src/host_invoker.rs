@@ -716,7 +716,7 @@ macro_rules! impl_managed_callback {
         $info.get_ctx()
     };
     (@thunk_ctx [ invocation ] $thunk_fn:ident) => {
-        $crate::host_invoker::invocation_ctx($thunk_fn as usize)
+        $crate::host_invoker::invocation_ctx($thunk_fn as *const () as usize)
     };
     // What `invoke` installs besides the invocation slot.
     (@install [ info $info:ident ] $ctx:expr) => {

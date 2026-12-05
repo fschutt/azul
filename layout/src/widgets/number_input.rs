@@ -471,7 +471,7 @@ extern "C" fn on_focus_lost(
 /// become numbers, `1e` can). The empty buffer is a prefix of everything.
 /// Deliberately NOT `str::parse` (which rejects every prefix) and
 /// deliberately not accepting `inf` / `nan`, which the widget never wants.
-fn is_float_prefix(s: &str) -> bool {
+const fn is_float_prefix(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
     if i < b.len() && (b[i] == b'+' || b[i] == b'-') {

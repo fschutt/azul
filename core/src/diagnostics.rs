@@ -141,7 +141,7 @@ impl Diagnostics {
             Some(test) => format!("[test={test}] {message}"),
             None => message,
         };
-        let f = self.sink.lock().map(|s| *s).unwrap_or(default_sink);
+        let f: DiagnosticSink = self.sink.lock().map_or(default_sink, |s| *s);
         f(&tagged);
         self.record(tagged);
     }
@@ -193,8 +193,7 @@ impl Diagnostics {
     pub fn recorded(&self) -> Vec<String> {
         self.ring
             .lock()
-            .map(|r| r.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|r| r.iter().cloned().collect())
     }
 
     /// Does any recorded diagnostic contain `needle`?
@@ -202,8 +201,7 @@ impl Diagnostics {
     pub fn any_contains(&self, needle: &str) -> bool {
         self.ring
             .lock()
-            .map(|r| r.iter().any(|m| m.contains(needle)))
-            .unwrap_or(false)
+            .is_ok_and(|r| r.iter().any(|m| m.contains(needle)))
     }
 
     /// Clears the ring buffer and resets `emit_once` keys so later steps can re-observe findings.

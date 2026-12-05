@@ -1560,7 +1560,7 @@ impl HaloCache {
                 .map(|(id, entry)| (entry.last_used, *id))
                 .collect();
             // The newest first: the one used longest ago is popped first.
-            victims.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            victims.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
             self.victims = Some(victims.into_iter().map(|(_, id)| id).collect());
             self.victim_lists += 1;
         }
@@ -2298,7 +2298,7 @@ fn ink_box(data: &[u8], width: usize, height: usize) -> Option<(usize, usize, us
     for y in 0..height {
         let row = data.get(y * width * 4..(y + 1) * width * 4)?;
         let mut span: Option<(usize, usize)> = None;
-        for (x, pixel) in row.chunks_exact(4).enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
             if pixel[3] != 0 {
                 span = Some((span.map_or(x, |(first, _)| first), x));
             }
@@ -2813,7 +2813,7 @@ mod audit_a5_tests {
         let bytes = kept.image.get_bytes().expect("a picture in memory");
         assert_eq!(bytes.len(), 4 * 4 * 4);
         // Row 1 of the cut is row 2 of the box: clear, ink, ink, clear.
-        let alpha: Vec<u8> = bytes[16..32].chunks_exact(4).map(|p| p[3]).collect();
+        let alpha: Vec<u8> = bytes[16..32].as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         assert_eq!(alpha, [0, 200, 200, 0]);
 
         assert_eq!(ink_box(&[0u8; 8 * 6 * 4], 8, 6), None, "nothing paints");
@@ -2956,10 +2956,10 @@ mod audit_a5_tests {
                 old.image.get_bytes().expect("a picture in memory"),
             );
             assert!(
-                old.chunks_exact(4).all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3]),
+                old.as_chunks::<4>().0.iter().all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3]),
                 "{what}: a halo drawn in white has four equal channels"
             );
-            assert!(old.chunks_exact(4).any(|p| p[3] != 0), "{what}: the glyphs paint");
+            assert!(old.as_chunks::<4>().0.iter().any(|p| p[3] != 0), "{what}: the glyphs paint");
             assert!(new == old, "{what}: the picture from the coverage is not the picture drawn");
         };
         let labels = [("Tuebingen", 13.8, 40.3, 60.0), ("Neckar 12", 9.0, 20.0, 31.5)];
@@ -3351,7 +3351,7 @@ mod audit_a4_tests {
         assert_eq!(bytes.len(), 7 * 7 * 4);
         let alpha = |row: usize| -> Vec<u8> {
             bytes[row * 7 * 4..(row + 1) * 7 * 4]
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|p| p[3])
                 .collect()
         };
@@ -3377,7 +3377,7 @@ mod audit_a4_tests {
         assert_eq!((wide.rect(), wide.width), ((-9, -4, 4, 3), 13));
         let bytes = wide.image.get_bytes().expect("a picture in memory");
         let row: Vec<u8> = bytes[3 * 13 * 4..4 * 13 * 4]
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|p| p[3])
             .collect();
         assert_eq!(row, [0, 0, 0, 0, 0, 0, 0, 0, 200, 200, 0, 0, 0]);

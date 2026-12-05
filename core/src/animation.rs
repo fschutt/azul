@@ -257,7 +257,7 @@ fn cubic_bezier_y(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
         } else {
             high = t;
         }
-        t = (low + high) * 0.5;
+        t = f32::midpoint(low, high);
     }
     bezier(y1, y2, t)
 }

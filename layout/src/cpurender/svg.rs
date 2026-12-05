@@ -572,7 +572,7 @@ fn parse_svg_dash_array(value: Option<&str>) -> Vec<(f64, f64)> {
     if period < 1e-3 || lengths.len() > 32 {
         return Vec::new();
     }
-    lengths.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    lengths.as_chunks::<2>().0.iter().map(|p| (*p).into()).collect()
 }
 
 #[cfg(all(feature = "std", feature = "xml"))]
@@ -970,8 +970,7 @@ fn draw_svg_use(
     let mut transform = node
         .attributes
         .get_key("transform")
-        .map(|t| t.as_str().to_string())
-        .unwrap_or_default();
+        .map_or_default(|t| t.as_str().to_string());
     if x != 0.0 || y != 0.0 {
         use core::fmt::Write as _;
         let _ = write!(transform, " translate({x} {y})");
@@ -1109,8 +1108,7 @@ fn draw_svg_image(
     let preserve = node
         .attributes
         .get_key("preserveAspectRatio")
-        .map(|v| v.as_str().trim().to_string())
-        .unwrap_or_default();
+        .map_or_default(|v| v.as_str().trim().to_string());
     let (sx, sy, dx, dy) = if preserve.starts_with("none") {
         (w / iw, h / ih, 0.0, 0.0)
     } else {
@@ -1138,7 +1136,7 @@ fn draw_svg_image(
 fn decode_data_uri_image(uri: &str) -> Option<AzulPixmap> {
     let bytes = crate::data_uri::base64_payload(uri.trim())?;
     let premultiply = |p: &mut AzulPixmap| {
-        for px in p.data_mut().chunks_exact_mut(4) {
+        for px in p.data_mut().as_chunks_mut::<4>().0 {
             let a = u32::from(px[3]);
             for c in &mut px[..3] {
                 *c = ((u32::from(*c) * a + 127) / 255) as u8;
@@ -1786,7 +1784,7 @@ fn build_agg_path(node: &azul_core::xml::XmlNode) -> Option<PathStorage> {
             }
             let mut path = PathStorage::new();
             path.move_to(nums[0], nums[1]);
-            for chunk in nums[2..].chunks_exact(2) {
+            for chunk in nums[2..].as_chunks::<2>().0 {
                 path.line_to(chunk[0], chunk[1]);
             }
             if tag == "polygon" {

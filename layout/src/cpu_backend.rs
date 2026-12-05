@@ -1521,8 +1521,7 @@ impl CpuBackend {
                     .layout_cache
                     .last_patch_move
                     .as_ref()
-                    .map(|m| (m.mover_rects_old.clone(), m.rider_rects_new.clone()))
-                    .unwrap_or_default();
+                    .map_or_default(|m| (m.mover_rects_old.clone(), m.rider_rects_new.clone()));
                 // The whole blit (per-mover memmove, LCD fringe strips, the
                 // fringe-touching-runs rule) lives in cpurender so the e2e
                 // twin executes the IDENTICAL path — it used to be inlined

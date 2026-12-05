@@ -535,7 +535,7 @@ fn a_new_callback_for_a_kept_accelerator_swaps_without_a_backend_call_and_the_ne
     assert_eq!(deliveries.len(), 1);
     assert_eq!(marker_of(&deliveries[0]), Some(2), "the NEW data runs");
     assert_eq!(
-        deliveries[0].callback.callback.cb, callback_b as usize,
+        deliveries[0].callback.callback.cb, callback_b as *const () as usize,
         "the NEW callback runs"
     );
     assert_eq!(deliveries[0].event.hotkey, ctrl_alt(K::K));

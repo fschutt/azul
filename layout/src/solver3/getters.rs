@@ -2296,8 +2296,7 @@ pub fn get_font_variation_settings_list(
     cache
         .get_font_variation_settings(node_data, &node_id, node_state)
         .and_then(|v| v.get_property())
-        .map(azul_css::props::basic::font_variation::StyleFontVariationSettings::variations)
-        .unwrap_or_default()
+        .map_or_default(azul_css::props::basic::font_variation::StyleFontVariationSettings::variations)
 }
 
 /// The weight `weight` becomes under the user's "Bold text" setting (`SystemStyle::preferences`):
@@ -2866,32 +2865,28 @@ pub fn get_style_border_radius(
         .ptr
         .get_border_top_left_radius(node_data, &node_id, node_state)
         .and_then(|br| br.get_property_or_default())
-        .map(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner))
-        .unwrap_or_default();
+        .map_or_default(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner));
 
     let top_right = styled_dom
         .css_property_cache
         .ptr
         .get_border_top_right_radius(node_data, &node_id, node_state)
         .and_then(|br| br.get_property_or_default())
-        .map(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner))
-        .unwrap_or_default();
+        .map_or_default(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner));
 
     let bottom_right = styled_dom
         .css_property_cache
         .ptr
         .get_border_bottom_right_radius(node_data, &node_id, node_state)
         .and_then(|br| br.get_property_or_default())
-        .map(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner))
-        .unwrap_or_default();
+        .map_or_default(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner));
 
     let bottom_left = styled_dom
         .css_property_cache
         .ptr
         .get_border_bottom_left_radius(node_data, &node_id, node_state)
         .and_then(|br| br.get_property_or_default())
-        .map(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner))
-        .unwrap_or_default();
+        .map_or_default(|v| azul_css::compact_cache::px_as_a_tenths_slot_reads_it(v.inner));
 
     let radius = StyleBorderRadius {
         top_left,
@@ -3235,8 +3230,7 @@ fn own_background(
     let mut layers: Vec<_> = content
         .and_then(|(_, p)| p.as_background_content())
         .and_then(|bg| bg.get_property())
-        .map(|bg_vec| bg_vec.iter().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|bg_vec| bg_vec.iter().cloned().collect());
     let colour = cache
         .get_ranked_property(ndata, &nid, state, &CssPropertyType::BackgroundColor)
         .and_then(|(rank, p)| Some((rank, p.as_background_color()?.get_property()?.clone())));
@@ -3343,8 +3337,7 @@ pub fn get_background_clips(
         .ptr
         .get_background_clip(node_data, &node_id, node_state)
         .and_then(|v| v.get_property())
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default();
+        .map_or_default(|v| v.iter().copied().collect());
     // A `background-color` added under the layers is clipped like the
     // bottom layer (CSS Backgrounds 3 s3.2): one clip per layer, that one
     // first.
@@ -3374,8 +3367,7 @@ pub fn get_background_origins(
         .ptr
         .get_background_origin(node_data, &node_id, node_state)
         .and_then(|v| v.get_property())
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default()
+        .map_or_default(|v| v.iter().copied().collect())
 }
 
 /// The `background-repeat` values declared on `node_id` (CSS Backgrounds 3
@@ -3394,8 +3386,7 @@ pub fn get_background_repeats(
         .ptr
         .get_background_repeat(node_data, &node_id, node_state)
         .and_then(|v| v.get_property())
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default()
+        .map_or_default(|v| v.iter().copied().collect())
 }
 
 /// The `background-size` values declared on `node_id` (CSS Backgrounds 3
@@ -3413,8 +3404,7 @@ pub fn get_background_sizes(
         .ptr
         .get_background_size(node_data, &node_id, node_state)
         .and_then(|v| v.get_property())
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default()
+        .map_or_default(|v| v.iter().copied().collect())
 }
 
 /// The `background-position` values declared on `node_id` (CSS Backgrounds
@@ -3433,8 +3423,7 @@ pub fn get_background_positions(
         .ptr
         .get_background_position(node_data, &node_id, node_state)
         .and_then(|v| v.get_property())
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default()
+        .map_or_default(|v| v.iter().copied().collect())
 }
 
 /// [`get_background_contents`] before its `system:` colours are resolved:
@@ -4972,8 +4961,7 @@ pub fn get_style_properties_cached(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
     let key = (
         dom_id.index() as u32,
         node_state,
@@ -5353,8 +5341,7 @@ pub fn own_text_decoration(
     let lines = cache
         .get_text_decoration(node_data, &dom_id, node_state)
         .and_then(|v| v.get_property().copied())
-        .map(crate::text3::cache::TextDecoration::from_css)
-        .unwrap_or_default();
+        .map_or_default(crate::text3::cache::TextDecoration::from_css);
     if !lines.has_lines() {
         return lines;
     }
@@ -5704,7 +5691,7 @@ pub fn get_style_properties_for_state_with(
             cache
                 .get_letter_spacing(node_data, &dom_id, node_state)
                 .and_then(|v| v.get_property().copied())
-                .map(|v| {
+                .map_or_default(|v| {
                     let px_value = v
                         .inner
                         .resolve_with_context(&font_size_context, PropertyContext::FontSize);
@@ -5715,7 +5702,6 @@ pub fn get_style_properties_for_state_with(
                         px_value,
                     ))
                 })
-                .unwrap_or_default()
         })
     };
 
@@ -5734,7 +5720,7 @@ pub fn get_style_properties_for_state_with(
             cache
                 .get_word_spacing(node_data, &dom_id, node_state)
                 .and_then(|v| v.get_property().copied())
-                .map(|v| {
+                .map_or_default(|v| {
                     let px_value = v
                         .inner
                         .resolve_with_context(&font_size_context, PropertyContext::FontSize);
@@ -5745,7 +5731,6 @@ pub fn get_style_properties_for_state_with(
                         px_value,
                     ))
                 })
-                .unwrap_or_default()
         })
     };
 
@@ -5824,7 +5809,7 @@ pub fn get_style_properties_for_state_with(
         .then(|| cache.get_text_transform(node_data, &dom_id, node_state))
         .flatten()
         .and_then(|v| v.get_property().copied())
-        .map(|t| {
+        .map_or_default(|t| {
             use azul_css::props::style::text::StyleTextTransform as Css;
 
             use crate::text3::cache::TextTransform as T3;
@@ -5835,8 +5820,7 @@ pub fn get_style_properties_for_state_with(
                 Css::Capitalize => T3::Capitalize,
                 Css::FullWidth => T3::FullWidth,
             }
-        })
-        .unwrap_or_default();
+        });
 
     // `font-variant-numeric` (inherited): the OpenType numeric features the
     // shaper turns on (`tnum`, `lnum`, `zero`, ...). Rare: a DOM that
@@ -5873,14 +5857,13 @@ pub fn get_style_properties_for_state_with(
         cache
             .get_font_feature_settings(node_data, &dom_id, node_state)
             .and_then(|v| v.get_property())
-            .map(|settings| {
+            .map_or_default(|settings| {
                 settings
                     .features()
                     .iter()
                     .map(|(tag, value)| format!("{}={value}", String::from_utf8_lossy(tag)))
                     .collect()
             })
-            .unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -6782,7 +6765,7 @@ fn build_font_selector_stack_themed(
                 // a document's `system-ui` draw the same face (SYSUI8).
                 stack.push(FontSelector {
                     family: system_ui.to_string(),
-                    request: system_request.clone(),
+                    request: system_request,
                     unicode_ranges: Vec::new(),
                 });
             } else {
@@ -7028,22 +7011,21 @@ pub fn collect_font_stacks_from_styled_dom_in_viewport(
         }
     }
     let styled_nodes_phase1 = styled_dom.styled_nodes.as_container();
-    for i in 0..node_count {
+    for (i, node) in node_data.internal.iter().enumerate().take(node_count) {
         // Only text nodes need fonts. WEB-LIFT: the lifted `matches!(node_type,
         // NodeType::Text(_))` MIS-LIFTS (compares against a mis-lifted discriminant
         // constant) — text nodes never match → no font stack → no chain → text h=0.
         // NodeType is #[repr(C,u8)] so the discriminant is the u8 at offset 0; Text=177
         // (per AzDom_createText: `mov w8,#0xb1; strb w8,[x19]`). Compare the raw
         // discriminant to the literal 177 (a source literal lifts correctly).
-        let nt_disc =
-            unsafe { core::ptr::read((&raw const node_data.internal[i].node_type).cast::<u8>()) };
+        let nt_disc = unsafe { core::ptr::read((&raw const node.node_type).cast::<u8>()) };
         // A node carrying a PLACEHOLDER attribute needs a font exactly like a
         // text node: the engine paints the prompt with the node's own style,
         // and without this its family never resolved a chain (placeholder-only
         // documents shaped to nothing, 2026-08-31).
         let is_text = nt_disc == 177
-            || matches!(node_data.internal[i].node_type, NodeType::Text(_))
-            || node_data.internal[i].get_placeholder().is_some();
+            || matches!(node.node_type, NodeType::Text(_))
+            || node.get_placeholder().is_some();
         // The STRUT needs a font too (CSS 2.1 s10.8.1): every line box of a
         // block container starts with a strut of the container's OWN first
         // available font, and an inline box with no glyphs holds one of its
@@ -7114,9 +7096,9 @@ pub fn collect_font_stacks_from_styled_dom_in_viewport(
     // discriminant byte read (node_type tag), to compare against the matches! result.
     {
         let mut raw_text = 0u32;
-        for i in 0..node_count {
+        for node in node_data.internal.iter().take(node_count) {
             // NodeType is repr(C,u8)-ish; read the leading discriminant byte directly.
-            let nt_ptr = (&raw const node_data.internal[i].node_type).cast::<u8>();
+            let nt_ptr = (&raw const node.node_type).cast::<u8>();
             let disc = unsafe { core::ptr::read_volatile(nt_ptr) };
             // Text is one specific discriminant; count whatever the body node ISN'T.
             if disc
@@ -7376,8 +7358,7 @@ fn await_system_fonts<T: ParsedFontTrait>(
         let first = || {
             key.font_families
                 .first()
-                .map(|family| family.trim_matches(['"', '\'']).to_string())
-                .unwrap_or_default()
+                .map_or_default(|family| family.trim_matches(['"', '\'']).to_string())
         };
         let verdict = if wanted.is_empty() {
             MemoryFacesVerdict::NoText
@@ -8137,7 +8118,7 @@ pub fn resolve_font_chains_with_registry(
         // system face, and SF Pro Text below 17px), the default instance
         // included: shaping and the PDF never see a variable font. Done below,
         // for all the chains together (the instances are made in parallel).
-        instance_requests.push((cache_key.clone(), canonical_key.request.clone()));
+        instance_requests.push((cache_key.clone(), canonical_key.request));
 
         chains.insert(cache_key, chain);
     }
@@ -8628,7 +8609,7 @@ pub fn resolve_font_chains_fast(
         // system face, and SF Pro Text below 17px), the default instance
         // included: shaping and the PDF never see a variable font. Done below,
         // for all the chains together (the instances are made in parallel).
-        instance_requests.push((cache_key.clone(), canonical_key.request.clone()));
+        instance_requests.push((cache_key.clone(), canonical_key.request));
 
         chains.insert(cache_key, chain);
     }

@@ -597,7 +597,7 @@ mod tests {
             let white = Rgba8::new(255, 255, 255, 255);
             render_scanlines_aa_solid(&mut ras, &mut sl, &mut rb, &white);
         }
-        rgba.chunks_exact(4).map(|px| px[3]).collect()
+        rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect()
     }
 
     fn polygon(points: &[Point]) -> PathStorage {

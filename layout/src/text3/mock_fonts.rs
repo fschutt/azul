@@ -229,7 +229,7 @@ mod autotest_generated {
             let start = string_off.checked_add(off)?;
             let bytes = name.get(start..start.checked_add(len)?)?;
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             return String::from_utf16(&units).ok();

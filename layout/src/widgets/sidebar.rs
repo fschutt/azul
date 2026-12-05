@@ -1839,12 +1839,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
             } else {
                 "check_box_outline_blank"
             };
-            let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
+            let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
             children.push(icon(name, 18.0, &tint));
         }
     }
     if !row.icon.as_str().is_empty() {
-        let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
+        let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
         let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
         children.push(icon(row.icon.as_str(), 18.0, &color));
     }
@@ -2145,7 +2145,7 @@ fn tip_callbacks(name: &AzString, long_press: bool) -> Vec<CoreCallbackData> {
 fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let mut css = face_css(ctx);
     face_states(ctx, &mut css, row.selected);
-    let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
+    let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
     let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
     let name = AzString::from(row.rail_name());
     let mut face: Vec<Dom> = alloc::vec![rail_icon(row.icon.as_str(), RAIL_ICON_PX, &color)];
