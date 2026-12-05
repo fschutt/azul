@@ -69,7 +69,6 @@ rust-fontconfig = { version = "5.3", default-features = false, features = ["std"
 gl-context-loader = { version ="0.1.8", default-features = false, optional = true }
 webrender = { path = "../webrender/core", default-features = false, optional = true }
 once_cell = { version = "1.17.1", optional = true }
-bitflags = { version = "2.8.0", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 # Postcard: compact no_std-friendly binary serialization. Used by
@@ -77,7 +76,6 @@ serde_json = { version = "1.0", optional = true }
 # the HeadlessApp into one postcard envelope, embeds as base64 in
 # the HTML head, wasm client deserializes at AzStartup_init.
 postcard = { version = "1.0", features = ["use-std"], optional = true }
-base64 = { version = "0.22", optional = true }
 # The OS's random source for a sign-in's PKCE verifier and state (`AuthPkce::create`,
 # desktop/extra/auth_session). getrandom 0.2.17 is in Cargo.lock already (this crate's wasm
 # section, azul-storage, the rustls crypto stack); no build script.
@@ -120,9 +118,6 @@ symphonia = { version = "0.6.1", default-features = false, optional = true, feat
 
 # Windows-only: libm for math functions
 libm = { version = "0.2.2", default-features = false, optional = true }
-
-# Enum iteration for debug server
-strum = { version = "0.28", default-features = false, optional = true }
 
 # SPMC channel for debug server → window timer communication
 spmc = { version = "0.3", optional = true }
@@ -949,7 +944,6 @@ _internal_deps = [
     "gl-context-loader",
     "webrender",
     "once_cell",
-    "bitflags",
     "serde",
     "serde_json",
     "serde-json",
@@ -958,7 +952,6 @@ _internal_deps = [
     "text_layout",
     "svg",
     "xml",
-    "strum",
     "spmc",
     "dep:png",
     # Platform-specific clipboard transports + the shared payload/codec layer
@@ -1111,7 +1104,6 @@ web = [
     "serde",
     "serde_json",
     "postcard",
-    "base64",
     "dep:brotli-decompressor",
     "dep:brotli",
 ]

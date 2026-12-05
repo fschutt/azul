@@ -337,6 +337,20 @@ ctor = "0.2"
 
 That is the *entire* difference from a desktop app.
 
+### What the constructor may do
+
+`start()` runs inside `System.loadLibrary`, on the activity's main thread. The dynamic linker's lock is held until `start()`
+returns. The activity and the JVM's context do not exist yet. An engine call that needs them answers "the Android context is
+not ready". `IrohEndpoint::bind` is one of these. Make such a call from a callback, once the window is up. The first frame
+waits for `start()`. So:
+
+- Do not wait for another thread that loads a library. Such a thread blocks until `start()` returns. A `start()` that waits
+  for it never returns, and the app shows no frame and no crash. Loading happens in more places than `dlopen`. A panic's
+  unwinder asks the linker for the loaded objects. MediaCodec asks it for its format shaper while it configures.
+  `VideoEncoder::open` and `VideoDecoder::open` wait for a codec thread. They refuse before the window exists: the handle is
+  invalid and the log says why. Keep your own spawn-and-wait code to the same rule.
+- Keep it short. Opening codecs, probing the hardware or scanning a data folder belongs in the window's create callback.
+
 ### One process per activity, and the app's folders
 
 - `libazul` takes your window options once per process (the constructor above runs at `dlopen`), so it cannot be

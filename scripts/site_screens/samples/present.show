@@ -1,0 +1,706 @@
+{
+  "format": "azshow.deck",
+  "version": 1,
+  "id": "harbor-lights",
+  "title": "Harbor Lights Festival",
+  "size": "wide",
+  "theme": {
+    "name": "Harbor",
+    "colors": {
+      "name": "Harbor",
+      "background": "#fbf8f2",
+      "text": "#23303f",
+      "title": "#12263f",
+      "accent": "#1f6f8b",
+      "accent2": "#e76f51",
+      "accent3": "#e9c46a"
+    },
+    "fonts": {
+      "name": "Harbor",
+      "heading": "Helvetica Neue, Arial, sans-serif",
+      "body": "Helvetica Neue, Arial, sans-serif"
+    }
+  },
+  "slides": [
+    {
+      "id": 2,
+      "layout": "title_slide",
+      "background": {
+        "type": "gradient",
+        "from": "#0d2b45",
+        "to": "#1a6a82"
+      },
+      "elements": [
+        {
+          "id": 3,
+          "frame": {
+            "x": 1190.0,
+            "y": 130.0,
+            "w": 640.0,
+            "h": 640.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "ellipse",
+          "fill": "#e76f51",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 4,
+          "frame": {
+            "x": 1340.0,
+            "y": 280.0,
+            "w": 340.0,
+            "h": 340.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "ellipse",
+          "fill": "#e9c46a",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 5,
+          "frame": {
+            "x": 0.0,
+            "y": 760.0,
+            "w": 1920.0,
+            "h": 320.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#0b2236",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 6,
+          "frame": {
+            "x": 120.0,
+            "y": 612.0,
+            "w": 170.0,
+            "h": 8.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#e76f51",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 7,
+          "frame": {
+            "x": 120.0,
+            "y": 96.0,
+            "w": 1000.0,
+            "h": 60.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "EVENTS COMMITTEE"
+                  }
+                ]
+              }
+            ],
+            "size": 28.0,
+            "valign": "top",
+            "color": "#e9c46a"
+          }
+        },
+        {
+          "id": 8,
+          "frame": {
+            "x": 120.0,
+            "y": 300.0,
+            "w": 1100.0,
+            "h": 290.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Harbor Lights Festival"
+                  }
+                ]
+              }
+            ],
+            "size": 112.0,
+            "valign": "bottom",
+            "color": "#ffffff",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 9,
+          "frame": {
+            "x": 120.0,
+            "y": 650.0,
+            "w": 1000.0,
+            "h": 110.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "The plan for the 2027 season"
+                  }
+                ]
+              }
+            ],
+            "size": 46.0,
+            "valign": "top",
+            "color": "#cfe3ee",
+            "prompt": "azshow-prompt-subtitle"
+          },
+          "placeholder": "subtitle"
+        }
+      ],
+      "notes": "Welcome everyone. This is the plan for next year's festival.",
+      "section": "Opening"
+    },
+    {
+      "id": 10,
+      "layout": "title_and_content",
+      "elements": [
+        {
+          "id": 11,
+          "frame": {
+            "x": 120.0,
+            "y": 70.0,
+            "w": 1680.0,
+            "h": 150.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Three days on the waterfront"
+                  }
+                ]
+              }
+            ],
+            "size": 68.0,
+            "valign": "middle",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 12,
+          "frame": {
+            "x": 120.0,
+            "y": 270.0,
+            "w": 860.0,
+            "h": 600.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Friday: lantern parade and street food"
+                  }
+                ],
+                "bullet": true
+              },
+              {
+                "runs": [
+                  {
+                    "text": "Saturday: boat races and live music"
+                  }
+                ],
+                "bullet": true
+              },
+              {
+                "runs": [
+                  {
+                    "text": "Sunday: family day and the closing fireworks"
+                  }
+                ],
+                "bullet": true
+              }
+            ],
+            "size": 42.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-text"
+          },
+          "placeholder": "body"
+        },
+        {
+          "id": 13,
+          "frame": {
+            "x": 1060.0,
+            "y": 240.0,
+            "w": 740.0,
+            "h": 660.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "round_rect",
+          "fill": "#ffffff",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 14,
+          "frame": {
+            "x": 1100.0,
+            "y": 270.0,
+            "w": 660.0,
+            "h": 60.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Expected visitors, in thousands",
+                    "bold": true
+                  }
+                ]
+              }
+            ],
+            "size": 30.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        },
+        {
+          "id": 15,
+          "frame": {
+            "x": 1100.0,
+            "y": 800.0,
+            "w": 660.0,
+            "h": 4.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#c9d3dc",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 16,
+          "frame": {
+            "x": 1140.0,
+            "y": 632.0,
+            "w": 150.0,
+            "h": 168.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#1f6f8b",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 17,
+          "frame": {
+            "x": 1120.0,
+            "y": 566.0,
+            "w": 190.0,
+            "h": 60.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "12",
+                    "bold": true
+                  }
+                ],
+                "align": "center"
+              }
+            ],
+            "size": 40.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        },
+        {
+          "id": 18,
+          "frame": {
+            "x": 1120.0,
+            "y": 814.0,
+            "w": 190.0,
+            "h": 56.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Fri"
+                  }
+                ],
+                "align": "center"
+              }
+            ],
+            "size": 32.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        },
+        {
+          "id": 19,
+          "frame": {
+            "x": 1350.0,
+            "y": 464.0,
+            "w": 150.0,
+            "h": 336.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#e76f51",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 20,
+          "frame": {
+            "x": 1330.0,
+            "y": 398.0,
+            "w": 190.0,
+            "h": 60.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "24",
+                    "bold": true
+                  }
+                ],
+                "align": "center"
+              }
+            ],
+            "size": 40.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        },
+        {
+          "id": 21,
+          "frame": {
+            "x": 1330.0,
+            "y": 814.0,
+            "w": 190.0,
+            "h": 56.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Sat"
+                  }
+                ],
+                "align": "center"
+              }
+            ],
+            "size": 32.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        },
+        {
+          "id": 22,
+          "frame": {
+            "x": 1560.0,
+            "y": 548.0,
+            "w": 150.0,
+            "h": 252.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#e9c46a",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 23,
+          "frame": {
+            "x": 1540.0,
+            "y": 482.0,
+            "w": 190.0,
+            "h": 60.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "18",
+                    "bold": true
+                  }
+                ],
+                "align": "center"
+              }
+            ],
+            "size": 40.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        },
+        {
+          "id": 24,
+          "frame": {
+            "x": 1540.0,
+            "y": 814.0,
+            "w": 190.0,
+            "h": 56.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Sun"
+                  }
+                ],
+                "align": "center"
+              }
+            ],
+            "size": 32.0,
+            "valign": "middle",
+            "color": "#12263f"
+          }
+        }
+      ],
+      "notes": "Start with the lantern parade. It is the best loved part of the festival.",
+      "section": "The festival"
+    },
+    {
+      "id": 25,
+      "layout": "title_only",
+      "elements": [
+        {
+          "id": 26,
+          "frame": {
+            "x": 120.0,
+            "y": 70.0,
+            "w": 1680.0,
+            "h": 150.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "The weekend schedule"
+                  }
+                ]
+              }
+            ],
+            "size": 68.0,
+            "valign": "middle",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 27,
+          "frame": {
+            "x": 120.0,
+            "y": 270.0,
+            "w": 1680.0,
+            "h": 600.0,
+            "rotation": 0.0
+          },
+          "type": "table",
+          "header": true,
+          "rows": [
+            [
+              "Day",
+              "Event",
+              "Time"
+            ],
+            [
+              "Friday",
+              "Lantern parade",
+              "7:30 pm"
+            ],
+            [
+              "Saturday",
+              "Boat races",
+              "11:00 am"
+            ],
+            [
+              "Saturday",
+              "Harbor concert",
+              "8:00 pm"
+            ],
+            [
+              "Sunday",
+              "Family day",
+              "10:00 am"
+            ],
+            [
+              "Sunday",
+              "Closing fireworks",
+              "9:30 pm"
+            ]
+          ]
+        }
+      ],
+      "notes": "Walk through the schedule day by day."
+    },
+    {
+      "id": 28,
+      "layout": "section_header",
+      "background": {
+        "type": "gradient",
+        "from": "#0d2b45",
+        "to": "#1a6a82"
+      },
+      "elements": [
+        {
+          "id": 29,
+          "frame": {
+            "x": 120.0,
+            "y": 560.0,
+            "w": 170.0,
+            "h": 8.0,
+            "rotation": 0.0
+          },
+          "type": "shape",
+          "shape": "rect",
+          "fill": "#e76f51",
+          "stroke_width": 0.0,
+          "body": {
+            "paragraphs": [],
+            "size": 24.0
+          }
+        },
+        {
+          "id": 30,
+          "frame": {
+            "x": 120.0,
+            "y": 300.0,
+            "w": 1500.0,
+            "h": 240.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Thank you"
+                  }
+                ]
+              }
+            ],
+            "size": 120.0,
+            "valign": "bottom",
+            "color": "#ffffff",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 31,
+          "frame": {
+            "x": 120.0,
+            "y": 600.0,
+            "w": 1500.0,
+            "h": 120.0,
+            "rotation": 0.0
+          },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              {
+                "runs": [
+                  {
+                    "text": "Questions and ideas are welcome"
+                  }
+                ]
+              }
+            ],
+            "size": 46.0,
+            "valign": "top",
+            "color": "#cfe3ee",
+            "prompt": "azshow-prompt-subtitle"
+          },
+          "placeholder": "subtitle"
+        }
+      ],
+      "notes": "Leave this up during the questions.",
+      "section": "Questions"
+    }
+  ],
+  "media": {},
+  "next_id": 200
+}

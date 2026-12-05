@@ -413,3 +413,4 @@ kit-arrive-not-text = { $name } is not a text file
 kit-arrive-missing = { $name } does not exist any more
 kit-arrive-not-a-file = { $name } is a folder, not a file
 kit-arrive-unreadable = { $name } could not be read: { $why }
+kit-edit-line-edit = Edit
