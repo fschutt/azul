@@ -1,8 +1,8 @@
 //! Explorer's keyboard as a table: which key with which modifiers runs which
 //! command (Enter opens, Backspace / Alt+Up go up, Alt+Left / Alt+Right walk
 //! the history, F2 renames, Delete / Shift+Delete, Ctrl+C / X / V, Ctrl+A,
-//! Ctrl+Shift+N, F5, Ctrl+F / F3, the arrows with Shift / Ctrl, the context
-//! menu key, type-ahead), Finder's Cmd keys beside them (Cmd+[ and Cmd+] walk
+//! Ctrl+Shift+N, F5, the arrows with Shift / Ctrl, the context
+//! menu key, type-ahead; Ctrl+F is the kit's bar shortcut), Finder's Cmd keys beside them (Cmd+[ and Cmd+] walk
 //! the history, Cmd+Up goes up, Cmd+Down opens, Cmd+Backspace deletes, Cmd+I
 //! shows the properties), and the location tabs' keys (Ctrl+T, Ctrl+W,
 //! Ctrl+Tab, Ctrl+1..9, Ctrl+Shift+A). Cmd counts as Ctrl on macOS for the
@@ -94,7 +94,6 @@ pub enum Command {
     Back,
     Forward,
     Refresh,
-    Search,
     Escape,
     Rename,
     Delete,
@@ -147,7 +146,7 @@ pub enum Command {
 /// table, `Mod` = Cmd on macOS, Ctrl elsewhere; the groups and actions are keys of the
 /// resources). A test checks that every one of them runs a command in [`command_for`], so the
 /// list cannot drift from the keys (DEDUP_OFFICE D13).
-pub const SHORTCUTS: [Shortcut; 43] = [
+pub const SHORTCUTS: [Shortcut; 42] = [
     Shortcut::new("azdrive-shortcut-group-open", "Enter", "azdrive-shortcut-open-selected"),
     Shortcut::new("azdrive-shortcut-group-open", "Alt+Enter", "azdrive-shortcut-properties"),
     Shortcut::new("azdrive-shortcut-group-open", "Backspace", "azdrive-shortcut-up"),
@@ -157,7 +156,6 @@ pub const SHORTCUTS: [Shortcut; 43] = [
     Shortcut::new("azdrive-shortcut-group-open", "F5", "azdrive-shortcut-refresh"),
     Shortcut::new("azdrive-shortcut-group-open", "Mod+R", "azdrive-shortcut-refresh"),
     Shortcut::new("azdrive-shortcut-group-open", "Mod+F", "azdrive-shortcut-search"),
-    Shortcut::new("azdrive-shortcut-group-open", "F3", "azdrive-shortcut-search"),
     Shortcut::new("azdrive-shortcut-group-open", "Mod+Down", "azdrive-shortcut-open-selected"),
     Shortcut::new("azdrive-shortcut-group-open", "Mod+I", "azdrive-shortcut-properties"),
     Shortcut::new("azdrive-shortcut-group-open", "Mod+Up", "azdrive-shortcut-up"),
@@ -261,7 +259,6 @@ pub fn command_for(key: Key, mods: Mods) -> Option<Command> {
         Key::Left if alt => Command::Back,
         Key::Right if alt => Command::Forward,
         Key::F5 => Command::Refresh,
-        Key::F3 => Command::Search,
         Key::Escape => Command::Escape,
         Key::F2 => Command::Rename,
         Key::Delete if shift => Command::DeletePermanently,
@@ -280,7 +277,6 @@ pub fn command_for(key: Key, mods: Mods) -> Option<Command> {
         Key::Char('1') if plain_ctrl && !control => Command::Layout(2),
         Key::Char('2') if plain_ctrl && !control => Command::Layout(6),
         Key::Char('r') if plain_ctrl => Command::Refresh,
-        Key::Char('f' | 'e') if plain_ctrl => Command::Search,
         Key::Char('c') if plain_ctrl => Command::Copy,
         Key::Char('x') if plain_ctrl => Command::Cut,
         Key::Char('v') if plain_ctrl => Command::Paste,
@@ -364,8 +360,8 @@ mod tests {
         assert_eq!(command_for(Key::Right, ALT), Some(Command::Forward));
         assert_eq!(command_for(Key::F5, NONE), Some(Command::Refresh));
         assert_eq!(command_for(Key::Char('r'), CTRL), Some(Command::Refresh));
-        assert_eq!(command_for(Key::Char('f'), CTRL), Some(Command::Search));
-        assert_eq!(command_for(Key::F3, NONE), Some(Command::Search));
+        assert_eq!(command_for(Key::Char('f'), CTRL), None, "Ctrl+F is the kit's: it focuses the bar");
+        assert_eq!(command_for(Key::F3, NONE), None);
         assert_eq!(command_for(Key::Escape, NONE), Some(Command::Escape));
     }
 
@@ -598,6 +594,10 @@ mod tests {
     #[test]
     fn every_listed_shortcut_runs_a_command_and_none_is_listed_twice() {
         for s in SHORTCUTS {
+            if s.keys == azul_appkit::command_bar::SHORTCUT_KEYS {
+                // the bar's shortcut is the kit's: the kit's window handler runs it, no command of the file view does
+                continue;
+            }
             let (key, mods) = parse_keys(s.keys);
             let command = command_for(key, mods);
             assert!(

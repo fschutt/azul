@@ -1,51 +1,36 @@
-//! The command line at the window's foot (the frame's footer): one line that takes a SEARCH, a
-//! PATH or a COMMAND - and, at rest, says how the folder stands.
+//! The command line at the window's foot (the frame's footer): the kit's search and command bar (`azul_appkit::command_bar`) with the
+//! status of the folder before it, the git chip of the folder at its start and, above it, the output of the last command.
 //!
-//! At rest it is a thin line (non-intrusive): the folder's status - how many items, how many
-//! selected and their size, what is on the clipboard, the transfer running - before the field,
-//! the git chip of the folder at its start. It opens on a click, on typing, on Ctrl+`, and on
-//! Ctrl+F (which starts a search). What is typed is read by its first character
-//! ([`command_line::classify`]):
+//! The bar searches by default: what is typed is searched for in the open folder and everything below it, while it is typed. The search
+//! view takes the folder's place and Escape ends it. A `/` as the first character lists the commands (`bar_commands`):
 //!
-//! - `?text` searches the open folder and everything below it for `text` - while it is typed:
-//!   the search view takes the folder's place, Escape empties the query (the view stays on the
-//!   recent searches) and Escape again closes the view;
-//! - `:name` is a command of the window - `:options`, `:new window`, `:about`, `:sign in`,
-//!   `:exit` - and Tab completes its name;
-//! - a path (`Home/Documents`, `This PC`, `~/Pictures`) goes there;
-//! - a line starting with "/" goes to the micro-action registry (`micro_actions`), a plain `cd`
-//!   moves the folder view;
-//! - anything else is a shell command: it runs in the user's login shell with the user's rights
-//!   in the folder the view shows, on a PTY through azul-termkit - AzTerm's and AzCode's terminal
-//!   plumbing - so programs colour and behave as in a terminal; its output streams into a small
-//!   pane above the line (azul's TerminalView: the colours, the selection, the copy, and the
-//!   keys when the pane is clicked, for a program that asks something). Ctrl+C (or Stop)
-//!   interrupts; a second Stop ends the program. Up and down walk the history, kept per profile
-//!   in the data tree (`drive/command-history.txt`). When a command ends, the folder is listed
-//!   again and the git chip looks again.
+//! - `/go <path>` goes to a place, a folder of this computer or a folder relative to the open one (`/go Home/Documents`, `/go ~/Pictures`,
+//!   `/go /usr/share`, `/go ..`). It is the old path entry. An absolute path starts with a slash, so it needs the command in front.
+//! - `/sh <line>` runs the line in the user's login shell with the user's rights in the folder the view shows, on a PTY through
+//!   azul-termkit - AzTerm's and AzCode's terminal plumbing - so programs colour and behave as in a terminal. Its output streams into a
+//!   small pane above the line (azul's TerminalView: the colours, the selection, the copy, and the keys when the pane is clicked, for a
+//!   program that asks something). Ctrl+C (or Stop) interrupts; a second Stop ends the program. The arrow keys bring back earlier lines,
+//!   kept per profile in the data tree (`drive/command-history.txt`). When a command ends, the folder is listed again and the git chip
+//!   looks again. A plain `cd` moves the folder view.
+//! - the window's commands (`/options`, `/new window`, `/about`, `/add drive`, `/exit`, the items' commands) and the git shortcuts
+//!   (`/status`, `/log`, `/git`, `/switch`), `/clear` and `/terminal`. The kit adds `/help` and `/shortcuts`.
 //!
-//! A program that takes the whole screen (an editor, a pager) is named before it runs - or,
-//! should one switch to the alternate screen anyway, ended at once - with "Open in Terminal" for
-//! it. A cloud folder has no folder on this computer to run in: the line says so and runs
-//! nothing - a search, a path and a `:` command work there as anywhere.
+//! A program that takes the whole screen (an editor, a pager) is named before it runs - or, should one switch to the alternate screen
+//! anyway, ended at once - with "Open in Terminal" for it. A cloud folder has no folder on this computer to run in: the line says so and
+//! runs nothing - a search, `/go` and the window's commands work there as anywhere.
 //!
-//! On stdout, for scripts: `AZDRIVE_CLI_RUN <program>`, `AZDRIVE_CLI_DONE <code or ->`,
-//! `AZDRIVE_CLI_STOPPED`, `AZDRIVE_CLI_FULL_SCREEN <program>`, `AZDRIVE_CLI_ACTION <name>`,
-//! `AZDRIVE_CLI_COMMAND <name>`, `AZDRIVE_CLI_SEARCH <query>`, `AZDRIVE_CLI_PATH <place>`.
-//! The line itself is never printed: it may hold a secret.
+//! On stdout, for scripts: `AZDRIVE_CLI_RUN <program>`, `AZDRIVE_CLI_DONE <code or ->`, `AZDRIVE_CLI_STOPPED`,
+//! `AZDRIVE_CLI_FULL_SCREEN <program>`, `AZDRIVE_CLI_COMMAND <name>`, `AZDRIVE_CLI_SEARCH <query>`, `AZDRIVE_CLI_PATH <place>` and the
+//! kit's `AZAPP_COMMAND <name>`. The line itself is never printed: it may hold a secret.
 
-use std::{
-    path::PathBuf,
-    sync::atomic::Ordering,
-};
+use std::{path::PathBuf, sync::atomic::Ordering};
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, TerminalViewDataSourceCallbackType,
-        TerminalViewOnEventCallbackType, TextInputOnTextInputCallbackType,
-        TextInputOnVirtualKeyDownCallbackType, TimerCallbackInfo, TimerCallbackReturn,
+        ButtonOnClickCallbackType, TerminalViewDataSourceCallbackType, TerminalViewOnEventCallbackType, TimerCallbackInfo,
+        TimerCallbackReturn,
     },
-    dom::{AttributeType, ClipboardContent, DomId, DomNodeId, FocusTarget, VirtualKeyCode},
+    dom::{AttributeType, ClipboardContent, VirtualKeyCode},
     misc::TransientAnchor,
     option::{OptionString, OptionU8Vec},
     prelude::*,
@@ -54,11 +39,14 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     vec::{StringVec, StyledTextRunVec},
     widgets::{
-        Button, ButtonType, OnTextInputReturn, TerminalGridSize, TerminalScreen, TerminalView,
-        TerminalViewEvent, TextInputState, TextInputValid,
+        Button, ButtonType, TerminalGridSize, TerminalScreen, TerminalView, TerminalViewEvent,
     },
 };
-use azul_appkit::l10n::{label, t, t_args, t_text, Arg, Phrase, Text};
+use azul_appkit::{
+    command_bar::{attach_shortcut, command_bar, focus_bar, put_text},
+    command_bar_rules::{BarState, History, Mode, DEFAULT_MAX_HISTORY},
+    l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
+};
 use azul_storage::{config::DriveLocation, Drive, LocalDrive};
 use azul_termkit::{
     pane,
@@ -69,22 +57,16 @@ use azul_termkit::{
 use crate::{
     actions::{self, Action},
     browse::{self, Place},
-    command_line::{
-        self, classify, colon_command, colon_complete, invocation, needs_terminal, resolve_cd,
-        CdTarget, Colon, History, Line, Platform, COLON, HISTORY_LIMIT,
-    },
+    command_line::{self, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Platform, ShellLine},
     look::themed,
-    micro_actions::{Context, Outcome, Registry},
     ui_git, with_state, DriveState,
 };
 
 /// The bar's root (its window key handler hangs here).
 const BAR_ID: &str = "__azdrive_command_bar";
-/// The line.
-const INPUT_ID: &str = "__azdrive_command_bar_input";
 /// The output's TerminalView.
 const OUTPUT_ID: &str = "__azdrive_command_bar_output";
-/// What the resting line says of the place (items, selection, transfers).
+/// What the line says of the place (items, selection, transfers).
 const STATUS_ID: &str = "__azdrive_command_bar_status";
 /// The history's file in the data tree.
 const HISTORY_KEY: &str = "drive/command-history.txt";
@@ -92,10 +74,10 @@ const HISTORY_KEY: &str = "drive/command-history.txt";
 const SCROLLBACK: usize = 5_000;
 /// The output pane's height (px).
 const OUTPUT_PX: f32 = 190.0;
-/// The resting bar, the open line, the output's head and a notice (px): what the folder view
-/// gives up, for its estimate of the rows in view.
-const BAR_PX: f32 = 28.0;
+/// The line on a desktop and on a phone, the output's head and a notice (px): what the folder view gives up, for its estimate of the
+/// rows in view.
 const LINE_PX: f32 = 36.0;
+const LINE_PHONE_PX: f32 = 46.0;
 const HEAD_PX: f32 = 24.0;
 const NOTICE_PX: f32 = 30.0;
 /// The output's text size (px).
@@ -109,15 +91,12 @@ const BAR: &str = themed!(
     "border-top: 1px solid #DAD5C8; background: #F4F1EA;",
     "border-top: 1px solid #333333; background: #191919;",
 );
-/// The line's row: the folder, the field, the buttons.
+/// The line's row: the folder's status, the bar, the buttons.
 const LINE_ROW: &str =
     "display: flex; flex-direction: row; align-items: center; padding: 3px 8px; min-height: 22px;";
-/// The folder before the field, as a prompt writes it.
-const FOLDER: &str = "font-family: monospace; font-size: 11px; opacity: 0.7; margin-right: 8px; \
-                      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;";
-/// The resting line's words about the place: quiet, in one line, before the field.
+/// The line's words about the place: quiet, in one line, before the field.
 const STATUS: &str = "font-size: 12px; opacity: 0.75; margin-right: 10px; white-space: nowrap; \
-                      overflow: hidden; text-overflow: ellipsis; max-width: 50%; flex-shrink: 1;";
+                      overflow: hidden; text-overflow: ellipsis; max-width: 40%; flex-shrink: 1;";
 /// The output pane: its head over the TerminalView.
 const OUTPUT: &str = themed!(
     "display: flex; flex-direction: column; flex-shrink: 0;",
@@ -147,8 +126,6 @@ pub(crate) enum RunState {
     Ended(Option<i32>),
     /// The user stopped it, or it took the whole screen and was ended.
     Stopped,
-    /// No program: a micro-action's lines.
-    Said,
 }
 
 /// The command running, or the last one's output.
@@ -157,7 +134,7 @@ pub(crate) struct Run {
     pub line: String,
     /// The folder it ran in.
     pub cwd: PathBuf,
-    /// Its PTY and screen (a recording for a micro-action's lines).
+    /// Its PTY and screen (a recording once it was stopped).
     pub session: Session,
     pub state: RunState,
     /// Ctrl+C was sent once: the next Stop ends the program.
@@ -182,47 +159,36 @@ pub(crate) enum HistoryFile {
     Read,
 }
 
-/// The command bar's state.
+/// The command bar's state: the kit's bar and what the shell commands keep.
 pub(crate) struct CommandBar {
-    /// Open (the line with its buttons and the output) rather than the thin resting line.
-    pub expanded: bool,
-    /// The line as the field last reported it (or the app set it).
-    pub input: String,
-    pub history: History,
+    /// The kit's bar: its text, the popup's rows, the history of the lines run.
+    pub bar: BarState,
     pub history_file: HistoryFile,
     /// A write of the history file runs; `history_dirty` asks for one more after it.
     pub history_writing: bool,
     pub history_dirty: bool,
-    /// The "/" actions.
-    pub actions: Registry,
     pub run: Option<Run>,
-    /// The output pane shows (while the bar is open and there is a run).
+    /// The output pane shows (while there is a run).
     pub output_open: bool,
     pub notice: Option<Notice>,
     /// The output timer runs (while a program does).
     pub ticking: bool,
     /// Ticks in a row with new output ([`pane::renders_now`]).
     pub streak: u32,
-    /// The line starts with `?`: its text is the search the folder view shows.
-    pub searching: bool,
 }
 
 impl Default for CommandBar {
     fn default() -> Self {
         CommandBar {
-            expanded: false,
-            input: String::new(),
-            history: History::new(HISTORY_LIMIT),
+            bar: BarState::default(),
             history_file: HistoryFile::Unread,
             history_writing: false,
             history_dirty: false,
-            actions: Registry::with_builtins(),
             run: None,
             output_open: false,
             notice: None,
             ticking: false,
             streak: 0,
-            searching: false,
         }
     }
 }
@@ -236,38 +202,28 @@ impl CommandBar {
     }
 }
 
-/// Whether the typed `text` is the window's own: a `?` search or a `:` command, which run no program.
-#[must_use]
-pub(crate) fn windows_own(text: &str) -> bool {
-    matches!(classify(text), Line::Search(_) | Line::Command(_))
-}
-
 /// The height the line takes from the window now (px).
 pub(crate) fn height(s: &DriveState) -> f32 {
     let bar = &s.command_bar;
-    if !bar.expanded {
-        return BAR_PX;
-    }
     let output = if bar.output_open && bar.run.is_some() {
         OUTPUT_PX + HEAD_PX
     } else {
         0.0
     };
     let notice = if bar.notice.is_some() { NOTICE_PX } else { 0.0 };
-    LINE_PX + output + notice
+    (if s.phone { LINE_PHONE_PX } else { LINE_PX }) + output + notice
 }
 
-/// Shows `text` over the line (the bar opens to show it).
+/// Shows `text` over the line.
 pub(crate) fn say(s: &mut DriveState, text: Text) {
     s.command_bar.notice = Some(Notice {
         text,
         open_terminal: false,
     });
-    s.command_bar.expanded = true;
 }
 
 /// Why the open folder takes no command.
-fn why_not(s: &DriveState) -> Text {
+pub(crate) fn why_not(s: &DriveState) -> Text {
     match s.current_drive() {
         Some(_) => Text::key("azdrive-cli-why-cloud"),
         None => Text::key("azdrive-cli-why-no-folder"),
@@ -296,7 +252,6 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
                 .into(),
             open_terminal: true,
         });
-        s.command_bar.expanded = true;
         return;
     }
     let shell = if cfg!(windows) {
@@ -328,7 +283,6 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
                 interrupted: false,
             });
             bar.output_open = true;
-            bar.expanded = true;
             bar.notice = None;
             bar.streak = 0;
             start_ticking(info, app, s);
@@ -351,180 +305,6 @@ fn program_of(line: &str) -> String {
         .to_string()
 }
 
-/// A micro-action's lines in the output pane (a recording, no program). While a program runs
-/// they show over the line instead, so its output stays.
-fn show_lines(s: &mut DriveState, line: &str, lines: &[Text]) {
-    if s.command_bar.running() {
-        let joined = lines.iter().map(t_text).collect::<Vec<_>>().join(" ");
-        say(s, Text::plain(joined));
-        return;
-    }
-    let mut bytes = Vec::new();
-    for text in lines {
-        bytes.extend_from_slice(t_text(text).as_bytes());
-        bytes.extend_from_slice(b"\r\n");
-    }
-    let cwd = ui_git::local_folder(s).unwrap_or_default();
-    let bar = &mut s.command_bar;
-    bar.run = Some(Run {
-        line: line.to_string(),
-        cwd,
-        session: Session::replay(&bytes, GridSize::new(120, 10), SCROLLBACK),
-        state: RunState::Said,
-        interrupted: false,
-    });
-    bar.output_open = true;
-    bar.expanded = true;
-    bar.notice = None;
-}
-
-/// The typed line was entered: a search, a command of the window, a path, a micro-action, a
-/// `cd` or a shell command.
-fn submit(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, text: String) {
-    let line = classify(&text);
-    if line == Line::Empty {
-        return;
-    }
-    s.command_bar.history.push(&text);
-    save_history(info, app, s);
-    // A search stays in the line, so that what is searched can be read; the rest empties it.
-    if !matches!(line, Line::Search(_)) {
-        s.command_bar.input.clear();
-        set_input_text(info, "");
-    }
-    match line {
-        Line::Empty => {}
-        Line::Search(query) => apply_search(info, app, s, query),
-        Line::Command(name) => run_window_command(info, app, s, &name),
-        Line::Shell(command) => run_path_or_shell(info, app, s, &command),
-        Line::ChangeFolder(target) => change_folder(info, app, s, &target),
-        Line::Action { name, args } => {
-            println!("AZDRIVE_CLI_ACTION {}", if name.is_empty() { "help" } else { name.as_str() });
-            let cwd = ui_git::local_folder(s).unwrap_or_default();
-            let branch = s
-                .git
-                .info()
-                .and_then(|found| found.head.branch().map(str::to_string));
-            let outcome = s.command_bar.actions.dispatch(
-                &name,
-                &args,
-                &Context {
-                    cwd: &cwd,
-                    branch: branch.as_deref(),
-                },
-            );
-            carry_out(info, app, s, text.trim(), outcome);
-        }
-    }
-}
-
-/// `?query`: the folder and everything below it are searched (the one search running stops); the
-/// search view takes the folder's place until the line stops starting with `?`.
-fn apply_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, query: String) {
-    println!("AZDRIVE_CLI_SEARCH {query}");
-    s.command_bar.searching = true;
-    s.search = query;
-    crate::start_find(info, app, s);
-    let keys = s.visible_keys();
-    let order: Vec<&str> = keys.iter().map(String::as_str).collect();
-    s.selection.retain(&order);
-    // Other rows are in view now: their sizes, counts and thumbnails.
-    actions::request_view_work(info, app, s);
-}
-
-/// Whether the line `?query` holds a query (anything after the question mark).
-#[must_use]
-pub(crate) fn search_has_query(line: &str) -> bool {
-    matches!(classify(line), Line::Search(query) if !query.is_empty())
-}
-
-/// The line stopped being a search (a letter other than `?` first, or nothing): the search ends
-/// and the folder's own rows show again.
-fn end_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    s.command_bar.searching = false;
-    if s.search_open || s.find.is_some() || !s.search.is_empty() {
-        actions::close_search(info, app, s);
-        let keys = s.visible_keys();
-        let order: Vec<&str> = keys.iter().map(String::as_str).collect();
-        s.selection.retain(&order);
-        actions::request_view_work(info, app, s);
-    }
-}
-
-/// What a `:` command does as an action of the window; `None` for the ones that are the line's
-/// own (the list of what is taken).
-#[must_use]
-pub(crate) fn colon_action(command: Colon) -> Option<Action> {
-    match command {
-        Colon::Options => Some(Action::Options),
-        Colon::NewWindow => Some(Action::NewWindow),
-        Colon::NewTab => Some(Action::NewTab),
-        Colon::About => Some(Action::About),
-        Colon::SignIn => Some(Action::AddDrive),
-        Colon::Exit => Some(Action::CloseWindow),
-        Colon::Shortcuts => Some(Action::Shortcuts),
-        Colon::Help => None,
-    }
-}
-
-/// The `:` commands as the line lists them: `:options  :settings  ...`.
-#[must_use]
-pub(crate) fn colon_names() -> String {
-    COLON
-        .iter()
-        .map(|(name, _)| format!(":{name}"))
-        .collect::<Vec<_>>()
-        .join("  ")
-}
-
-/// `:name`: a command of the window. A bare colon, `:help` and a name that is none list them.
-fn run_window_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, name: &str) {
-    println!("AZDRIVE_CLI_COMMAND {}", if name.is_empty() { "-" } else { name });
-    match colon_command(name) {
-        Some(command) => match colon_action(command) {
-            Some(action) => actions::run_action(info, app, s, action),
-            None => show_help(info, app, s),
-        },
-        None if name.is_empty() => say(s, Text::plain(colon_names())),
-        None => say(
-            s,
-            Phrase::new("azdrive-cmd-unknown")
-                .arg("name", name)
-                .arg("names", colon_names())
-                .into(),
-        ),
-    }
-}
-
-/// `/help`, as the help row of the sidebar and `:help` ask for it: the list of what the line
-/// takes, in the output pane.
-pub(crate) fn show_help(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    let cwd = ui_git::local_folder(s).unwrap_or_default();
-    let outcome = s.command_bar.actions.dispatch(
-        "",
-        "",
-        &Context {
-            cwd: &cwd,
-            branch: None,
-        },
-    );
-    carry_out(info, app, s, "/help", outcome);
-}
-
-/// A line that is none of the line's own: a path that names a place goes there, a folder of this
-/// computer typed with its path (`~/Pictures`, `/usr/share`) too; anything else is the shell's.
-fn run_path_or_shell(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str) {
-    if let Some(place) = browse::parse_path(line, &s.drive_names()) {
-        crate::go(info, app, s, place, true);
-        return;
-    }
-    if let Some(folder) = typed_folder(line) {
-        go_to_folder(info, app, s, &folder);
-        return;
-    }
-    run_line(info, app, s, line);
-}
-
 /// The folder of this computer a line names by its path - from the root, from `~`, or with a
 /// drive letter - when there is such a folder; `None` for anything else (a command, a file).
 #[must_use]
@@ -544,25 +324,63 @@ pub(crate) fn typed_folder(line: &str) -> Option<PathBuf> {
     }
 }
 
-/// Does what a micro-action asked for.
-fn carry_out(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str, outcome: Outcome) {
-    match outcome {
-        Outcome::Say(lines) => show_lines(s, line, &lines),
-        Outcome::Run(command) => run_line(info, app, s, &command),
-        Outcome::OpenSwitcher(filter) => ui_git::open_switcher(info, app, s, filter),
-        Outcome::ClearOutput => {
-            if s.command_bar.running() {
-                say(s, Text::key("azdrive-cli-busy"));
-            } else {
-                let bar = &mut s.command_bar;
-                bar.run = None;
-                bar.output_open = false;
-                bar.notice = None;
-            }
-        }
-        Outcome::OpenTerminal => {
-            actions::run_action(info, app, s, Action::OpenTerminal { azterm: false });
-        }
+/// `/go <path>`: a place (`Home/Documents`, `This PC`), a folder of this computer by its path (`~/Pictures`, `/usr/share`), or a folder
+/// relative to the open one (`..`, `src`).
+pub(crate) fn go_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, path: &str) {
+    println!("AZDRIVE_CLI_PATH {path}");
+    if let Some(place) = browse::parse_path(path, &s.drive_names()) {
+        crate::go(info, app, s, place, true);
+        return;
+    }
+    if let Some(folder) = typed_folder(path) {
+        go_to_folder(info, app, s, &folder);
+        return;
+    }
+    change_folder(info, app, s, path);
+}
+
+/// `/sh <line>`: a plain `cd` moves the folder view, anything else runs in the shell.
+pub(crate) fn shell_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, text: &str) {
+    match shell_line(text) {
+        ShellLine::ChangeFolder(target) => change_folder(info, app, s, &target),
+        ShellLine::Run(line) => run_line(info, app, s, &line),
+    }
+}
+
+/// The output pane empties (`/clear`), unless a program still writes to it.
+pub(crate) fn clear_output(s: &mut DriveState) {
+    if s.command_bar.running() {
+        say(s, Text::key("azdrive-cli-busy"));
+    } else {
+        let bar = &mut s.command_bar;
+        bar.run = None;
+        bar.output_open = false;
+        bar.notice = None;
+    }
+}
+
+/// The sidebar's Help row: the bar lists every command.
+pub(crate) fn show_help(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    put_text::<DriveState>(info, s, "/");
+    let _ = focus_bar::<DriveState>(s, info, app);
+}
+
+/// Ctrl+F, the Search buttons: the bar takes the keyboard.
+pub(crate) fn start_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    let _ = focus_bar::<DriveState>(s, info, app);
+}
+
+/// The bar shows `query` as a search: a saved search run again, a recent search chosen, a tab that comes back with its search. The
+/// search itself is the caller's.
+pub(crate) fn show_search(info: &mut CallbackInfo, s: &mut DriveState, query: &str) {
+    put_text::<DriveState>(info, s, query);
+}
+
+/// The search ended: the bar empties when it held a search (a command typed there is left alone).
+pub(crate) fn clear_search(info: &mut CallbackInfo, s: &mut DriveState) {
+    let bar = &s.command_bar.bar;
+    if bar.mode() == Mode::Search && !bar.text().is_empty() {
+        put_text::<DriveState>(info, s, "");
     }
 }
 
@@ -838,11 +656,9 @@ fn bar_button(app: &RefAny, key: &str, icon: &str, tip: &str, act: BarAct, disab
 /// What a bar button does.
 #[derive(Clone, Copy)]
 enum BarAct {
-    Run,
     Stop,
     ToggleOutput,
     OpenTerminal,
-    Fold,
     DismissNotice,
 }
 
@@ -860,64 +676,66 @@ extern "C" fn on_bar_button(mut data: RefAny, mut info: CallbackInfo) -> Update 
     };
     info.stop_propagation();
     with_state(&mut app, &mut info, |info, app, s| match act {
-        BarAct::Run => {
-            let text = s.command_bar.input.clone();
-            submit(info, app, s, text);
-        }
         BarAct::Stop => stop(s),
         BarAct::ToggleOutput => s.command_bar.output_open = !s.command_bar.output_open,
         BarAct::OpenTerminal => {
             actions::run_action(info, app, s, Action::OpenTerminal { azterm: false });
         }
-        BarAct::Fold => s.command_bar.expanded = false,
         BarAct::DismissNotice => s.command_bar.notice = None,
     })
 }
 
-/// The line at the window's foot: at rest the thin line - the git chip of the folder, how the
-/// place stands ([`crate::ui_status`]), the field -, open the line with its buttons, the notice
-/// and the output. A cloud folder takes no shell command and says why when one is typed; a
-/// search, a path and a `:` command work anywhere.
-pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
-    let mut root = Dom::create_div()
-        .with_id(BAR_ID)
-        .with_css(BAR)
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::VirtualKeyDown),
-            app.clone(),
-            on_window_key,
-        );
-    let bar = &s.command_bar;
-    let cwd = ui_git::local_folder(s);
-    if bar.expanded {
-        if let (true, Some(run)) = (bar.output_open, bar.run.as_ref()) {
-            root.add_child(output_pane(app, run));
-        }
-        if let Some(notice) = &bar.notice {
-            root.add_child(notice_row(app, notice));
+/// The window's own key: Cmd+B (Ctrl+B elsewhere) opens the quick switcher, Ctrl+C stops a running program. The bar's own shortcut
+/// (Ctrl or Cmd and F) is the kit's.
+extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(code) = info
+        .get_current_keyboard_state()
+        .current_virtual_keycode
+        .into_option()
+    else {
+        return Update::DoNothing;
+    };
+    let m = info.get_key_modifiers();
+    if code == VirtualKeyCode::B && m.primary_down() && !m.alt && !m.shift {
+        return with_state(&mut data, &mut info, |info, app, s| {
+            if s.git.info().is_some_and(|found| !found.bare()) {
+                ui_git::open_switcher(info, app, s, String::new());
+            }
+        });
+    }
+    if code == VirtualKeyCode::C && m.ctrl && !m.alt && !m.shift {
+        let running = data
+            .downcast_ref::<DriveState>()
+            .is_some_and(|s| s.command_bar.running());
+        if running {
+            info.stop_propagation();
+            return with_state(&mut data, &mut info, |_info, _app, s| stop(s));
         }
     }
-    let folder = cwd
-        .as_deref()
-        .map(|cwd| pane::tilde_folder(cwd, pane::home_dir().as_deref()))
-        .unwrap_or_else(|| s.place_name());
-    let keys = if cfg!(target_os = "macos") { "\u{2303}`" } else { "Ctrl+`" };
-    let input = TextInput::create()
-        .with_text(AzString::from(bar.input.as_str()))
-        .with_placeholder(label("azdrive-bar-placeholder"))
-        .with_on_text_input(app.clone(), on_input_text as TextInputOnTextInputCallbackType)
-        .with_on_virtual_key_down(app.clone(), on_input_key as TextInputOnVirtualKeyDownCallbackType)
-        .with_accessibility_name(label("azdrive-cli-field"))
-        .dom()
-        .with_id(INPUT_ID)
-        .with_css("flex-grow: 1; min-width: 0px;")
-        .with_attribute(AttributeType::Title(AzString::from(t_args(
-            "azdrive-bar-tip",
-            &[("keys", Arg::from(keys))],
-        ))));
-    // The shell's prompt and buttons are for the lines that run a program: while a `?` search or a `:`
-    // command is typed the line keeps its status.
-    let shell_look = bar.expanded && !windows_own(&bar.input);
+    Update::DoNothing
+}
+
+/// The line at the window's foot: the git chip of the folder, how the place stands ([`crate::ui_status`]), the kit's bar and, while a
+/// command has run, the buttons for its output. The popup of the bar opens above the line. The output and a notice stand over it.
+pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
+    let mut root = attach_shortcut::<DriveState>(
+        Dom::create_div()
+            .with_id(BAR_ID)
+            .with_css(BAR)
+            .with_callback(
+                EventFilter::Window(WindowEventFilter::VirtualKeyDown),
+                app.clone(),
+                on_window_key,
+            ),
+        app,
+    );
+    let bar = &s.command_bar;
+    if let (true, Some(run)) = (bar.output_open, bar.run.as_ref()) {
+        root.add_child(output_pane(app, run));
+    }
+    if let Some(notice) = &bar.notice {
+        root.add_child(notice_row(app, notice));
+    }
     let mut row = Dom::create_div().with_css(LINE_ROW);
     // The git chip of the folder (its switcher opens above the line).
     if let Some(chip) = ui_git::chip(s, app, TransientAnchor::Top) {
@@ -927,88 +745,35 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
                 .with_child(chip),
         );
     }
-    if shell_look {
-        // The prompt of the folder the line runs in.
-        row.add_child(
-            Dom::create_div()
-                .with_css(FOLDER)
-                .with_attribute(AttributeType::Title(AzString::from(match &cwd {
-                    Some(cwd) => t_args(
-                        "azdrive-cli-folder-tip",
-                        &[("folder", Arg::from(cwd.display().to_string()))],
-                    ),
-                    None => t_text(&why_not(s)),
-                })))
-                .with_child(Dom::create_span_with_text(AzString::from(format!("{folder} \u{276F}")))),
-        );
-    } else {
-        // At rest: how the place stands.
-        row.add_child(
-            Dom::create_div()
-                .with_id(STATUS_ID)
-                .with_css(STATUS)
-                .with_child(Dom::create_span_with_text(AzString::from(crate::ui_status::status_line(s)))),
-        );
-    }
-    row.add_child(input);
-    if shell_look {
-        let running = bar.running();
-        let empty = bar.input.trim().is_empty();
+    row.add_child(
+        Dom::create_div()
+            .with_id(STATUS_ID)
+            .with_css(STATUS)
+            .with_child(Dom::create_span_with_text(AzString::from(crate::ui_status::status_line(s)))),
+    );
+    row.add_child(command_bar::<DriveState>(app, s, s.window_width));
+    if bar.running() {
         row.add_child(bar_button(
             app,
-            "azdrive-cli-run",
-            "play_arrow",
-            &t_args("azdrive-cli-run-tip", &[("folder", Arg::from(folder.as_str()))]),
-            BarAct::Run,
-            empty.then(|| t("azdrive-cli-why-empty")),
+            "azdrive-cli-stop",
+            "stop",
+            &t("azdrive-cli-stop-tip"),
+            BarAct::Stop,
+            None,
         ));
-        if running {
-            row.add_child(bar_button(
-                app,
-                "azdrive-cli-stop",
-                "stop",
-                &t("azdrive-cli-stop-tip"),
-                BarAct::Stop,
-                None,
-            ));
-        }
+    }
+    if bar.run.is_some() {
         row.add_child(bar_button(
             app,
             if bar.output_open { "azdrive-cli-hide-output" } else { "azdrive-cli-show-output" },
             if bar.output_open { "expand_more" } else { "expand_less" },
             &t("azdrive-cli-output-tip"),
             BarAct::ToggleOutput,
-            bar.run.is_none().then(|| t("azdrive-cli-why-no-output")),
-        ));
-        row.add_child(bar_button(
-            app,
-            "azdrive-cli-open-terminal",
-            "open_in_new",
-            &t("azdrive-cli-open-terminal-tip"),
-            BarAct::OpenTerminal,
-            cwd.is_none().then(|| t_text(&why_not(s))),
-        ));
-    }
-    if bar.expanded {
-        row.add_child(bar_button(
-            app,
-            "azdrive-cli-fold",
-            "keyboard_arrow_down",
-            &t("azdrive-cli-fold-tip"),
-            BarAct::Fold,
             None,
         ));
     }
     row.add_child(ui_git::info_mark("azdrive-cli-info"));
     root.add_child(row);
-    // A click on the resting line opens it (and the field gets the keyboard).
-    if !bar.expanded {
-        root = root.with_callback(
-            EventFilter::Hover(HoverEventFilter::Click),
-            app.clone(),
-            on_bar_click,
-        );
-    }
     root
 }
 
@@ -1017,7 +782,7 @@ fn output_pane(app: &RefAny, run: &Run) -> Dom {
     let home = pane::home_dir();
     let status = match run.state {
         RunState::Running => t("azdrive-cli-running"),
-        RunState::Ended(Some(0)) | RunState::Said => t("azdrive-cli-done"),
+        RunState::Ended(Some(0)) => t("azdrive-cli-done"),
         RunState::Ended(Some(code)) => t_args("azdrive-cli-exit-code", &[("code", Arg::from(i64::from(code)))]),
         RunState::Ended(None) => t("azdrive-cli-ended"),
         RunState::Stopped => t("azdrive-cli-stopped"),
@@ -1088,313 +853,9 @@ fn notice_row(app: &RefAny, notice: &Notice) -> Dom {
     row
 }
 
-/// Puts `text` into the line (history up / down, a run that empties it): the field's own text
-/// outranks a rebuild until the app sets it.
-fn set_input_text(info: &mut CallbackInfo, text: &str) {
-    let dom = DomId { inner: 0 };
-    let node = info.get_node_id_by_id_attribute(dom, AzString::from(INPUT_ID));
-    if node.into_raw() == 0 {
-        return;
-    }
-    TextInput::set_text_in(*info, DomNodeId { dom, node }, AzString::from(text));
-}
-
-/// The line takes the keyboard.
-fn focus_input(info: &mut CallbackInfo) {
-    let dom = DomId { inner: 0 };
-    let node = info.get_node_id_by_id_attribute(dom, AzString::from(INPUT_ID));
-    if node.into_raw() != 0 {
-        info.set_focus(FocusTarget::Id(DomNodeId { dom, node }));
-    }
-}
-
-/// The line shows `query` as a search (`?query`): a saved search run again, a recent search
-/// chosen, a tab that comes back with its search. The search itself is the caller's.
-pub(crate) fn show_search(info: &mut CallbackInfo, s: &mut DriveState, query: &str) {
-    let line = format!("?{query}");
-    set_input_text(info, &line);
-    s.command_bar.input = line;
-    s.command_bar.searching = true;
-    s.command_bar.expanded = true;
-}
-
-/// The line goes back to its status when nothing keeps it open: it holds no text, and no program's
-/// output and no notice is shown in it (a search that closed, whichever key or button closed it;
-/// a line that went on with a command of its own stays open).
-pub(crate) fn fold_if_idle(bar: &mut CommandBar) {
-    if bar.input.trim().is_empty() && bar.run.is_none() && bar.notice.is_none() {
-        bar.expanded = false;
-    }
-}
-
-/// The search ended: the line that held it empties (a command typed there is left alone).
-pub(crate) fn clear_search(info: &mut CallbackInfo, s: &mut DriveState) {
-    if s.command_bar.searching || s.command_bar.input.trim_start().starts_with('?') {
-        s.command_bar.input.clear();
-        set_input_text(info, "");
-    }
-    s.command_bar.searching = false;
-}
-
-/// Ctrl+F: the line opens with a `?` in it and takes the keyboard: what is typed next is searched.
-pub(crate) fn start_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    open(info, app, s);
-    let fresh = !s.command_bar.input.trim_start().starts_with('?');
-    if fresh {
-        s.command_bar.input = String::from("?");
-        set_input_text(info, "?");
-    }
-    focus_input(info);
-    if fresh {
-        // The focus a callback gives starts the line's editing session only after the callback, and a caret moves only
-        // inside a session (a move before it is dropped): the move waits one short tick.
-        let get_time = info.get_system_time_fn();
-        info.add_timer(
-            TimerId::unique(),
-            Timer::create(app.clone(), on_caret_to_end, get_time)
-                .with_interval(Duration::System(SystemTimeDiff::from_millis(CARET_TICK_MS))),
-        );
-    }
-}
-
-/// How long the caret of a fresh search waits for the line's editing session, ms.
-const CARET_TICK_MS: u64 = 30;
-
-/// The tick after a fresh search was opened: the caret goes behind the `?`, once.
-extern "C" fn on_caret_to_end(_data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let mut callback_info = info.callback_info;
-    caret_to_end(&mut callback_info);
-    TimerCallbackReturn::terminate_unchanged()
-}
-
-/// The caret goes behind the text of the line, which the app has just set: the engine keeps the caret of an empty
-/// field where it was, before the text it was given, and what is typed next belongs after the `?`.
-fn caret_to_end(info: &mut CallbackInfo) {
-    let dom = DomId { inner: 0 };
-    let node = info.get_node_id_by_id_attribute(dom, AzString::from(INPUT_ID));
-    if node.into_raw() == 0 {
-        return;
-    }
-    let container = DomNodeId { dom, node };
-    // the line's text leaf, where `TextInput::set_text_in` writes
-    let leaf = info
-        .get_first_child(container)
-        .into_option()
-        .and_then(|line| info.get_first_child(line).into_option())
-        .unwrap_or(container);
-    info.move_cursor_to_document_end(leaf, false);
-}
-
-/// The bar opens (and its history is read the first time).
-fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    s.command_bar.expanded = true;
+/// The bar's history is read once, when it is first used.
+pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     read_history(info, app, s);
-}
-
-/// A click on the resting line: it opens, the field takes the keyboard.
-extern "C" fn on_bar_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| {
-        open(info, app, s);
-        focus_input(info);
-    })
-}
-
-/// The bar's keys anywhere in the window: Ctrl+` opens the bar and gives the line the
-/// keyboard; Cmd+B (Ctrl+B elsewhere) opens the quick switcher.
-extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(code) = info
-        .get_current_keyboard_state()
-        .current_virtual_keycode
-        .into_option()
-    else {
-        return Update::DoNothing;
-    };
-    let m = info.get_key_modifiers();
-    if code == VirtualKeyCode::Grave && m.ctrl && !m.alt && !m.shift {
-        return with_state(&mut data, &mut info, |info, app, s| {
-            open(info, app, s);
-            focus_input(info);
-        });
-    }
-    if code == VirtualKeyCode::B && m.primary_down() && !m.alt && !m.shift {
-        return with_state(&mut data, &mut info, |info, app, s| {
-            if s.git.info().is_some_and(|found| !found.bare()) {
-                ui_git::open_switcher(info, app, s, String::new());
-            }
-        });
-    }
-    Update::DoNothing
-}
-
-/// Typing: the bar opens, and the history walk starts over. Only an opening, and the line
-/// turning empty or not (Run's state), rebuild: the field keeps its own text.
-extern "C" fn on_input_text(
-    mut data: RefAny,
-    mut info: CallbackInfo,
-    state: TextInputState,
-) -> OnTextInputReturn {
-    let text = state.get_text().as_str().to_string();
-    let app = data.clone();
-    let update = match data.downcast_mut::<DriveState>() {
-        Some(mut guard) => {
-            let s = &mut *guard;
-            let was_empty = s.command_bar.input.trim().is_empty();
-            let empty = text.trim().is_empty();
-            let search = match classify(&text) {
-                Line::Search(query) => Some(query),
-                _ => None,
-            };
-            s.command_bar.input = text;
-            s.command_bar.history.reset_walk();
-            // A line that starts with `?` is the search the view shows, every key searching
-            // again; one that stopped starting with it ends the search.
-            let searched = match search {
-                Some(query) => {
-                    apply_search(&mut info, &app, s, query);
-                    true
-                }
-                None if s.command_bar.searching => {
-                    end_search(&mut info, &app, s);
-                    true
-                }
-                None => false,
-            };
-            if !s.command_bar.expanded {
-                if empty {
-                    // An emptied line (a search that closed, a program's line that was cleared) is
-                    // no reason to open the bar: it stays at its status.
-                    Update::DoNothing
-                } else {
-                    open(&mut info, &app, s);
-                    Update::RefreshDom
-                }
-            } else if was_empty != empty || searched {
-                Update::RefreshDom
-            } else {
-                Update::DoNothing
-            }
-        }
-        None => Update::DoNothing,
-    };
-    OnTextInputReturn {
-        update,
-        valid: TextInputValid::Yes,
-    }
-}
-
-/// The line's keys: Return runs it, up / down walk the history, Tab completes a "/" action,
-/// Ctrl+C interrupts a running program (with nothing running it is the field's copy), Escape
-/// folds the bar.
-extern "C" fn on_input_key(
-    mut data: RefAny,
-    mut info: CallbackInfo,
-    state: TextInputState,
-) -> OnTextInputReturn {
-    let key = info
-        .get_current_keyboard_state()
-        .current_virtual_keycode
-        .into_option();
-    let m = info.get_key_modifiers();
-    let text = state.get_text().as_str().to_string();
-    let update = match key {
-        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
-            info.stop_propagation();
-            with_state(&mut data, &mut info, |info, app, s| submit(info, app, s, text))
-        }
-        Some(VirtualKeyCode::Up) => {
-            info.stop_propagation();
-            with_state(&mut data, &mut info, |info, _app, s| {
-                if let Some(line) = s.command_bar.history.up(&text) {
-                    set_input_text(info, &line);
-                    s.command_bar.input = line;
-                }
-            })
-        }
-        Some(VirtualKeyCode::Down) => {
-            info.stop_propagation();
-            with_state(&mut data, &mut info, |info, _app, s| {
-                if let Some(line) = s.command_bar.history.down() {
-                    set_input_text(info, &line);
-                    s.command_bar.input = line;
-                }
-            })
-        }
-        Some(VirtualKeyCode::Tab) if text.starts_with('/') && !text.contains(' ') => {
-            info.stop_propagation();
-            with_state(&mut data, &mut info, |info, _app, s| {
-                let names = s.command_bar.actions.complete(&text[1..]);
-                if let [only] = names.as_slice() {
-                    let line = format!("/{only} ");
-                    set_input_text(info, &line);
-                    s.command_bar.input = line;
-                } else if !names.is_empty() {
-                    let listed = names
-                        .iter()
-                        .map(|name| format!("/{name}"))
-                        .collect::<Vec<_>>()
-                        .join("  ");
-                    say(s, Text::plain(listed));
-                }
-            })
-        }
-        Some(VirtualKeyCode::Tab) if text.starts_with(':') => {
-            info.stop_propagation();
-            with_state(&mut data, &mut info, |info, _app, s| {
-                let names = colon_complete(&text[1..]);
-                if let [only] = names.as_slice() {
-                    let line = format!(":{only}");
-                    set_input_text(info, &line);
-                    s.command_bar.input = line;
-                } else if !names.is_empty() {
-                    let listed = names
-                        .iter()
-                        .map(|name| format!(":{name}"))
-                        .collect::<Vec<_>>()
-                        .join("  ");
-                    say(s, Text::plain(listed));
-                }
-            })
-        }
-        Some(VirtualKeyCode::C) if m.ctrl && !m.alt && !m.shift => {
-            let running = data
-                .downcast_ref::<DriveState>()
-                .is_some_and(|s| s.command_bar.running());
-            if running {
-                info.stop_propagation();
-                with_state(&mut data, &mut info, |_info, _app, s| stop(s))
-            } else {
-                Update::DoNothing
-            }
-        }
-        Some(VirtualKeyCode::Escape) => {
-            info.stop_propagation();
-            with_state(&mut data, &mut info, |info, app, s| {
-                if !s.command_bar.searching {
-                    s.command_bar.expanded = false;
-                } else if search_has_query(&s.command_bar.input) {
-                    // A search in the line: the first Escape empties its query (the view stays
-                    // on the recent searches), ...
-                    s.command_bar.input = String::from("?");
-                    set_input_text(info, "?");
-                    s.search.clear();
-                    crate::start_find(info, app, s);
-                } else {
-                    // ... the second closes the view: the line empties, the folder shows again and
-                    // the line goes back to its status (unless a program's output or a notice is
-                    // open in it).
-                    s.command_bar.input.clear();
-                    set_input_text(info, "");
-                    end_search(info, app, s);
-                    fold_if_idle(&mut s.command_bar);
-                }
-            })
-        }
-        _ => Update::DoNothing,
-    };
-    OnTextInputReturn {
-        update,
-        valid: TextInputValid::Yes,
-    }
 }
 
 // ==== The history file ====
@@ -1445,7 +906,7 @@ fn save_history(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let bar = &mut s.command_bar;
     bar.history_writing = true;
     bar.history_dirty = false;
-    let text = bar.history.to_text();
+    let text = bar.bar.history().to_text();
     spawn_history(info, app, HistoryJob::Write(drive, text));
 }
 
@@ -1505,13 +966,13 @@ extern "C" fn on_history_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     let s = &mut *guard;
     match text {
         Some(text) => {
-            // The file's lines first, then those run while it was read.
-            let mut merged = History::from_text(&text, HISTORY_LIMIT);
-            let ran = s.command_bar.history.entries().to_vec();
+            // The file's lines first (those of the old bar made into `/sh` lines), then those run while it was read.
+            let mut merged = History::from_text(&crate::ui_bar_host::migrate_history(&text), DEFAULT_MAX_HISTORY);
+            let ran = s.command_bar.bar.history().entries().to_vec();
             for line in &ran {
                 merged.push(line);
             }
-            s.command_bar.history = merged;
+            s.command_bar.bar.set_history(merged);
             s.command_bar.history_file = HistoryFile::Read;
             if !ran.is_empty() {
                 save_history(&mut info, &handle, s);
