@@ -65,9 +65,24 @@ pub(crate) fn big_line(subject: Option<&str>, folder: &str) -> String {
     }
 }
 
+/// The context line with the place of the open message in the list: "ada@example.org / Inbox - 3 of 16".
+/// `position` is the message's place (counted from 1) and the number of messages.
+#[must_use]
+pub(crate) fn with_position(context: &str, position: Option<(usize, usize)>) -> String {
+    match position {
+        Some((at, of)) if at >= 1 && at <= of => format!("{context} - {at} of {of}"),
+        _ => context.to_string(),
+    }
+}
+
 /// The band: the context line, the big line with its pen, the search and the four commands.
 pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
-    let place = ui_location::context(s);
+    let position = s
+        .open
+        .as_ref()
+        .and_then(|o| s.view.iter().position(|e| e.uid == o.entry.uid))
+        .map(|i| (i + 1, s.view.len()));
+    let place = with_position(&ui_location::context(s), position);
     let folder = ui_location::folder_name(s);
     let subject = s.open.as_ref().and_then(|o| o.view.as_ref()).map(|v| v.subject.as_str());
     let big = big_line(subject, &folder);
