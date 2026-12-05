@@ -2477,6 +2477,41 @@ mod tests {
         assert_eq!(dom.children.as_ref().len(), 5);
     }
 
+    /// The last unconditional `height` a node declares inline, in px.
+    fn height_px(dom: &Dom) -> Option<f32> {
+        dom.root
+            .style
+            .iter_inline_properties()
+            .filter_map(|(p, conditions)| match p {
+                CssProperty::Height(v) if conditions.as_ref().is_empty() => match v.get_property() {
+                    Some(LayoutHeight::Px(px)) => Some(px.number.get()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .last()
+    }
+
+    #[test]
+    fn on_a_phone_the_bar_and_its_segments_are_a_finger_tall_and_elsewhere_they_are_not() {
+        let desktop = StatusBar::new(segs(2)).dom();
+        assert_eq!(height_px(&desktop), Some(BAR_HEIGHT as f32), "a desktop's bar is its 23 px");
+        let phone = {
+            let _scope = azul_core::callbacks::WindowSizeScope::enter_for_window(
+                azul_core::geom::LogicalSize { width: 411.0, height: 914.0 },
+                false,
+                true,
+            );
+            StatusBar::new(segs(2)).dom()
+        };
+        assert_eq!(height_px(&phone), Some(PHONE_BAR_PX as f32), "a phone's bar is a finger tall");
+        for segment in phone.children.as_ref().iter().filter(|c| {
+            c.root.get_ids_and_classes().as_ref().iter().any(|id| id.as_class() == Some("__azul-native-statusbar-segment"))
+        }) {
+            assert_eq!(height_px(segment), Some(PHONE_BAR_PX as f32), "a segment is as tall as the bar");
+        }
+    }
+
     #[test]
     fn dom_without_clusters_renders_segments_and_filler_only() {
         let dom = StatusBar::new(segs(3)).dom();
