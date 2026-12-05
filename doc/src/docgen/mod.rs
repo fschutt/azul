@@ -14,6 +14,7 @@ pub mod site_map;
 pub mod site_nav;
 pub mod site_urls;
 pub use site_urls::{absolute_url, site_relative};
+pub mod sync_sdk;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
