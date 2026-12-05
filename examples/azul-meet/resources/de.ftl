@@ -332,6 +332,7 @@ azmeet-group-preview = Vorschau zeigt
 azmeet-group-layout = Ansicht
 azmeet-needs-room = Öffne zuerst einen Raum.
 azmeet-needs-call = Nur in einem Anruf.
+azmeet-share-unavailable = Der Bildschirm kann auf diesem Gerät nicht geteilt werden.
 azmeet-preview-pane = Vorschau
 azmeet-preview-title = Raum
 azmeet-preview-participants = Teilnehmer

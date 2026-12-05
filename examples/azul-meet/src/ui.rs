@@ -55,6 +55,7 @@ use azul::{
         Avatar, AvatarSize, Badge, Button, ButtonType, CameraWidget, DropDown, LevelMeter,
         MicrophoneWidget, ScreenCaptureWidget, Segmented,
     },
+    window::PlatformCapability,
 };
 use azul_appkit::{
     l10n::{self, and_list, label, t, t_args, Arg},
@@ -1319,64 +1320,152 @@ fn cam_switch(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     device_switch(&said, icon, ids::CAM, view.cam, data, actions.cam)
 }
 
+/// A control of the call's bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarControl {
+    Mic,
+    Camera,
+    Share,
+    Deafen,
+    View,
+    Drop,
+    Leave,
+}
+
+/// The controls of the call's bar, in order. Sharing the screen is only offered where the system
+/// can capture a screen: no phone can yet, and a button that does nothing is not offered.
+pub(crate) fn bar_controls(can_share: bool, in_room: bool, video_debug: bool) -> Vec<BarControl> {
+    let mut bar = vec![BarControl::Mic, BarControl::Camera];
+    if can_share {
+        bar.push(BarControl::Share);
+    }
+    bar.push(BarControl::Deafen);
+    bar.push(BarControl::View);
+    if video_debug {
+        bar.push(BarControl::Drop);
+    }
+    if in_room {
+        bar.push(BarControl::Leave);
+    }
+    bar
+}
+
+/// Whether this system can capture a screen to share (`PlatformCapability::screen_capture`).
+pub(crate) fn can_share_screen() -> bool {
+    PlatformCapability::screen_capture().available
+}
+
 /// The call's controls bar: the microphone and the camera, sharing, deafening, the view, and
-/// Leave (the settings are the gear at the top right).
+/// Leave (the settings are the gear at the top right). On a phone it is one row of icons, each a
+/// finger's size, that never wraps.
 pub(crate) fn controls(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
-    let mut row = Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
-             justify-content: center; padding: 8px;",
-        )
-        .with_child(mic_switch(view, data, actions))
-        .with_child(cam_switch(view, data, actions))
-        .with_child(control(
-            &t(if view.screen_on {
-                "azmeet-stop-sharing"
-            } else {
-                "azmeet-share-screen"
-            }),
+    let phone = view.frame.phone;
+    let items = bar_controls(can_share_screen(), view.in_room, view.video_debug);
+    let css = if phone {
+        "display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; \
+         justify-content: space-evenly; padding: 8px 4px;"
+    } else {
+        "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
+         justify-content: center; padding: 8px;"
+    };
+    let mut row = Dom::create_div().with_css(css);
+    for item in items {
+        row = row.with_child(if phone {
+            phone_button(view, item, data, actions)
+        } else {
+            desktop_button(view, item, data, actions)
+        });
+    }
+    row
+}
+
+/// A control of the bar on a desktop: words, and the icon too on the two devices.
+fn desktop_button(view: &CallView, item: BarControl, data: &RefAny, actions: &Actions) -> Dom {
+    match item {
+        BarControl::Mic => mic_switch(view, data, actions),
+        BarControl::Camera => cam_switch(view, data, actions),
+        BarControl::Share => control(
+            &t(if view.screen_on { "azmeet-stop-sharing" } else { "azmeet-share-screen" }),
             ids::SHARE,
             view.screen_on,
             data,
             actions.share,
-        ))
-        .with_child(control(
+        ),
+        BarControl::Deafen => control(
             &t(if view.deafened { "azmeet-undeafen" } else { "azmeet-deafen" }),
             ids::DEAFEN,
             view.deafened,
             data,
             actions.deafen,
-        ))
-        .with_child(control(
-            &t(if view.speaker_view {
-                "azmeet-gallery-view"
-            } else {
-                "azmeet-speaker-view"
-            }),
+        ),
+        BarControl::View => control(
+            &t(if view.speaker_view { "azmeet-gallery-view" } else { "azmeet-speaker-view" }),
             ids::VIEW,
             false,
             data,
             actions.view,
-        ));
-    if view.video_debug {
-        row = row.with_child(control(
-            &t("azmeet-drop-packet"),
-            ids::DROP,
-            false,
-            data,
-            actions.drop_packet,
-        ));
+        ),
+        BarControl::Drop => control(&t("azmeet-drop-packet"), ids::DROP, false, data, actions.drop_packet),
+        BarControl::Leave => Button::with_type(label("azmeet-leave"), ButtonType::Danger)
+            .with_on_click(data.clone(), actions.leave)
+            .dom()
+            .with_id(ids::LEAVE)
+            .with_css("margin: 0px 4px 0px 16px; flex-shrink: 0;"),
     }
-    if view.in_room {
-        row = row.with_child(
-            Button::with_type(label("azmeet-leave"), ButtonType::Danger)
-                .with_on_click(data.clone(), actions.leave)
-                .dom()
-                .with_id(ids::LEAVE)
-                .with_css("margin: 0px 4px 0px 16px; flex-shrink: 0;"),
-        );
-    }
-    row
+}
+
+/// A control of the bar on a phone: the icon alone, named for a screen reader, 48 px square. A
+/// device that is off is red, a switch that is on is primary, Leave is red.
+fn phone_button(view: &CallView, item: BarControl, data: &RefAny, actions: &Actions) -> Dom {
+    let (icon, text, id, kind, action) = match item {
+        BarControl::Mic => (
+            if view.mic { "mic" } else { "mic_off" },
+            mic_label(view.mic),
+            ids::MIC,
+            if view.mic { ButtonType::Default } else { ButtonType::Danger },
+            actions.mic,
+        ),
+        BarControl::Camera => (
+            if view.cam { "videocam" } else { "videocam_off" },
+            cam_label(view.cam, view.cam_culled),
+            ids::CAM,
+            if view.cam { ButtonType::Default } else { ButtonType::Danger },
+            actions.cam,
+        ),
+        BarControl::Share => (
+            "screen_share",
+            t(if view.screen_on { "azmeet-stop-sharing" } else { "azmeet-share-screen" }),
+            ids::SHARE,
+            if view.screen_on { ButtonType::Primary } else { ButtonType::Default },
+            actions.share,
+        ),
+        BarControl::Deafen => (
+            if view.deafened { "volume_off" } else { "volume_up" },
+            t(if view.deafened { "azmeet-undeafen" } else { "azmeet-deafen" }),
+            ids::DEAFEN,
+            if view.deafened { ButtonType::Primary } else { ButtonType::Default },
+            actions.deafen,
+        ),
+        BarControl::View => (
+            if view.speaker_view { "grid_view" } else { "person" },
+            t(if view.speaker_view { "azmeet-gallery-view" } else { "azmeet-speaker-view" }),
+            ids::VIEW,
+            ButtonType::Default,
+            actions.view,
+        ),
+        BarControl::Drop => ("delete", t("azmeet-drop-packet"), ids::DROP, ButtonType::Default, actions.drop_packet),
+        BarControl::Leave => ("call_end", t("azmeet-leave"), ids::LEAVE, ButtonType::Danger, actions.leave),
+    };
+    Button::with_type("", kind)
+        .with_icon(icon)
+        .with_on_click(data.clone(), action)
+        .dom()
+        .with_id(id)
+        .with_accessibility_name(text.as_str())
+        .with_css(
+            "min-width: 48px; min-height: 48px; padding: 0px; margin: 0px 2px; flex-shrink: 0; \
+             justify-content: center;",
+        )
 }
 
 // ==== The start screen ====
@@ -2375,3 +2464,7 @@ mod tests {
         assert_eq!(safety_line("05881 39114"), "Safety code 05881 39114");
     }
 }
+
+#[cfg(test)]
+#[path = "ui_controls_test.rs"]
+mod ui_controls_test;

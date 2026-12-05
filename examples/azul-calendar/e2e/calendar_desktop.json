@@ -878,5 +878,145 @@
     "op": "take_screenshot"
    }
   ]
+ },
+ {
+  "name": "azcalendar_desktop_five_thousand_events_every_view_still_answers",
+  "description": "5000 events through the year (the import's own cap): the views the scenario walks through all build and settle, and the Month and the Agenda are drawn with them. This test is the last of the file: the events stay in the process.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_many",
+    "count": 5000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_view",
+    "view": "month"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_view-month"
+   },
+   {
+    "op": "print",
+    "text": "picture: the Month with 5000 events"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_view",
+    "view": "week"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_view-week"
+   },
+   {
+    "op": "azcal_view",
+    "view": "day"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_view-day"
+   },
+   {
+    "op": "azcal_view",
+    "view": "agenda"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_view-agenda"
+   },
+   {
+    "op": "print",
+    "text": "picture: the Agenda with 5000 events"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
  }
 ]

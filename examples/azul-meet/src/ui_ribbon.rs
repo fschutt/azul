@@ -20,7 +20,7 @@ use azul::{
 use azul_appkit::{l10n::label, ribbon::callback_button};
 
 use crate::{
-    ui::{Actions, CallView, PanelView, UiScreen},
+    ui::{can_share_screen, Actions, CallView, PanelView, UiScreen},
     ui_frame, ui_location,
 };
 
@@ -44,6 +44,16 @@ fn button(
     } else {
         b.with_disabled(label(why))
     }
+}
+
+/// "Share screen": only in a call, and only where the system can capture a screen.
+fn share_button(app: &RefAny, callback: ButtonOnClickCallbackType, call: bool) -> RibbonButton {
+    let why = if !call {
+        "azmeet-needs-call"
+    } else {
+        "azmeet-share-unavailable"
+    };
+    button(app, "screen_share", "azmeet-share-screen", callback, call && can_share_screen(), why)
 }
 
 /// File (the location), Home, Call and View; `strip`: the room the OS's window controls take, a
@@ -99,7 +109,7 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
             RibbonGroup::create(label("azmeet-group-devices"))
                 .with_item(large(calling(mic_icon, "azmeet-microphone", actions.mic).with_toggled(view.mic)))
                 .with_item(large(calling(cam_icon, "azmeet-camera", actions.cam).with_toggled(view.cam)))
-                .with_item(large(calling("screen_share", "azmeet-share-screen", actions.share).with_toggled(view.screen_on))),
+                .with_item(large(share_button(app, actions.share, call).with_toggled(view.screen_on))),
         )
         .with_group(
             RibbonGroup::create(label("azmeet-group-sound"))

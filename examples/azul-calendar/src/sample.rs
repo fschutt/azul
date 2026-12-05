@@ -27,6 +27,38 @@ pub fn work_calendar(id: &str) -> Calendar {
     }
 }
 
+/// `count` plain events, one after another through the year around `today` (nine to five, a few an
+/// hour long, some all day), in the calendar `calendar`: what a busy calendar looks like to the views
+/// and to the sync. A test and the scenario ops use it; `count` is cut at [`MANY_EVENTS_MAX`].
+#[must_use]
+pub fn many_events(
+    today: NaiveDate,
+    calendar: &str,
+    count: usize,
+    mut ids: impl FnMut() -> String,
+) -> Vec<Event> {
+    let first = today - Duration::days(182);
+    (0..count.min(MANY_EVENTS_MAX))
+        .filter_map(|i| {
+            let day = first + Duration::days((i % 365) as i64);
+            let hour = 9 + (i % 8) as u32;
+            let title = format!("Event {}", i + 1);
+            let mut e = Event::create(&ids(), &title, day, at(hour, 0), at(hour, 45), None).ok()?;
+            e.calendar = calendar.to_string();
+            if i % 17 == 0 {
+                e.all_day = true;
+                e.start = NaiveTime::MIN;
+                e.end = at(23, 59);
+                e.last_day = day;
+            }
+            e.check().ok()
+        })
+        .collect()
+}
+
+/// The most events [`many_events`] makes: the import's own cap.
+pub const MANY_EVENTS_MAX: usize = 5_000;
+
 /// The sample events around `today`, their ids drawn from `ids`, the work ones in the calendar
 /// `work`.
 pub fn sample_events(today: NaiveDate, work: &str, mut ids: impl FnMut() -> String) -> Vec<Event> {

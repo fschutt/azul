@@ -6,6 +6,8 @@
 //! - `azcal_load_sample`: the sample (a "Work" calendar and a week of events around today) into
 //!   the calendar, as `--sample` does into an empty one - but only in memory: nothing is written
 //!   into the data folder, so a scenario run on a desk never touches the user's calendar.
+//! - `azcal_load_many` `{"count": 5000}`: that many plain events (at most 5000, the import's cap)
+//!   through the year around today, in memory only: what the views do with a busy calendar.
 //! - `azcal_reset`: the state of a start for the next test of a scenario file (one process runs
 //!   the whole file): no selection, sheet or page, the first tab, the default view around today;
 //!   the events stay.
@@ -47,9 +49,10 @@ pub const OP_PAGE: &str = "azcal_page";
 pub const OP_SHEET: &str = "azcal_sheet";
 pub const OP_TAB: &str = "azcal_tab";
 pub const OP_RESET: &str = "azcal_reset";
+pub const OP_LOAD_MANY: &str = "azcal_load_many";
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 8] = [
+static OPS: [(&str, &str); 9] = [
     (OP_LOAD_SAMPLE, "put the sample calendar (a Work calendar and a week of events around today) into the app"),
     (OP_VIEW, "show a view: {\"view\": \"day|work-week|week|month|schedule|agenda\"}"),
     (OP_GOTO, "move the view to a day: {\"date\": \"YYYY-MM-DD\"}"),
@@ -58,6 +61,7 @@ static OPS: [(&str, &str); 8] = [
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"event|file|none\"}"),
     (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2} (File, Home, View)"),
     (OP_RESET, "the state of a start for the next test of a file: no selection, sheet or page, the first tab, the default view around today"),
+    (OP_LOAD_MANY, "put plain events through the year around today into the app, at most 5000: {\"count\": 5000}"),
 ];
 
 /// The description `list_app_ops` shows for an op.
@@ -182,6 +186,20 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             let state = &mut *s;
             let added = load_sample(&mut state.events, &mut state.calendars, state.today);
             answer(&serde_json::json!({ "success": true, "events": added, "total": state.events.len() }))
+        }
+        OP_LOAD_MANY => {
+            let wanted = args.get("count").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let state = &mut *s;
+            let calendar = state.calendars.first().map(|c| c.id.clone()).unwrap_or_default();
+            let made = sample::many_events(state.today, &calendar, wanted as usize, event::new_event_id);
+            let added = made.len();
+            state.events.extend(made);
+            answer(&serde_json::json!({
+                "success": true,
+                "events": added,
+                "capped": wanted as usize > sample::MANY_EVENTS_MAX,
+                "total": state.events.len(),
+            }))
         }
         OP_RESET => {
             reset(&mut s);

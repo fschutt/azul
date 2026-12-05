@@ -566,6 +566,96 @@
     "contains": "\"found\":true"
    },
    {
+    "op": "assert_exists",
+    "selector": "#__azmeet_mic"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_mic",
+    "property": "width",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_mic",
+    "property": "height",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_cam"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_cam",
+    "property": "width",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_cam",
+    "property": "height",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_deafen"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_deafen",
+    "property": "width",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_deafen",
+    "property": "height",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_view"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_view",
+    "property": "width",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_view",
+    "property": "height",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_leave"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_leave",
+    "property": "width",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azmeet_leave",
+    "property": "height",
+    "expected": 48,
+    "tolerance": 0.6
+   },
+   {
     "op": "print",
     "text": "picture: the call on a phone"
    },

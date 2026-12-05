@@ -46,3 +46,19 @@ fn a_page_and_a_date_are_named_the_way_the_command_line_names_them() {
     assert_eq!(date_of("tomorrow"), None);
     assert_eq!(date_of(""), None);
 }
+
+#[test]
+fn many_events_are_valid_spread_over_the_year_and_cut_at_the_import_cap() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let few = sample::many_events(today, "cal", 40, event::new_event_id);
+    assert_eq!(few.len(), 40);
+    assert!(few.iter().all(|e| e.calendar == "cal" && e.end > e.start));
+    assert!(few.iter().any(|e| e.all_day), "some events take the whole day");
+    let ids: std::collections::BTreeSet<_> = few.iter().map(|e| e.id.clone()).collect();
+    assert_eq!(ids.len(), 40, "each has an id of its own");
+    let all = sample::many_events(today, "cal", 9_999, event::new_event_id);
+    assert_eq!(all.len(), sample::MANY_EVENTS_MAX);
+    let (first, last) = (all.iter().map(|e| e.date).min().unwrap(), all.iter().map(|e| e.date).max().unwrap());
+    assert!((last - first).num_days() < 366, "inside one year: {first} to {last}");
+    assert!(sample::many_events(today, "cal", 0, event::new_event_id).is_empty());
+}
