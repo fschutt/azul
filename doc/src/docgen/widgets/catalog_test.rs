@@ -215,7 +215,7 @@ fn the_xml_a_reader_copies_is_xml_and_says_every_field() {
         assert_eq!(roots, 1, "{}: one root element", w.class);
         for f in &w.fields {
             assert!(
-                text.contains(&format!("<!-- {} (", f.name)),
+                text.contains(&format!("<!-- {} (", f.xml_name())),
                 "{}: no note for the field {}",
                 w.class,
                 f.name

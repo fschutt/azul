@@ -330,6 +330,15 @@ fn item_class_ok(class: &str, version: &VersionData) -> bool {
     item_constructor(class, version).is_some()
 }
 
+/// An XML attribute name for a field name: `24h` is `_24h`.
+fn xml_name(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// One field of a widget: an attribute of its XML tag, or its child elements.
 #[derive(Debug, Clone)]
 pub struct Field {
@@ -350,6 +359,13 @@ pub struct Field {
 }
 
 impl Field {
+    /// The name of the attribute: the field name, with `_` before a digit (`_24h`), because an
+    /// XML name cannot start with one.
+    #[must_use]
+    pub fn xml_name(&self) -> String {
+        xml_name(&self.name)
+    }
+
     /// The value the minimal instance sets, if any.
     fn customized(&self) -> Option<&str> {
         match (&self.value, &self.default) {
@@ -998,7 +1014,7 @@ impl Widget {
             .map(|f| {
                 let shown = f.value.as_deref().or(f.default.as_deref());
                 ComponentDataField {
-                    name: AzString::from(f.name.as_str()),
+                    name: AzString::from(f.xml_name().as_str()),
                     field_type: f.ty.component_type(),
                     default_value: match shown {
                         Some(text) if !f.ty.is_child() => {
@@ -1020,14 +1036,14 @@ impl Widget {
             .fields
             .iter()
             .filter(|f| f.ctor_arg)
-            .map(|f| AzString::from(f.name.as_str()))
+            .map(|f| AzString::from(f.xml_name().as_str()))
             .collect();
         let setters: Vec<AzStringPair> = self
             .fields
             .iter()
             .filter_map(|f| {
                 f.setter.as_ref().map(|s| AzStringPair {
-                    key: AzString::from(f.name.as_str()),
+                    key: AzString::from(f.xml_name().as_str()),
                     value: AzString::from(s.as_str()),
                 })
             })
@@ -1070,7 +1086,7 @@ impl Widget {
                 f.customized().map(str::to_string)
             };
             if let Some(v) = value {
-                attrs.push((f.name.clone(), v));
+                attrs.push((f.xml_name(), v));
             }
         }
         let slots = self
@@ -1147,7 +1163,7 @@ impl Widget {
                 FieldType::FloatList => note.push_str(" Separate the numbers with |."),
                 _ => {}
             }
-            let head = format!("{} ({}, {default})", f.name, f.ty.word());
+            let head = format!("{} ({}, {default})", f.xml_name(), f.ty.word());
             out.push_str(&comment(&head, &note));
         }
         out.push_str(&self.instance_xml(true));

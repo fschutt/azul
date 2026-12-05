@@ -243,6 +243,15 @@ pub fn apply(
     recv: Box<dyn Any>,
     args: Vec<Value>,
 ) -> Result<Value, String> {
+    // `with_css` takes the style as `style.as_str()`: more than a plain call, so it has no
+    // generated arm.
+    if class == "Dom" && method == "with_css" {
+        let mut a = Args::new(args, "Dom::with_css");
+        let object = take::<Dom>(recv, "Dom")?;
+        let style = a.text()?;
+        a.finish()?;
+        return Ok(Value::obj(object.with_css(style.as_str())));
+    }
     apply_generated(class, method, recv, args)
 }
 
