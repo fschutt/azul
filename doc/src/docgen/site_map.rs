@@ -1,7 +1,7 @@
 //! The site map: the products of the site, their groups and their pages.
 //!
 //! `doc/site_map.toml` is the one list. The navigation, the footer, `sitemap.xml` and the site
-//! search read it, so a page is added in one place and shows up in all of them.
+//! search read it. A page is added in one place and shows up in all of them.
 //!
 //! A page marked `planned` is listed in the file but is not public. It stays out of the
 //! navigation, the sitemap and the search. [`SiteMap::verify_tree`] runs on the finished build
@@ -20,7 +20,7 @@ use super::SITE_ROOT;
 /// The site map, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../site_map.toml");
 
-/// The colour sets flora.css defines as `--site-accent-<name>`.
+/// The color sets flora.css defines as `--site-accent-<name>`.
 pub static ACCENTS: &[&str] = &["blue", "green", "pink", "red", "violet"];
 
 /// Where a product stands.
@@ -72,7 +72,7 @@ pub struct Roadmap {
 pub struct Product {
     pub id: String,
     pub name: String,
-    /// The colour set of the product, one of [`ACCENTS`].
+    /// The color set of the product, one of [`ACCENTS`].
     pub accent: String,
     /// One of [`STATUSES`].
     pub status: String,

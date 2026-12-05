@@ -8,7 +8,7 @@
 # the search until its file exists. Remove the flag in the commit that adds the page: the site
 # build fails when a planned page exists or when a public page is missing.
 #
-# `accent` names a colour set in flora.css (`--site-accent-<accent>`).
+# `accent` names a color set in flora.css (`--site-accent-<accent>`).
 # `beta = true` shows the beta banner on every page of the product.
 # `step` is the place of the product on the roadmap page.
 

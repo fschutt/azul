@@ -88,7 +88,7 @@ fn a_product_page_says_what_it_is_who_it_is_for_and_where_it_stands() {
 }
 
 #[test]
-fn a_product_page_wears_the_colour_of_its_product() {
+fn a_product_page_wears_the_color_of_its_product() {
     let m = map();
     for id in ["storage-server", "storage-sdk", "wasm-ci"] {
         let accent = &m.product(id).unwrap().accent;
@@ -173,7 +173,7 @@ fn the_overview_lists_the_five_steps_in_order_with_their_status() {
 }
 
 #[test]
-fn each_step_links_to_the_page_of_its_product_and_wears_its_colour() {
+fn each_step_links_to_the_page_of_its_product_and_wears_its_color() {
     let html = overview_page(&map());
     for (accent, href) in [
         ("blue", "/ui/"),

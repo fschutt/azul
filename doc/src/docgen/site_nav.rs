@@ -166,9 +166,9 @@ pub fn drawer_html(map: &SiteMap, active: &str) -> String {
 
 /// The beta banner under the strip, for the pages of a product that has `beta = true`.
 ///
-/// It is a plain bar without script. `site-nav.js` adds the dismiss behavior. The small script
-/// after it hides the bar before the first paint when the reader closed it earlier, so a
-/// returning reader sees no flash. Storage may be blocked, and then the bar simply shows.
+/// It is a plain bar without script. `site-nav.js` adds the dismiss behavior. A small script
+/// after it hides the bar before the first paint when the reader closed it earlier. A returning
+/// reader then sees no flash. When storage is blocked, the bar simply shows.
 pub fn banner_html(map: &SiteMap, active: &str) -> String {
     let Some(product) = map.product_of(active).filter(|p| p.beta) else {
         return String::new();

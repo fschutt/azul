@@ -1,13 +1,14 @@
-// The behavior of the navigation: the flyover cards under the tabs, the drawer of the logo orb, and the
-// dismiss button of the beta banner. The markup comes from docgen::site_nav. Without this file every tab
-// is a plain link and the flyover opens on hover and on focus through CSS alone.
+// The behavior of the navigation. It drives the flyover cards under the tabs, the drawer of the
+// logo orb and the dismiss button of the beta banner. The markup comes from docgen::site_nav.
+// Without this file every tab is a plain link, and the flyover opens on hover and on focus
+// through CSS alone.
 //
 // A flyover opens
 //   - on hover, after a short pause, so a pointer crossing the strip does not flash the cards;
 //   - on keyboard focus of its tab, and on ArrowDown or ArrowUp from the tab;
-//   - on the first tap on a touch screen (the second tap follows the link).
-// It closes on Escape, when focus leaves it, when the pointer has left it for a moment, and on a press
-// outside. Arrow keys move between the links, Home and End jump to the first and the last.
+//   - on the first tap on a touch screen. The second tap follows the link.
+// It closes on Escape, when focus leaves it, when the pointer has left it for a moment and on a
+// press outside. Arrow keys move between the links. Home and End jump to the first and the last.
 (function () {
   'use strict';
   var root = document.documentElement;
@@ -32,11 +33,24 @@
     return Array.prototype.slice.call(item.querySelectorAll('.fl-fly a'));
   }
 
+  // Put the card under its tab. It stays inside the strip, so a tab near the right edge does not
+  // push its card off the screen. Without script the card sits at the left of the strip.
+  function place(item) {
+    var fly = item.querySelector('.fl-fly');
+    var box = nav.querySelector('.container');
+    if (!fly || !box) return;
+    var t = tabOf(item).getBoundingClientRect();
+    var c = box.getBoundingClientRect();
+    var most = c.width - fly.offsetWidth - 10;
+    fly.style.left = Math.max(10, Math.min(t.left - c.left - 14, most)) + 'px';
+  }
+
   function show(item) {
     window.clearTimeout(timer);
     if (open === item) return;
     if (open) hide(open);
     open = item;
+    place(item);
     item.setAttribute('data-open', '');
     tabOf(item).setAttribute('aria-expanded', 'true');
   }
@@ -114,7 +128,7 @@
         links[key === 'Home' ? 0 : links.length - 1].focus();
         e.preventDefault();
       } else if (inFly && (key === 'ArrowRight' || key === 'ArrowLeft')) {
-        // across the columns: the first link of the next or the previous group
+        // across the columns: to the first link of the next or the previous group
         var group = e.target.closest('.fl-fly-group');
         var step = key === 'ArrowRight' ? 'nextElementSibling' : 'previousElementSibling';
         var sibling = group && group[step];
@@ -124,11 +138,19 @@
     });
   });
 
-  // What kind of pointer pressed last: a mouse follows a link at once, a finger or a pen opens the card.
+  // The kind of pointer that pressed last. A mouse follows a link at once. A finger or a pen opens
+  // the card first.
   document.addEventListener('pointerdown', function (e) {
     pointer = e.pointerType || 'mouse';
     if (open && !open.contains(e.target)) hide(open);
   }, true);
+
+  // Escape closes what hover opened, wherever the focus is. A card that opened under the pointer
+  // has to be dismissible without moving the pointer or the focus (WCAG 1.4.13). The keys inside
+  // a card are handled above, and they have closed it by the time this runs.
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && open) hide(open);
+  });
 
   // The drawer of the orb closes on Escape and gives the focus back to the orb.
   document.addEventListener('keydown', function (e) {

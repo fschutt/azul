@@ -1,7 +1,7 @@
 //! The roadmap pages: the overview of the five products, and one page for each product that has
 //! no hand-written page yet. Every word comes from `doc/site_map.toml`.
 //!
-//! The pages are plain: a hero, then a few short sections. They take the colours of their product
+//! The pages are plain: a hero, then a few short sections. They take the colors of their product
 //! through `<html data-accent>`, which flora.css maps onto the stone and the band.
 
 use super::site_map::{Product, SiteMap};
@@ -155,9 +155,10 @@ pub fn overview_page(map: &SiteMap) -> String {
     )
 }
 
-/// Every page of this module, as (path of the file under the site root, html). The files are
-/// written whether or not the pages are marked planned: the flag in the site map and the file
-/// are changed together, and the build fails when they disagree.
+/// Every page of this module, as (path of the file under the site root, html).
+///
+/// The files are written whether or not the pages are marked planned. The flag in the site map and
+/// the file change together. The build fails when they disagree.
 pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for product in &map.products {

@@ -1402,7 +1402,7 @@ mod stylesheet_contract {
         // tokens + the two dark blocks
         "--fl-pg:",
         "--fl-acc:",
-        "--fl-metal-turn:",
+        "--fl-rule-metal-bg:",
         "--fl-text:",
         ":root[data-theme=\"dark\"]",
         "prefers-color-scheme: dark",

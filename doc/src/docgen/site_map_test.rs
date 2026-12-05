@@ -140,7 +140,7 @@ fn each_product_has_its_own_accent() {
     assert_eq!(
         accents.len(),
         map.products.len(),
-        "two products share a colour"
+        "two products share a color"
     );
     let by_name: Vec<(&str, &str)> = map
         .products
@@ -596,10 +596,10 @@ fn the_pages_of_the_docs_tree_are_site_paths_with_each_page_once() {
     );
 }
 
-// ---- the colours of the products ---------------------------------------------------------------
+// ---- the colors of the products ---------------------------------------------------------------
 //
-// flora.css holds the colour sets as `--site-accent-<name>*` tokens. These tests read the file, so
-// a product cannot be added without both colour values, and no value can fall under WCAG AA.
+// flora.css holds the color sets as `--site-accent-<name>*` tokens. These tests read the file, so
+// a product cannot be added without both color values, and no value can fall under WCAG AA.
 
 static FLORA: &str = include_str!("../../templates/flora.css");
 
@@ -646,7 +646,7 @@ fn themes() -> Themes {
     }
 }
 
-/// The `#RRGGBB` colours of a value, in order.
+/// The `#RRGGBB` colors of a value, in order.
 fn hexes(value: &str) -> Vec<[f64; 3]> {
     let re = regex::Regex::new(r"#([0-9A-Fa-f]{6})\b").unwrap();
     re.captures_iter(value)
@@ -673,13 +673,13 @@ fn luminance(c: [f64; 3]) -> f64 {
     0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
 }
 
-/// The WCAG contrast ratio of two opaque colours.
+/// The WCAG contrast ratio of two opaque colors.
 fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// `rgba(r, g, b, a)` laid over an opaque colour.
+/// `rgba(r, g, b, a)` laid over an opaque color.
 fn over(rgba: &str, ground: [f64; 3]) -> [f64; 3] {
     let inner = between(rgba, "rgba(", ")");
     let n: Vec<f64> = inner

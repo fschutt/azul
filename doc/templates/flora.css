@@ -131,8 +131,8 @@
     --fl-qt:  #6E6349;
     --fl-qt2: #4F4633;
 
-    /* ---- the strip's buttons. A command wears a gold edge (top, right, bottom,
-            left, lit from above) and a plain command on the strip a leather face
+    /* ---- the strip's buttons. A command wears a gold edge: top, right, bottom,
+            left, lit from above. A plain command on the strip has a leather face
             that lets a little grain through. The apps' tab buttons use the same
             numbers (GOLD_EDGE_*, LEATHER_* in layout/src/widgets/themes/flora.rs). ---- */
     --fl-gold-t:  #DCC17C; --fl-gold-r:  #C2A55C; --fl-gold-b:  #A3873F; --fl-gold-l:  #C2A55C;
@@ -142,18 +142,18 @@
     --fl-lf-pt: rgba(226, 223, 215, 0.90); --fl-lf-pb: rgba(236, 234, 228, 0.90);
 
     /* ---- a tab button's size, in the apps' numbers (PILL_*, TOUCH_* in
-            layout/src/widgets/tabs.rs): 22 tall, 12 beside the label, 6 apart, and the
-            32 / 16 / 8 of a finger. The radius is the house radius. ---- */
+            layout/src/widgets/tabs.rs). A tab is 22 tall, with 12 beside the label and 6
+            between tabs. A finger gets 32, 16 and 8. The radius is the house radius. ---- */
     --fl-pill-h: 22px;  --fl-pill-side: 12px;  --fl-pill-gap: 6px;
     --fl-pill-fs: 11.5px;  --fl-pill-track: 0.08em;  --fl-pill-fade: 0.18s;
     --fl-touch-h: 32px;  --fl-touch-side: 16px;  --fl-touch-gap: 8px;
 
-    /* ---- THE SITE ACCENTS. One colour set per product, picked by
-            <html data-accent="...">. The stone (accent, deep, glow) is one value in both
-            themes, as the blue always was. The band, the page the hero sits on, has a light
-            and a dark value; the ink on it is --fl-band-ink. The mapping onto --fl-acc and
-            friends is at the end of this file. Blue is the default: --fl-acc and the others
-            read the blue set. ---- */
+    /* ---- THE SITE ACCENTS. Each product has a color set, picked by
+            <html data-accent="...">. The stone (accent, deep, glow) and the soft tint have
+            one value in both themes, as the blue always had. The band is the page the hero
+            sits on. It has a light and a dark value. The ink on it is --fl-band-ink. The
+            mapping onto --fl-acc and its friends is at the end of this file. Blue is the
+            default: --fl-acc and the others read the blue set. ---- */
     --site-accent-blue: #2F4A85; --site-accent-blue-deep: #1E3260; --site-accent-blue-glow: #7A93C6; --site-accent-blue-soft: #E0E4EE;
     --site-accent-green: #396A4E; --site-accent-green-deep: #264B35; --site-accent-green-glow: #86B198; --site-accent-green-soft: #E8EDEA;
     --site-accent-pink: #923F66; --site-accent-pink-deep: #712D4D; --site-accent-pink-glow: #CB9AB1; --site-accent-pink-soft: #EFE6EA;
@@ -198,8 +198,7 @@
     --fl-leaf-a: radial-gradient(at 100% 100%, #DFCB92 0%, #C6B279 8%, #8B8058 30%, #7A7052 40%, rgba(0, 0, 0, 0) 80%);
     --fl-leaf-b: radial-gradient(at 0 0, #FFFEF8 0%, #EFEBD3 8%, #BAB08B 25%, #55503D 62.5%, #55503D 100%);
     /* A rolled edge rather than a leafed corner: lit along the top, falling
-       away down the sides. This is the form that reads as ONE piece with a
-       horizontal metal rule, so tabs and rules can be cut from it together. */
+       away down the sides. It is the bezel of a stone on the band. */
     --fl-rolled: linear-gradient(180deg, #FFFDF3 0%, #E4DCB8 22%, #C6B279 52%, #8B8058 100%);
     --fl-rule-metal-bg: linear-gradient(90deg,
         rgba(122, 112, 82, 0.5) 0%,
@@ -210,60 +209,16 @@
         rgba(198, 178, 121, 0.95) 84%,
         rgba(122, 112, 82, 0.5) 100%);
 
-    /* ---- THE RIBBON -------------------------------------------------------
-            The rule that closes the strip and the three borders of the selected
-            tab are ONE piece of metal. These are the numbers that make the two
-            halves meet; nothing below is tuned by eye.
-
-              --fl-metal    the ribbon's gauge. It is the rule's height AND the
-                            tab's border-width - one number, used twice.
-              --fl-cove     the radius the ribbon turns through where it leaves
-                            the rule and climbs the tab, measured on its OUTER
-                            (strip-facing) side. --fl-cove-o is the same arc
-                            measured on the inner side, and is therefore also
-                            the size of every corner element.
-              --fl-runout   how far along the rule the strip's travelling
-                            specular is eased into the turn value before the
-                            turn, so the two never meet as a step.
-              --fl-metal-turn
-                            the value the ribbon HAS at the turn. Everything
-                            that arrives at the corner - the rule from the side,
-                            the tab's bead from above, the arc between them -
-                            arrives at this one colour. Its zero-alpha twin is
-                            spelled out rather than written `transparent`, so a
-                            renderer that interpolates straight (rather than
-                            premultiplied) RGBA cannot fringe the run-out.
-            ---------------------------------------------------------------- */
-    --fl-metal:  2px;
-    --fl-cove:   12px;
-    --fl-cove-o: calc(var(--fl-cove) + var(--fl-metal));
-    --fl-runout: 34px;
-    --fl-metal-turn:   #C6B279;
-    --fl-metal-turn-0: rgba(198, 178, 121, 0);
-    /* The bead the tab's three borders are cut from. Same roll as
-       --fl-rolled, but it arrives at --fl-metal-turn exactly at the cove's
-       tangent (--fl-cove-o above the foot) and holds it below, so the side
-       edge and the arc are the same value where they touch - at any tab
-       height, in either theme. */
-    --fl-rolled-tab: linear-gradient(180deg,
-        #FFFDF3 0%,
-        #E4DCB8 22%,
-        var(--fl-metal-turn) calc(100% - var(--fl-cove-o)),
-        var(--fl-metal-turn) 100%);
-
     /* ---- the stone: light entering at 30% 12%, upper left ---- */
     --fl-gem: radial-gradient(ellipse 130% 100% at 30% 12%, var(--fl-glow) 0%, var(--fl-acc) 48%, var(--fl-deep) 100%);
     --fl-gem-sunken: linear-gradient(175deg, var(--fl-deep) 0%, var(--fl-acc) 96%);
 
-    /* ---- the band: the page the selected tab belongs to. It starts at the
-            colour the tab's foot ends on, so the two are continuous, and
-            darkens away from it. The figure printed over it is the house
-            mark, tiled - a mask, so its ink is a token like everything else.
-            ---- */
+    /* ---- the band: the page the hero sits on. It is darkest at the foot.
+            The figure printed over it is the house mark, tiled. It is a mask,
+            so its ink is a token like everything else. ---- */
     --fl-band:       linear-gradient(180deg, var(--site-accent-blue-band));
     --fl-band-ink:   #ECEEF4;
     --fl-band-soft:  rgba(236, 238, 244, 0.74);
-    --fl-band-edge:  rgba(236, 238, 244, 0.16);
     --fl-band-fig:   rgba(198, 178, 121, 0.06);
     --fl-figure: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10.5832 10.5832'><g><g transform='rotate(270 2.6458 2.6458) matrix(0 .072784 -.072784 0 14.124 -5.7428)' fill='%23fff'> <path d='m109.77 173.53c-0.896 3.2059-6.8131 9.434-8.0516 10.303 1.9694 0.70774 8.0938-1.8637 9.64-2.9601-0.32514 2.9675 1.5339 12.903 3.8893 12.769 2.5788-0.72015 4.3088-10.93 4.1636-12.878 0.8414 1.2268 7.58 3.7138 9.0928 3.0693-1.9732-1.1212-6.6716-7.4871-7.8878-10.303m-1.3688-4.3097c0.57954-2.6037 0.10921-12.503 7.3182-18.743 3.9538-3.4232 8.0441-3.6951 12.075-2.8508 1.7598 0.37001 4.6761 3.3686 4.4986 7.5082-0.17996 4.2191-0.46042 6.0766-3.3693 9.3173-2.8965 3.2245-7.5775 4.1893-9.6785 4.1098 0.57582-2.4448 2.1643-4.9752 1.7101-6.4665-1.3788-4.2551-7.5539 3.9633-8.5207 7.1519m-11.757 0.036c-0.57336-2.6112-0.48772-11.851-7.6135-18.852-3.8744-3.8044-8.234-3.7175-12.38-2.8496-1.8019 0.37622-4.3435 3.3139-4.1623 7.4523 0.18491 4.2191 0.37974 5.7923 3.2862 9.0975 3.0839 3.5064 7.6694 4.9057 9.6401 4.3842-0.58822-2.4448-2.2177-4.974-1.7523-6.4665 1.4135-4.2551 7.7724 4.0453 8.7639 7.2338m-4.6004-0.0285h25.306v4.2747h-25.306zm12.555-47.499c-13.958 13.411-7.7935 25.824-3.5443 38.575 0.97417 2.9216 1.591 5.6718 1.3961 8.8628l4.3832 0.0347c5e-3 -3.1277 0.26555-6.2467 1.5363-9.1372 6.1554-13.993 9.9615-24.654-3.7639-38.312' fill='%23fff'/> </g></g><g transform='translate(5.2916 5.2916)'><g transform='rotate(270 2.6458 2.6458) matrix(0 .072784 -.072784 0 14.124 -5.7428)' fill='%23fff'> <path d='m109.77 173.53c-0.896 3.2059-6.8131 9.434-8.0516 10.303 1.9694 0.70774 8.0938-1.8637 9.64-2.9601-0.32514 2.9675 1.5339 12.903 3.8893 12.769 2.5788-0.72015 4.3088-10.93 4.1636-12.878 0.8414 1.2268 7.58 3.7138 9.0928 3.0693-1.9732-1.1212-6.6716-7.4871-7.8878-10.303m-1.3688-4.3097c0.57954-2.6037 0.10921-12.503 7.3182-18.743 3.9538-3.4232 8.0441-3.6951 12.075-2.8508 1.7598 0.37001 4.6761 3.3686 4.4986 7.5082-0.17996 4.2191-0.46042 6.0766-3.3693 9.3173-2.8965 3.2245-7.5775 4.1893-9.6785 4.1098 0.57582-2.4448 2.1643-4.9752 1.7101-6.4665-1.3788-4.2551-7.5539 3.9633-8.5207 7.1519m-11.757 0.036c-0.57336-2.6112-0.48772-11.851-7.6135-18.852-3.8744-3.8044-8.234-3.7175-12.38-2.8496-1.8019 0.37622-4.3435 3.3139-4.1623 7.4523 0.18491 4.2191 0.37974 5.7923 3.2862 9.0975 3.0839 3.5064 7.6694 4.9057 9.6401 4.3842-0.58822-2.4448-2.2177-4.974-1.7523-6.4665 1.4135-4.2551 7.7724 4.0453 8.7639 7.2338m-4.6004-0.0285h25.306v4.2747h-25.306zm12.555-47.499c-13.958 13.411-7.7935 25.824-3.5443 38.575 0.97417 2.9216 1.591 5.6718 1.3961 8.8628l4.3832 0.0347c5e-3 -3.1277 0.26555-6.2467 1.5363-9.1372 6.1554-13.993 9.9615-24.654-3.7639-38.312' fill='%23fff'/> </g></g></svg>");
 
@@ -3787,14 +3742,14 @@ pre[class*="language-"] code {
 
 /* ==========================================================================
    THE SITE ACCENTS
-   <html data-accent="green"> gives one page the colours of its product: the
+   <html data-accent="green"> gives one page the colors of its product: the
    stone of its buttons, the focus ring, the selection and the band of its
    hero. The values are the --site-accent-* tokens near the top of this file.
    A page with no attribute keeps the blue. The tokens derived from the stone
    (--fl-gem and the rest) follow by themselves, because they are declared on
    the same element.
 
-   [data-accent] on any other element only names a colour for its subtree
+   [data-accent] on any other element only names a color for its subtree
    (--tab-accent): the stripe of a flyover card, a block of the drawer, a
    step of the roadmap.
    ========================================================================== */
@@ -3826,7 +3781,7 @@ pre[class*="language-"] code {
 
 /* ==========================================================================
    THE BETA BANNER
-   A slim bar in the colour of the product, directly under the strip. It lies
+   A slim bar in the color of the product, directly under the strip. It lies
    over the empty top of the hero, so nothing moves when it closes. The
    dismiss button needs script, so it shows only once site-nav.js has run.
    ========================================================================== */
@@ -3883,6 +3838,10 @@ pre[class*="language-"] code {
     .fl-beta.is-closing { transform: none; }
 }
 body.nav-open .fl-beta { visibility: hidden; }
+/* The orb hangs over the right end of the strip. The bar keeps clear of it. */
+@media (max-width: 900px) {
+    .fl-beta { padding: 0 76px 0 12px; }
+}
 
 /* ==========================================================================
    THE FOOTER LINKS - the products and the roadmap, from the site map
