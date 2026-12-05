@@ -298,3 +298,26 @@ fn a_button_that_changes_kind_is_motion_to_wait_for_until_its_face_has_faded() {
     }
     assert_eq!(super::window_still_moving(&lw), None, "the fade is over: the window is at rest");
 }
+
+#[test]
+fn a_smooth_scroll_into_view_is_advanced_by_the_engine_clock_and_ends() {
+    // The runner never called the scroll manager's tick, so the easing of a smooth scroll stayed at its start offset and
+    // `wait_settled` reported "a scroll easing" until its timeout. A shell ticks the scroll manager once per rendered frame.
+    let rows: String = (0..40)
+        .map(|i| format!("<div class=\"row\" id=\"row-{i}\">Row {i}</div>"))
+        .collect();
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [format!("<div id=\"list\">{rows}</div>")],
+                            "css": ["html, body { margin: 0; }", "#list { width: 300px; height: 300px; overflow: auto; }",
+                                    ".row { height: 30px; }"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "scroll_into_view", "selector": "#row-30", "block": "start", "behavior": "smooth" }),
+        serde_json::json!({ "op": "tick_ms", "ms": 100 }),
+        serde_json::json!({ "op": "wait_frame" }),
+        // part of the way: neither at the start nor at the end
+        serde_json::json!({ "op": "assert_scroll", "selector": "#list", "y": 450, "tolerance": 449 }),
+        serde_json::json!({ "op": "wait_settled", "timeout_ms": 3000 }),
+        serde_json::json!({ "op": "assert_scroll", "selector": "#list", "y": 900 }),
+    ];
+    assert_passes(&run("smooth_scroll_ends", steps));
+}

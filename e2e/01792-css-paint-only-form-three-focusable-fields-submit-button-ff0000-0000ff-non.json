@@ -1,0 +1,90 @@
+{
+  "_source_hash": "cfe38c0242d06435",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_override_damages_then_settles_form_cfe38c02",
+  "description": "Mount a form with three focusable fields and a submit button, change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the change produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" tabindex=\"1\" />",
+        "  <input type=\"text\" id=\"f2\" tabindex=\"2\" />",
+        "  <input type=\"text\" id=\"f3\" tabindex=\"3\" />",
+        "  <button id=\"submit\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background-color: #ff0000; }",
+        "input { width: 150px; height: 30px; background-color: white; }",
+        "button { width: 100px; height: 30px; background-color: white; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#form"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

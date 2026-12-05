@@ -1,0 +1,97 @@
+{
+  "_source_hash": "721ec4b91b835990",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "box_shadow_override_damages_then_settles_form_721ec4b9",
+  "description": "Mount a form with three focusable fields and a submit button, override its box-shadow from none to 0 0 8px black, assert the change produces non-empty damage and then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { position: absolute; left: 60px; top: 50px; width: 200px; height: 160px; background: #dddddd; box-shadow: none; display: flex; flex-direction: column; }",
+        ".field { width: 150px; height: 24px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#submit { width: 80px; height: 28px; background: #3366cc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

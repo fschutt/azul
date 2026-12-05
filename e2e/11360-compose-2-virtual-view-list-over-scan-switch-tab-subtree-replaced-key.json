@@ -1,0 +1,189 @@
+{
+  "_source_hash": "d16b8178809e0874",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then switch a tab so a whole subtree is replaced, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_virtual_view_scroll_tab_switch_manager_invariants_d16b8178",
+  "description": "In one timeline, scroll a virtual-view list past its over-scan window, then switch a tab so a whole subtree is replaced, asserting manager invariants (no key pointing at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <button id=\"tab-a\" class=\"tab\">A</button>",
+        "  <button id=\"tab-b\" class=\"tab\">B</button>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"list\" class=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: lightblue; }",
+        "#content { width: 400px; height: 240px; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#tab-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 3000
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 20000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <button id=\"tab-a\" class=\"tab\">A</button>",
+        "  <button id=\"tab-b\" class=\"tab active\">B</button>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"panel-b\">",
+        "    <div id=\"item-1\" class=\"item\">One</div>",
+        "    <div id=\"item-2\" class=\"item\">Two</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: lightblue; }",
+        ".active { background: orange; }",
+        "#content { width: 400px; height: 240px; background: white; }",
+        ".item { width: 100px; height: 40px; background: green; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#list"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#item-1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "_source_hash": "ec4ae510a7f60b56",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "transform_translate_paint_only_form_ec4ae510",
+  "description": "Mount a form with three focusable fields and a submit button, change its transform from none to translate(20px, 0) via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"0\"/>",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"0\"/>",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"0\"/>",
+        "    <button id=\"submit\" type=\"submit\">Send</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; margin: 0; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 160px; height: 120px; margin-left: 40px; margin-top: 40px; background: blue; transform: none; }",
+        ".field { width: 100px; height: 20px; background: yellow; flex-shrink: 0; }",
+        "#submit { width: 60px; height: 20px; background: red; font-family: \"Azul Mock Mono\"; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "transform",
+      "value": "translate(20px, 0)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

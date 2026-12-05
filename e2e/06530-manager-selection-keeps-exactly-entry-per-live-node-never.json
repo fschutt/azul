@@ -1,0 +1,83 @@
+{
+  "_source_hash": "51742fd08d361159",
+  "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it keeps exactly one entry per live node, never two",
+  "name": "selection_one_entry_per_live_node_text_paragraphs_51742fd0",
+  "description": "Select a run of text by double-clicking in two paragraphs, then assert the selection manager keeps exactly one entry per live node and never two.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"a\">alpha beta gamma delta</p>",
+        "  <p id=\"b\">epsilon zeta eta theta</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "p { font-family: \"Azul Mock Mono\"; font-size: 16px; margin: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "double_click",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "double_click",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "dump_selection_manager"
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

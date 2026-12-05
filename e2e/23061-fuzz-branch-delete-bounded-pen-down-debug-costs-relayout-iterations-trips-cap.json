@@ -1,0 +1,117 @@
+{
+  "_source_hash": "6edbefa76490609a",
+  "_source": "[fuzz/branch-delete] take this op/bounded scenario: «drive the pen_down debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "pen_down_after_delete_survives_nested_boxes_6edbefa7",
+  "description": "Fuzz branch-delete of the pen_down relayout-bound scenario: delete the innermost mounted element right before pen_down, then check the node is gone, the outer box still reports finite rect numbers, the window settles and the manager invariants hold.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 200px; height: 150px; background: blue; }",
+        "#inner { width: 100px; height: 80px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_node_id_by_id_attribute",
+      "id": "inner"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#inner",
+      "may_refuse": true
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 50,
+      "pressure": 0.5
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#inner",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

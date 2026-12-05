@@ -471,11 +471,18 @@ pub fn apply_edit_to_selection(
 /// after it. This mirrors the affinity handling in `insert_text` /
 /// `delete_backward` / `delete_forward`, and is what lets a select-all range
 /// (whose end cursor is `Trailing` on the last cluster) cover the whole text.
+///
+/// A cursor made for another text (a stale one, one an input method or a script named by a byte) may point into the
+/// middle of a character: the offset is then the start of the character it is in, never a byte a caller would slice
+/// or drain at and panic (`String::drain` and `text[csb..]` both do).
 pub(crate) fn cursor_byte_offset_in_run(text: &str, cursor: &TextCursor) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    let csb = cursor.cluster_id.start_byte_in_run as usize;
+    let mut csb = (cursor.cluster_id.start_byte_in_run as usize).min(text.len());
+    while !text.is_char_boundary(csb) {
+        csb -= 1;
+    }
     match cursor.affinity {
-        CursorAffinity::Leading => csb.min(text.len()),
+        CursorAffinity::Leading => csb,
         CursorAffinity::Trailing => {
             if csb >= text.len() {
                 text.len()
@@ -978,6 +985,50 @@ fn sanitize_cursor(content: &[InlineContent], cursor: &TextCursor) -> TextCursor
     c
 }
 
+/// The grapheme that a delete forward from the byte `at` removes, as `(start, end)`: the one that starts at `at`.
+/// From inside a grapheme it is the whole of that grapheme, so a combining mark never stays behind. `None` at the end.
+fn grapheme_removed_forward(text: &str, at: usize) -> Option<(usize, usize)> {
+    use unicode_segmentation::GraphemeCursor;
+
+    if at >= text.len() {
+        return None;
+    }
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    let start = if cursor.is_boundary(text, 0).unwrap_or(true) {
+        at
+    } else {
+        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+    };
+    let end = GraphemeCursor::new(start, text.len(), true)
+        .next_boundary(text, 0)
+        .ok()
+        .flatten()
+        .unwrap_or(text.len());
+    Some((start, end))
+}
+
+/// The grapheme that a delete backward from the byte `at` removes, as `(start, end)`: the one that ends at `at`.
+/// From inside a grapheme it is the whole of that grapheme. `None` at the start.
+fn grapheme_removed_backward(text: &str, at: usize) -> Option<(usize, usize)> {
+    use unicode_segmentation::GraphemeCursor;
+
+    if at == 0 {
+        return None;
+    }
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    let end = if cursor.is_boundary(text, 0).unwrap_or(true) {
+        at
+    } else {
+        cursor.next_boundary(text, 0).ok().flatten().unwrap_or(text.len())
+    };
+    let start = GraphemeCursor::new(end, text.len(), true)
+        .prev_boundary(text, 0)
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    Some((start, end))
+}
+
 #[must_use]
 pub fn delete_backward(
     content: &[InlineContent],
@@ -1049,13 +1100,9 @@ pub fn delete_backward(
             }
         };
 
-        if byte_offset > 0 {
-            let prev_grapheme_start = run.text[..byte_offset]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(0, |(i, _)| i);
+        if let Some((prev_grapheme_start, grapheme_end)) = grapheme_removed_backward(&run.text, byte_offset) {
             let mut t = String::from(&*run.text);
-            t.drain(prev_grapheme_start..byte_offset);
+            t.drain(prev_grapheme_start..grapheme_end);
             run.text = alloc::sync::Arc::from(t.as_str());
 
             let new_cursor = TextCursor {
@@ -1182,20 +1229,16 @@ pub fn delete_forward(
             }
         };
 
-        if byte_offset < run.text.len() {
-            let next_grapheme_end = run.text[byte_offset..]
-                .grapheme_indices(true)
-                .nth(1)
-                .map_or(run.text.len(), |(i, _)| byte_offset + i);
+        if let Some((grapheme_start, next_grapheme_end)) = grapheme_removed_forward(&run.text, byte_offset) {
             let mut t = String::from(&*run.text);
-            t.drain(byte_offset..next_grapheme_end);
+            t.drain(grapheme_start..next_grapheme_end);
             run.text = alloc::sync::Arc::from(t.as_str());
 
-            // Cursor position stays at the same byte offset but with Leading affinity
+            // Cursor position stays at the start of the removed grapheme but with Leading affinity
             let new_cursor = TextCursor {
                 cluster_id: GraphemeClusterId {
                     source_run: run_idx as u32,
-                    start_byte_in_run: byte_offset as u32,
+                    start_byte_in_run: grapheme_start as u32,
                 },
                 affinity: CursorAffinity::Leading,
             };
@@ -1348,17 +1391,23 @@ fn inspect_delete_forward(
         // Honor cursor affinity, mirroring delete_forward — a Trailing cursor
         // sits after its grapheme, so the raw start_byte_in_run is wrong here.
         let byte_offset = cursor_byte_offset_in_run(&run.text, cursor);
-        if byte_offset < run.text.len() {
+        if let Some((grapheme_start, next_grapheme_end)) = grapheme_removed_forward(&run.text, byte_offset) {
             // Delete within same run
-            let next_grapheme_end = run.text[byte_offset..]
-                .grapheme_indices(true)
-                .nth(1)
-                .map_or(run.text.len(), |(i, _)| byte_offset + i);
-
-            let deleted_text = run.text[byte_offset..next_grapheme_end].to_string();
+            let deleted_text = run.text[grapheme_start..next_grapheme_end].to_string();
 
             let range = SelectionRange {
-                start: *cursor,
+                // From inside a grapheme the range starts where the grapheme does.
+                start: if grapheme_start == byte_offset {
+                    *cursor
+                } else {
+                    TextCursor {
+                        cluster_id: GraphemeClusterId {
+                            source_run: run_idx as u32,
+                            start_byte_in_run: grapheme_start as u32,
+                        },
+                        affinity: CursorAffinity::Leading,
+                    }
+                },
                 end: TextCursor {
                     cluster_id: GraphemeClusterId {
                         source_run: run_idx as u32,
@@ -1413,14 +1462,9 @@ fn inspect_delete_backward(
         // Honor cursor affinity, mirroring delete_backward — a Trailing cursor
         // sits after its grapheme, so the raw start_byte_in_run is wrong here.
         let byte_offset = cursor_byte_offset_in_run(&run.text, cursor);
-        if byte_offset > 0 {
+        if let Some((prev_grapheme_start, grapheme_end)) = grapheme_removed_backward(&run.text, byte_offset) {
             // Delete within same run
-            let prev_grapheme_start = run.text[..byte_offset]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(0, |(i, _)| i);
-
-            let deleted_text = run.text[prev_grapheme_start..byte_offset].to_string();
+            let deleted_text = run.text[prev_grapheme_start..grapheme_end].to_string();
 
             let range = SelectionRange {
                 start: TextCursor {
@@ -1430,7 +1474,18 @@ fn inspect_delete_backward(
                     },
                     affinity: CursorAffinity::Leading,
                 },
-                end: *cursor,
+                // From inside a grapheme the range ends where the grapheme does.
+                end: if grapheme_end == byte_offset {
+                    *cursor
+                } else {
+                    TextCursor {
+                        cluster_id: GraphemeClusterId {
+                            source_run: run_idx as u32,
+                            start_byte_in_run: grapheme_end as u32,
+                        },
+                        affinity: CursorAffinity::Leading,
+                    }
+                },
             };
 
             return Some((range, deleted_text));
@@ -2686,6 +2741,67 @@ mod autotest_generated {
 #[cfg(test)]
 mod edit_outcome_tests {
     use super::*;
+
+    /// A cursor whose byte lies inside a character (a stale cursor, a hostile one) meant a slice or a drain in the
+    /// middle of it, which panics and, in a release build, aborts the host: the offset is the start of the character.
+    #[test]
+    fn a_cursor_inside_a_character_means_the_start_of_that_character() {
+        let text = "a\u{e9}b"; // the e with the acute accent is the bytes 1..3
+        for (byte, affinity, expected) in [
+            (2, CursorAffinity::Leading, 1),
+            (2, CursorAffinity::Trailing, 3),
+            (1, CursorAffinity::Leading, 1),
+            (3, CursorAffinity::Leading, 3),
+            (99, CursorAffinity::Leading, 4),
+            (99, CursorAffinity::Trailing, 4),
+        ] {
+            let cursor = TextCursor {
+                cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: byte },
+                affinity,
+            };
+            assert_eq!(cursor_byte_offset_in_run(text, &cursor), expected, "byte {byte}, {affinity:?}");
+        }
+        // The deletion the crash came from: a range whose ends lie inside the two-byte character.
+        let end = TextCursor {
+            cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 2 },
+            affinity: CursorAffinity::Leading,
+        };
+        let start = TextCursor {
+            cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
+            affinity: CursorAffinity::Leading,
+        };
+        let content = vec![run(text)];
+        let (after, _) = delete_range(&content, &SelectionRange { start, end });
+        assert_eq!(after.len(), 1, "the run stays");
+    }
+
+    fn leading(byte: u32) -> TextCursor {
+        TextCursor {
+            cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: byte },
+            affinity: CursorAffinity::Leading,
+        }
+    }
+
+    /// An app can name a caret between a letter and its combining accent. A delete from there removes the whole
+    /// grapheme, so no accent stays behind on the letter before it, and the preview names the same bytes.
+    #[test]
+    fn a_delete_from_inside_a_grapheme_removes_all_of_it() {
+        let text = "cafe\u{301} ok"; // the e and its accent are one grapheme: the bytes 3..6
+        let content = vec![run(text)];
+        for (forward, caret) in [(true, 3), (true, 4), (false, 4), (false, 6)] {
+            let cursor = leading(caret);
+            let (after, at) = if forward { delete_forward(&content, &cursor) } else { delete_backward(&content, &cursor) };
+            let InlineContent::Text(after) = &after[0] else { panic!("the run stays a text run") };
+            assert_eq!(&*after.text, "caf ok", "forward {forward}, caret at {caret}");
+            assert_eq!(at.cluster_id.start_byte_in_run, 3, "the caret stands where the grapheme was");
+
+            let (range, removed) = inspect_delete(&content, &Selection::Cursor(cursor), forward)
+                .expect("a grapheme stands there to delete");
+            assert_eq!(removed, "e\u{301}", "forward {forward}, caret at {caret}");
+            assert_eq!(range.start.cluster_id.start_byte_in_run, 3);
+            assert_eq!(range.end.cluster_id.start_byte_in_run, 6);
+        }
+    }
 
     fn cursor0() -> Selection {
         Selection::Cursor(TextCursor {

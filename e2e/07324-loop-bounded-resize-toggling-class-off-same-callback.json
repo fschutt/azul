@@ -1,0 +1,99 @@
+{
+  "_source_hash": "0c9242a174e5b158",
+  "_source": "[loop/bounded] trigger a window resize that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "resize_class_toggle_reaches_fixpoint_flex_row_0c9242a1",
+  "description": "Resize the window and toggle a class on and off on a node, then assert the relayout work stays bounded, the depth cap is never hit, and the window settles to no damage instead of redrawing forever.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        ".wide { width: 120px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#a",
+      "classes": [
+        "box",
+        "wide"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#a",
+      "classes": [
+        "box"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4,
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16
+    }
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "_source_hash": "f81d190ce9ce3381",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its width from 200px to 320px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "width_override_damages_then_settles_scroll_strip_f81d190c",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its width from 200px to 320px via set_node_css_override, assert the change first produces non-empty damage and changed pixels, and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 200px; height: 60px; overflow-x: auto; overflow-y: hidden; background: gray; }",
+        ".cell { width: 40px; height: 40px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 5,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

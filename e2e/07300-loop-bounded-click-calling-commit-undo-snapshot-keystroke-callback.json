@@ -1,0 +1,143 @@
+{
+  "_source_hash": "7fa0c6564e7a99a3",
+  "_source": "[loop/bounded] trigger a click that responds by calling commit_undo_snapshot on every keystroke callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "commit_undo_snapshot_per_keystroke_reaches_fixpoint_editor_7fa0c656",
+  "description": "Click a contenteditable, type several keystrokes with commit_undo_snapshot after each, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window returns to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hi</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 40px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "text_input",
+      "text": "a"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "text_input",
+      "text": "b"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "text_input",
+      "text": "c"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "text_input",
+      "text": "d"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "text_input",
+      "text": "e"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 10
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    }
+  ]
+}

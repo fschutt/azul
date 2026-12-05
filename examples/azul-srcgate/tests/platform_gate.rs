@@ -338,28 +338,6 @@ fn the_rules_find_what_they_plant_and_leave_the_clean_code_alone() {
     azul_srcgate::self_test(&rules());
 }
 
-/// Prints every hit: `cargo test -p azul-srcgate --test platform_gate -- --ignored --nocapture
-/// print_hits`, to write the list above.
-#[test]
-#[ignore = "X-EDGE-C-1: prints the hits; the list above is written from it"]
-fn print_hits() {
-    let hits = azul_srcgate::hits(
-        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
-            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
-        &rules(),
-    );
-    let mut per_file: std::collections::BTreeMap<(&str, &str), usize> =
-        std::collections::BTreeMap::new();
-    for h in &hits {
-        *per_file
-            .entry((h.rel.as_str(), h.rule.as_str()))
-            .or_default() += 1;
-    }
-    for ((file, rule), n) in per_file {
-        println!("{n:>3} {rule} {file}");
-    }
-}
-
 /// Every allowance names a file that exists: a stale entry is a failure on its own.
 #[test]
 fn every_allowance_names_a_file_that_exists() {

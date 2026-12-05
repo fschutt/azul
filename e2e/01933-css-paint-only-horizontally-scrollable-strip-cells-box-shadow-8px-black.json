@@ -1,0 +1,79 @@
+{
+  "_source_hash": "d01c3ca563646697",
+  "_source": "[css/paint-only] mount a horizontally scrollable strip of 40 cells and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "box_shadow_override_pixel_identity_scroll_strip_d01c3ca5",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its box-shadow from none to 0 0 8px black via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "    <div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div><div class=\"cell\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 300px; height: 100px; margin-left: 40px; margin-top: 60px; overflow-x: scroll; overflow-y: hidden; background: #dddddd; box-shadow: none; }",
+        ".cell { width: 60px; height: 80px; flex-shrink: 0; background: blue; border-right: 2px solid white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

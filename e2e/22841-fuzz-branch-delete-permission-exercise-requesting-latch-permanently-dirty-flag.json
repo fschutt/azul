@@ -1,0 +1,106 @@
+{
+  "_source_hash": "ca8c3673e3c18c40",
+  "_source": "[fuzz/branch-delete] take this manager/permission scenario: «exercise the permission manager by requesting a permission from a callback, then assert it does not latch a permanently-dirty flag». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "permission_request_after_delete_keeps_window_alive_nested_divs_ca8c3673",
+  "description": "Request a notification permission from a callback, with the innermost element deleted just before it (may_refuse), then assert the window still works: outer rect is finite, the window settles and manager invariants hold.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 200px; height: 100px; background: blue; }",
+        "#inner { width: 50px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#inner",
+      "may_refuse": true
+    },
+    {
+      "op": "request_notification_permission"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#inner",
+      "expected": 0
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

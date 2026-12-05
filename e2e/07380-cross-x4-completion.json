@@ -1,0 +1,108 @@
+{
+  "_source_hash": "780e66d5ba543e29",
+  "_source": "[cross/X4] run a node drag on the node to completion and assert invariant X4: GestureAndDragManager.active_drag and the legacy DragDropManager.active_drag never disagree about whether a drag is live",
+  "name": "drag_x4_active_drag_agreement_draggable_box_780e66d5",
+  "description": "Run a node drag on a draggable box from mouse_down through mouse_move to mouse_up, and assert cross-manager invariant X4: the gesture manager's active_drag and the legacy DragDropManager's active_drag never disagree about whether a drag is live, both mid-drag and after it ends. [known failure, E97: the headless runner never starts a node drag: SystemChange::ActivateNodeDrag is not ported, so mid-drag get_drag_state answers 'No active drag' and X4 has no subject]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"src\" class=\"box\" draggable=\"true\"></div>",
+        "  <div id=\"dst\" class=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 100px; background: blue; flex-shrink: 0; }",
+        ".target { width: 150px; height: 150px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 70,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X4"
+      ]
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X4"
+      ]
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "drag_active"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ],
+  "expect": "fail"
+}

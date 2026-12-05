@@ -1,0 +1,140 @@
+{
+  "_source_hash": "5317ef822bac06fa",
+  "_source": "[css/paint-only] mount a container of 40 rows with a custom scrollbar that fades out and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "transform_override_paint_only_no_layout_scroll_list_40_rows_5317ef82",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, override its transform from none to translate(20px, 0), and assert the pixels change, the damage is a bounded patch and no layout pass runs. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\">Row 1</div>",
+        "<div class=\"row b\">Row 2</div>",
+        "<div class=\"row a\">Row 3</div>",
+        "<div class=\"row b\">Row 4</div>",
+        "<div class=\"row a\">Row 5</div>",
+        "<div class=\"row b\">Row 6</div>",
+        "<div class=\"row a\">Row 7</div>",
+        "<div class=\"row b\">Row 8</div>",
+        "<div class=\"row a\">Row 9</div>",
+        "<div class=\"row b\">Row 10</div>",
+        "<div class=\"row a\">Row 11</div>",
+        "<div class=\"row b\">Row 12</div>",
+        "<div class=\"row a\">Row 13</div>",
+        "<div class=\"row b\">Row 14</div>",
+        "<div class=\"row a\">Row 15</div>",
+        "<div class=\"row b\">Row 16</div>",
+        "<div class=\"row a\">Row 17</div>",
+        "<div class=\"row b\">Row 18</div>",
+        "<div class=\"row a\">Row 19</div>",
+        "<div class=\"row b\">Row 20</div>",
+        "<div class=\"row a\">Row 21</div>",
+        "<div class=\"row b\">Row 22</div>",
+        "<div class=\"row a\">Row 23</div>",
+        "<div class=\"row b\">Row 24</div>",
+        "<div class=\"row a\">Row 25</div>",
+        "<div class=\"row b\">Row 26</div>",
+        "<div class=\"row a\">Row 27</div>",
+        "<div class=\"row b\">Row 28</div>",
+        "<div class=\"row a\">Row 29</div>",
+        "<div class=\"row b\">Row 30</div>",
+        "<div class=\"row a\">Row 31</div>",
+        "<div class=\"row b\">Row 32</div>",
+        "<div class=\"row a\">Row 33</div>",
+        "<div class=\"row b\">Row 34</div>",
+        "<div class=\"row a\">Row 35</div>",
+        "<div class=\"row b\">Row 36</div>",
+        "<div class=\"row a\">Row 37</div>",
+        "<div class=\"row b\">Row 38</div>",
+        "<div class=\"row a\">Row 39</div>",
+        "<div class=\"row b\">Row 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: #dddddd; transform: none; -azul-scrollbar-fade-delay: 200ms; -azul-scrollbar-fade-duration: 100ms; }",
+        ".row { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".a { background: #3366cc; }",
+        ".b { background: #cc6633; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "transform",
+      "value": "translate(20px, 0)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ],
+  "expect": "fail"
+}

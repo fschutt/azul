@@ -1,0 +1,74 @@
+{
+  "_source_hash": "22229759a51f52be",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its margin from 0px to 24px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "margin_override_damages_then_settles_button_hover_22229759",
+  "description": "Mount a single grey button with a :hover rule, change its margin from 0px to 24px via set_node_css_override, assert the change first produces non-empty damage with different pixels, and that the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <button id=\"btn\">OK</button>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; align-items: flex-start; }",
+        "#btn { width: 100px; height: 40px; margin: 0px; background: #888888; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#btn:hover { background: #555555; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

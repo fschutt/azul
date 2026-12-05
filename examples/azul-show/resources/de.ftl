@@ -330,7 +330,11 @@ azshow-too-many-slides = Eine Präsentation umfasst höchstens { $count } Folien
 azshow-open-file = Eine Datei öffnen...
 azshow-importing = { $path } wird geöffnet...
 azshow-imported = { $name } geöffnet
+azshow-imported-missing = { $count ->
+    [one] { $name } geöffnet: { $count } Bild fehlt in der Datei und wird als Platzhalter gezeigt.
+   *[other] { $name } geöffnet: { $count } Bilder fehlen in der Datei und werden als Platzhalter gezeigt.
+ }
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
 azshow-show-files = AzShow-Präsentationen
-azshow-export-deck-about = Speichert eine Kopie der Präsentation als .show-Datei in show/exports/: eine Datei, die ein anderes AzShow öffnet (die Bilder bleiben im Datenordner).
+azshow-export-deck-about = Speichert eine Kopie der Präsentation als .show-Datei in show/exports/: eine Datei, die ein anderes AzShow samt Bildern öffnet.
 azshow-save-copy = Kopie als .show speichern

@@ -1,0 +1,86 @@
+{
+  "_source_hash": "5ab5abab52c772ad",
+  "_source": "[css/none] mount a clipped overflow:hidden box with content larger than itself and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "cursor_change_no_damage_overflow_hidden_clipped_5ab5abab",
+  "description": "Mount a clipped overflow:hidden box with larger content, change its cursor default to pointer via set_node_css_override and assert damage kind none, then change its background-color as a positive control and assert that produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; background: red; overflow: hidden; cursor: default; }",
+        "#kid { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "green"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

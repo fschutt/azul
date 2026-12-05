@@ -1646,7 +1646,7 @@ pub fn verdict(reports: &[BindingReport]) -> (bool, String) {
     let _ = writeln!(
         out,
         "{:<28} {:>9} {:>8} {:>7} {:>8} {:>8}  shape",
-        "binding", "honoured", "missing", "n/a", "unmapped", "absent"
+        "binding", "honored", "missing", "n/a", "unmapped", "absent"
     );
     let _ = writeln!(out, "{}", "-".repeat(110));
     for r in reports {
@@ -1670,7 +1670,7 @@ pub fn verdict(reports: &[BindingReport]) -> (bool, String) {
     let _ = writeln!(
         out,
         "{:<28} {:>9} {:>8} {:>7} {:>8}",
-        "TOTAL", th, tm, tn, tu
+        "total", th, tm, tn, tu
     );
     let _ = writeln!(out);
 
@@ -1704,7 +1704,7 @@ pub fn verdict(reports: &[BindingReport]) -> (bool, String) {
             let _ = writeln!(
                 out,
                 "[FAIL] {}: improved to {} gap(s) but the baseline still says {} - lower it in \
-                 doc/src/lint_derives.rs::BASELINE",
+                 doc/src/lint_derives.rs::baseline",
                 r.binding, r.missing, expected
             );
         }

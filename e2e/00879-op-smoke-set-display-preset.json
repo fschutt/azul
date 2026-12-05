@@ -1,0 +1,85 @@
+{
+  "_source_hash": "e204bbd67072ffc2",
+  "_source": "[op/smoke] drive the set_display_preset debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "set_display_preset_accepted_basic_dom_e204bbd6",
+  "description": "Drive the set_display_preset op against a mounted DOM, assert it is accepted, nothing panics and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_display_preset",
+      "preset": "pixel8"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_display_features"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "set_display_preset",
+      "preset": "iphone_island"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_display_preset",
+      "preset": "off"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    }
+  ]
+}

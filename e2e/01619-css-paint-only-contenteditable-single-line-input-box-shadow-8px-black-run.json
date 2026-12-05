@@ -1,0 +1,67 @@
+{
+  "_source_hash": "3f330254b956116f",
+  "_source": "[css/paint-only] mount a contenteditable single-line input and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "box_shadow_override_paint_only_contenteditable_input_3f330254",
+  "description": "Mount a contenteditable single-line input, change its box-shadow from none to 0 0 8px black via set_node_css_override, assert pixels change, damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; padding: 40px; box-sizing: border-box; }",
+        "#input { width: 200px; height: 30px; margin: 20px; background: #dddddd; border: 1px solid #444444; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; box-shadow: none; white-space: nowrap; overflow: hidden; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#input",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

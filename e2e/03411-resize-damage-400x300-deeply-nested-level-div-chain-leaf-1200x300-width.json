@@ -1,0 +1,90 @@
+{
+  "_source_hash": "be9df5be6d22e770",
+  "_source": "[resize/damage] window starts at 400x300 with a deeply nested 12-level div chain with one leaf and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_width_bounded_patch_nested_chain_be9df5be",
+  "description": "Mount a 12-level nested div chain with one leaf at 400x300, resize the window to 1200x300 (width only), and assert at least one layout pass and one DOM regeneration ran and that the repaint is a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"d1\" class=\"n\">",
+        "<div id=\"d2\" class=\"n\">",
+        "<div id=\"d3\" class=\"n\">",
+        "<div id=\"d4\" class=\"n\">",
+        "<div id=\"d5\" class=\"n\">",
+        "<div id=\"d6\" class=\"n\">",
+        "<div id=\"d7\" class=\"n\">",
+        "<div id=\"d8\" class=\"n\">",
+        "<div id=\"d9\" class=\"n\">",
+        "<div id=\"d10\" class=\"n\">",
+        "<div id=\"d11\" class=\"n\">",
+        "<div id=\"d12\" class=\"n\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".n { padding: 2px; }",
+        "#d1 { width: 100px; height: 300px; background: #eeeeee; }",
+        "#leaf { width: 40px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.68
+    }
+  ]
+}

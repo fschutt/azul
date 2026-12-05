@@ -50,7 +50,7 @@ curl -O https://azul.rs/ui/release/$VERSION/libazul.so
 # Windows 
 curl -O https://azul.rs/ui/release/$VERSION/azul.dll
 
-curl -LO https://azul.rs/ui/release/$VERSION/azul-haskell-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-haskell-$VERSION.tar.gz
 tar xzf azul-haskell-$VERSION.tar.gz
 cabal run --extra-lib-dirs=$PWD hello-world
 ```

@@ -1,0 +1,150 @@
+{
+  "_source_hash": "49d4eb624ddab4ad",
+  "_source": "[compose/3] in one timeline, resize the window, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_resize_smooth_scroll_into_view_pixel_identity_list_49d4eb62",
+  "description": "In one timeline, resize the window, start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\"></div>",
+        "<div class=\"row b\" id=\"r1\"></div>",
+        "<div class=\"row a\" id=\"r2\"></div>",
+        "<div class=\"row b\" id=\"r3\"></div>",
+        "<div class=\"row a\" id=\"r4\"></div>",
+        "<div class=\"row b\" id=\"r5\"></div>",
+        "<div class=\"row a\" id=\"r6\"></div>",
+        "<div class=\"row b\" id=\"r7\"></div>",
+        "<div class=\"row a\" id=\"r8\"></div>",
+        "<div class=\"row b\" id=\"r9\"></div>",
+        "<div class=\"row a\" id=\"r10\"></div>",
+        "<div class=\"row b\" id=\"r11\"></div>",
+        "<div class=\"row a\" id=\"r12\"></div>",
+        "<div class=\"row b\" id=\"r13\"></div>",
+        "<div class=\"row a\" id=\"r14\"></div>",
+        "<div class=\"row target\" id=\"target\"></div>",
+        "<div class=\"row a\" id=\"r16\"></div>",
+        "<div class=\"row b\" id=\"r17\"></div>",
+        "<div class=\"row a\" id=\"r18\"></div>",
+        "<div class=\"row b\" id=\"r19\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 40px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }",
+        ".target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 260
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

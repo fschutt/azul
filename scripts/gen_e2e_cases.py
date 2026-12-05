@@ -187,8 +187,8 @@ def cross_invariants():
     """
     src = read(FULL_RS)
     known = re.search(r"const KNOWN_CROSS: &\[&str\] = &\[(.*?)\];", src, re.S)
-    unimpl = re.search(r"const UNIMPLEMENTED_CROSS: &\[\(&str, &str\)\] = &\[(.*?)\n    \];",
-                       src, re.S)
+    # Up to the first `];`: the list may be empty (`= &[];`).
+    unimpl = re.search(r"const UNIMPLEMENTED_CROSS: &\[\(&str, &str\)\] = &\[(.*?)\];", src, re.S)
     assert known and unimpl, "gen_e2e_cases: KNOWN_CROSS/UNIMPLEMENTED_CROSS not found in full.rs"
     return (set(re.findall(r'"(X\d+)"', known.group(1))),
             set(re.findall(r'"(X\d+)"', unimpl.group(1))))
@@ -237,6 +237,23 @@ def managers():
 
 
 CALLBACK_FNS = callback_api_functions()
+
+
+def node_taking_functions():
+    """CallbackInfo fns with a node among their arguments. Only those can be
+    called on a node that was deleted or renumbered."""
+    src = read(CALLBACKS_RS)
+    out = set()
+    for m in re.finditer(r"\n    pub (?:const )?fn ([a-z_0-9]+)(?:<[^>]*>)?\(([^)]*)\)", src):
+        if re.search(r"\b(NodeId|DomNodeId|NodeHierarchyItemId)\b", m.group(2)):
+            out.add(m.group(1))
+    assert out, "gen_e2e_cases: no CallbackInfo fn takes a node (signature scan broke)"
+    return out
+
+
+NODE_TAKING_FNS = node_taking_functions()
+# templates that address the node a fn was called on
+NODE_TEMPLATES = {"stale", "mutation"}
 DEBUG_OPS, ALL_OPS, DENIED_OPS, ZOMBIE_OPS = debug_ops()
 RELAYOUT_EXEMPT = relayout_exempt()
 CROSS_OK, CROSS_UNIMPL = cross_invariants()
@@ -256,6 +273,10 @@ FAMILIES = OrderedDict([
     ("g3", "state-machine leak (the interaction ended, the manager did not)"),
     ("g4", "dangling NodeId under mutation"),
     ("g5", "incrementality (the repaint is a patch, never Full)"),
+    ("h", "API contract (an op's answer agrees with what the engine then does)"),
+    ("i", "hostile input (boundary values and junk: no panic, finite results, the window settles)"),
+    ("j", "value mutation (an existing scenario with one value swapped for a boundary or junk value)"),
+    ("k", "hostile sequences (stale handles, double teardown, volume, interleaving)"),
 ])
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -507,8 +528,8 @@ INTERACTIONS = [
 # capabilities that make the event visibly change something; a liveness
 # assertion is attached ONLY when the widget has one of them, and the whole
 # (widget x event) cell is asserted the OTHER way round when it has none.
-# `ops` is the debug op(s) the event drives, which is what the wave-1 split
-# consults so a cell whose op the runner refuses is never generated first.
+# `ops` is the debug op(s) the event drives; the runner-gap report reads it to
+# count the cells whose op the runner refuses.
 #
 # Two structural rules learned the hard way, encoded here rather than in prose:
 #
@@ -713,14 +734,15 @@ COVER_CB = {}
 COVER_OP = {}
 COVER_MGR = {}
 COVER_FAM = {}
-# line text -> the ops it drives. The wave-1 split reads this, so a line that
-# drives an op the headless runner refuses is deferred by DERIVATION rather than
-# by a hand-kept list that rots the moment the runner grows the missing arm.
+# line text -> the ops it drives. The runner-gap report reads this, so a line
+# that drives an op the headless runner refuses is counted by derivation rather
+# than by a hand-kept list that rots once the runner grows the missing arm.
 LINE_OPS = {}
 
 
 def norm(s):
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s.lower())).strip()
+    # A sign and a decimal point keep their meaning: "-1e308" and "1e308" are different lines.
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 .-]", " ", s.lower())).strip()
 
 
 def _as_list(x):
@@ -1484,6 +1506,10 @@ for fn in CALLBACK_FNS:
              len(CB_TEMPLATES["mutator"]))
         continue
     for suffix, tmpl, afam, rank in CB_TEMPLATES[k]:
+        if suffix in NODE_TEMPLATES and fn not in NODE_TAKING_FNS:
+            drop("callback/%s: the fn takes no node, so no node of it can be deleted or "
+                 "renumbered" % suffix)
+            continue
         emit("callback/%s" % suffix, tmpl % fn, cb=fn, fam=afam, rank=rank)
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1511,7 +1537,18 @@ MGR_TRIGGER = {
     "biometric": "requesting biometric auth from a callback",
     "keyring": "storing and reading a keyring secret from a callback",
     "sensors": "reading a sensor value from a callback",
-    "gamepad": "reading gamepad state from a callback",
+    "gamepad": "connecting a pad with gamepad_connect, pressing south with gamepad_button and "
+               "reading it back with get_gamepad_state",
+    "device_events": "reading get_hid_devices and get_hid_reports from a callback",
+    "eyedropper": "calling pick_screen_color and then get_picked_screen_color",
+    # A scenario cannot declare a hotkey (only the app's config does), so it presses one nothing
+    # declared: the op must refuse it with what is declared, and the manager stay consistent.
+    "global_hotkey": "pressing an accelerator nothing declared with the global_hotkey op (it must "
+                     "answer an error, which `may_refuse` lets pass) and reading assert_global_hotkeys",
+    "media_player": "calling media_play, media_seek and media_pause on a <video> node",
+    "thread_owner": "listing get_thread_ids before and after a background task finishes",
+    "webview": "navigating a webview node with webview_navigate and "
+               "simulate_webview_load_finished",
 }
 # A manager with no named trigger used to fall back to "exercising it from a
 # callback", which tells the generator nothing. Fail loudly instead.
@@ -1686,7 +1723,10 @@ STAGES = [
     ("resize the window", "resize", set(), set()),
     ("change the DPI", "dpi", set(), set()),
     ("switch a tab so a whole subtree is replaced", "tab-switch", set(), {"domregen"}),
-    ("long-press to open a context menu", "long-press", set(), {"press", "gesture"}),
+    # A mounted document carries no context-menu callback, so the menu is opened the way such
+    # a callback would: open_menu_for_node on the pressed node.
+    ("long-press a node and open a context menu for it with open_menu_for_node", "long-press",
+     set(), {"press", "gesture"}),
     ("pinch-zoom the content", "pinch", set(), {"gesture"}),
     # ── self-starting providers, so the DEPENDENT stages above get real
     #    coverage instead of the fake coverage they had. Each is a distinct
@@ -1986,11 +2026,621 @@ def self_audit(lines):
     return bad
 
 
+# ─────────────────────────────────────────────────────────────────────────
+# RANK 60 — API contracts: the callback ops checked against each other
+# ─────────────────────────────────────────────────────────────────────────
+# Every family above asks whether the engine repaints, settles and frees what
+# it should. None asks whether an op's ANSWER is right. These lines do: each
+# pairs a call with an independent reader of the same state (an inspect_*
+# prediction against the move it predicts, a setter against its getter, a
+# DOM walk against the parent/child links it must agree with), so a wrong
+# answer is red without any reference image. Every fixture, position and
+# expected value is spelled out: the model must not have to guess one.
+
+EDIT_FIXTURES = [
+    ("ascii", "a contenteditable div#ed holding the single line \"hello world\" (11 bytes)", 11),
+    ("two-lines", "a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma "
+                  "delta epsilon\" so it wraps onto at least two visual lines", 28),
+    ("combining", "a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute "
+                  "accent are ONE grapheme cluster, 3 bytes)", 9),
+    ("emoji", "a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" "
+              "(one family emoji ZWJ sequence, 18 bytes, between two ASCII letters)", 20),
+    ("rtl", "a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5"
+            "\\u05dd\" (4 letters, 8 bytes)", 8),
+    ("empty", "an EMPTY contenteditable div#ed (zero bytes of text)", 0),
+]
+DIRECTIONS = ["left", "right", "up", "down", "to_line_start", "to_line_end",
+              "to_document_start", "to_document_end"]
+
+
+def caret_positions(n):
+    """Start, middle and end of a text of `n` bytes, deduplicated."""
+    return sorted({0, n // 2, n}) if n else [0]
+
+
+for fk, fixture, nbytes in EDIT_FIXTURES:
+    for d in DIRECTIONS:
+        for pos in caret_positions(nbytes):
+            emit("contract/inspect-move",
+                 "mount %s, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", "
+                 "\"cursor\": %d} and wait_frame, then call inspect_move_cursor_%s on #ed and keep "
+                 "its result, then call move_cursor_%s {\"target\": \"#ed\", \"extend_selection\": "
+                 "false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the "
+                 "cursor inspect_move_cursor_%s predicted (same byte, same affinity); a grapheme "
+                 "cluster is never split, so the byte is never inside a multi-byte cluster"
+                 % (fixture, pos, d, d, d),
+                 cb=["inspect_move_cursor_" + d, "move_cursor_" + d, "get_node_cursor_position"],
+                 fam="h", rank=60)
+            if pos == nbytes // 2 and nbytes:
+                emit("contract/extend-selection",
+                     "mount %s, focus_node #ed, place the caret with move_cursor {\"node_id\": "
+                     "\"#ed\", \"cursor\": %d}, wait_frame, call move_cursor_%s {\"target\": "
+                     "\"#ed\", \"extend_selection\": true}, wait_frame, then assert "
+                     "get_node_selection_ranges on #ed returns exactly ONE range whose start (the "
+                     "anchor, ranges are not sorted) has offset %d and whose end (the focus) is where inspect_move_cursor_%s (called before the "
+                     "move) said the caret would go, node_has_selection is true unless the caret "
+                     "could not move, and get_selection_state agrees with both"
+                     % (fixture, pos, d, pos, d),
+                     cb=["move_cursor_" + d, "get_node_selection_ranges", "node_has_selection"],
+                     fam="h", rank=61)
+
+for fk, fixture, nbytes in EDIT_FIXTURES:
+    for kind, inspect, do in [("backspace", "inspect_backspace", "delete_backward"),
+                              ("delete", "inspect_delete", "delete_forward")]:
+        for pos in caret_positions(nbytes):
+            emit("contract/inspect-delete",
+                 "mount %s, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", "
+                 "\"cursor\": %d}, wait_frame, call %s on #ed and keep the range and text it "
+                 "predicts, then call %s {\"target\": \"#ed\"}, wait_frame, and assert "
+                 "get_node_text_content on #ed is the original text with EXACTLY that range "
+                 "removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length "
+                 "dropped by the predicted length, and at the edge where nothing can be deleted "
+                 "the prediction is null AND the text is unchanged"
+                 % (fixture, pos, inspect, do),
+                 cb=[inspect, do, "get_node_text_content", "get_node_text_length"],
+                 fam="h", rank=62)
+
+for fk, fixture, nbytes in EDIT_FIXTURES:
+    if not nbytes:
+        continue
+    emit("contract/select-all",
+         "mount %s, focus_node #ed, call inspect_select_all_changeset on #ed and keep its range, "
+         "press primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} then the matching key_up), wait_frame, and assert get_node_selection_ranges on #ed "
+         "is that same single range covering bytes 0..%d, then call inspect_cut_changeset on #ed "
+         "and assert the text it would cut is the whole original text" % (fixture, nbytes),
+         cb=["inspect_select_all_changeset", "inspect_cut_changeset", "get_node_selection_ranges"],
+         fam="h", rank=62)
+    emit("contract/clipboard",
+         "mount %s, focus_node #ed, select bytes 0..%d with set_selection {\"node_id\": \"#ed\", "
+         "\"selection\": {\"start\": 0, \"end\": %d}}, wait_frame, press primary+c (key_down {\"key\": \"c\", \"modifiers\": {\"primary\": true}} then key_up), wait_frame, and "
+         "assert get_clipboard_content's plain_text is exactly the selected text; then call "
+         "set_clipboard_content {\"content\": \"XY\"}, move the caret to the end with "
+         "move_cursor_to_document_end, call paste_from_clipboard, wait_frame, and assert "
+         "get_node_text_content ends with \"XY\" and get_node_text_length grew by exactly 2"
+         % (fixture, max(1, nbytes // 2), max(1, nbytes // 2)),
+         cb=["set_selection", "get_clipboard_content", "set_clipboard_content",
+             "paste_from_clipboard", "move_cursor_to_document_end"],
+         fam="h", rank=63)
+
+UNDO_SCRIPTS = [
+    ("type", "text_input \"abc\""),
+    ("type-move-type", "text_input \"ab\", move_cursor_left with extend_selection false, "
+                       "text_input \"X\""),
+    ("type-delete", "text_input \"abcd\", then delete_backward twice"),
+    ("select-replace", "select all with primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} + key_up), then text_input \"new\""),
+    ("insert-api", "insert_text {\"node_id\": \"#ed\", \"text\": \"zz\"} (the callback API, not "
+                   "typing)"),
+]
+for uk, script in UNDO_SCRIPTS:
+    emit("contract/undo",
+         "mount a contenteditable div#ed holding \"start\", focus_node #ed, move_cursor_to_document_end, "
+         "wait_frame, assert can_undo on #ed is false, then %s with a wait_frame after each step, "
+         "assert can_undo is now true, then press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up) once per edit made (wait_frame after each) "
+         "and assert get_node_text_content is exactly \"start\" again, can_undo is false and "
+         "can_redo is true, then press primary+shift+z (modifiers {\"primary\": true, \"shift\": true}) the same number of times and assert the text "
+         "is byte-identical to what it was before the first undo" % script,
+         cb=["can_undo", "can_redo", "get_node_text_content"], fam="h", rank=63)
+    emit("contract/undo-text",
+         "mount a contenteditable div#ed holding \"start\", focus_node #ed, wait_frame, %s with a "
+         "wait_frame after each step and get_node_text_content read before the last edit, then "
+         "assert get_undo_text on #ed EQUALS that text from before the last edit (it is the text an "
+         "undo restores), press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up), wait_frame, and assert "
+         "get_node_text_content now equals it too while get_redo_text equals the text from after "
+         "the last edit" % script,
+         cb=["get_undo_text", "get_redo_text"], fam="h", rank=64)
+
+FOCUS_FIXTURES = [
+    ("plain", "three buttons #a, #b, #c in document order", ["#a", "#b", "#c"]),
+    ("tabindex", "buttons #a tabindex=3, #b (no tabindex), #c tabindex=1, #d tabindex=2 in "
+                 "document order", ["#c", "#d", "#a", "#b"]),
+    ("skip", "buttons #a, #b tabindex=-1, #c style=\"display:none\", #d disabled, #e in document "
+             "order", ["#a", "#e"]),
+    ("nested", "a div#outer tabindex=0 containing buttons #x and #y, followed by button #z",
+     ["#outer", "#x", "#y", "#z"]),
+    ("editable", "an input#i, a contenteditable div#ed and a textarea#t in document order",
+     ["#i", "#ed", "#t"]),
+]
+for fk, fixture, order in FOCUS_FIXTURES:
+    seq = ", ".join(order)
+    emit("contract/focus-order",
+         "mount %s, wait_frame, call focus_first, wait_frame, then call focus_next %d times with a "
+         "wait_frame after each, calling get_focused_node after every step, and assert the focused "
+         "nodes are, in order, %s and then %s again (the sequential focus order the HTML spec "
+         "defines: positive tabindex ascending, then tabindex 0 / natural order in document order; "
+         "tabindex=-1, display:none and disabled are skipped; focus_next wraps)"
+         % (fixture, len(order), seq, order[0]),
+         cb=["focus_first", "focus_next", "get_focused_node"], fam="h", rank=64)
+    emit("contract/focus-reverse",
+         "mount %s, wait_frame, call focus_last, wait_frame, assert get_focused_node is %s, then "
+         "call focus_previous %d times with a wait_frame after each and assert the focus visits %s "
+         "in reverse and wraps back to %s; after clear_focus and a wait_frame, get_focused_node is "
+         "null, is_dom_focused is false and get_focus_state reports no focus"
+         % (fixture, order[-1], len(order), seq, order[-1]),
+         cb=["focus_last", "focus_previous", "clear_focus", "is_dom_focused"], fam="h", rank=64)
+    emit("contract/focus-readers",
+         "mount %s, wait_frame, focus %s with focus_node, wait_frame, and assert every focus reader "
+         "agrees: get_focused_node names %s, has_focus and is_node_focused on %s are true and on "
+         "every other listed node false, is_node_focused_for_seat for seat 0 matches, and "
+         "get_focus_state names the same node" % (fixture, order[-1], order[-1], order[-1]),
+         cb=["has_focus", "is_node_focused", "is_node_focused_for_seat", "get_focused_node"],
+         fam="h", rank=64)
+emit("contract/tab-index",
+     "mount buttons #a, #b, #c in document order, wait_frame, call set_tab_index {\"node_id\": "
+     "\"#c\", \"tab_index\": 1}, wait_frame, call focus_first, wait_frame, and assert "
+     "get_focused_node is #c (the node with a positive tabindex now comes first), then set_tab_index "
+     "#c to \"none\", wait_frame, focus_first again and assert the focus is #a and #c is never "
+     "visited by focus_next",
+     cb=["set_tab_index", "focus_first"], fam="h", rank=64)
+for d, start, want in [("right", "#a", "#b"), ("down", "#a", "#d"), ("left", "#e", "#d"),
+                       ("up", "#e", "#b")]:
+    emit("contract/spatial-nav",
+         "mount a 3x2 grid of 80x40px buttons with 10px gaps, ids #a #b #c on the top row and "
+         "#d #e #f on the bottom row, wait_frame, call spatial_navigation_search {\"node_id\": "
+         "\"%s\", \"direction\": \"%s\", \"options\": null} and assert the answer is %s (the "
+         "nearest focusable in that direction), and get_focusable_areas on the body with mode "
+         "\"visible\" lists exactly the six buttons" % (start, d, want),
+         cb=["spatial_navigation_search", "get_focusable_areas"], fam="h", rank=65)
+
+TREE_FIXTURES = [
+    ("flat", "a div#root with children p#a, p#b, p#c", "#root", ["#a", "#b", "#c"]),
+    ("deep", "a div#root containing div#m containing span#a, span#b", "#m", ["#a", "#b"]),
+    ("single", "a div#root with exactly one child p#a", "#root", ["#a"]),
+]
+for tk, fixture, parent, kids in TREE_FIXTURES:
+    emit("contract/dom-walk",
+         "mount %s, wait_frame, and assert the DOM walk ops agree with each other and with the "
+         "markup: get_children_count on %s is %d, get_first_child is %s, get_last_child is %s, "
+         "get_parent of every child is %s, get_next_sibling of each child is the next one (null "
+         "after the last), get_previous_sibling mirrors it (null before the first), and the "
+         "NodeId variants (get_parent_node, get_first_child_node, get_last_child_node, "
+         "get_next_sibling_node, get_previous_sibling_node, get_all_children_nodes) return the "
+         "same node indices" % (fixture, parent, len(kids), kids[0], kids[-1], parent),
+         cb=["get_children_count", "get_first_child", "get_last_child", "get_parent",
+             "get_next_sibling", "get_previous_sibling", "get_all_children_nodes"],
+         fam="h", rank=65)
+    emit("contract/dom-walk-mutated",
+         "mount %s, wait_frame, insert_node a new p#new as the last child of %s, delete_node %s, "
+         "wait_frame, then assert get_children_count on %s is %d, get_first_child and "
+         "get_last_child name the right nodes, no walk op returns the deleted node's index, and "
+         "get_node_id_by_id_attribute {\"id\": \"%s\"} is null while {\"id\": \"new\"} finds the "
+         "inserted node" % (fixture, parent, kids[0], parent, len(kids), kids[0][1:]),
+         cb=["get_children_count", "get_node_id_by_id_attribute"], fam="h", rank=66)
+emit("contract/attributes",
+     "mount a div#t with class=\"x y\", data-k=\"v\" and title=\"hint\", wait_frame, assert "
+     "get_node_attribute for \"title\" is \"hint\" and for \"data-k\" is \"v\" and for \"nope\" is "
+     "null, get_node_classes lists exactly x and y, get_node_tag_name is div, then "
+     "set_node_classes to [\"z\"], wait_frame, and assert get_node_classes is exactly [\"z\"]",
+     cb=["get_node_attribute", "get_node_classes", "get_node_tag_name"], fam="h", rank=65)
+
+CSS_CONTRACTS = [
+    ("set_css_property", "width: 123px", "get_computed_width", "123"),
+    ("override_css_property", "width: 77px", "get_computed_width", "77"),
+    ("set_css_property", "height: 55px", "get_computed_height", "55"),
+    ("override_css_property", "height: 31px", "get_computed_height", "31"),
+]
+for setter, decl, getter, num in CSS_CONTRACTS:
+    emit("contract/css",
+         "mount a div#t with width 50px and height 20px and a red background, wait_frame, call %s "
+         "{\"node_id\": \"#t\", \"property\": \"%s\"}, wait_frame, and assert %s on #t contains "
+         "%s, get_node_size on #t reports exactly %s px on that axis, the frame's damage covers the "
+         "old and the new box (assert_damage_covers_changes) and the pixels match the full-repaint "
+         "oracle" % (setter, decl, getter, num, num),
+         cb=[setter, getter, "get_node_size"], fam="h", rank=66)
+
+for setter, target, want in [("scroll_to", "{\"x\": 0, \"y\": 150}", "150"),
+                             ("scroll_to", "{\"x\": 0, \"y\": 99999}", "the maximum scroll offset "
+                                                                      "(content height minus "
+                                                                      "viewport height)"),
+                             ("scroll_to_unclamped", "{\"x\": 0, \"y\": 150}", "150"),
+                             ("scroll_to_animated", "{\"x\": 0, \"y\": 150}", "150")]:
+    field = "target" if setter == "scroll_to_animated" else "position"
+    emit("contract/scroll",
+         "mount a div#list 200px tall with overflow-y:auto holding 50 rows of 30px each, "
+         "wait_frame, call %s {\"node_id\": \"#list\", \"%s\": %s}, then tick_ms 16 twenty times, "
+         "and assert get_scroll_offset_for_node on #list reports y equal to %s, assert_scroll "
+         "agrees, the visible rows changed (pixels differ from before the scroll) and the window "
+         "settles to zero damage" % (setter, field, target, want),
+         cb=[setter, "get_scroll_offset_for_node"], fam="h", rank=66)
+
+emit("contract/multi-cursor",
+     "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, wait_frame, call "
+     "add_cursor {\"node_id\": \"#ed\", \"cursor\": 2} and add_cursor with cursor 8 and keep both "
+     "returned ids, assert they differ and get_selection_count is at least 2, "
+     "get_multi_cursor_selections lists both, then remove_selection_by_id with the first id "
+     "returns true, a second remove with the same id returns false, and get_selection_count "
+     "dropped by exactly one",
+     cb=["add_cursor", "get_selection_count", "get_multi_cursor_selections",
+         "remove_selection_by_id"], fam="h", rank=67)
+emit("contract/multi-cursor-type",
+     "mount a contenteditable div#ed holding \"aaa bbb\", focus_node #ed, wait_frame, set carets "
+     "at bytes 0 and 4 with move_cursor then add_cursor, wait_frame, text_input \"X\", wait_frame, "
+     "and assert get_node_text_content is exactly \"Xaaa Xbbb\" (each caret typed once, the second "
+     "caret shifted by the first insert)",
+     cb=["add_cursor", "move_cursor", "get_node_text_content"], fam="h", rank=67)
+emit("contract/selection-range",
+     "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, call add_selection_range "
+     "{\"node_id\": \"#ed\", \"range\": {\"start\": 0, \"end\": 5}}, wait_frame, and assert "
+     "get_node_selection_ranges contains a range 0..5, the selected glyphs are painted with the "
+     "selection colour (pixels differ from before) and the damage covers only the first word's "
+     "line box",
+     cb=["add_selection_range", "get_node_selection_ranges"], fam="h", rank=67)
+emit("contract/remote-selection",
+     "mount a contenteditable div#ed holding \"hello world\", wait_frame, snapshot_frame as "
+     "\"before\", call set_remote_selections {\"owner\": 7, \"selections\": [{\"start\": 0, "
+     "\"end\": 5}]} and set_selection_owner_color {\"owner\": 7, \"color\": \"#00ff00\"}, "
+     "wait_frame, assert pixels differ from \"before\" inside the first word only, then "
+     "clear_remote_selections {\"owner\": 7}, wait_frame, and assert the frame is pixel-identical "
+     "to \"before\" and the damage drains to none",
+     cb=["set_remote_selections", "set_selection_owner_color", "clear_remote_selections"],
+     fam="h", rank=67)
+for fmt in ["bold", "italic", "underline", "strikethrough"]:
+    emit("contract/format",
+         "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, select bytes 0..5 "
+         "with set_selection, wait_frame, call toggle_text_format {\"host\": \"#ed\", \"format\": "
+         "\"%s\"}, wait_frame, and assert get_typing_formats on #ed reports %s on, the text content "
+         "is unchanged, the first word's pixels changed and the rest of the line is pixel-identical; "
+         "toggling it again restores the original pixels exactly" % (fmt, fmt),
+         cb=["toggle_text_format", "get_typing_formats"], fam="h", rank=67)
+emit("contract/reset-editor",
+     "mount a contenteditable div#ed holding \"hello\", focus_node #ed, text_input \"XYZ\", "
+     "wait_frame, call reset_editor_content {\"host\": \"#ed\", \"caret_at_end\": true}, "
+     "wait_frame, and assert get_node_text_content is \"hello\" again, the caret "
+     "(get_node_cursor_position) has offset 5 (the end), and can_undo is false",
+     cb=["reset_editor_content", "get_node_cursor_position"], fam="h", rank=67)
+
+emit("contract/route",
+     "mount a p#t, wait_frame, call switch_route {\"pattern\": \"/user/:id\", \"params\": "
+     "{\"id\": \"42\"}}, wait_frame, assert get_route_pattern is \"/user/:id\" and get_route_param "
+     "{\"key\": \"id\"} is \"42\", then set_route_param id to \"7\", wait_frame, and assert "
+     "get_route_param now answers \"7\" and an unknown key answers an empty string",
+     cb=["switch_route", "get_route_pattern", "get_route_param", "set_route_param"],
+     fam="h", rank=68)
+emit("contract/sound-log",
+     "mount a p#t, wait_frame, call play_system_sound with \"click\" then \"error\", wait_frame, and "
+     "assert get_sound_log has exactly 2 entries, the first containing \"Click\" and the second "
+     "\"Error\" (a headless run records each request and skips the playback, so assert on the "
+     "log, not on a played sound); then set_sounds_muted true, play \"tick\", wait_frame, and "
+     "assert the log's third entry contains \"Tick\" and \"app-muted\"",
+     cb=["play_system_sound", "get_sound_log", "set_sounds_muted", "get_sound_route"],
+     fam="h", rank=68)
+emit("contract/a11y-value",
+     "mount an input#i with value \"a\", wait_frame, call set_accessibility_value {\"node_id\": "
+     "\"#i\", \"value\": \"hello\"}, wait_frame, and assert get_accessibility_tree reports value "
+     "\"hello\" for #i and nothing else in the tree changed",
+     cb=["set_accessibility_value"], fam="h", rank=68)
+emit("contract/transient",
+     "mount a button#b hosting a <transient-window> popup, wait_frame, call "
+     "set_transient_window_open {\"node\": \"#b\", \"open\": true}, wait_frame, assert "
+     "is_transient_window_open on #b is true and list_doms shows the popup's DOM, then close it "
+     "the same way and assert it is false, the popup DOM is gone and no manager keeps a key into it",
+     cb=["set_transient_window_open", "is_transient_window_open"], fam="h", rank=68)
+emit("contract/drag-data",
+     "mount a draggable div#src and a div#dst, start a drag from #src with mouse_down and two "
+     "mouse_move steps, call set_drag_data {\"mime_type\": \"text/plain\", \"data\": \"payload\"}, "
+     "assert get_drag_data for text/plain is the bytes of \"payload\" and get_drag_types lists "
+     "text/plain, drop on #dst with mouse_up, wait_frame, and assert is_drag_active is false and "
+     "get_drag_types is empty afterwards",
+     cb=["set_drag_data", "get_drag_data", "get_drag_types", "is_drag_active"], fam="h", rank=68)
+for vis_css, want in [("", "true"), ("display:none", "false"), ("visibility:hidden", "false"),
+                      ("position:absolute; left:-9999px", "false")]:
+    emit("contract/visibility",
+         "mount a div#t 40x40px%s inside a 400x300 window, wait_frame, and assert is_node_visible "
+         "on #t is %s, get_node_rect agrees (inside the window exactly when visible), and a "
+         "set_node_css_override that flips it back to a plain visible box makes is_node_visible "
+         "true after the next wait_frame"
+         % ((" with " + vis_css) if vis_css else "", want),
+         cb=["is_node_visible", "get_node_rect"], fam="h", rank=68)
+
+# Chains of API mutators: each is harmless alone; together they make the
+# managers agree on a node, a caret and a selection at once.
+CHAIN_STEPS = [
+    ("focus", "focus_node #ed"),
+    ("caret", "move_cursor {\"node_id\": \"#ed\", \"cursor\": 3}"),
+    ("select", "set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 1, \"end\": 4}}"),
+    ("insert", "insert_text {\"node_id\": \"#ed\", \"text\": \"QQ\"}"),
+    ("delete", "delete_backward {\"target\": \"#ed\"}"),
+    ("css", "set_css_property {\"node_id\": \"#ed\", \"property\": \"width: 180px\"}"),
+    ("classes", "set_node_classes on #ed to [\"big\"] (CSS: .big { font-size: 24px })"),
+    ("clear", "clear_focus"),
+    ("rerender", "replace the whole document with mount of the same markup"),
+]
+for i, (ak, a) in enumerate(CHAIN_STEPS):
+    for j, (bk, b) in enumerate(CHAIN_STEPS):
+        if i == j:
+            continue
+        for k, (ck, c) in enumerate(CHAIN_STEPS):
+            if k in (i, j) or (i + j + k) % 3:
+                continue
+            emit("contract/chain",
+                 "mount a contenteditable div#ed holding \"hello world\" with CSS .big { font-size: "
+                 "24px }, wait_frame, then in ONE step each without a frame in between: %s, %s, %s; "
+                 "then wait_frame and assert the engine stays consistent: no panic, "
+                 "assert_manager_invariants passes, get_node_cursor_position and "
+                 "get_node_selection_ranges on #ed name byte offsets inside get_node_text_length, "
+                 "get_focused_node is #ed exactly when focus was not cleared last, and the frame "
+                 "matches the full-repaint oracle pixel for pixel" % (a, b, c),
+                 cb=["get_node_cursor_position", "get_node_selection_ranges"], fam="h", rank=69)
+
+
 # --------------------------------------------------------------------------
 # 4. WRITE + COVERAGE
 # --------------------------------------------------------------------------
-assert not COLLISIONS, "COLLISIONS: %d, e.g. %r" % (len(COLLISIONS), COLLISIONS[:3])
 
+# ─────────────────────────────────────────────────────────────────────────
+# RANK 65 — hostile input: boundary values and junk for every argument
+# ─────────────────────────────────────────────────────────────────────────
+# Every other family hands the engine values a careful caller would. These
+# hand each argument of each op the values a careless or hostile one does: the
+# extremes of its type, numbers past what an f32 holds, text that is empty,
+# huge or made of control and combining characters, a node that was deleted,
+# a cursor inside a character. The engine may refuse the value or clamp it;
+# what it may not do is panic, store something non-finite or out of range, or
+# leave the window unable to settle. One line per (op, argument, value), so a
+# red line names the exact input that broke it.
+
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import gen_callback_api_ops as _cbops  # noqa: E402  (the same parse ops.rs is made from)
+
+EDGE_FIXTURE = ("mount a div#root holding a contenteditable p#t with the text \"\u00e9\u6f22\U0001f642 hello\" "
+                "(a 2-byte, a 3-byte and a 4-byte character first) and an empty div#s after it")
+EDGE_SURVIVES = ("put `may_refuse` on that call: the engine may refuse the value or clamp it, never "
+                 "panic. Then wait_frame, and assert the window still works: get_node_text_content "
+                 "on #t still answers its text, get_node_rect on #t answers numbers (`type` number, "
+                 "between -1e7 and 1e7 for x, y, width and height), the window settles "
+                 "(assert_idle_stable after a few wait_frame steps) and assert_manager_invariants "
+                 "holds")
+
+U_MAX = {"u8": 255, "u16": 65535, "u32": 4294967295, "u64": 18446744073709551615,
+         "usize": 18446744073709551615}
+I_RANGE = {"i16": (-32768, 32767), "i32": (-2147483648, 2147483647),
+           "i64": (-9223372036854775808, 9223372036854775807)}
+EDGE_TEXT = [
+    ("\"\" (empty)", "empty"),
+    ("a run of 2000 'x' characters", "long"),
+    ("\"a\\u0000b\\r\\n\\t\" (NUL and control characters)", "control"),
+    ("\"e\" followed by 200 U+0301 combining accents", "combining"),
+    ("\"\\u202Eabc\" (a right-to-left override) followed by the family emoji "
+     "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466 (a ZWJ sequence)", "bidi-zwj"),
+]
+EDGE_NODE = [
+    ("the root `html` node (index 0)", "root"),
+    ("the index of #t's text node (a text node, not an element)", "text-node"),
+    ("the index #s had before a delete_node of #s two steps earlier (a deleted node)", "deleted"),
+]
+EDGE_POINT = [("{x: -1e9, y: -1e9}", "far-negative"), ("{x: 1e30, y: 1e30} (beyond f32 precision)", "huge"),
+              ("{x: 1e39, y: 0} (past f32::MAX: infinity once converted)", "overflow")]
+EDGE_RECT = [("{x: 0, y: 0, width: -50, height: -50} (negative size)", "negative"),
+             ("{x: 0, y: 0, width: 0, height: 0}", "empty"),
+             ("{x: 1e30, y: 1e30, width: 1e30, height: 1e30}", "huge")]
+EDGE_CURSOR = [("{byte: 1} (inside the 2-byte \u00e9)", "mid-char"),
+               ("{byte: 4} (inside the 3-byte \u6f22)", "mid-char3"),
+               ("{byte: 9999} (far past the end)", "past-end"),
+               ("{byte: 4294967295}", "u32-max")]
+EDGE_RANGE = [("start {byte: 10} after end {byte: 2} (reversed)", "reversed"),
+              ("start {byte: 8} and end {byte: 9}, both inside the 4-byte emoji", "mid-emoji"),
+              ("start {byte: 0} and end {byte: 9999} (end past the text)", "past-end")]
+
+
+def edge_values(ty):
+    """[(value text, slug)] for an argument of Rust type `ty`, or [] when the
+    type has no boundary worth probing (a bool, a closed enum)."""
+    inner = re.sub(r"^Option<(.*)>$", r"\1", ty.strip())
+    seg = _cbops.last_segment(inner)
+    if seg in U_MAX:
+        return [("0", "zero"), (str(U_MAX[seg]), "max")]
+    if seg in I_RANGE:
+        lo, hi = I_RANGE[seg]
+        return [(str(lo), "min"), ("-1", "minus-one"), (str(hi), "max")]
+    if seg == "f32":
+        return [("-1e30", "far-negative"), ("1e39 (past f32::MAX: infinity once converted)", "overflow"),
+                ("1e-45 (the smallest subnormal)", "subnormal"), ("-0.0", "negative-zero")]
+    if seg == "f64":
+        return [("1e308", "max"), ("-1e308", "min"), ("5e-324 (the smallest subnormal)", "subnormal")]
+    if seg in ("AzString", "String", "str", "impl Into<AzString>") or inner.endswith("str"):
+        return EDGE_TEXT
+    if seg in ("DomNodeId", "NodeId", "NodeHierarchyItemId"):
+        return EDGE_NODE
+    if seg == "LogicalPosition":
+        return EDGE_POINT
+    if seg in ("LogicalRect", "LayoutRect", "OptionLogicalRect"):
+        return EDGE_RECT
+    if seg == "LogicalSize":
+        return [("{width: -1, height: -1}", "negative"), ("{width: 1e30, height: 1e30}", "huge")]
+    if seg == "TextCursor":
+        return EDGE_CURSOR
+    if seg in ("SelectionRange", "Selection"):
+        return EDGE_RANGE + EDGE_CURSOR[:2]
+    if seg == "SelectionVec":
+        return [("[] (no ranges)", "empty"), ("two overlapping ranges, 0..6 and 2..9", "overlap")]
+    if seg == "ColorU":
+        return [("\"#zzzzzz\" (not a color)", "invalid"), ("\"rgba(300, -5, 0, 2)\" (out of range)", "range")]
+    if seg in ("CssProperty", "CssPropertyVec"):
+        return [("\"width: 1e+10px\"", "huge-length"), ("\"opacity: -1e39\"", "overflow"),
+                ("\"not-a-property: 5px\"", "unknown")]
+    if seg == "Css":
+        return [("\"#t { width: 10px\" (an unterminated rule)", "unterminated"),
+                ("a 2000-character selector", "long-selector"), ("\"@media {\" (no body)", "bare-at-rule")]
+    if seg == "StringVec":
+        return [("[] (empty)", "empty"), ("500 empty strings", "many-empty")]
+    if seg in ("StringPairVec", "FluentArgKVVec"):
+        return [("{} (no entries)", "empty"), ("a key of 2000 characters", "long-key")]
+    if seg in ("TimerId", "SelectionId", "GamepadId"):
+        return [("18446744073709551615 (an id never issued)", "unissued")]
+    if seg == "ImageRef":
+        return [("{width: 0, height: 0, color: \"red\"}", "empty"),
+                ("{width: 1, height: 100000, color: \"red\"}", "sliver")]
+    if seg == "Menu":
+        return [("[] (no items)", "empty"), ("one item labelled with 2000 characters", "long-label")]
+    if seg == "TabIndex":
+        return [("-2147483648", "min"), ("2147483647", "max")]
+    return []
+
+
+EDGE_API = 0
+_edge_ops, _, _ = _cbops.classify(_cbops.parse_methods())
+for _op in _edge_ops:
+    name = _op["name"]
+    if _cbops.STAND_IN_ONLY.match(name):
+        continue          # the scripted keyring has its own lines; no OS keyring is touched
+    for field in _op["fields"]:
+        if field is None:
+            continue
+        arg, ty, _shape = field
+        for value, slug in edge_values(ty):
+            emit("edge/api", "%s, then call `%s` with `%s` = %s and every other argument valid; %s"
+                 % (EDGE_FIXTURE, name, arg, value, EDGE_SURVIVES), cb=name, fam="i", rank=65)
+            EDGE_API += 1
+
+# The input ops, each parameter at its edges. These reach the app's callbacks
+# as event data, so after each the pointer and pen readers must still answer
+# sane values: a callback that trusts them is the junk-data case.
+EDGE_POINTER_READ = ("then call get_cursor_relative_to_viewport and assert it is null or numbers between "
+                     "-1e7 and 1e7")
+EDGE_INPUT = [
+    ("mouse_move", "x and y", ["-1e9", "1e30", "1e39"], EDGE_POINTER_READ),
+    ("mouse_down", "x and y", ["-1e9", "1e39"], EDGE_POINTER_READ),
+    ("click", "x and y", ["-0.5", "1e39"], EDGE_POINTER_READ),
+    ("wheel", "delta_y", ["1e9", "-1e9", "1e39", "1e-45"], "then call get_scroll_offset_for_node on #root "
+     "and assert it is null or numbers between -1e7 and 1e7"),
+    ("scroll", "delta_x", ["1e39", "-1e39"], "then assert get_scroll_states answers"),
+    ("key_down", "key", ["\"\" (empty)", "\"NotAKey\"", "a 200-character key name"], "then assert "
+     "get_current_keyboard_state answers"),
+    ("text_input", "text", [v for v, _ in EDGE_TEXT], "then assert get_node_text_content on #t "
+     "answers a string"),
+    ("paste", "text", ["\"\" (empty)", "a run of 2000 'x' characters"], "then assert "
+     "get_node_text_content on #t answers a string"),
+    ("paste", "html", ["\"<b><i>unclosed\"", "\"<script>x</script><div\" (a cut-off tag)"],
+     "then assert get_node_text_content on #t answers a string"),
+    ("touch_start", "id", ["18446744073709551615"], "then call touch_end with the same id"),
+    ("touch_start", "force", ["-1", "1e39"], "then call touch_end with the same id"),
+    ("touch_end", "id", ["7 (a touch that never started)"], "then assert get_state answers"),
+    ("touch_move", "id", ["9 (a touch that never started)"], "then assert get_state answers"),
+    ("pen_down", "pressure", ["-1", "2", "1e39"], "then call get_pen_pressure and assert it is null or "
+     "a number between 0 and 1"),
+    ("pen_down", "x_tilt", ["10000", "-10000"], "then call get_pen_tilt and assert it answers numbers "
+     "or null"),
+    ("pinch", "scale", ["0", "-1", "1e30"], "then assert get_state answers"),
+    ("rotate", "angle_radians", ["1e30", "-1e39"], "then assert get_state answers"),
+    ("long_press", "duration_ms", ["0", "18446744073709551615"], "then assert get_state answers"),
+    ("resize", "width and height", ["0 and 0", "1 and 1", "16384 and 16384"], "then resize back to "
+     "400 x 300 and assert the window renders"),
+    ("move", "x and y", ["-1e9", "1e39"], "then assert get_state answers"),
+    ("dpi_changed", "dpi", ["0", "1", "100000"], "then dpi_changed back to 96 and assert the window "
+     "renders"),
+    ("tick_animations", "dt_micros", ["0", "18446744073709551615"], "then assert get_animations answers"),
+    ("tick_ms", "ms", ["1000000000000000"], "then assert get_animations answers"),
+    ("scroll_node_by", "delta_x and delta_y", ["1e30", "-1e39"], "then call get_scroll_offset_for_node "
+     "on #root and assert it is null or numbers between -1e7 and 1e7"),
+    ("scroll_node_to", "x and y", ["-1e9", "1e39"], "then call get_scroll_offset_for_node on #root and "
+     "assert it is null or numbers between -1e7 and 1e7"),
+    ("set_node_text", "text", [v for v, _ in EDGE_TEXT], "then assert get_node_text_content on #t "
+     "answers a string"),
+    ("set_node_image", "width and height", ["0 and 0", "1 and 100000"], "then assert the window renders"),
+    ("set_node_classes", "classes", ["[] (none)", "500 class names"], "then assert get_dom answers"),
+    ("global_hotkey", "accelerator", ["\"\" (empty)", "\"Ctrl+Ctrl+Ctrl\"", "a 500-character "
+     "accelerator"], "then assert assert_global_hotkeys reports it not_registered or failed"),
+    ("simulate_webview_navigation", "url", ["\"\" (empty)", "\"javascript:alert(1)\"",
+     "a URL of 10 000 characters"], "then assert list_webviews answers"),
+    ("accessibility_action", "number", ["1e39", "-1e39"], "then assert get_accessibility_tree answers"),
+]
+EDGE_INPUT_N = 0
+for op, param, values, after in EDGE_INPUT:
+    assert op in DEBUG_OPS, "gen_e2e_cases: edge input op `%s` is not a usable debug op" % op
+    for value in values:
+        emit("edge/input", "%s, then send `%s` with %s = %s, putting `may_refuse` on it; %s; %s"
+             % (EDGE_FIXTURE, op, param, value, after,
+                EDGE_SURVIVES.split("never panic. ", 1)[1]),
+             op=op, fam="i", rank=65)
+        EDGE_INPUT_N += 1
+
+# Deep structure: recursion in the parser, the styler and layout.
+for depth in (200, 1000):
+    emit("edge/deep", "mount %d nested div elements, each the only child of the one before, the "
+         "innermost holding the text \"x\"; assert the engine neither panics nor overflows its stack: "
+         "wait_frame renders, get_node_text_content on the innermost answers \"x\", the window settles "
+         "(assert_idle_stable) and assert_manager_invariants holds" % depth, op="mount", fam="i", rank=65)
+emit("edge/deep", "mount a div holding 5000 sibling span elements each holding \"x\"; assert wait_frame "
+     "renders, assert_node_count on \"span\" is 5000 and the window settles (assert_idle_stable)",
+     op="mount", fam="i", rank=65)
+
+# Every CSS property at hostile values, both where the parser reads them (the
+# mounted stylesheet) and where an override is parsed on its own.
+_props_src = read(os.path.join(ROOT, "css/src/props/property.rs"))
+CSS_ALL_PROPS = sorted(set(re.findall(r"\(CssPropertyType::\w+,\s*\"([a-z-]+)\"\)", _props_src)))
+assert len(CSS_ALL_PROPS) > 150, "gen_e2e_cases: the CSS property table scan broke (%d)" % len(CSS_ALL_PROPS)
+CSS_EDGE_ANY = ["1e+10", "-1e+39", "calc(1e308px * 1e308)", "a run of 2000 'x' characters"]
+CSS_EDGE_LENGTH = ["1e+10px", "-1e+10px", "1e-45px", "99999999999999999999%"]
+CSS_EDGE_COLOR = ["rgb(1e10, -1e10, 0)", "#1234567", "hsl(1e30deg, 1e10%, -50%)"]
+CSS_EDGE_TRANSFORM = ["scale(1e10)", "rotate(1e30deg)", "translate(1e30px, -1e30px)",
+                      "matrix(1e30, 0, 0, 1e30, 0, 0)"]
+LENGTHY = re.compile(r"width|height|margin|padding|top|left|right|bottom|size|radius|spacing|gap|"
+                     r"indent|basis|offset|inset|blur|line-height|outline|column")
+
+
+def css_edge_values(prop):
+    out = list(CSS_EDGE_ANY)
+    if LENGTHY.search(prop):
+        out += CSS_EDGE_LENGTH
+    if "color" in prop:
+        out += CSS_EDGE_COLOR
+    if prop in ("transform", "filter", "backdrop-filter", "perspective-origin", "transform-origin"):
+        out += CSS_EDGE_TRANSFORM
+    return out
+
+
+CSS_EDGE_FIXTURE = ("a div#root (400 x 300) holding a div#t with the text \"hello\" and a child "
+                    "div#c (50 x 50)")
+CSS_EDGE_CHECK = ("assert the engine neither panics nor lays out anything non-finite: wait_frame "
+                  "renders, get_node_rect on #t and on #c answers numbers (`type` number, between "
+                  "-1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable) "
+                  "and assert_damage_sound holds against a snapshot taken before the change")
+EDGE_CSS_N = 0
+for prop in CSS_ALL_PROPS:
+    for value in css_edge_values(prop):
+        emit("edge/css-parse", "mount %s with `%s: %s` on #t in the mounted stylesheet; assert the "
+             "engine neither panics nor lays out anything non-finite: wait_frame renders, "
+             "get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for "
+             "x, y, width and height), and the window settles (assert_idle_stable)"
+             % (CSS_EDGE_FIXTURE, prop, value), op="mount", fam="i", rank=65)
+        emit("edge/css-override", "mount %s, snapshot_frame, then set_node_css_override `%s` to "
+             "`%s` on #t with `may_refuse` on that step; %s"
+             % (CSS_EDGE_FIXTURE, prop, value, CSS_EDGE_CHECK),
+             op="set_node_css_override", fam="i", rank=65)
+        EDGE_CSS_N += 2
+
+import e2e_mutate_values  # noqa: E402
+import e2e_mutate_sequences  # noqa: E402
+import e2e_fuzz_ime  # noqa: E402
+import e2e_fuzz_gamepad  # noqa: E402
+
+# Both derive from the careful lines above, so they run once those are all in.
+_careful = list(LINES)
+e2e_mutate_values.generate(_careful, emit)
+e2e_mutate_sequences.generate(_careful, emit)
+e2e_fuzz_ime.generate(_careful, emit)
+e2e_fuzz_gamepad.generate(_careful, emit)
+
+assert not COLLISIONS, "COLLISIONS: %d, e.g. %r" % (len(COLLISIONS), COLLISIONS[:3])
 LINES.sort(key=lambda t: (t[0], t[1]))
 _text = [l for _, _, l in LINES]
 
@@ -2002,22 +2652,13 @@ assert not _bad, (
 body = "\n".join(_text) + "\n"
 
 # ─────────────────────────────────────────────────────────────────────────
-# 3b. WAVE 1 — the subset that the HEADLESS RUNNER can execute faithfully today
+# 3b. RUNNER GAPS — lines the headless runner cannot drive faithfully today
 # ─────────────────────────────────────────────────────────────────────────
-# The corpus is a specification and keeps every line, including the ones the
-# runner cannot yet drive: those lines are correct and the runner is what is
-# deficient (it now records each such `CallbackChange` via `unsupported()` and
-# FAILS the scenario, rather than reporting a vacuous pass).
-#
-# But there is no point spending LLM budget generating a test that is guaranteed
-# to red on the harness rather than on the engine. So a second file carries the
-# subset worth generating first. Same lines, byte for byte, so the artifacts are
-# shared with the full corpus and nothing is regenerated later.
-#
-# Membership is DERIVED, not hand-listed: when the missing runner arms land, the
-# `unsupported(...)` call sites disappear and re-running this script promotes
-# those lines into Wave 1 automatically.
-WAVE1 = os.path.join(ROOT, "scripts", "E2E_TESTS_WAVE1.txt")
+# The corpus keeps every line. A line whose scenario raises a CallbackChange the
+# runner refuses fails with an "unsupported" message, which is the right result:
+# the runner is what is missing. This section only counts those lines per
+# reason, so the report says which runner arms are worth porting next. The list
+# is read from runner.rs, so a ported arm drops out of the count by itself.
 
 
 def refused_change_variants():
@@ -2048,7 +2689,7 @@ def unsupported_callback_fns():
             unmapped.append(v)
     assert not unmapped, (
         "gen_e2e_cases: runner.rs marks CallbackChange::%s unsupported but no CallbackInfo fn "
-        "maps to it — add an alias so the wave split cannot rot." % unmapped)
+        "maps to it — add an alias so the gap report cannot rot." % unmapped)
     return fns
 
 
@@ -2060,28 +2701,32 @@ UNSUPPORTED_FNS = unsupported_callback_fns()
 # `CallbackChange::InjectNativeGesture`, which the runner refuses by name. The
 # zombie check looks at the op DISPATCH; the policy looks at the op TABLE;
 # neither can see the CallbackChange in between. So map the refusals down to the
-# DEBUG OPS that raise them and let the wave split read that. The mapping is
+# DEBUG OPS that raise them and let the gap report read that. The mapping is
 # asserted TOTAL against the runner's call sites, so a new refusal cannot be
 # silently ignored, and a refusal that disappears auto-promotes its lines.
 REFUSED_CHANGE_OPS = {
     "InjectNativeGesture": ["swipe", "pinch", "rotate", "long_press"],
     "AddTimer": ["add_timer"], "RemoveTimer": ["remove_timer"],
-    "StartCursorBlinkTimer": [], "StopCursorBlinkTimer": [],
-    "AddThread": ["add_thread"], "RemoveThread": ["remove_thread"],
-    "SetCopyContent": [], "SetCutContent": [],
-    "CreateNewWindow": ["create_window"], "BeginInteractiveMove": [],
-    "OpenMenu": [], "ShowTooltip": [], "HideTooltip": [],
+    "StartCursorBlinkTimer": ["start_cursor_blink_timer"],
+    "StopCursorBlinkTimer": ["stop_cursor_blink_timer"],
+    "AddThread": ["add_thread"], "RemoveThread": ["remove_thread"], "StopThread": [],
+    "SetCopyContent": ["set_copy_content"], "SetCutContent": ["set_cut_content"],
+    "CreateNewWindow": ["create_window"], "BeginInteractiveMove": ["begin_interactive_move"],
+    "OpenMenu": ["open_menu", "open_menu_at", "open_menu_for_node", "open_menu_for_hit_node"],
+    "ShowTooltip": ["show_tooltip", "show_tooltip_at"], "HideTooltip": ["hide_tooltip"],
+    "PasteFromClipboard": ["paste_from_clipboard"],
+    "SetSystemAudioTakeover": ["set_system_audio_takeover"],
     "AddImageToCache": ["add_image_to_cache"],
     "RemoveImageFromCache": ["remove_image_from_cache"],
     "CommitUndoSnapshot": ["commit_undo_snapshot"],
     "UndoAppState": ["undo_app_state"], "RedoAppState": ["redo_app_state"],
-    "SwitchRoute": [],
+    "SwitchRoute": ["switch_route"],
 }
 _unmapped = REFUSED_CHANGES - set(REFUSED_CHANGE_OPS)
 assert not _unmapped, (
     "gen_e2e_cases: runner.rs refuses CallbackChange::%s but REFUSED_CHANGE_OPS does not say which "
-    "debug op(s) raise it — add a row (an empty list is fine when no op reaches it) so wave 1 "
-    "cannot silently include a red-on-arrival line." % sorted(_unmapped))
+    "debug op(s) raise it — add a row (an empty list is fine when no op reaches it) so the gap "
+    "report counts every line that fails on the runner." % sorted(_unmapped))
 REFUSED_OPS = {o for v in REFUSED_CHANGES for o in REFUSED_CHANGE_OPS[v]}
 # The caret blink is armed by a FOCUS CHANGE, not by an op, so no op name
 # identifies it; the phrase does.
@@ -2091,15 +2736,13 @@ if "StartCursorBlinkTimer" in REFUSED_CHANGES:
                             "the runner has no timer driver, so the caret blink never fires"))
 # managers whose state is filled only by an OS facility the headless runner has
 # no mock for; a `manager/<x>` line for one of them cannot be driven at all.
-HOSTLESS_MANAGERS = {"biometric", "clipboard", "file_drop", "gamepad", "geolocation",
-                     "keyring", "permission", "sensors"}
+HOSTLESS_MANAGERS = {"biometric", "clipboard", "file_drop", "geolocation",
+                     "keyring", "permission", "sensors", "device_events", "eyedropper"}
 
 
-def wave1_defer(line):
-    """Reason this line is NOT in wave 1, or None if it is."""
+def runner_gap(line):
+    """Why the headless runner cannot drive this line today, or None if it can."""
     tag = line[1:line.index("]")]
-    if tag.startswith("compose/"):
-        return "multi-stage chain: needs text editing + gesture injection end to end"
     if tag.startswith("manager/") and tag.split("/", 1)[1] in HOSTLESS_MANAGERS:
         return "manager needs an OS facility the headless runner does not mock"
     m = re.search(r"CallbackInfo::([a-z_0-9]+)", line)
@@ -2119,24 +2762,13 @@ def wave1_defer(line):
     return None
 
 
-_wave1, _defer = [], Counter()
-for l in _text:
-    why = wave1_defer(l)
-    if why:
-        _defer[why] += 1
-    else:
-        _wave1.append(l)
-wave1_body = "\n".join(_wave1) + "\n"
+_gaps = Counter(g for g in map(runner_gap, _text) if g)
 
 if "--check" in sys.argv:
-    ok = (read(OUT) if os.path.exists(OUT) else "") == body
-    ok = ok and (read(WAVE1) if os.path.exists(WAVE1) else "") == wave1_body
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if (read(OUT) if os.path.exists(OUT) else "") == body else 1)
 
 with open(OUT, "w", encoding="utf-8") as f:
     f.write(body)
-with open(WAVE1, "w", encoding="utf-8") as f:
-    f.write(wave1_body)
 
 
 def table(title, universe, cover, excluded=()):
@@ -2152,10 +2784,10 @@ def table(title, universe, cover, excluded=()):
 print("wrote %s: %d lines (0 duplicates, uniqueness enforced on the normalized key)"
       % (OUT, len(LINES)))
 print("self-audit: 0 dangling referents over %d lines" % len(LINES))
-print("wrote %s: %d lines (the subset the headless runner can drive today)"
-      % (WAVE1, len(_wave1)))
-for k, v in _defer.most_common():
-    print("    deferred %5d  %s" % (v, k))
+print("runner gaps: %d lines fail on the headless runner until it gains these arms"
+      % sum(_gaps.values()))
+for k, v in _gaps.most_common():
+    print("    %5d  %s" % (v, k))
 print()
 print("COVERAGE")
 table("Callback API functions", CALLBACK_FNS, COVER_CB, excluded=CB_OUT_OF_SCOPE)

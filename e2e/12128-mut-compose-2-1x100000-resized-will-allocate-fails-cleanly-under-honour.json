@@ -1,0 +1,140 @@
+{
+  "_source_hash": "61b609d5cd5283b5",
+  "_source": "[mut/compose/2] in one timeline, resize the window to 1x100000, then click into a text node to give it focus and select the whole paragraph with ctrl+a; HOSTILE VALUE: the size the window is resized to, which the original line left at an ordinary value, is 1x100000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_then_select_all_survives_paragraph_61b609d5",
+  "description": "Resize the window to 1x100000 (hostile size, may be refused or clamped), click into a paragraph and select all with ctrl+a, then assert the window still renders, reports finite body bounds, settles, keeps manager invariants and takes a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">Hello hostile resize world</p>",
+        "  <p id=\"other\">Second paragraph</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 1,
+      "height": 100000,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#para",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

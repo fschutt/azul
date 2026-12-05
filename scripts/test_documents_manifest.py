@@ -231,5 +231,42 @@ class Cli(unittest.TestCase):
         self.assertIn("extensions", err)
 
 
+class RealManifest(unittest.TestCase):
+    """The declarations of the real manifest (scripts/demo_apps.toml) against the engine's one table of extensions and types
+    (layout/src/mime.rs): the type another app's share sheet puts on a file is the table's, the type a receiver's filter names is the
+    manifest's, and an app whose declaration names another type is never offered the file it declared."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def table(self):
+        text = (self.ROOT / "layout/src/mime.rs").read_text(encoding="utf-8")
+        rows = dict(re.findall(r'^\s*\("([a-z0-9]+)", "([^"]+)"\),', text, re.M))
+        self.assertGreater(len(rows), 50, "the table was not read: its rows are no longer written as (\"ext\", \"type\"),")
+        return rows
+
+    def manifest(self):
+        try:
+            import tomllib
+        except ImportError:  # Python before 3.11: the files gate installs tomli
+            import tomli as tomllib
+        with open(self.ROOT / "scripts/demo_apps.toml", "rb") as fh:
+            return tomllib.load(fh)
+
+    def test_a_declared_extension_the_table_knows_is_declared_with_the_tables_type(self):
+        table = self.table()
+        problems = []
+        declared_any = False
+        for app in self.manifest().get("app", []):
+            for doc in app.get("documents", []):
+                declared_any = True
+                declared = doc.get("mime", [])
+                for extension in doc.get("extensions", []):
+                    known = table.get(extension.lower())
+                    if known and declared and known not in declared:
+                        problems.append(f'{app["package"]}: "{doc["name"]}" declares {declared} for .{extension}, the table says {known}')
+        self.assertTrue(declared_any, "no app declares a document type: the manifest was not read")
+        self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()

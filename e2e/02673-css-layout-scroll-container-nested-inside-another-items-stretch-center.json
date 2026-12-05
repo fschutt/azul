@@ -1,0 +1,157 @@
+{
+  "_source_hash": "b8da82de348c8e92",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its align-items from stretch to center via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "align_items_override_damages_then_settles_nested_scrollers_b8da82de",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner one's align-items from stretch to center via set_node_css_override, assert non-empty damage and changed pixels first, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir\">i1</div>",
+        "<div class=\"ir\">i2</div>",
+        "<div class=\"ir\">i3</div>",
+        "<div class=\"ir\">i4</div>",
+        "<div class=\"ir\">i5</div>",
+        "<div class=\"ir\">i6</div>",
+        "<div class=\"ir\">i7</div>",
+        "<div class=\"ir\">i8</div>",
+        "<div class=\"ir\">i9</div>",
+        "<div class=\"ir\">i10</div>",
+        "<div class=\"ir\">i11</div>",
+        "<div class=\"ir\">i12</div>",
+        "<div class=\"ir\">i13</div>",
+        "<div class=\"ir\">i14</div>",
+        "<div class=\"ir\">i15</div>",
+        "<div class=\"ir\">i16</div>",
+        "<div class=\"ir\">i17</div>",
+        "<div class=\"ir\">i18</div>",
+        "<div class=\"ir\">i19</div>",
+        "<div class=\"ir\">i20</div>",
+        "<div class=\"ir\">i21</div>",
+        "<div class=\"ir\">i22</div>",
+        "<div class=\"ir\">i23</div>",
+        "<div class=\"ir\">i24</div>",
+        "<div class=\"ir\">i25</div>",
+        "<div class=\"ir\">i26</div>",
+        "<div class=\"ir\">i27</div>",
+        "<div class=\"ir\">i28</div>",
+        "<div class=\"ir\">i29</div>",
+        "<div class=\"ir\">i30</div>",
+        "<div class=\"ir\">i31</div>",
+        "<div class=\"ir\">i32</div>",
+        "<div class=\"ir\">i33</div>",
+        "<div class=\"ir\">i34</div>",
+        "<div class=\"ir\">i35</div>",
+        "<div class=\"ir\">i36</div>",
+        "<div class=\"ir\">i37</div>",
+        "<div class=\"ir\">i38</div>",
+        "<div class=\"ir\">i39</div>",
+        "<div class=\"ir\">i40</div>",
+        "</div>",
+        "<div class=\"or\">o1</div>",
+        "<div class=\"or\">o2</div>",
+        "<div class=\"or\">o3</div>",
+        "<div class=\"or\">o4</div>",
+        "<div class=\"or\">o5</div>",
+        "<div class=\"or\">o6</div>",
+        "<div class=\"or\">o7</div>",
+        "<div class=\"or\">o8</div>",
+        "<div class=\"or\">o9</div>",
+        "<div class=\"or\">o10</div>",
+        "<div class=\"or\">o11</div>",
+        "<div class=\"or\">o12</div>",
+        "<div class=\"or\">o13</div>",
+        "<div class=\"or\">o14</div>",
+        "<div class=\"or\">o15</div>",
+        "<div class=\"or\">o16</div>",
+        "<div class=\"or\">o17</div>",
+        "<div class=\"or\">o18</div>",
+        "<div class=\"or\">o19</div>",
+        "<div class=\"or\">o20</div>",
+        "<div class=\"or\">o21</div>",
+        "<div class=\"or\">o22</div>",
+        "<div class=\"or\">o23</div>",
+        "<div class=\"or\">o24</div>",
+        "<div class=\"or\">o25</div>",
+        "<div class=\"or\">o26</div>",
+        "<div class=\"or\">o27</div>",
+        "<div class=\"or\">o28</div>",
+        "<div class=\"or\">o29</div>",
+        "<div class=\"or\">o30</div>",
+        "<div class=\"or\">o31</div>",
+        "<div class=\"or\">o32</div>",
+        "<div class=\"or\">o33</div>",
+        "<div class=\"or\">o34</div>",
+        "<div class=\"or\">o35</div>",
+        "<div class=\"or\">o36</div>",
+        "<div class=\"or\">o37</div>",
+        "<div class=\"or\">o38</div>",
+        "<div class=\"or\">o39</div>",
+        "<div class=\"or\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { display: flex; flex-direction: column; width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#inner { display: flex; flex-direction: column; align-items: stretch; height: 150px; flex-shrink: 0; overflow: auto; background: white; }",
+        ".ir { height: 20px; flex-shrink: 0; background: red; }",
+        ".or { height: 20px; flex-shrink: 0; background: #cccccc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

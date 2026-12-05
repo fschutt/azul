@@ -1,0 +1,150 @@
+{
+  "_source_hash": "9d1cbc40113d13a9",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then drag the scrollbar thumb, and assert every resource counter returns to the pre-composition baseline",
+  "name": "virtual_view_scroll_then_thumb_drag_resources_return_to_baseline_9d1cbc40",
+  "description": "Scroll a virtual-view list past its over-scan window, then drag the scrollbar thumb, and assert every resource counter returns to the pre-composition baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 5000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 5000,
+      "tolerance": 2
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 295,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 150
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 190
+    },
+    {
+      "op": "mouse_up",
+      "x": 295,
+      "y": 190,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

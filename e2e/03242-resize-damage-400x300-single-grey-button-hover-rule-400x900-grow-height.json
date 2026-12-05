@@ -1,0 +1,67 @@
+{
+  "_source_hash": "4bcf21defc529bf0",
+  "_source": "[resize/damage] window starts at 400x300 with a single grey button with a :hover rule and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_height_bounded_patch_button_hover_4bcf21de",
+  "description": "A 400x300 window with one grey button carrying a :hover rule is resized to 400x900 (height only); the resize must spend at least one layout pass and one DOM regeneration, and its repaint must be a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; background: white; }",
+        ".btn { width: 100px; height: 40px; background: grey; }",
+        ".btn:hover { background: darkgrey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.68
+    }
+  ]
+}

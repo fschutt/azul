@@ -1,0 +1,141 @@
+{
+  "format": "azshow.deck",
+  "version": 1,
+  "id": "open-me",
+  "title": "Handed over by the system",
+  "size": "wide",
+  "theme": {
+    "name": "Office",
+    "colors": {
+      "name": "Office",
+      "background": "#ffffff",
+      "text": "#262626",
+      "title": "#1f1f1f",
+      "accent": "#2b579a",
+      "accent2": "#c55a11",
+      "accent3": "#70ad47"
+    },
+    "fonts": {
+      "name": "Office",
+      "heading": "Helvetica Neue, Arial, sans-serif",
+      "body": "Helvetica Neue, Arial, sans-serif"
+    }
+  },
+  "slides": [
+    {
+      "id": 1,
+      "layout": "title_slide",
+      "elements": [
+        {
+          "id": 2,
+          "frame": { "x": 120.0, "y": 300.0, "w": 1680.0, "h": 240.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "Handed over by the system" } ], "align": "center" }
+            ],
+            "size": 88.0,
+            "valign": "bottom",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 3,
+          "frame": { "x": 120.0, "y": 570.0, "w": 1680.0, "h": 160.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "A deck another app shared with AzShow" } ], "align": "center" }
+            ],
+            "size": 40.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-subtitle"
+          },
+          "placeholder": "subtitle"
+        },
+        {
+          "id": 10,
+          "frame": { "x": 1480.0, "y": 60.0, "w": 320.0, "h": 180.0, "rotation": 0.0 },
+          "type": "image",
+          "media": "media/handed-over.png",
+          "fit": "contain"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "layout": "title_and_content",
+      "elements": [
+        {
+          "id": 5,
+          "frame": { "x": 120.0, "y": 60.0, "w": 1680.0, "h": 160.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "What arrived" } ] }
+            ],
+            "size": 60.0,
+            "valign": "middle",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 6,
+          "frame": { "x": 120.0, "y": 260.0, "w": 1680.0, "h": 740.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "The app reads the copy the system made" } ], "bullet": true },
+              { "runs": [ { "text": "The deck opens as one of its own" } ], "bullet": true },
+              { "runs": [ { "text": "The origin is never written back" } ], "bullet": true }
+            ],
+            "size": 36.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-text"
+          },
+          "placeholder": "body"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "layout": "section_header",
+      "elements": [
+        {
+          "id": 8,
+          "frame": { "x": 120.0, "y": 380.0, "w": 1680.0, "h": 220.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "Open with" } ] }
+            ],
+            "size": 80.0,
+            "valign": "bottom",
+            "prompt": "azshow-prompt-title"
+          },
+          "placeholder": "title"
+        },
+        {
+          "id": 9,
+          "frame": { "x": 120.0, "y": 620.0, "w": 1680.0, "h": 140.0, "rotation": 0.0 },
+          "type": "text",
+          "body": {
+            "paragraphs": [
+              { "runs": [ { "text": "The share sheet, a file manager, a link in a message" } ] }
+            ],
+            "size": 36.0,
+            "valign": "top",
+            "prompt": "azshow-prompt-subtitle"
+          },
+          "placeholder": "subtitle"
+        }
+      ]
+    }
+  ],
+  "media": {
+    "media/handed-over.png": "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"
+  },
+  "next_id": 11
+}

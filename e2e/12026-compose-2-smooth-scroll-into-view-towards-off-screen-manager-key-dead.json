@@ -1,0 +1,129 @@
+{
+  "_source_hash": "fad45f8d4ad0bbd6",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_scroll_into_view_click_select_all_no_dead_keys_fad45f8d",
+  "description": "Start a smooth scroll_into_view to an off-screen node, click into a contenteditable paragraph to focus it, select all with ctrl+a, and assert no manager key points at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"para\" contenteditable=\"true\">Hello brave new world of editing text</div>",
+        "  <div id=\"scroller\">",
+        "    <div id=\"spacer\"></div>",
+        "    <div id=\"target\">Far away target</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { width: 380px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; }",
+        "#scroller { width: 380px; height: 200px; overflow: auto; background: #dddddd; }",
+        "#spacer { width: 300px; height: 1000px; background: #cccccc; }",
+        "#target { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "get_focus_state"
+    }
+  ]
+}

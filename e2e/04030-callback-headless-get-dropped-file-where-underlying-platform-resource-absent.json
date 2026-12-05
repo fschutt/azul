@@ -1,0 +1,62 @@
+{
+  "_source_hash": "61ddeb049df49a51",
+  "_source": "[callback/headless] call CallbackInfo::get_dropped_file under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_dropped_file_degrades_cleanly_headless_no_drop_61ddeb04",
+  "description": "Call CallbackInfo::get_dropped_file under the headless backend where no file was ever dropped, and assert it answers null (None) without panic or abort, and that the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_dropped_file"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_dropped_file"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#box",
+      "expected": 1
+    }
+  ]
+}

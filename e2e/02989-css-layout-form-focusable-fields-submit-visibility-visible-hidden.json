@@ -1,0 +1,81 @@
+{
+  "_source_hash": "512df46acab3c79f",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its visibility from visible to hidden via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "visibility_hidden_repaints_form_focusable_fields_512df46a",
+  "description": "Mount a form with three focusable fields and a submit button, switch its visibility from visible to hidden via set_node_css_override, and assert it is repainted with damage covering every changed pixel and no stale region left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <button id=\"submit\" class=\"btn\" tabindex=\"0\">Submit</button>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 200px; height: 200px; background: lightblue; visibility: visible; }",
+        ".field { display: block; width: 180px; height: 30px; margin: 5px; background: red; }",
+        ".btn { display: block; width: 100px; height: 30px; margin: 5px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".field",
+      "expected": 3
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#submit"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

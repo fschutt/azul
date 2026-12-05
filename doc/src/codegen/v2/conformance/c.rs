@@ -76,22 +76,22 @@ fn derive_case(o: &mut String, d: &DeriveCase) {
     if let Some(debug) = &d.debug {
         let _ = writeln!(
             o,
-            "    {{ AzString s = {debug}(&a); CHECK(s.vec.len > 0, {}); AzString_delete(&s); }}",
+            "    {{ AzString s = {debug}(&a); check(s.vec.len > 0, {}); AzString_delete(&s); }}",
             label(&format!("{name}: Debug formats empty"))
         );
     }
     if has_b {
         if let Some(eq) = &d.partial_eq {
-            let _ = writeln!(o, "    CHECK({eq}(&a, &b), {});", label(&format!("{name}: a clone is not PartialEq-equal")));
+            let _ = writeln!(o, "    check({eq}(&a, &b), {});", label(&format!("{name}: a clone is not PartialEq-equal")));
         }
         if let Some(pc) = &d.partial_cmp {
-            let _ = writeln!(o, "    CHECK({pc}(&a, &b) == 1, {});", label(&format!("{name}: partial_cmp(clone) is not Equal")));
+            let _ = writeln!(o, "    check({pc}(&a, &b) == 1, {});", label(&format!("{name}: partial_cmp(clone) is not Equal")));
         }
         if let Some(c) = &d.cmp {
-            let _ = writeln!(o, "    CHECK({c}(&a, &b) == 1, {});", label(&format!("{name}: cmp(clone) is not Equal")));
+            let _ = writeln!(o, "    check({c}(&a, &b) == 1, {});", label(&format!("{name}: cmp(clone) is not Equal")));
         }
         if let Some(h) = &d.hash {
-            let _ = writeln!(o, "    CHECK({h}(&a) == {h}(&b), {});", label(&format!("{name}: a clone hashes differently")));
+            let _ = writeln!(o, "    check({h}(&a) == {h}(&b), {});", label(&format!("{name}: a clone hashes differently")));
         }
     }
     if let (Some(del), false) = (&d.delete, d.is_copy) {
@@ -140,7 +140,7 @@ fn variant_case(o: &mut String, v: &VariantCase, n: usize) {
         _ => v.args.iter().map(make).collect(),
     };
     let _ = writeln!(o, "    {t} v = {}({});", v.c_fn, args.join(", "));
-    let _ = writeln!(o, "    CHECK(1, {});", label(&format!("{}::{} constructs", v.ty, v.variant)));
+    let _ = writeln!(o, "    check(1, {});", label(&format!("{}::{} constructs", v.ty, v.variant)));
     // Read the payload back through azul.h's union: it must be where the
     // header says (`uint8_t _pad0[N]` after the tag, X3).
     let read_back = label(&format!(
@@ -149,10 +149,10 @@ fn variant_case(o: &mut String, v: &VariantCase, n: usize) {
     ));
     match (&v.payload_check, v.args.as_slice()) {
         (Some(PayloadCheck::Primitive { ty }), [_]) => {
-            let _ = writeln!(o, "    CHECK(v.{}.payload == {}, {read_back});", v.variant, distinct(ty));
+            let _ = writeln!(o, "    check(v.{}.payload == {}, {read_back});", v.variant, distinct(ty));
         }
         (Some(PayloadCheck::PartialEq { eq, delete, .. }), [_]) => {
-            let _ = writeln!(o, "    CHECK({eq}(&v.{}.payload, &expected), {read_back});", v.variant);
+            let _ = writeln!(o, "    check({eq}(&v.{}.payload, &expected), {read_back});", v.variant);
             if let Some(del) = delete {
                 let _ = writeln!(o, "    {del}(&expected);");
             }
@@ -174,7 +174,7 @@ fn vec_case(o: &mut String, v: &VecCase) {
     let _ = writeln!(o, "static void check_vec_{}(void) {{", ident(&v.ty));
     let _ = writeln!(o, "    {et} items[3] = {{ {e}, {e}, {e} }};");
     let _ = writeln!(o, "    {t} v = {}(items, 3);", v.copy_from_ptr);
-    let _ = writeln!(o, "    CHECK({}(&v) == 3, {});", v.len, label(&format!("{}: 3 elements in, not 3 out", v.ty)));
+    let _ = writeln!(o, "    check({}(&v) == 3, {});", v.len, label(&format!("{}: 3 elements in, not 3 out", v.ty)));
     if let Some(del) = &v.delete {
         let _ = writeln!(o, "    {del}(&v);");
     }
@@ -188,7 +188,7 @@ fn callback_case(o: &mut String, c: &CallbackCase) {
     let t = c_type(&c.wrapper);
     let _ = writeln!(o, "static void check_callback_{}(void) {{", ident(&c.wrapper));
     let _ = writeln!(o, "    {t} w = {}(42);", c.from_handle);
-    let _ = writeln!(o, "    CHECK(1, {});", label(&format!("{}: created from a host handle", c.wrapper)));
+    let _ = writeln!(o, "    check(1, {});", label(&format!("{}: created from a host handle", c.wrapper)));
     if let Some(del) = &c.delete {
         let _ = writeln!(o, "    {del}(&w);");
     }
@@ -215,7 +215,11 @@ pub fn render(plan: &ConformancePlan) -> String {
          static long failures = 0;\n\
          static long reps = 1;\n\
          static int quiet = 0; // the leak re-runs of a case check nothing else\n\
-         #define CHECK(cond, what) do {{ if (quiet) break; checks++; if (!(cond)) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }} }} while (0)\n\n\
+         static void check(int cond, const char* what) {{\n\
+             if (quiet) return;\n\
+             checks++;\n\
+             if (!cond) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }}\n\
+         }}\n\n\
          // What libazul holds (a DLL built with --features alloc-stats): net\n\
          // bytes allocated on this thread, and all bytes held process-wide.\n\
          extern DLLIMPORT int64_t AzDebug_threadLiveBytes(void);\n\
@@ -271,6 +275,8 @@ pub fn render(plan: &ConformancePlan) -> String {
     );
 
     // The host-invoker entry points libazul exports but azul.h does not declare.
+    // `DLLIMPORT` is azul.h's cross-platform macro (empty off Windows); a bare
+    // `dllimport` is a type name on every non-Windows compiler.
     for c in &plan.callbacks {
         let _ = writeln!(o, "extern DLLIMPORT {} {}(uint64_t handle);", c_type(&c.wrapper), c.from_handle);
     }
@@ -280,7 +286,7 @@ pub fn render(plan: &ConformancePlan) -> String {
     for k in &plan.constants {
         let _ = writeln!(
             o,
-            "    CHECK({} == ({}){}, {});",
+            "    check({} == ({}){}, {});",
             k.c_name,
             c_type(&k.type_name),
             k.value,

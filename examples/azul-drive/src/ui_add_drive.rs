@@ -701,7 +701,9 @@ fn country(d: &AddDialog, app: &RefAny) -> Dom {
         let rows: Vec<Dom> = matches
             .iter()
             .map(|code| {
-                let picked = d.country_pick == Some(*code);
+                // the code itself (a `&'static str`, what the event keeps), not a reference to it
+                let code = *code;
+                let picked = d.country_pick == Some(code);
                 Dom::create_div()
                     .with_css(format!(
                         "{} {}",
@@ -714,7 +716,7 @@ fn country(d: &AddDialog, app: &RefAny) -> Dom {
                     ))))
                     .with_callback(
                         EventFilter::Hover(HoverEventFilter::Click),
-                        event_ref(app, AddEvent::PickCountry(*code)),
+                        event_ref(app, AddEvent::PickCountry(code)),
                         on_event,
                     )
                     .with_id(ids::add_country_option(code))

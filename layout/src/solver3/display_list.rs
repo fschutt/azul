@@ -12376,12 +12376,9 @@ where
         } else {
             &layout.items
         };
-        // Most clipped boxes fit their text: nothing to shape.
-        if !clamped
-            && !items
-                .iter()
-                .any(|item| item.position.x + item.item.bounds().width > content_width + 0.5)
-        {
+        // Most clipped boxes fit their text: nothing to shape. (The same edge
+        // `ellipsis_cuts` cuts by: a line it would not cut is not shaped for.)
+        if !clamped && !items.iter().any(|item| pen_after(item) > content_width + 0.5) {
             return None;
         }
         // (No memo of the font stacks: a clamped box's ellipsis is no hot path.)
@@ -17116,6 +17113,22 @@ impl EllipsisCut {
     }
 }
 
+/// Where the pen of a line stands after `item`, as the layout counted it: the
+/// item's start plus its measure with the kerning of its glyphs and the letter-
+/// and word-spacing around it ([`text3::cache::get_item_measure_with_spacing`],
+/// what the line breaker fits a line by and `position_one_line` moves the next
+/// item by).
+///
+/// The end edge of what an ellipsis leaves in place is this, not
+/// `position.x + bounds().width`: the width of a cluster is its advance alone,
+/// so an edge taken from it lies right of where the next item starts by what
+/// the pair was kerned (or the text spaced) closer. The next item, the first
+/// one the cut hides, then began left of the edge, was not hidden, and was
+/// painted under the ellipsis.
+fn pen_after(item: &PositionedItem) -> f32 {
+    item.position.x + text3::cache::get_item_measure_with_spacing(&item.item, false)
+}
+
 /// The lines of `items` (a laid-out IFC, in line order) that run past the end
 /// edge `end_x`, each cut for an ellipsis `advance` wide: CSS Overflow 3 §3.1,
 /// "implementations must hide characters and atomic inline-level elements at
@@ -17130,7 +17143,6 @@ pub(crate) fn ellipsis_cuts(
     end_x: f32,
     advance: f32,
 ) -> Vec<EllipsisCut> {
-    let right = |item: &PositionedItem| item.position.x + item.item.bounds().width;
     let mut cuts = Vec::new();
     let mut start = 0;
     while start < items.len() {
@@ -17141,13 +17153,13 @@ pub(crate) fn ellipsis_cuts(
             .map_or(items.len(), |n| start + n);
         let line = &items[start..end];
         start = end;
-        if !line.iter().any(|item| right(item) > end_x + 0.5) {
+        if !line.iter().any(|item| pen_after(item) > end_x + 0.5) {
             continue;
         }
         let mut order: Vec<&PositionedItem> = line.iter().collect();
         order.sort_by(|a, b| a.position.x.total_cmp(&b.position.x));
         let fits = end_x - advance + 0.01;
-        let kept = 1 + order[1..].iter().take_while(|item| right(item) <= fits).count();
+        let kept = 1 + order[1..].iter().take_while(|item| pen_after(item) <= fits).count();
         let last = order[kept - 1];
         let on_baseline = order[..kept]
             .iter()
@@ -17164,7 +17176,7 @@ pub(crate) fn ellipsis_cuts(
         cuts.push(EllipsisCut {
             top,
             bottom,
-            x: right(last),
+            x: pen_after(last),
             baseline: on_baseline.position.y + ascent,
         });
     }
@@ -17182,7 +17194,6 @@ pub(crate) fn line_clamp_cut(
     end_x: f32,
     advance: f32,
 ) -> Option<EllipsisCut> {
-    let right = |item: &PositionedItem| item.position.x + item.item.bounds().width;
     let last_line = items.iter().map(|item| item.line_index).max()?;
     let line: Vec<&PositionedItem> = items
         .iter()
@@ -17198,7 +17209,7 @@ pub(crate) fn line_clamp_cut(
         order.pop();
     }
     let fits = end_x - advance + 0.01;
-    let kept = 1 + order[1..].iter().take_while(|item| right(item) <= fits).count();
+    let kept = 1 + order[1..].iter().take_while(|item| pen_after(item) <= fits).count();
     let last = order[kept - 1];
     let on_baseline = order[..kept]
         .iter()
@@ -17215,7 +17226,7 @@ pub(crate) fn line_clamp_cut(
     Some(EllipsisCut {
         top,
         bottom,
-        x: right(last),
+        x: pen_after(last),
         baseline: on_baseline.position.y + ascent,
     })
 }
@@ -22277,3 +22288,7 @@ mod audit_a1_hull_tests {
 #[cfg(all(test, feature = "text_layout"))]
 #[path = "display_list_test.rs"]
 mod display_list_test;
+
+#[cfg(all(test, feature = "text_layout"))]
+#[path = "ellipsis_cut_test.rs"]
+mod ellipsis_cut_test;

@@ -1,0 +1,77 @@
+{
+  "_source_hash": "f531e7570df4dc3c",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "border_width_override_damage_sound_tree_view_f531e757",
+  "description": "Mount a tree view with expandable nodes, change its border-width from 2px to 10px via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">Root",
+        "      <div class=\"node child\" id=\"n2\">Child A",
+        "        <div class=\"node child\" id=\"n3\">Leaf A1</div>",
+        "      </div>",
+        "      <div class=\"node child\" id=\"n4\">Child B</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 200px; height: 150px; background: lightblue; border-width: 2px; border-style: solid; border-color: black; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { background: lightgreen; }",
+        ".child { margin-left: 10px; background: khaki; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "_source_hash": "3e5297a43e095db6",
+  "_source": "[css/paint-only] mount a table with 20 rows and 5 columns and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "css_bg_image_override_damages_then_idles_table_20x5_3e5297a4",
+  "description": "Mount a 20x5 table, override its background-image from none to a 4x4 image via set_node_css_override, assert the change produces damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<table id=\"tbl\">",
+        "<tr><td>a1</td><td>b1</td><td>c1</td><td>d1</td><td>e1</td></tr>",
+        "<tr><td>a2</td><td>b2</td><td>c2</td><td>d2</td><td>e2</td></tr>",
+        "<tr><td>a3</td><td>b3</td><td>c3</td><td>d3</td><td>e3</td></tr>",
+        "<tr><td>a4</td><td>b4</td><td>c4</td><td>d4</td><td>e4</td></tr>",
+        "<tr><td>a5</td><td>b5</td><td>c5</td><td>d5</td><td>e5</td></tr>",
+        "<tr><td>a6</td><td>b6</td><td>c6</td><td>d6</td><td>e6</td></tr>",
+        "<tr><td>a7</td><td>b7</td><td>c7</td><td>d7</td><td>e7</td></tr>",
+        "<tr><td>a8</td><td>b8</td><td>c8</td><td>d8</td><td>e8</td></tr>",
+        "<tr><td>a9</td><td>b9</td><td>c9</td><td>d9</td><td>e9</td></tr>",
+        "<tr><td>a10</td><td>b10</td><td>c10</td><td>d10</td><td>e10</td></tr>",
+        "<tr><td>a11</td><td>b11</td><td>c11</td><td>d11</td><td>e11</td></tr>",
+        "<tr><td>a12</td><td>b12</td><td>c12</td><td>d12</td><td>e12</td></tr>",
+        "<tr><td>a13</td><td>b13</td><td>c13</td><td>d13</td><td>e13</td></tr>",
+        "<tr><td>a14</td><td>b14</td><td>c14</td><td>d14</td><td>e14</td></tr>",
+        "<tr><td>a15</td><td>b15</td><td>c15</td><td>d15</td><td>e15</td></tr>",
+        "<tr><td>a16</td><td>b16</td><td>c16</td><td>d16</td><td>e16</td></tr>",
+        "<tr><td>a17</td><td>b17</td><td>c17</td><td>d17</td><td>e17</td></tr>",
+        "<tr><td>a18</td><td>b18</td><td>c18</td><td>d18</td><td>e18</td></tr>",
+        "<tr><td>a19</td><td>b19</td><td>c19</td><td>d19</td><td>e19</td></tr>",
+        "<tr><td>a20</td><td>b20</td><td>c20</td><td>d20</td><td>e20</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tbl { width: 300px; background-color: white; background-image: none; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        "td { width: 60px; height: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tex4",
+      "width": 4,
+      "height": 4,
+      "color": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tbl"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "background-image",
+      "value": "url(\"tex4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

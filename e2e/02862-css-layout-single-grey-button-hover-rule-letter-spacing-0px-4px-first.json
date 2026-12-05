@@ -1,0 +1,80 @@
+{
+  "_source_hash": "747caa5029f8bef8",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "letter_spacing_override_damages_then_settles_button_747caa50",
+  "description": "Mount a single grey button with a :hover rule, change its letter-spacing from 0px to 4px via set_node_css_override, assert the change produces non-empty damage and pixel changes, and that the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"button\">Button label</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".button { width: 200px; height: 40px; background: #808080; color: black; font-family: \"Azul Mock Mono\"; font-size: 16px; letter-spacing: 0px; }",
+        ".button:hover { background: #909090; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

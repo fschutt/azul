@@ -1,0 +1,136 @@
+{
+  "_source_hash": "9e1bdf9cb9cb10a0",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its visibility from visible to hidden via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "visibility_hidden_damage_then_idle_nested_scroll_containers_9e1bdf9c",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, set visibility hidden on the inner one via set_node_css_override, assert non-empty damage and changed pixels first, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"outer\">",
+        "<div id=\"o0\" class=\"orow\">outer 0</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">i 0</div><div class=\"irow\">i 1</div><div class=\"irow\">i 2</div><div class=\"irow\">i 3</div><div class=\"irow\">i 4</div>",
+        "<div class=\"irow\">i 5</div><div class=\"irow\">i 6</div><div class=\"irow\">i 7</div><div class=\"irow\">i 8</div><div class=\"irow\">i 9</div>",
+        "<div class=\"irow\">i 10</div><div class=\"irow\">i 11</div><div class=\"irow\">i 12</div><div class=\"irow\">i 13</div><div class=\"irow\">i 14</div>",
+        "<div class=\"irow\">i 15</div><div class=\"irow\">i 16</div><div class=\"irow\">i 17</div><div class=\"irow\">i 18</div><div class=\"irow\">i 19</div>",
+        "<div class=\"irow\">i 20</div><div class=\"irow\">i 21</div><div class=\"irow\">i 22</div><div class=\"irow\">i 23</div><div class=\"irow\">i 24</div>",
+        "<div class=\"irow\">i 25</div><div class=\"irow\">i 26</div><div class=\"irow\">i 27</div><div class=\"irow\">i 28</div><div class=\"irow\">i 29</div>",
+        "<div class=\"irow\">i 30</div><div class=\"irow\">i 31</div><div class=\"irow\">i 32</div><div class=\"irow\">i 33</div><div class=\"irow\">i 34</div>",
+        "<div class=\"irow\">i 35</div><div class=\"irow\">i 36</div><div class=\"irow\">i 37</div><div class=\"irow\">i 38</div><div class=\"irow\">i 39</div>",
+        "</div>",
+        "<div class=\"orow\">outer 2</div><div class=\"orow\">outer 3</div><div class=\"orow\">outer 4</div><div class=\"orow\">outer 5</div><div class=\"orow\">outer 6</div>",
+        "<div class=\"orow\">outer 7</div><div class=\"orow\">outer 8</div><div class=\"orow\">outer 9</div><div class=\"orow\">outer 10</div><div class=\"orow\">outer 11</div>",
+        "<div class=\"orow\">outer 12</div><div class=\"orow\">outer 13</div><div class=\"orow\">outer 14</div><div class=\"orow\">outer 15</div><div class=\"orow\">outer 16</div>",
+        "<div class=\"orow\">outer 17</div><div class=\"orow\">outer 18</div><div class=\"orow\">outer 19</div><div class=\"orow\">outer 20</div><div class=\"orow\">outer 21</div>",
+        "<div class=\"orow\">outer 22</div><div class=\"orow\">outer 23</div><div class=\"orow\">outer 24</div><div class=\"orow\">outer 25</div><div class=\"orow\">outer 26</div>",
+        "<div class=\"orow\">outer 27</div><div class=\"orow\">outer 28</div><div class=\"orow\">outer 29</div><div class=\"orow\">outer 30</div><div class=\"orow\">outer 31</div>",
+        "<div class=\"orow\">outer 32</div><div class=\"orow\">outer 33</div><div class=\"orow\">outer 34</div><div class=\"orow\">outer 35</div><div class=\"orow\">outer 36</div>",
+        "<div class=\"orow\">outer 37</div><div class=\"orow\">outer 38</div><div class=\"orow\">outer 39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#outer { width: 380px; height: 280px; overflow: auto; background: #dddddd; }",
+        "#inner { width: 300px; height: 150px; overflow: auto; background: #ff0000; visibility: visible; }",
+        ".orow { height: 20px; width: 300px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }",
+        ".irow { height: 20px; width: 250px; background: #0000ff; color: white; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "min_rects": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

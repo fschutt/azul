@@ -1,0 +1,145 @@
+{
+  "_source_hash": "a7f4161fe2d5c0de",
+  "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it remaps its key when a preceding sibling is inserted",
+  "name": "media_state_remaps_on_preceding_sibling_insert_video_a7f4161f",
+  "description": "Play, seek and pause a <video>, then insert a preceding sibling and assert the media_player manager still reports the same position, duration and paused state for that video.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <video id=\"vid\" class=\"v\"></video>",
+        "  <div id=\"after\" class=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        ".v { width: 200px; height: 100px; background: black; }",
+        ".b { width: 100px; height: 40px; background: blue; }",
+        "#pre { width: 100px; height: 30px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "media_set_duration",
+      "node": "#vid",
+      "duration_s": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_play",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "is_media_playing",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "media_seek",
+      "node": "#vid",
+      "position_s": 12.5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_media_position",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 12.5
+    },
+    {
+      "op": "media_pause",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "is_media_playing",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#root",
+      "node_type": "div",
+      "position": 0,
+      "id": "pre"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pre"
+    },
+    {
+      "op": "get_media_position",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 12.5
+    },
+    {
+      "op": "get_media_duration",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 100
+    },
+    {
+      "op": "is_media_playing",
+      "node": "#vid"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "media_player"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

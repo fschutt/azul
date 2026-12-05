@@ -1,0 +1,111 @@
+{
+  "_source_hash": "1fb560b677c42b1a",
+  "_source": "[callback/leak] call CallbackInfo::get_dom_subtree 500 times in a row from one click callback and assert every resource counter is back at the snapshot taken before the loop, sampling at iteration 1, 100 and 500 so a sawtooth cannot hide between two samples",
+  "name": "get_dom_subtree_repeated_no_resource_leak_text_and_image_1fb560b6",
+  "description": "Call CallbackInfo::get_dom_subtree 500 times in a row and assert every resource counter is back at the pre-loop snapshot, sampled after iteration 1, 100 and 500.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\">hello subtree</p>",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div id=\"inner\"><span id=\"t\">nested text</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#label { font-size: 16px; }",
+        ".pic { width: 40px; height: 40px; }",
+        "#inner { width: 100px; height: 50px; background: blue; font-family: \"Azul Mock Wide\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_dom_subtree",
+      "node_id": "#root"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_dom_subtree",
+      "node_id": "#root",
+      "repeat": 99
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_dom_subtree",
+      "node_id": "#root",
+      "repeat": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

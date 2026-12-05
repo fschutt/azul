@@ -247,6 +247,20 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two.
         let st = &mut *st;
         azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone);
+        // The view the person chose last time on this device (flow or pages), once, at the first layout: only a window that holds a
+        // sheet takes it, a phone starts in the flow whatever was kept.
+        if !st.view_applied {
+            st.view_applied = true;
+            if pages::holds_a_sheet(info.get_window_width(), st.zoom_percent / 100.0) {
+                let mut kit_ref = st.kit.clone();
+                let kept = kit_ref
+                    .downcast_ref::<kit::Kit>()
+                    .and_then(|k| pages::view_named(k.settings.get(pages::VIEW_KEY)));
+                if let Some(view) = kept {
+                    st.view = view;
+                }
+            }
+        }
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();

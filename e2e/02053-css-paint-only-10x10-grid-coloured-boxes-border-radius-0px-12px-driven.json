@@ -1,0 +1,73 @@
+{
+  "_source_hash": "a23fd837b3fef7e1",
+  "_source": "[css/paint-only] mount a 10x10 grid of coloured boxes and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_radius_damage_pixel_identity_box_grid_a23fd837",
+  "description": "Mount a 10x10 grid of coloured boxes, change the grid's border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"grid\">",
+        "<div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div>",
+        "<div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div>",
+        "<div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div>",
+        "<div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div>",
+        "<div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div>",
+        "<div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div>",
+        "<div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div>",
+        "<div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div>",
+        "<div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div>",
+        "<div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div><div class=\"b g\"></div><div class=\"b y\"></div><div class=\"b r\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 200px; padding: 10px; background: navy; border-radius: 0px; }",
+        ".b { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".r { background: red; }",
+        ".g { background: green; }",
+        ".y { background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "border-radius",
+      "value": "12px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

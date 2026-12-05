@@ -1,0 +1,123 @@
+{
+  "_source_hash": "0277af1755372e59",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a virtual-view list of 5000 rows, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
+  "name": "scrollbar_thumb_drag_fade_completes_virtual_view_5000_0277af17",
+  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list, then assert the scrollbar fade completes, gpu_state.scrollbar_fade_active returns to false and the window stops generating frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 296,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 296,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 296,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16
+    }
+  ]
+}

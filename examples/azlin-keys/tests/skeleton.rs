@@ -2,7 +2,7 @@
 //! module file above it (`lib.rs`, or the `mod.rs` of its folder), every `mod` line has its file,
 //! and every stub that W1-S15a pre-declared for a later lane exists: either as the one-line stub
 //! `//! owned by lane W1-S15<x>` or, once its lane has replaced it, as that lane's module. The
-//! fuzz project declares the four targets of the later lanes and the one of this lane.
+//! fuzz project declares a target for every target file and no entry without one.
 //!
 //! This test keeps holding while the later lanes fill their stubs and add sibling files inside
 //! their own folders: it reads the `mod` lines of each `mod.rs` it meets.
@@ -167,7 +167,7 @@ fn c9_skeleton_declares_every_later_module() {
 }
 
 #[test]
-fn c9_the_fuzz_project_declares_the_targets_of_the_later_lanes() {
+fn c9_the_fuzz_project_declares_a_target_for_every_target_file() {
     let manifest =
         fs::read_to_string(crate_root().join("fuzz/Cargo.toml")).expect("fuzz/Cargo.toml");
     let mut bins = Vec::new();
@@ -190,18 +190,34 @@ fn c9_the_fuzz_project_declares_the_targets_of_the_later_lanes() {
     if let Some(done) = current.take() {
         bins.push(done);
     }
-    let want = [
-        ("envelope_decode", "W1-S15b"),
-        ("reg_wrap_row", "W1-S15c2"),
-        ("contact_text", "W1-S15d"),
-        ("bound_secret", "W1-S15e"),
-        ("id_text", "W1-S15a"),
+    // The five parsers of the crate, in the manifest's order. A later lane
+    // adds its `fuzz_targets/<name>.rs` and its `[[bin]]` together: cargo fuzz
+    // refuses the whole project when an entry names no file, and a file with
+    // no entry is a target CI never builds. W1-S15c2 and W1-S15e have not
+    // landed, so their files and entries are both absent.
+    let all = [
+        "envelope_decode",
+        "reg_wrap_row",
+        "contact_text",
+        "bound_secret",
+        "id_text",
     ];
-    let names: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
+    let targets = crate_root().join("fuzz/fuzz_targets");
+    for name in all {
+        assert_eq!(
+            bins.iter().any(|(n, _)| n.as_str() == name),
+            targets.join(format!("{name}.rs")).exists(),
+            "fuzz_targets/{name}.rs and its [[bin]] entry must come together"
+        );
+    }
+    let declared: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
+    let expected: Vec<&str> = all
+        .into_iter()
+        .filter(|name| targets.join(format!("{name}.rs")).exists())
+        .collect();
     assert_eq!(
-        names,
-        want.map(|(n, _)| n),
-        "the four pre-declared targets of the later lanes and this lane's own, in this order"
+        declared, expected,
+        "the declared targets keep the parser order"
     );
     for (name, path) in &bins {
         assert_eq!(path, &format!("fuzz_targets/{name}.rs"), "{name}");

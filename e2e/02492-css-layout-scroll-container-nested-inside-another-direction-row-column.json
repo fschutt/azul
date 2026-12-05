@@ -1,0 +1,139 @@
+{
+  "_source_hash": "0ef23cb24d3711c5",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_direction_override_one_layout_pass_nested_scroll_containers_0ef23cb2",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, change the inner container's flex-direction from row to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\">1</div>",
+        "    <div class=\"irow\">2</div>",
+        "    <div class=\"irow\">3</div>",
+        "    <div class=\"irow\">4</div>",
+        "    <div class=\"irow\">5</div>",
+        "    <div class=\"irow\">6</div>",
+        "    <div class=\"irow\">7</div>",
+        "    <div class=\"irow\">8</div>",
+        "    <div class=\"irow\">9</div>",
+        "    <div class=\"irow\">10</div>",
+        "    <div class=\"irow\">11</div>",
+        "    <div class=\"irow\">12</div>",
+        "    <div class=\"irow\">13</div>",
+        "    <div class=\"irow\">14</div>",
+        "    <div class=\"irow\">15</div>",
+        "    <div class=\"irow\">16</div>",
+        "    <div class=\"irow\">17</div>",
+        "    <div class=\"irow\">18</div>",
+        "    <div class=\"irow\">19</div>",
+        "    <div class=\"irow\">20</div>",
+        "    <div class=\"irow\">21</div>",
+        "    <div class=\"irow\">22</div>",
+        "    <div class=\"irow\">23</div>",
+        "    <div class=\"irow\">24</div>",
+        "    <div class=\"irow\">25</div>",
+        "    <div class=\"irow\">26</div>",
+        "    <div class=\"irow\">27</div>",
+        "    <div class=\"irow\">28</div>",
+        "    <div class=\"irow\">29</div>",
+        "    <div class=\"irow\">30</div>",
+        "    <div class=\"irow\">31</div>",
+        "    <div class=\"irow\">32</div>",
+        "    <div class=\"irow\">33</div>",
+        "    <div class=\"irow\">34</div>",
+        "    <div class=\"irow\">35</div>",
+        "    <div class=\"irow\">36</div>",
+        "    <div class=\"irow\">37</div>",
+        "    <div class=\"irow\">38</div>",
+        "    <div class=\"irow\">39</div>",
+        "    <div class=\"irow\">40</div>",
+        "  </div>",
+        "  <div class=\"orow\">1</div>",
+        "  <div class=\"orow\">2</div>",
+        "  <div class=\"orow\">3</div>",
+        "  <div class=\"orow\">4</div>",
+        "  <div class=\"orow\">5</div>",
+        "  <div class=\"orow\">6</div>",
+        "  <div class=\"orow\">7</div>",
+        "  <div class=\"orow\">8</div>",
+        "  <div class=\"orow\">9</div>",
+        "  <div class=\"orow\">10</div>",
+        "  <div class=\"orow\">11</div>",
+        "  <div class=\"orow\">12</div>",
+        "  <div class=\"orow\">13</div>",
+        "  <div class=\"orow\">14</div>",
+        "  <div class=\"orow\">15</div>",
+        "  <div class=\"orow\">16</div>",
+        "  <div class=\"orow\">17</div>",
+        "  <div class=\"orow\">18</div>",
+        "  <div class=\"orow\">19</div>",
+        "  <div class=\"orow\">20</div>",
+        "  <div class=\"orow\">21</div>",
+        "  <div class=\"orow\">22</div>",
+        "  <div class=\"orow\">23</div>",
+        "  <div class=\"orow\">24</div>",
+        "  <div class=\"orow\">25</div>",
+        "  <div class=\"orow\">26</div>",
+        "  <div class=\"orow\">27</div>",
+        "  <div class=\"orow\">28</div>",
+        "  <div class=\"orow\">29</div>",
+        "  <div class=\"orow\">30</div>",
+        "  <div class=\"orow\">31</div>",
+        "  <div class=\"orow\">32</div>",
+        "  <div class=\"orow\">33</div>",
+        "  <div class=\"orow\">34</div>",
+        "  <div class=\"orow\">35</div>",
+        "  <div class=\"orow\">36</div>",
+        "  <div class=\"orow\">37</div>",
+        "  <div class=\"orow\">38</div>",
+        "  <div class=\"orow\">39</div>",
+        "  <div class=\"orow\">40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { display: flex; flex-direction: column; width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { display: flex; flex-direction: row; width: 300px; height: 150px; overflow: auto; background: #eeeeff; flex-shrink: 0; }",
+        ".irow { width: 60px; height: 20px; flex-shrink: 0; background: blue; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".orow { width: 200px; height: 20px; flex-shrink: 0; background: green; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

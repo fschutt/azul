@@ -1,0 +1,87 @@
+{
+  "_source_hash": "5f9f10ff0d92f5a0",
+  "_source": "[css/paint-only] mount a text node whose font-family is unique to it and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_image_override_damages_then_settles_text_unique_font_5f9f10ff",
+  "description": "Mount a text node in a unique font, change its background-image from none to a 4x4 image via set_node_css_override, assert damage and changed pixels first, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"t\">Hello</div>"
+      ],
+      "css": [
+        "#t { width: 200px; height: 60px; font-size: 20px; font-family: UniqueBgImgFamilyZ, \"Azul Mock Mono\"; background-image: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "pic4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#t",
+      "property": "background-image",
+      "value": "url(\"pic4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

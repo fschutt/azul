@@ -1,0 +1,85 @@
+{
+  "_source_hash": "8d7a1f6bff1af67c",
+  "_source": "[css/paint-only] mount a virtual-view list with 5000 virtual rows and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "virtual_view_background_image_override_damage_pixel_identity_8d7a1f6b",
+  "description": "Mount a 5000-row virtual-view list, switch its background-image from none to a registered 4x4 image through set_node_css_override, and assert the damage-driven frame is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\" class=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background-color: white; background-image: none; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tex4x4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "background-image",
+      "value": "url(\"tex4x4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

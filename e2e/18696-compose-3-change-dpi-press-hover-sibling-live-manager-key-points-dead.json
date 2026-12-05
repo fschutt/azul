@@ -1,0 +1,122 @@
+{
+  "_source_hash": "240dd017b79c1b8f",
+  "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "dpi_change_drag_select_hover_manager_invariants_text_rows_240dd017",
+  "description": "Change the DPI, press and drag to start a text selection, hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"row\">Alpha selectable text line</div>",
+        "  <div id=\"b\" class=\"row\">Beta sibling text line</div>",
+        "  <div id=\"c\" class=\"row\">Gamma third text line</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".row { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 40px; width: 380px; background: #eeeeee; }",
+        "#b { background: #ccddff; }",
+        ".row:hover { background: #ffddcc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 22
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_drag_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 20,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

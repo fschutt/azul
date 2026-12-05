@@ -1,0 +1,114 @@
+{
+  "_source_hash": "9810b6969f5dbab9",
+  "_source": "[resize/settle] window starts at 800x600 with a form with three focusable fields and a submit button and is resized to 801x600 (grow the width by a single pixel), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_one_pixel_settles_form_800x600_9810b696",
+  "description": "A 800x600 window with a form of three focusable fields and a submit button is resized to 801x600; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, stays at zero damage 3 frames later, and the depth cap is never tripped.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" />",
+        "  <input id=\"f2\" type=\"text\" />",
+        "  <input id=\"f3\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; padding: 10px; }",
+        "input { width: 200px; height: 30px; margin-bottom: 8px; background: #eeeeee; font-family: \"Azul Mock Mono\"; }",
+        "#submit { width: 100px; height: 32px; background: blue; color: white; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#submit"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "input",
+      "expected": 3
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 801
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

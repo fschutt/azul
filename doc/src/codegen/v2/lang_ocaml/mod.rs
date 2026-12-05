@@ -1151,10 +1151,22 @@ fn is_ocaml_reserved(s: &str) -> bool {
     )
 }
 
-/// Sanitize a doc-comment line so a stray `*)` mid-string doesn't
-/// terminate the surrounding OCaml block comment.
+/// Sanitize a doc-comment line for an OCaml block comment.
+///
+/// OCaml comments nest and parse string literals inside themselves, so it is
+/// not enough to avoid `*)`: a `(*` opens a nested comment, and a single `"`
+/// starts a string that must close before the comment does. The OCaml binding
+/// did not compile when an API doc said `(*value_ref` or quoted half a
+/// sentence ("The footnote-marker), and `AZ_E2E scripting-a` failed on it
+/// (2026-12-04). Replace every quote with an apostrophe (apostrophes are
+/// ordinary comment text), and space out both comment delimiters.
 pub fn sanitize_doc(s: &str) -> String {
-    s.replace('\n', " ").replace("*)", "* )").trim().to_string()
+    s.replace('\n', " ")
+        .replace("(*", "( *")
+        .replace("*)", "* )")
+        .replace('"', "'")
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -1182,6 +1194,29 @@ mod split_tests {
             }
         }
         files
+    }
+
+    /// OCaml comments nest and parse strings inside themselves. A doc line
+    /// with a lone `"` or a `(*` did not compile; the sanitizer has to make
+    /// the line inert, not just escape `*)`.
+    #[test]
+    fn a_doc_line_cannot_open_or_close_the_comment_or_start_a_string() {
+        let out = sanitize_doc(
+            "an \"opening quote, (* a nested comment *), and a lone \" at the end\nnext line",
+        );
+        assert!(
+            !out.contains('"'),
+            "a quote starts a string inside an OCaml comment: {out}"
+        );
+        assert!(
+            !out.contains("(*"),
+            "a `(*` opens a nested comment: {out}"
+        );
+        assert!(
+            !out.contains("*)"),
+            "a `*)` ends the outer comment early: {out}"
+        );
+        assert!(!out.contains('\n'), "a doc comment is one line: {out}");
     }
 
     #[test]

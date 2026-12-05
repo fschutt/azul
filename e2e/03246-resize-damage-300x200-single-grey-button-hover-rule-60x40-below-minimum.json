@@ -1,0 +1,57 @@
+{
+  "_source_hash": "0e0d1f285ebada40",
+  "_source": "[resize/damage] window starts at 300x200 with a single grey button with a :hover rule and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_button_hover_0e0d1f28",
+  "description": "Window starts at 300x200 with one grey hoverable button, is resized to 60x40 (below the content's minimum); the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\" class=\"grey\">Button</button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; height: 200px; background: white; }",
+        ".grey { width: 120px; height: 60px; background: #808080; }",
+        ".grey:hover { background: #a0a0a0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

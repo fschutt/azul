@@ -1,0 +1,201 @@
+{
+  "_source_hash": "065648fd4722f735",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_no_dead_node_keys_tab_switch_thumb_drag_hover_065648fd",
+  "description": "Switch a tab so a whole subtree is replaced, drag the scrollbar thumb, hover a sibling node while the drag is live, and assert the manager invariants (no key pointing at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\"></div><div id=\"tab-b\" class=\"tab\"></div></div>",
+        "  <div id=\"row\">",
+        "    <div id=\"panel\">",
+        "      <div id=\"a-1\" class=\"item a\"></div><div id=\"a-2\" class=\"item a\"></div><div id=\"a-3\" class=\"item a\"></div>",
+        "      <div id=\"a-4\" class=\"item a\"></div><div id=\"a-5\" class=\"item a\"></div><div id=\"a-6\" class=\"item a\"></div>",
+        "      <div id=\"a-7\" class=\"item a\"></div><div id=\"a-8\" class=\"item a\"></div><div id=\"a-9\" class=\"item a\"></div>",
+        "      <div id=\"a-10\" class=\"item a\"></div>",
+        "    </div>",
+        "    <div id=\"sibling\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#row { display: flex; flex-direction: row; height: 200px; }",
+        "#panel { width: 200px; height: 200px; overflow: auto; }",
+        ".item { width: 150px; height: 100px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }",
+        "#sibling { width: 100px; height: 100px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_switch"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\"></div><div id=\"tab-b\" class=\"tab\"></div></div>",
+        "  <div id=\"row\">",
+        "    <div id=\"panel\">",
+        "      <div id=\"b-1\" class=\"item b\"></div><div id=\"b-2\" class=\"item b\"></div><div id=\"b-3\" class=\"item b\"></div>",
+        "      <div id=\"b-4\" class=\"item b\"></div><div id=\"b-5\" class=\"item b\"></div><div id=\"b-6\" class=\"item b\"></div>",
+        "      <div id=\"b-7\" class=\"item b\"></div><div id=\"b-8\" class=\"item b\"></div><div id=\"b-9\" class=\"item b\"></div>",
+        "      <div id=\"b-10\" class=\"item b\"></div><div id=\"b-11\" class=\"item b\"></div><div id=\"b-12\" class=\"item b\"></div>",
+        "    </div>",
+        "    <div id=\"sibling\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#row { display: flex; flex-direction: row; height: 200px; }",
+        "#panel { width: 200px; height: 200px; overflow: auto; }",
+        ".item { width: 150px; height: 100px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }",
+        "#sibling { width: 100px; height: 100px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#b-1"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#a-1"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 194,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 130
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sibling"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 250,
+      "y": 80,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

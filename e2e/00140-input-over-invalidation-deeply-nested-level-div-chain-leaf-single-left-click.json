@@ -1,0 +1,114 @@
+{
+  "_source_hash": "e10f29686d3921fd",
+  "_source": "[input/over-invalidation] mount a deeply nested 12-level div chain with one leaf and deliver a single left click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "click_no_over_invalidation_nested_div_chain_e10f2968",
+  "description": "Mount a 12-level nested div chain with one leaf, click the leaf once and assert no damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour the leaf as a positive control and assert damage and changed pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"d1\" class=\"lvl\">",
+        "<div id=\"d2\" class=\"lvl\">",
+        "<div id=\"d3\" class=\"lvl\">",
+        "<div id=\"d4\" class=\"lvl\">",
+        "<div id=\"d5\" class=\"lvl\">",
+        "<div id=\"d6\" class=\"lvl\">",
+        "<div id=\"d7\" class=\"lvl\">",
+        "<div id=\"d8\" class=\"lvl\">",
+        "<div id=\"d9\" class=\"lvl\">",
+        "<div id=\"d10\" class=\"lvl\">",
+        "<div id=\"d11\" class=\"lvl\">",
+        "<div id=\"d12\" class=\"lvl\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        ".lvl { padding: 4px; background: white; }",
+        "#d1 { width: 300px; height: 200px; }",
+        "#leaf { width: 80px; height: 60px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#leaf"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

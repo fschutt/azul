@@ -1,0 +1,75 @@
+{
+  "_source_hash": "e96797fbada67952",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its white-space from normal to nowrap via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "white_space_nowrap_repaints_sound_tab_strip_e96797fb",
+  "description": "Mount a tab strip with three panels, switch white-space from normal to nowrap via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab\" id=\"tab1\">Alpha Beta Gamma</div>",
+        "    <div class=\"tab\" id=\"tab2\">Delta Epsilon Zeta</div>",
+        "    <div class=\"tab\" id=\"tab3\">Eta Theta Iota</div>",
+        "  </div>",
+        "  <div class=\"panel\" id=\"panel1\">Panel one</div>",
+        "  <div class=\"panel hidden\" id=\"panel2\">Panel two</div>",
+        "  <div class=\"panel hidden\" id=\"panel3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".tab { width: 70px; flex-shrink: 0; background: #3366cc; color: white; }",
+        "#tab2 { background: #cc6633; }",
+        "#tab3 { background: #33aa66; }",
+        ".panel { width: 380px; height: 80px; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "_source_hash": "bae7f84a164bdad9",
+  "_source": "[css/paint-only] mount a deeply nested 12-level div chain with one leaf and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "box_shadow_override_pixel_identity_nested_chain_bae7f84a",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's box-shadow from none to 0 0 8px black via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"lvl\">",
+        "<div id=\"l2\" class=\"lvl\">",
+        "<div id=\"l3\" class=\"lvl\">",
+        "<div id=\"l4\" class=\"lvl\">",
+        "<div id=\"l5\" class=\"lvl\">",
+        "<div id=\"l6\" class=\"lvl\">",
+        "<div id=\"l7\" class=\"lvl\">",
+        "<div id=\"l8\" class=\"lvl\">",
+        "<div id=\"l9\" class=\"lvl\">",
+        "<div id=\"l10\" class=\"lvl\">",
+        "<div id=\"l11\" class=\"lvl\">",
+        "<div id=\"l12\" class=\"lvl\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".lvl { padding: 8px; background: #eeeeee; }",
+        "#l1 { width: 300px; height: 200px; margin: 20px; }",
+        "#leaf { width: 60px; height: 40px; background: red; box-shadow: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "_source_hash": "f90997449dc04934",
+  "_source": "[loop/bounded] trigger a focus change that responds by calling reload_system_fonts from a hover callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "reload_system_fonts_hover_focus_fixpoint_two_boxes_f9099744",
+  "description": "Trigger a focus change, call reload_system_fonts from a hover/focus step, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and no damage once settled.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\" tabindex=\"0\">Alpha</div>",
+        "  <div id=\"b\" class=\"box\" tabindex=\"0\">Beta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; width: 400px; height: 300px; }",
+        ".box { width: 120px; height: 60px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".box:hover { background: green; }",
+        ".box:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "reload_system_fonts"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

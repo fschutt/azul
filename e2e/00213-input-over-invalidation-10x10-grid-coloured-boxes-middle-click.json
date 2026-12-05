@@ -1,0 +1,105 @@
+{
+  "_source_hash": "396bccb937e4329e",
+  "_source": "[input/over-invalidation] mount a 10x10 grid of coloured boxes and deliver a middle click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "middle_click_no_over_invalidation_color_grid_396bccb9",
+  "description": "Mount a 10x10 grid of coloured boxes, middle-click one and assert no damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a box via set_node_css_override as a positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div></div>",
+        "<div class=\"row\"><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div></div>",
+        "<div class=\"row\"><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div></div>",
+        "<div class=\"row\"><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div></div>",
+        "<div class=\"row\"><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div></div>",
+        "<div class=\"row\"><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box a\" id=\"target\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div></div>",
+        "<div class=\"row\"><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div></div>",
+        "<div class=\"row\"><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div></div>",
+        "<div class=\"row\"><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div></div>",
+        "<div class=\"row\"><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div><div class=\"box d\"></div><div class=\"box a\"></div><div class=\"box b\"></div><div class=\"box c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: column; width: 300px; height: 200px; }",
+        ".row { display: flex; flex-direction: row; height: 20px; }",
+        ".box { width: 30px; height: 20px; flex-shrink: 0; }",
+        ".a { background-color: red; }",
+        ".b { background-color: green; }",
+        ".c { background-color: blue; }",
+        ".d { background-color: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#target",
+      "button": "middle"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "background-color",
+      "value": "black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

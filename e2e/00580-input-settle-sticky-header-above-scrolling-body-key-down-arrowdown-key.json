@@ -1,0 +1,130 @@
+{
+  "_source_hash": "7f080d0c34d510d4",
+  "_source": "[input/settle] mount a sticky header above a scrolling body and deliver a key_down of the ArrowDown key to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "key_arrowdown_damage_then_idle_sticky_header_scroller_7f080d0c",
+  "description": "Mount a sticky header above a scrolling body, send ArrowDown, assert it produces damage, that paint damage is zero within 5 frames of the change, and that it stays zero 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\" tabindex=\"0\">",
+        "    <div class=\"stripe s1\"></div>",
+        "    <div class=\"stripe s2\"></div>",
+        "    <div class=\"stripe s3\"></div>",
+        "    <div class=\"stripe s4\"></div>",
+        "    <div class=\"stripe s5\"></div>",
+        "    <div class=\"stripe s6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; display: flex; flex-direction: column; background: white; }",
+        "#header { position: sticky; top: 0px; height: 40px; flex-shrink: 0; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#body { height: 260px; overflow: auto; }",
+        ".stripe { height: 200px; flex-shrink: 0; }",
+        ".s1 { background: red; }",
+        ".s2 { background: green; }",
+        ".s3 { background: blue; }",
+        ".s4 { background: orange; }",
+        ".s5 { background: purple; }",
+        ".s6 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#body"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

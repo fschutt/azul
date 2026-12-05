@@ -1,0 +1,124 @@
+{
+  "_source_hash": "ce47a3badfb019c3",
+  "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it is unaffected by a mutation in an unrelated subtree",
+  "name": "scroll_state_unaffected_by_unrelated_mutation_overflow_list_ce47a3ba",
+  "description": "Scroll a container, then mutate text in an unrelated subtree and assert the scroll manager (and every other manager) did not change and the scroll offset is kept.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"list\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "  <div id=\"other\">",
+        "    <p id=\"label\">before</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: #cccccc; }",
+        "#tall { width: 150px; height: 400px; background: blue; flex-shrink: 0; }",
+        "#other { width: 150px; height: 100px; background: green; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 80
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "after the mutation"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "after the mutation"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 80
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ]
+    }
+  ]
+}

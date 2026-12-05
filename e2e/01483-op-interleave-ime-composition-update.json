@@ -1,0 +1,132 @@
+{
+  "_source_hash": "2c0d1d435de3f629",
+  "_source": "[op/interleave] drive the ime_composition_update debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "ime_update_during_smooth_scroll_settles_editor_and_list_2c0d1d43",
+  "description": "Issue ime_composition_update while a wheel glide on a scroller is still running, then assert the composition took effect, the scroll glide completes at its target, and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">abc</div>",
+        "  <div id=\"list\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #cccccc; }",
+        "#kid { width: 280px; height: 1000px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 130,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "ime_composition_update",
+      "text": "にほ"
+    },
+    {
+      "op": "get_composition_text"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "にほ"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "ime_composition_commit",
+      "text": "日本"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "is_composing"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    }
+  ]
+}

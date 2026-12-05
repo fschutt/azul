@@ -1,0 +1,71 @@
+{
+  "_source_hash": "6a29cfebb0cbca60",
+  "_source": "[css/layout] mount an absolutely positioned overlay above the content and change its width from 200px to 320px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "overlay_width_change_damage_sound_abs_overlay_6a29cfeb",
+  "description": "Mount an absolutely positioned overlay above content, widen it from 200px to 320px via set_node_css_override, and assert the change repaints, damage covers every changed pixel and nothing stale is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 300px; background: green; }",
+        "#overlay { position: absolute; left: 0px; top: 40px; width: 200px; height: 100px; background: red; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

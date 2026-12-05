@@ -1,0 +1,70 @@
+{
+  "_source_hash": "6ef26773bb1d070c",
+  "_source": "[input/bounded] mount a sticky header above a scrolling body and deliver a key_down of the ArrowDown key to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "key_arrowdown_work_bounded_sticky_header_scroller_6ef26773",
+  "description": "Mount a sticky header above a scrolling body, deliver an ArrowDown key_down, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\" tabindex=\"0\">",
+        "    <div id=\"row1\" class=\"row\">Row one</div>",
+        "    <div id=\"row2\" class=\"row\">Row two</div>",
+        "    <div id=\"row3\" class=\"row\">Row three</div>",
+        "    <div id=\"row4\" class=\"row\">Row four</div>",
+        "    <div id=\"row5\" class=\"row\">Row five</div>",
+        "    <div id=\"row6\" class=\"row\">Row six</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0px; height: 40px; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#body { width: 400px; height: 240px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 380px; height: 200px; background: lightblue; margin-bottom: 4px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#body"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

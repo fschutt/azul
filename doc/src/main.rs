@@ -137,7 +137,7 @@ fn main() -> anyhow::Result<()> {
             return print::handle_print_command(&api_json, &args[2..]);
         }
         ["normalize"] => {
-            println!("[NORMALIZE] Normalizing api.json...\n");
+            println!("[normalize] Normalizing api.json...\n");
 
             // Read original content first
             let original_content = fs::read_to_string(&api_path)?;
@@ -146,7 +146,7 @@ fn main() -> anyhow::Result<()> {
             // Normalize array types: [T; N] -> type: T, arraysize: N
             let array_count = api::normalize_array_types(&mut api_data);
             if array_count > 0 {
-                println!("[ARRAY] Normalized {} array type fields", array_count);
+                println!("[array] Normalized {} array type fields", array_count);
             }
 
             // Normalize type_alias: "*mut c_void" -> target: "c_void", ref_kind: "mutptr"
@@ -170,7 +170,7 @@ fn main() -> anyhow::Result<()> {
             // Remove duplicate types across modules
             let dedup_count = patch::remove_duplicate_types(&mut api_data);
             if dedup_count > 0 {
-                println!("[DEDUP] Removed {} duplicate types", dedup_count);
+                println!("[dedup] Removed {} duplicate types", dedup_count);
             }
 
             let api_json = to_json_pretty_4space(&api_data)?;
@@ -178,14 +178,14 @@ fn main() -> anyhow::Result<()> {
             // Only write if content actually changed
             if api_json != original_content {
                 fs::write(&api_path, api_json)?;
-                println!("[SAVE] Saved normalized api.json\n");
+                println!("[save] Saved normalized api.json\n");
             } else {
                 println!("[OK] api.json already normalized, no changes needed\n");
             }
             return Ok(());
         }
         ["dedup"] => {
-            println!("[DEDUP] Note: dedup is now part of 'normalize'. Running normalize...\n");
+            println!("[dedup] Note: dedup is now part of 'normalize'. Running normalize...\n");
             let original_content = fs::read_to_string(&api_path)?;
             let mut api_data = load_api_json(&api_path)?;
 
@@ -195,7 +195,7 @@ fn main() -> anyhow::Result<()> {
             let dedup_count = patch::remove_duplicate_types(&mut api_data);
 
             if array_count > 0 {
-                println!("[ARRAY] Normalized {} array type fields", array_count);
+                println!("[array] Normalized {} array type fields", array_count);
             }
             if type_alias_count > 0 {
                 println!(
@@ -210,13 +210,13 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             if dedup_count > 0 {
-                println!("[DEDUP] Removed {} duplicate types", dedup_count);
+                println!("[dedup] Removed {} duplicate types", dedup_count);
             }
 
             let api_json = to_json_pretty_4space(&api_data)?;
             if api_json != original_content {
                 fs::write(&api_path, api_json)?;
-                println!("[SAVE] Saved updated api.json\n");
+                println!("[save] Saved updated api.json\n");
             } else {
                 println!("[OK] No changes needed\n");
             }
@@ -455,7 +455,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 Some(_) => {
                     eprintln!(
-                        "[FAIL] {} aggregate type(s) got a mirror `impl Drop` — DOUBLE-DROP \
+                        "[FAIL] {} aggregate type(s) got a mirror `impl Drop` — double-DROP \
                          regression. Mirror `Drop` must be leaves-only \
                          (doc/src/codegen/v2/lang_rust.rs `struct_needs_own_drop`):",
                         dd_violations.len()
@@ -610,7 +610,7 @@ fn main() -> anyhow::Result<()> {
             if problems > 0 {
                 anyhow::bail!("azul-doc check failed: {} problem(s)", problems);
             }
-            println!("\nazul-doc check: PASSED");
+            println!("\nazul-doc check: passed");
             return Ok(());
         }
         ["autotest", rest @ ..] => {
@@ -659,7 +659,8 @@ fn main() -> anyhow::Result<()> {
             // Incremental + content-addressed: re-running never regenerates a
             // line whose artifact is present and valid, whatever the corpus did.
             // Usage: gen-e2e <txt> <out-dir> [--jobs N] [--model M] [--effort E]
-            //                [--limit N] [--filter <tag>] [--dry-run] [--redo] [--prune]
+            //                [--claude-api-key <key>] [--limit N] [--filter <tag>]
+            //                [--dry-run] [--redo] [--prune]
             //                [--review-batch N [--review-model M] [--review-effort E]]
             //
             // `--review-batch N` is the slow lane: generate N, RUN exactly those
@@ -781,7 +782,7 @@ fn main() -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("Version not found"))?;
 
             println!(
-                "[REMOVE] Generating patches to remove {} items...\n",
+                "[remove] Generating patches to remove {} items...\n",
                 items.len()
             );
 
@@ -1081,7 +1082,7 @@ fn main() -> anyhow::Result<()> {
 
                             autofix::add::write_patch_files(&patches_dir, &files)?;
                             for file in &files {
-                                println!("  [FILE] {}", file.name);
+                                println!("  [file] {}", file.name);
                             }
 
                             println!(
@@ -1233,7 +1234,7 @@ fn main() -> anyhow::Result<()> {
                     )
                 })?;
 
-            println!("[REMOVE] Generating patch to remove {}\n", target.describe());
+            println!("[remove] Generating patch to remove {}\n", target.describe());
 
             let patch = target.patch(&version);
             let patch_path = patches_dir.join(target.file_name());
@@ -1305,7 +1306,7 @@ fn main() -> anyhow::Result<()> {
                 // Save updated api.json
                 let api_json = to_json_pretty_4space(&api_data)?;
                 fs::write(&api_path, api_json)?;
-                println!("\n[SAVE] Saved updated api.json");
+                println!("\n[save] Saved updated api.json");
             }
 
             if stats.failed > 0 {
@@ -1354,7 +1355,7 @@ fn main() -> anyhow::Result<()> {
             if stats.successful > 0 || stats.total_changes > 0 || az_renamed > 0 {
                 let api_json = to_json_pretty_4space(&api_data)?;
                 fs::write(&api_path, api_json)?;
-                println!("\n[SAVE] Saved updated api.json");
+                println!("\n[save] Saved updated api.json");
             }
 
             // Remove empty modules after patching
@@ -1366,7 +1367,7 @@ fn main() -> anyhow::Result<()> {
                 println!("[OK] Removed {} empty modules", empty_modules_removed);
                 let api_json = to_json_pretty_4space(&fresh_api_data)?;
                 fs::write(&api_path, api_json)?;
-                println!("\n[SAVE] Saved updated api.json");
+                println!("\n[save] Saved updated api.json");
             }
 
             if stats.has_errors() {
@@ -1429,7 +1430,7 @@ fn main() -> anyhow::Result<()> {
                 if stats.successful > 0 || stats.total_changes > 0 || az_renamed > 0 {
                     let api_json = to_json_pretty_4space(&api_data)?;
                     fs::write(&api_path, api_json)?;
-                    println!("\n[SAVE] Saved updated api.json");
+                    println!("\n[save] Saved updated api.json");
                 }
 
                 // NOTE: We do NOT remove unused types after autofix patches.
@@ -1446,7 +1447,7 @@ fn main() -> anyhow::Result<()> {
                     println!("[OK] Removed {} empty modules", empty_modules_removed);
                     let api_json = to_json_pretty_4space(&fresh_api_data)?;
                     fs::write(&api_path, api_json)?;
-                    println!("\n[SAVE] Saved updated api.json");
+                    println!("\n[save] Saved updated api.json");
                 }
 
                 if stats.has_errors() {
@@ -1490,7 +1491,7 @@ fn main() -> anyhow::Result<()> {
                         // Save updated api.json
                         let api_json = to_json_pretty_4space(&api_data)?;
                         fs::write(&api_path, api_json)?;
-                        println!("[SAVE] Saved updated api.json\n");
+                        println!("[save] Saved updated api.json\n");
 
                         if !errors.is_empty() {
                             println!("\nPatch errors:");
@@ -1530,7 +1531,7 @@ fn main() -> anyhow::Result<()> {
             // Generate NFPM configuration YAML from api.json package metadata
             let api_data = load_api_json(&api_path)?;
             let output_dir = project_root.join("target").join("packages");
-            println!("[NFPM] Generating nfpm.yaml for version {}...\n", version);
+            println!("[nfpm] Generating nfpm.yaml for version {}...\n", version);
             dllgen::deploy::generate_nfpm_yaml(version, &api_data, &output_dir)?;
             return Ok(());
         }
@@ -1541,7 +1542,7 @@ fn main() -> anyhow::Result<()> {
                 .get_latest_version_str()
                 .ok_or_else(|| anyhow::anyhow!("No versions found in api.json"))?;
             let output_dir = project_root.join("target").join("packages");
-            println!("[NFPM] Generating nfpm.yaml for version {}...\n", version);
+            println!("[nfpm] Generating nfpm.yaml for version {}...\n", version);
             dllgen::deploy::generate_nfpm_yaml(&version, &api_data, &output_dir)?;
             return Ok(());
         }
@@ -1873,7 +1874,7 @@ fn main() -> anyhow::Result<()> {
 
             // Conditions that mean the run proved nothing at all.
             if let Some(reason) = outcome.failure_reason() {
-                eprintln!("\nreftest FAILED: {reason}");
+                eprintln!("\nreftest failed: {reason}");
                 eprintln!("Report: {}", output_dir.join("index.html").display());
                 std::process::exit(1);
             }
@@ -1905,7 +1906,7 @@ fn main() -> anyhow::Result<()> {
             let baseline = reftest::parse_baseline(&baseline_text);
             if baseline.is_empty() {
                 eprintln!(
-                    "\nreftest FAILED: {} lists no tests, so the regression gate would pass \
+                    "\nreftest failed: {} lists no tests, so the regression gate would pass \
                      unconditionally.",
                     baseline_path.display()
                 );
@@ -1929,7 +1930,7 @@ fn main() -> anyhow::Result<()> {
             }
             if !regressions.is_empty() {
                 eprintln!(
-                    "\nreftest FAILED: {} test(s) in the baseline stopped passing: {}",
+                    "\nreftest failed: {} test(s) in the baseline stopped passing: {}",
                     regressions.len(),
                     regressions.join(", ")
                 );
@@ -1977,9 +1978,9 @@ fn main() -> anyhow::Result<()> {
             };
             let api_data = load_api_json(&api_path)?;
             if options.rust_only {
-                println!("[CODEGEN] Generating the Rust bindings using v2...\n");
+                println!("[codegen] Generating the Rust bindings using v2...\n");
             } else {
-                println!("[CODEGEN] Generating all language bindings using v2...\n");
+                println!("[codegen] Generating all language bindings using v2...\n");
             }
 
             codegen::v2::generate_all_v2_with(&api_data, &project_root, &options)?;
@@ -2035,8 +2036,7 @@ fn main() -> anyhow::Result<()> {
             // marketing landing + product stubs (copied in at the end). Every
             // docs path below derives from `output_dir`, so shadowing it here
             // relocates the entire generated site under /ui. A later
-            // azul.rs -> azlin.io rename is just the HTML_ROOT constant + the
-            // get_sidebar/index.template literals.
+            // azul.rs -> azlin.io rename is just the SITE_ROOT constant.
             let output_dir = root_dir.join("ui");
 
             let image_path = output_dir.join("images");
@@ -2050,14 +2050,14 @@ fn main() -> anyhow::Result<()> {
             // Generate documentation (API docs, guide, etc.)
             let inline_css = !is_debug;
             // `image_path` is `<output>/images`, and the output is the docs site
-            // served under /ui, so production URLs hang off HTML_ROOT. This was
+            // served under /ui, so URLs hang off UI_PATH. This was
             // hardcoded to `https://azul.rs/images` from before the site moved
             // under /ui: the deploy wrote every example screenshot to
             // ui/images/ while the index linked /images/, and all of them 404ed.
             let image_url = if is_debug {
                 "./images".to_string()
             } else {
-                format!("{}/images", docgen::HTML_ROOT)
+                format!("{}/images", docgen::UI_PATH)
             };
             // In debug mode the install commands need a fully qualified host
             // so `curl` resolves to the local dev server, not a relative URL
@@ -2075,17 +2075,7 @@ fn main() -> anyhow::Result<()> {
                 if let Some(parent) = path_real.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                // In debug mode, strip the production hostname so links resolve
-                // against the local server (`python -m http.server`). Only in
-                // attribute values (`href="..."`, `src="..."`): a blanket
-                // replace also ate the hostname out of the install commands
-                // printed in <code> blocks, so the guide told readers to run
-                // `brew tap fschutt/azul /ui/brew.git`.
-                let mut html_out = if is_debug {
-                    html.replace("=\"https://azul.rs", "=\"")
-                } else {
-                    html
-                };
+                let mut html_out = html;
                 if path.ends_with(".html") {
                     // Clean URLs: internal links lose their .html extension;
                     // the twin <stem>/index.html makes the extensionless URL
@@ -2362,6 +2352,42 @@ fn main() -> anyhow::Result<()> {
                 Ok(n) => println!("  [OK] Generated {} legacy-URL redirect stub(s)", n),
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
+
+            // The pages of the site map: the sitemap, robots.txt and the search
+            // index are written from it, and the finished tree is held against
+            // it. A public page with no file, or a planned page that already
+            // has one, fails the build here instead of shipping a dead link.
+            let site_map = docgen::site_map::SiteMap::embedded();
+            fs::write(
+                root_dir.join("sitemap.xml"),
+                site_map.sitemap_xml(&docgen::site_map::ui_pages_in(&output_dir)),
+            )?;
+            fs::write(
+                root_dir.join("robots.txt"),
+                docgen::site_map::SiteMap::robots_txt(),
+            )?;
+            fs::write(root_dir.join("site.search.json"), site_map.search_json())?;
+            let problems = site_map.verify_tree(&root_dir);
+            if !problems.is_empty() {
+                anyhow::bail!(
+                    "the site map and the generated site disagree:\n  {}",
+                    problems.join("\n  ")
+                );
+            }
+            println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
+
+            // No page may send its reader to production: links and images are
+            // root-relative, and the full address stays in the places that need it.
+            let absolute = docgen::site_urls::lint(&root_dir);
+            if !absolute.is_empty() {
+                anyhow::bail!(
+                    "{} page(s) name the site by its full address:\n  {}\nUse a root-relative path \
+                     (docgen::UI_PATH). See docgen/site_urls.rs.",
+                    absolute.len(),
+                    absolute.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")
+                );
+            }
+            println!("  [OK] no page links the site by its full address");
 
             println!(
                 "\nWebsite generated successfully in: {}",
@@ -2699,7 +2725,7 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!();
     println!("Commands:");
     println!();
-    println!("  MOBILE (iOS + Android toolchains and devices):");
+    println!("  mobile (iOS + Android toolchains and devices):");
     println!("    mobile doctor                 - What is installed / missing on both platforms");
     println!("    mobile install android|ios|all");
     println!("                                  - Plan, confirm, install (idempotent). --yes to");
@@ -2714,12 +2740,12 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("                                    adb / baguette and names every op a host");
     println!("                                    driver cannot express");
     println!();
-    println!("  DESKTOP APPS:");
+    println!("  desktop apps:");
     println!("    bundle macos <crate>          - Wrap the built binary in a signed, registered");
     println!("                                    .app in ~/Applications (native notifications");
     println!("                                    need one). `bundle` alone lists the options");
     println!();
-    println!("  TESTING:");
+    println!("  testing:");
     println!("    reftest                       - Run all reftests (open report in browser)");
     println!("    reftest open                  - Same as 'reftest'");
     println!("    reftest <test_name>           - Run a single reftest by name");
@@ -2747,10 +2773,10 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("    debug-regression statistics send -o <file>");
     println!("                                  - Send prompt to Gemini API, save to file");
     println!();
-    println!("  AUTOREVIEW (code quality review with parallel agents):");
+    println!("  autoreview (code quality review with parallel agents):");
     println!("    autoreview                    - Review all source files (20 agents)");
     println!("    autoreview --agents=N         - Use N concurrent agents");
-    println!("    autoreview --file=PATTERN     - Only review files matching PATTERN");
+    println!("    autoreview --file=PATTERN     - Only review files matching pattern");
     println!("    autoreview --model=MODEL      - Override Claude model (e.g. opus)");
     println!("    autoreview --timeout=SECS     - Agent timeout (default: 1200)");
     println!("    autoreview --dry-run          - Generate prompts without running agents");
@@ -2761,7 +2787,7 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("                                  - One low-cost agent per file (default");
     println!("                                    claude-sonnet-5-5, 6 at once) lists findings (crash");
     println!("                                    risks, global state, allocations, untested code,");
-    println!("                                    idioms, naming, ...) and makes only the KINDS edits:");
+    println!("                                    idioms, naming, ...) and makes only the kinds edits:");
     println!("                                    comments (default), newlines, variables (renames");
     println!("                                    of too-short locals), fmt (rustfmt, nightly if");
     println!("                                    installed, with the root rustfmt.toml). Each edit is");
@@ -2788,7 +2814,7 @@ fn print_cli_help() -> anyhow::Result<()> {
         "    autoreview summarize-highlevel - For each committed review report, ask a low-effort"
     );
     println!(
-        "                                    agent whether its HIGH-LEVEL / architectural finding"
+        "                                    agent whether its high-LEVEL / architectural finding"
     );
     println!("                                    still applies, and append one bullet to");
     println!(
@@ -2837,7 +2863,7 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!(
         "                                    The apply agent now produces `follow-up: ` commits"
     );
-    println!("                                    for any 'also do X' work in the AGREED PLAN.");
+    println!("                                    for any 'also do X' work in the agreed PLAN.");
     println!("                                    --limit=N stops the session after N decisions.");
     println!("    autoreview apply-midlevel triage");
     println!(
@@ -2854,7 +2880,7 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("                                    time, then break and resume later.");
     println!("    autoreview apply-midlevel auto");
     println!(
-        "                                  - Sugar for --auto-apply. FULLY UNATTENDED: the \
+        "                                  - Sugar for --auto-apply. fully unattended: the \
          analyzer"
     );
     println!(
@@ -2865,16 +2891,16 @@ fn print_cli_help() -> anyhow::Result<()> {
         "                                    with no human in the loop and no prior triage needed:"
     );
     println!(
-        "                                      [KEEP]/[WIRE]/[REFACTOR] → apply (retries up to N)"
+        "                                      [keep]/[wire]/[refactor] → apply (retries up to N)"
     );
     println!(
-        "                                      [DONE]    → skip (already fixed in the drifted \
+        "                                      [done]    → skip (already fixed in the drifted \
          tree)"
     );
-    println!("                                      [REJECT]  → reject");
-    println!("                                      [UNCLEAR] → skip for human review");
+    println!("                                      [reject]  → reject");
+    println!("                                      [unclear] → skip for human review");
     println!(
-        "                                    Add --auto-apply-unclear to apply [UNCLEAR] too."
+        "                                    Add --auto-apply-unclear to apply [unclear] too."
     );
     println!(
         "                                    Walks all commits in order; pair with --limit=N for"
@@ -2884,7 +2910,7 @@ fn print_cli_help() -> anyhow::Result<()> {
          resume."
     );
     println!("    autoreview apply-midlevel pending");
-    println!("                                  - Sugar for --pending-only. Applies ONLY commits");
+    println!("                                  - Sugar for --pending-only. Applies only commits");
     println!(
         "                                    you already pre-decided in a triage pass, in commit"
     );
@@ -2904,14 +2930,14 @@ fn print_cli_help() -> anyhow::Result<()> {
         "                                    saved), replays the analyzer + saved feedback so"
     );
     println!(
-        "                                    the locked-in AGREED PLAN matches what you saw at"
+        "                                    the locked-in agreed plan matches what you saw at"
     );
     println!(
         "                                    triage. Run this once after upgrading, before the"
     );
     println!("                                    next `apply-midlevel pending`.");
     println!(
-        "    assemble-context              - Per SHIPPING guide page: fact-check the prose against"
+        "    assemble-context              - Per shipping guide page: fact-check the prose against"
     );
     println!(
         "                                    the source at HEAD and append verbatim `## Sources`"
@@ -2941,7 +2967,7 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("    telegram-setup                - Pair azul-doc with a Telegram bot so prompts");
     println!("                                    (apply-midlevel etc.) mirror to your phone");
     println!();
-    println!("  AUTOFIX (synchronize workspace types with api.json):");
+    println!("  autofix (synchronize workspace types with api.json):");
     println!("    autofix                       - Analyze and generate patches for api.json");
     println!("    autofix run                   - Same as 'autofix'");
     println!("    autofix explain               - Explain what generated patches will do");
@@ -2957,7 +2983,7 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("    autofix apply safe <dir>      - Apply and delete safe (path-only) patches");
     println!("    autofix difficult remove ...  - Remove multiple functions/types at once");
     println!();
-    println!("  AUTOFIX DEBUG (inspect type resolution):");
+    println!("  autofix DEBUG (inspect type resolution):");
     println!("    autofix debug type <name>     - Show type definition in workspace index");
     println!("    autofix debug chain <name>    - Show recursive type resolution chain");
     println!("    autofix debug api <name>      - Compare workspace vs api.json for a type");
@@ -2969,16 +2995,16 @@ fn print_cli_help() -> anyhow::Result<()> {
         "    autofix deps                  - Analyze function dependencies on difficult types"
     );
     println!();
-    println!("  API MANAGEMENT:");
+    println!("  API management:");
     println!("    normalize                     - Normalize/reformat api.json");
     println!("    dedup                         - Remove duplicate types from api.json");
     println!("    print [options]               - Print API information");
     println!();
-    println!("  DISCOVERY (find unindexed types):");
+    println!("  discovery (find unindexed types):");
     println!("    discover                      - Scan workspace for all unindexed types");
     println!("    discover <pattern>            - Scan for types matching pattern");
     println!();
-    println!("  CODE GENERATION:");
+    println!("  code generation:");
     println!("    codegen                       - Generate every binding + DLL API + memtest");
     println!("                                    into target/codegen (alias: codegen all)");
     println!("    codegen --only rust           - Only the three Rust files (dll_api_internal.rs,");
@@ -2989,16 +3015,16 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("                                    Other per-language forms (codegen c, ..) were");
     println!("                                    removed.");
     println!();
-    println!("  PACKAGING:");
-    println!("    nfpm                          - Generate NFPM config (latest version)");
-    println!("    nfpm <version>                - Generate NFPM config for specific version");
+    println!("  packaging:");
+    println!("    nfpm                          - Generate nfpm config (latest version)");
+    println!("    nfpm <version>                - Generate nfpm config for specific version");
     println!();
-    println!("  DEPLOYMENT:");
+    println!("  deployment:");
     println!("    deploy                        - Build and deploy (production, inline CSS)");
     println!("    deploy debug                  - Deploy in debug mode (external CSS)");
     println!("    deploy with-reftests          - Debug deploy + run reftests");
     println!();
-    println!("  SPEC (W3C specification verification):");
+    println!("  spec (W3C specification verification):");
     println!("    spec                          - Show spec subcommand help");
     println!("    spec download                 - Download all W3C specs locally");
     println!("    spec tree                     - Display the CSS feature skill tree");
@@ -3025,18 +3051,18 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("                                  - Run e2e JSON scenarios headlessly (what CI's");
     println!("                                    e2e_headless runs). The first red step ends a");
     println!("                                    scenario; --keep-going goes on and reports");
-    println!("                                    EVERY red step of every scenario.");
+    println!("                                    every red step of every scenario.");
     println!();
     println!("  E2E TEST GENERATION:");
     println!("    gen-e2e <txt> <out-dir>       - Fan out LLM agents: one line of <txt>");
     println!("                                    -> one validated e2e JSON test in <out-dir>");
-    println!("      [--jobs N] [--model M] [--effort E] [--limit N] [--filter <tag>]");
-    println!("      [--dry-run] [--redo] [--prune]");
+    println!("      [--jobs N] [--model M] [--effort E] [--claude-api-key <key>]");
+    println!("      [--limit N] [--filter <tag>] [--dry-run] [--redo] [--prune]");
     println!("      [--review-batch N] [--review-model M] [--review-effort E]");
-    println!("                                    INCREMENTAL: a line is done when its artifact");
+    println!("                                    incremental: a line is done when its artifact");
     println!("                                    exists AND passes the gate (content-hashed, so");
     println!("                                    the corpus can be regenerated/reordered).");
-    println!("                                    --limit N = generate N MORE; --dry-run reports");
+    println!("                                    --limit N = generate N more; --dry-run reports");
     println!("                                    total/done/to-generate/stale; --prune removes");
     println!("                                    artifacts no corpus line claims; --redo = all.");
     println!("                                    --review-batch N (implies --limit N): generate");
@@ -3044,10 +3070,10 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("                                    agent review them against their corpus lines +");
     println!("                                    the current prompt, write <out-dir>/_review-");
     println!("                                    <id>.md, then STOP. You then edit build_prompt");
-    println!("                                    in doc/src/gene2e.rs and REBUILD — a deliberate");
+    println!("                                    in doc/src/gene2e.rs and rebuild — a deliberate");
     println!("                                    gate; the review never edits the prompt itself.");
     println!();
-    println!("  OTHER:");
+    println!("  other:");
     println!("    v2 dll                        - Generate v2 DLL bindings");
     println!();
     Ok(())

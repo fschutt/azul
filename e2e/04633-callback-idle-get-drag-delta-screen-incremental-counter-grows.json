@@ -1,0 +1,85 @@
+{
+  "_source_hash": "9357d3828ad51ab2",
+  "_source": "[callback/idle] call CallbackInfo::get_drag_delta_screen_incremental on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "get_drag_delta_screen_incremental_idle_damage_none_static_box_9357d382",
+  "description": "Call CallbackInfo::get_drag_delta_screen_incremental on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_drag_delta_screen_incremental",
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "get_drag_delta_screen_incremental"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

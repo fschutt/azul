@@ -1,0 +1,167 @@
+{
+  "_source_hash": "5d1dc668f084ab7b",
+  "_source": "[scroll/instant] perform an instant scroll on a 40-row vertical list, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
+  "name": "instant_scroll_offset_matches_render_vertical_list_5d1dc668",
+  "description": "Perform an instant scroll on a 40-row vertical list, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row r0\" id=\"row0\">Row 0</div>",
+        "<div class=\"row r1\" id=\"row1\">Row 1</div>",
+        "<div class=\"row r2\" id=\"row2\">Row 2</div>",
+        "<div class=\"row r3\" id=\"row3\">Row 3</div>",
+        "<div class=\"row r4\" id=\"row4\">Row 4</div>",
+        "<div class=\"row r5\" id=\"row5\">Row 5</div>",
+        "<div class=\"row r6\" id=\"row6\">Row 6</div>",
+        "<div class=\"row r7\" id=\"row7\">Row 7</div>",
+        "<div class=\"row r8\" id=\"row8\">Row 8</div>",
+        "<div class=\"row r9\" id=\"row9\">Row 9</div>",
+        "<div class=\"row r10\" id=\"row10\">Row 10</div>",
+        "<div class=\"row r11\" id=\"row11\">Row 11</div>",
+        "<div class=\"row r12\" id=\"row12\">Row 12</div>",
+        "<div class=\"row r13\" id=\"row13\">Row 13</div>",
+        "<div class=\"row r14\" id=\"row14\">Row 14</div>",
+        "<div class=\"row r15\" id=\"row15\">Row 15</div>",
+        "<div class=\"row r16\" id=\"row16\">Row 16</div>",
+        "<div class=\"row r17\" id=\"row17\">Row 17</div>",
+        "<div class=\"row r18\" id=\"row18\">Row 18</div>",
+        "<div class=\"row r19\" id=\"row19\">Row 19</div>",
+        "<div class=\"row r20\" id=\"row20\">Row 20</div>",
+        "<div class=\"row r21\" id=\"row21\">Row 21</div>",
+        "<div class=\"row r22\" id=\"row22\">Row 22</div>",
+        "<div class=\"row r23\" id=\"row23\">Row 23</div>",
+        "<div class=\"row r24\" id=\"row24\">Row 24</div>",
+        "<div class=\"row r25\" id=\"row25\">Row 25</div>",
+        "<div class=\"row r26\" id=\"row26\">Row 26</div>",
+        "<div class=\"row r27\" id=\"row27\">Row 27</div>",
+        "<div class=\"row r28\" id=\"row28\">Row 28</div>",
+        "<div class=\"row r29\" id=\"row29\">Row 29</div>",
+        "<div class=\"row r30\" id=\"row30\">Row 30</div>",
+        "<div class=\"row r31\" id=\"row31\">Row 31</div>",
+        "<div class=\"row r32\" id=\"row32\">Row 32</div>",
+        "<div class=\"row r33\" id=\"row33\">Row 33</div>",
+        "<div class=\"row r34\" id=\"row34\">Row 34</div>",
+        "<div class=\"row r35\" id=\"row35\">Row 35</div>",
+        "<div class=\"row r36\" id=\"row36\">Row 36</div>",
+        "<div class=\"row r37\" id=\"row37\">Row 37</div>",
+        "<div class=\"row r38\" id=\"row38\">Row 38</div>",
+        "<div class=\"row r39\" id=\"row39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 40px; width: 380px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: #dde; border-bottom: 2px solid #335; box-sizing: border-box; }",
+        ".r5, .r15, .r25 { background: #fcc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#list",
+      "x": 0,
+      "y": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 400
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 400
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 5,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll",
+        "gpu_state"
+      ]
+    }
+  ]
+}

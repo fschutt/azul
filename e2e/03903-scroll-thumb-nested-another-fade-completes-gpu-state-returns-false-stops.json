@@ -1,0 +1,119 @@
+{
+  "_source_hash": "19c3262d8f318f07",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container nested inside another scroll container, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
+  "name": "scrollbar_thumb_drag_fade_completes_nested_scroll_19c3262d",
+  "description": "Drag the scrollbar thumb of a scroll container nested inside another scroll container, then assert the scrollbar fade completes and scrollbar_fade_active returns to false so the window stops generating frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "    <div class=\"row a\"></div>",
+        "    <div class=\"row b\"></div>",
+        "  </div>",
+        "  <div id=\"filler\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 200px; height: 150px; overflow: auto; background: white; }",
+        "#filler { width: 200px; height: 600px; background: gray; }",
+        ".row { width: 180px; height: 100px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    }
+  ]
+}

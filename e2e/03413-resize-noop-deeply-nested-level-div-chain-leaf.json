@@ -1,0 +1,113 @@
+{
+  "_source_hash": "634f31d14e665bde",
+  "_source": "[resize/noop] window starts at 800x600 with a deeply nested 12-level div chain with one leaf and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_noop_then_recolour_control_nested_div_chain_634f31d1",
+  "description": "Resize an 800x600 window to 800x600 with a 12-level nested div chain and assert no event pass, no layout pass, no damage and identical pixels; then recolour the leaf via set_node_css_override as a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"l1\" class=\"lvl\">",
+        "<div id=\"l2\" class=\"lvl\">",
+        "<div id=\"l3\" class=\"lvl\">",
+        "<div id=\"l4\" class=\"lvl\">",
+        "<div id=\"l5\" class=\"lvl\">",
+        "<div id=\"l6\" class=\"lvl\">",
+        "<div id=\"l7\" class=\"lvl\">",
+        "<div id=\"l8\" class=\"lvl\">",
+        "<div id=\"l9\" class=\"lvl\">",
+        "<div id=\"l10\" class=\"lvl\">",
+        "<div id=\"l11\" class=\"lvl\">",
+        "<div id=\"l12\" class=\"lvl\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#l1 { width: 800px; height: 600px; background: white; }",
+        ".lvl { padding: 4px; }",
+        "#leaf { width: 100px; height: 100px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

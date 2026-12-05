@@ -1,0 +1,65 @@
+{
+  "_source_hash": "06b5f1a459c29c68",
+  "_source": "[css/paint-only] mount two z-index stacked translucent boxes and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "box_shadow_override_pixel_identity_stacked_translucent_06b5f1a4",
+  "description": "Mount two z-index stacked translucent boxes, change one box's box-shadow from none to 0 0 8px black via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"under\"></div>",
+        "  <div id=\"over\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#under { position: absolute; left: 100px; top: 80px; width: 120px; height: 100px; background: rgba(0, 0, 255, 0.5); z-index: 1; box-shadow: none; }",
+        "#over { position: absolute; left: 160px; top: 120px; width: 120px; height: 100px; background: rgba(255, 0, 0, 0.5); z-index: 2; box-shadow: none; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#under",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

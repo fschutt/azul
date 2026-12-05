@@ -1,0 +1,62 @@
+{
+  "_source_hash": "0dcebfb548680b09",
+  "_source": "[leak/font_chain_cache-control] snapshot the resource counters on an empty window, then mount a contenteditable single-line input and, WITHOUT unmounting it, assert the count of the font chain cache is STRICTLY GREATER than that snapshot — the positive control for the whole font_chain_cache family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "font_chain_cache_grows_contenteditable_input_0dcebfb5",
+  "description": "Snapshot resource counters on an empty window, then mount a contenteditable single-line input without unmounting and assert font_chain_cache is strictly greater than the snapshot (positive control for the font_chain_cache family).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#input { width: 200px; height: 24px; font-family: FakeControlFamilyA, \"Azul Mock Mono\"; font-size: 16px; white-space: nowrap; overflow: hidden; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#input"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "font_chain_cache": "gt"
+    }
+  ]
+}

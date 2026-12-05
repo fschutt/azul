@@ -1,0 +1,94 @@
+{
+  "_source_hash": "f24f6e6b33273bd4",
+  "_source": "[op/resources] drive the accessibility_action debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "accessibility_action_resources_return_to_baseline_button_row_f24f6e6b",
+  "description": "Drive the accessibility_action debug op against a mounted DOM, then assert every resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"btn\" tabindex=\"0\">Press</div>",
+        "  <div id=\"lbl\" class=\"lbl\">Label</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".btn { width: 100px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".lbl { width: 100px; height: 40px; background: green; font-family: \"Azul Mock Wide\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#btn",
+      "action": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#btn",
+      "action": "default"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

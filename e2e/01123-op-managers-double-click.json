@@ -1,0 +1,79 @@
+{
+  "_source_hash": "b4a21d239a4cc8fd",
+  "_source": "[op/managers] drive the double_click debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "double_click_manager_invariants_nested_boxes_b4a21d23",
+  "description": "Drive the double_click debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\">",
+        "    <div id=\"inner\" class=\"in\"></div>",
+        "  </div>",
+        "  <p id=\"label\">Hello world</p>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        ".box { width: 120px; height: 60px; background: blue; }",
+        ".in { width: 40px; height: 20px; background: red; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "double_click",
+      "selector": "#inner"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "double_click",
+      "selector": "#label"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "double_click",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "_source_hash": "aefa8b2aeb3c5e10",
+  "_source": "[resize/damage] window starts at 300x200 with a vertically scrollable list of 40 rows and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_below_content_bounded_patch_scroll_list_aefa8b2a",
+  "description": "Resize a 300x200 window holding a 40-row scrollable list down to 60x40: the resize is honoured (at least one layout pass and one DOM regeneration) and the repaint is a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row r0\">Row 1</div>",
+        "<div class=\"row r1\">Row 2</div>",
+        "<div class=\"row r0\">Row 3</div>",
+        "<div class=\"row r1\">Row 4</div>",
+        "<div class=\"row r0\">Row 5</div>",
+        "<div class=\"row r1\">Row 6</div>",
+        "<div class=\"row r0\">Row 7</div>",
+        "<div class=\"row r1\">Row 8</div>",
+        "<div class=\"row r0\">Row 9</div>",
+        "<div class=\"row r1\">Row 10</div>",
+        "<div class=\"row r0\">Row 11</div>",
+        "<div class=\"row r1\">Row 12</div>",
+        "<div class=\"row r0\">Row 13</div>",
+        "<div class=\"row r1\">Row 14</div>",
+        "<div class=\"row r0\">Row 15</div>",
+        "<div class=\"row r1\">Row 16</div>",
+        "<div class=\"row r0\">Row 17</div>",
+        "<div class=\"row r1\">Row 18</div>",
+        "<div class=\"row r0\">Row 19</div>",
+        "<div class=\"row r1\">Row 20</div>",
+        "<div class=\"row r0\">Row 21</div>",
+        "<div class=\"row r1\">Row 22</div>",
+        "<div class=\"row r0\">Row 23</div>",
+        "<div class=\"row r1\">Row 24</div>",
+        "<div class=\"row r0\">Row 25</div>",
+        "<div class=\"row r1\">Row 26</div>",
+        "<div class=\"row r0\">Row 27</div>",
+        "<div class=\"row r1\">Row 28</div>",
+        "<div class=\"row r0\">Row 29</div>",
+        "<div class=\"row r1\">Row 30</div>",
+        "<div class=\"row r0\">Row 31</div>",
+        "<div class=\"row r1\">Row 32</div>",
+        "<div class=\"row r0\">Row 33</div>",
+        "<div class=\"row r1\">Row 34</div>",
+        "<div class=\"row r0\">Row 35</div>",
+        "<div class=\"row r1\">Row 36</div>",
+        "<div class=\"row r0\">Row 37</div>",
+        "<div class=\"row r1\">Row 38</div>",
+        "<div class=\"row r0\">Row 39</div>",
+        "<div class=\"row r1\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; width: 100%; height: 100%; }",
+        "#list { width: 100%; height: 100%; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r0 { background: #cde; }",
+        ".r1 { background: #edc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

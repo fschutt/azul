@@ -1,0 +1,56 @@
+{
+  "_source_hash": "9fb7c5f8af2cc7ed",
+  "_source": "[css/structural] mount a single grey button with a :hover rule and change its position from static to absolute via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_position_one_layout_zero_regens_button_9fb7c5f8",
+  "description": "Mount a grey button with a :hover rule, override its position from static to absolute, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\">Go</button>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#btn { display: block; width: 100px; height: 40px; background: grey; position: static; }",
+        "#btn:hover { background: darkgrey; }",
+        "#after { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

@@ -115,6 +115,7 @@ impl CodegenOptions {
         let mut rest = args.iter().copied();
         while let Some(arg) = rest.next() {
             match arg {
+                // allow-api-name: `all` is the word of the command line that names the default group (`codegen all`), not an item of the API
                 "all" => {}
                 "--only" => match rest.next() {
                     Some("rust") => options.rust_only = true,
@@ -576,7 +577,7 @@ impl GenerationTargets {
         )?;
 
         // 33. COBOL (GnuCOBOL) bindings — universal-framework showcase.
-        println!("[33/35] Generating COBOL bindings...");
+        println!("[33/35] Generating cobol bindings...");
         Self::write_string(
             super::lang_cobol::generate(ir, &CodegenConfig::c_header())?,
             &codegen_dir.join("azul.cpy"),

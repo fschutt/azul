@@ -1,0 +1,101 @@
+{
+  "_source_hash": "3373ce254aeb2f1d",
+  "_source": "[css/structural] mount a table with 20 rows and 5 columns and change its display from block to none via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "display_none_repaint_covers_changes_table_20x5_3373ce25",
+  "description": "Mount a 20-row, 5-column table, change its display from block to none via set_node_css_override, assert the repaint covers every changed pixel, that the change is structural (it spends a layout pass, and a Full repaint is allowed), and that the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr><td>r0</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r1</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r2</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r3</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r4</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r5</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r6</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r7</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r8</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r9</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r10</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r11</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r12</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r13</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r14</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r15</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r16</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r17</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r18</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>r19</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "table { display: block; width: 320px; background: #3366cc; }",
+        "td { width: 60px; height: 14px; background: #cc3333; font-size: 10px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "td",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

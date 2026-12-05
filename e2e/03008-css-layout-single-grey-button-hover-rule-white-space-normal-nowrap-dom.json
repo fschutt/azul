@@ -1,0 +1,56 @@
+{
+  "_source_hash": "5bb925f591357bd2",
+  "_source": "[css/layout] mount a single grey button with a :hover rule and change its white-space from normal to nowrap via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "white_space_override_spends_one_layout_pass_button_hover_5bb925f5",
+  "description": "Mount a single grey button with a :hover rule, override its white-space from normal to nowrap, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <button id=\"btn\">Click me now please</button>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 60px; background-color: grey; color: black; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: normal; }",
+        "#btn:hover { background-color: darkgrey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

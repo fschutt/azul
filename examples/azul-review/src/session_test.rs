@@ -288,64 +288,6 @@ fn bytes_of(v: &[u8]) -> azul::vec::U8Vec {
     super::bytes(v)
 }
 
-/// Not a check: `cargo test -p AzReview --release -- --ignored --nocapture archive_timing` says what the
-/// archive of a long session costs on the window's thread every time the pen lifts.
-#[test]
-#[ignore = "X-EDGE-C-2: a measurement, not a check (run by hand, see the doc comment)"]
-fn archive_timing() {
-    use std::time::Instant;
-    for (strokes, per) in [(10usize, 300usize), (40, 300), (100, 300)] {
-        let mut s = state();
-        for id in 0..strokes {
-            let mut st = stroke(id as u64 + 1, 0, 0, Semantic::Issue);
-            st.points = (0..per)
-                .map(|i| InkPoint {
-                    x: 140.0 + i as f32 * 1.8,
-                    y: 60.0 + (id % 40) as f32 * 14.0 + 5.0 * (i as f32 / 6.0).sin(),
-                    pressure: 0.55,
-                    tilt_x: 0.0,
-                    tilt_y: 0.0,
-                    t_ms: 0,
-                })
-                .collect();
-            s.strokes.push(st);
-        }
-        s.findings = Vec::new();
-        let clips: Vec<&crate::model::VoiceClip> = Vec::new();
-        let t = Instant::now();
-        let text = session_text(&s, &clips);
-        let text_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let t = Instant::now();
-        let (_, bytes) = archive(&s);
-        let all_ms = t.elapsed().as_secs_f64() * 1000.0;
-        println!(
-            "{strokes} strokes x {per} points = {} points: session.json {} KB in {text_ms:.2} ms, the whole archive {} KB in {all_ms:.2} ms",
-            strokes * per,
-            text.len() / 1024,
-            bytes.len() / 1024
-        );
-    }
-
-    // What a minute of recorded voice does to a save, and what the zip level changes.
-    let mut s = state();
-    let samples: Vec<f32> = (0..48_000 * 60)
-        .map(|i| ((i as f32) * 0.05).sin() * 0.3 + ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.1)
-        .collect();
-    s.clips.push(crate::model::VoiceClip { samples, sample_rate: 48_000, stroke_ids: vec![1] });
-    let clips: Vec<&crate::model::VoiceClip> = s.clips.iter().collect();
-    let t = Instant::now();
-    let wav_bytes = wav(&clips[0].samples, 48_000);
-    println!("one minute of voice: wav {} KB encoded in {:.2} ms", wav_bytes.len() / 1024, t.elapsed().as_secs_f64() * 1000.0);
-    let mut zip = Zip::create();
-    zip.add_file("clip-0.wav", bytes(&wav_bytes));
-    zip.add_file("session.json", bytes(session_text(&s, &clips).as_bytes()));
-    for level in [0u8, 1, 6] {
-        let t = Instant::now();
-        let out = zip.to_bytes_with_level(level);
-        println!("zip level {level}: {} KB in {:.2} ms", out.as_slice().len() / 1024, t.elapsed().as_secs_f64() * 1000.0);
-    }
-}
-
 // ==== What the conversations keep ====
 
 #[test]

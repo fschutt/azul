@@ -1,0 +1,62 @@
+{
+  "_source_hash": "f033a6ea108e6c25",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its visibility from visible to hidden via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "visibility_hidden_override_one_layout_pass_z_stacked_boxes_f033a6ea",
+  "description": "Mount two z-index stacked translucent boxes, switch one from visibility visible to hidden via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\" class=\"box\"></div>",
+        "  <div id=\"high\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 120px; height: 120px; }",
+        "#low { left: 20px; top: 20px; z-index: 1; background-color: rgba(255, 0, 0, 0.5); visibility: visible; }",
+        "#high { left: 70px; top: 70px; z-index: 2; background-color: rgba(0, 0, 255, 0.5); visibility: visible; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#high",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

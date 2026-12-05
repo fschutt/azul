@@ -1,0 +1,110 @@
+{
+  "_source_hash": "23c3f7e059746175",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "scroll_into_view_then_dpi_change_settles_idle_scroller_23c3f7e0",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert after the last step every state machine is idle and the window reaches no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row\" id=\"target\">Target</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".row { width: 280px; height: 60px; flex-shrink: 0; background: lightblue; font-size: 14px; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 192
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 192
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": true
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

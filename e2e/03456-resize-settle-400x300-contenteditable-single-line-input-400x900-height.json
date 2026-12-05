@@ -1,0 +1,88 @@
+{
+  "_source_hash": "9a83aa58834cfd6a",
+  "_source": "[resize/settle] window starts at 400x300 with a contenteditable single-line input and is resized to 400x900 (grow only the height), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_height_grow_settles_contenteditable_input_9a83aa58",
+  "description": "A 400x300 window with a contenteditable single-line input is resized to 400x900; the resize costs at least one layout pass and one DOM regeneration, the window is idle within 6 frames, still reports zero damage 3 frames later, and never trips the event recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 100%; background: white; }",
+        "#input { width: 200px; height: 24px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_resize"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after_resize",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after_resize"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

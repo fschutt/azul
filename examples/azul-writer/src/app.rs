@@ -136,6 +136,9 @@ pub struct AppState {
     pub fonts: Option<FontCacheSnapshot>,
     pub zoom_percent: f32,
     pub view: View,
+    /// Whether the view a person chose last time (`pages::VIEW_KEY`, kept per device) was looked at: once, at the first layout, when
+    /// the window's width is known; it is applied only to a window that holds a sheet.
+    pub view_applied: bool,
     /// The state of the sidebar: the rail (a phone starts there), expanded (a desktop starts so).
     pub sidebar: SidebarState,
     /// Whether the last layout was a phone's (an event handler asks what the layout decided).
@@ -182,6 +185,7 @@ impl AppState {
             fonts: None,
             zoom_percent: 100.0,
             view: View::Flow,
+            view_applied: false,
             sidebar: SidebarState::Rail,
             phone: false,
             form_seen: None,

@@ -1,0 +1,90 @@
+{
+  "_source_hash": "48c8cde03be8c613",
+  "_source": "[css/structural] mount two z-index stacked translucent boxes and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "display_none_stacked_translucent_manager_invariants_48c8cde0",
+  "description": "Mount two z-index stacked translucent boxes, change one's display from block to none via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div class=\"layer\" id=\"low\"></div>",
+        "  <div class=\"layer\" id=\"high\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".layer { position: absolute; display: block; width: 200px; height: 150px; opacity: 0.5; }",
+        "#low { left: 20px; top: 20px; background: red; z-index: 1; }",
+        "#high { left: 80px; top: 60px; background: blue; z-index: 2; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "mgr_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#high",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#high"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#low"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

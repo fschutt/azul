@@ -1,0 +1,155 @@
+{
+  "_source_hash": "7fe4cca595dd0fae",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_tab_switch_select_copy_no_dead_manager_keys_7fe4cca5",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, copy it, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\">A</div><div class=\"tab\" id=\"tab_b\">B</div></div>",
+        "<div id=\"panel\"><div id=\"para_a\">Alpha panel selectable text</div><div id=\"extra_a\">more alpha</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 20px; background: gray; }",
+        ".tab { width: 40px; height: 20px; background: silver; }",
+        "#panel { width: 400px; height: 100px; background: white; }",
+        "#para_a, #para_b { height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab_a\">A</div><div class=\"tab active\" id=\"tab_b\">B</div></div>",
+        "<div id=\"panel\"><div id=\"para_b\">Bravo panel selectable text</div><div id=\"list_b\"><div id=\"item_b1\">one</div><div id=\"item_b2\">two</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 20px; background: gray; }",
+        ".tab { width: 40px; height: 20px; background: silver; }",
+        ".active { background: blue; }",
+        "#panel { width: 400px; height: 100px; background: white; }",
+        "#para_a, #para_b { height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para_b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#para_a"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 4,
+      "y": 30
+    },
+    {
+      "op": "mouse_down",
+      "x": 4,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 30
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

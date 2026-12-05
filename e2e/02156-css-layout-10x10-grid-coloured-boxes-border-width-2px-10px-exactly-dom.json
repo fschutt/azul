@@ -1,0 +1,65 @@
+{
+  "_source_hash": "b54dd5772a04f64f",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its border-width from 2px to 10px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "border_width_one_layout_pass_box_grid_b54dd577",
+  "description": "Mount a 10x10 grid of coloured boxes, change the grid's border-width from 2px to 10px via set_node_css_override, and assert exactly one layout pass with zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c d\"></div><div class=\"c a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: column; width: 220px; background: white; border: 2px solid black; }",
+        ".row { display: flex; flex-direction: row; }",
+        ".c { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: green; }",
+        ".d { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

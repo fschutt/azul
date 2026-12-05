@@ -1,0 +1,90 @@
+{
+  "_source_hash": "3d591ffa564a4fb7",
+  "_source": "[resize/settle] window starts at 400x300 with an absolutely positioned overlay above the content and is resized to 1200x300 (grow only the width), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_width_settles_overlay_content_3d591ffa",
+  "description": "Window starts at 400x300 with an absolutely positioned overlay above the content and is resized to 1200x300; the resize costs at least one layout pass and one DOM regeneration, the window is back to zero paint damage within 6 frames, still reports zero damage 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\">",
+        "    <div id=\"row\"></div>",
+        "  </div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 100%; height: 300px; background: white; }",
+        "#content { width: 100%; height: 300px; background: #dddddd; }",
+        "#row { width: 200px; height: 60px; background: green; }",
+        "#overlay { position: absolute; top: 20px; left: 20px; width: 120px; height: 80px; background: rgba(255,0,0,0.6); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1200
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

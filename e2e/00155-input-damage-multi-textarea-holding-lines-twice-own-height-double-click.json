@@ -1,0 +1,131 @@
+{
+  "_source_hash": "e8c63ff54e91b069",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a double click to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "double_click_damage_sound_tight_contenteditable_textarea_e8c63ff5",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text (twice its height), double click it, and assert the repaint is sound and tight against the pre-event snapshot: changed pixels inside damage, damage-driven buffer equals full repaint, and not a full-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <div>line 01 alpha beta</div>",
+        "    <div>line 02 alpha beta</div>",
+        "    <div>line 03 alpha beta</div>",
+        "    <div>line 04 alpha beta</div>",
+        "    <div>line 05 alpha beta</div>",
+        "    <div>line 06 alpha beta</div>",
+        "    <div>line 07 alpha beta</div>",
+        "    <div>line 08 alpha beta</div>",
+        "    <div>line 09 alpha beta</div>",
+        "    <div>line 10 alpha beta</div>",
+        "    <div>line 11 alpha beta</div>",
+        "    <div>line 12 alpha beta</div>",
+        "    <div>line 13 alpha beta</div>",
+        "    <div>line 14 alpha beta</div>",
+        "    <div>line 15 alpha beta</div>",
+        "    <div>line 16 alpha beta</div>",
+        "    <div>line 17 alpha beta</div>",
+        "    <div>line 18 alpha beta</div>",
+        "    <div>line 19 alpha beta</div>",
+        "    <div>line 20 alpha beta</div>",
+        "    <div>line 21 alpha beta</div>",
+        "    <div>line 22 alpha beta</div>",
+        "    <div>line 23 alpha beta</div>",
+        "    <div>line 24 alpha beta</div>",
+        "    <div>line 25 alpha beta</div>",
+        "    <div>line 26 alpha beta</div>",
+        "    <div>line 27 alpha beta</div>",
+        "    <div>line 28 alpha beta</div>",
+        "    <div>line 29 alpha beta</div>",
+        "    <div>line 30 alpha beta</div>",
+        "    <div>line 31 alpha beta</div>",
+        "    <div>line 32 alpha beta</div>",
+        "    <div>line 33 alpha beta</div>",
+        "    <div>line 34 alpha beta</div>",
+        "    <div>line 35 alpha beta</div>",
+        "    <div>line 36 alpha beta</div>",
+        "    <div>line 37 alpha beta</div>",
+        "    <div>line 38 alpha beta</div>",
+        "    <div>line 39 alpha beta</div>",
+        "    <div>line 40 alpha beta</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; line-height: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "double_click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

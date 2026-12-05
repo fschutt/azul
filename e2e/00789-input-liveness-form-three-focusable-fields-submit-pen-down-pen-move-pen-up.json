@@ -1,0 +1,82 @@
+{
+  "_source_hash": "a4f75f86870e9b99",
+  "_source": "[input/liveness] mount a form with three focusable fields and a submit button and deliver a pen_down / pen_move / pen_up sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "pen_sequence_repaints_patch_form_fields_a4f75f86",
+  "description": "Mount a form with three focusable fields and a submit button, deliver a pen_down/pen_move/pen_up sequence over the first field, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch smaller than half the window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\"></div>",
+        "  <div class=\"submit\" id=\"submit\" tabindex=\"0\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 200px; }",
+        ".field { width: 200px; height: 40px; background: #dddddd; flex-shrink: 0; }",
+        ".field:hover { background: #3355ff; }",
+        ".field:active { background: #ff3355; }",
+        ".field:focus { background: #33cc55; }",
+        ".submit { width: 100px; height: 40px; background: #888888; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 60,
+      "y": 22,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_up",
+      "x": 60,
+      "y": 22
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

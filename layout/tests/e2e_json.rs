@@ -37,7 +37,7 @@
 // legitimately marked as a known failure into a red test, and would report an
 // XPASS as green — the two cases the marker exists to distinguish.
 //
-// Requires the `e2e-server` feature (see the `[[test]]` entry in Cargo.toml).
+// Requires the `e2e-json` feature, which enables `e2e-server` (see the `[[test]]` entry in Cargo.toml).
 // Fixtures are stripped from the published crate by `exclude = ["tests", …]` in
 // `layout/Cargo.toml`; `e2e/` sits outside the crate directory entirely and is
 // therefore not packaged either.
@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 
 use azul_layout::e2e::{
     load_e2e_tests, render_report, run_e2e_test_with_settings, E2eTest, E2eTestResult,
+    ProcessRssScenarioGate,
 };
 
 /// The workspace root — `layout/`'s parent.
@@ -112,11 +113,11 @@ fn run_all_e2e_scenarios() {
     // are independent of directory-iteration order.
     tests.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // Serial on purpose — not for isolation (a scenario owns its `LayoutWindow`,
-    // its `E2eSession` and, since the test clock became thread-scoped, its own
-    // clock; the CLI runner runs the same scenarios fully in parallel), but
-    // because this gate is small and a serial run keeps the report order and any
-    // failure trace trivially reproducible.
+    // Ordinary scenarios run on all cores, like the CLI runner runs them: each owns its `LayoutWindow`, its
+    // `E2eSession` and, since the test clock became thread-scoped, its own clock. A scenario that measures
+    // process RSS instead takes the exclusive side of the gate for its whole run: allocations made by a
+    // concurrent scenario must not be charged to its budget. Indexed result slots keep the report sorted, and
+    // a scenario that panics fails the test as it did when the run was serial.
     //
     // The switches of the process (AZ_E2E_RECORD, AZ_PATCH_VERIFY, the traces, ...) are read HERE,
     // once, by the harness - azul-layout reads no environment - and every scenario's window runs
@@ -124,9 +125,40 @@ fn run_all_e2e_scenarios() {
     let settings = azul_layout::settings::LayoutSettings::from_lookup(&|name: &str| {
         std::env::var(name).ok()
     });
-    let results: Vec<E2eTestResult> = tests
-        .iter()
-        .map(|test| run_e2e_test_with_settings(test, &settings))
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 16);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<E2eTestResult>>> =
+        tests.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let gate = ProcessRssScenarioGate::default();
+    std::thread::scope(|scope| {
+        for n in 0..workers {
+            std::thread::Builder::new()
+                .name(format!("e2e-json-{n}"))
+                // A debug build has big frames: the stack of a test thread (2 MiB) is not what a worker gets.
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(test) = tests.get(i) else {
+                        break;
+                    };
+                    let result = gate.run(test, || run_e2e_test_with_settings(test, &settings));
+                    if let Ok(mut slot) = slots[i].lock() {
+                        *slot = Some(result);
+                    }
+                })
+                .expect("a worker thread can be spawned");
+        }
+    });
+    let results: Vec<E2eTestResult> = slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .ok()
+                .flatten()
+                .expect("every scenario of the list ran")
+        })
         .collect();
 
     let (report, verdict) = render_report(&tests, &results);

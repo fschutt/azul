@@ -1,0 +1,158 @@
+{
+  "_source_hash": "1c6889f63da5d49f",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then focus a contenteditable node and blink the caret, and assert no manager key points at a dead node at any checkpoint",
+  "name": "manager_invariants_hold_across_tab_switch_flex_tabs_1c6889f6",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the interaction on the replacement subtree, then focus a contenteditable and blink the caret, asserting at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "  <div id=\"panel_a\">",
+        "    <div id=\"btn_a\" class=\"btn\">go</div>",
+        "    <div id=\"scroll_a\"><div id=\"tall_a\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".btn { width: 80px; height: 30px; background: blue; }",
+        "#scroll_a { width: 200px; height: 100px; overflow: auto; background: yellow; }",
+        "#tall_a { width: 100px; height: 400px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn_a"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#scroll_a",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "click",
+      "selector": "#btn_a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "  <div id=\"panel_b\">",
+        "    <div id=\"btn_b\" class=\"btn\">go</div>",
+        "    <div id=\"scroll_b\"><div id=\"tall_b\"></div></div>",
+        "    <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".btn { width: 80px; height: 30px; background: red; }",
+        "#scroll_b { width: 200px; height: 100px; overflow: auto; background: yellow; }",
+        "#tall_b { width: 100px; height: 400px; background: purple; }",
+        "#editor { width: 200px; height: 30px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn_b"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#scroll_b",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "click",
+      "selector": "#btn_b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 500
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

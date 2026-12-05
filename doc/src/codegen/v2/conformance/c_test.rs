@@ -132,3 +132,68 @@ fn the_process_wide_byte_count_is_read_after_a_quiet_longer_than_the_font_savers
         "the count must stay unchanged for 250 ms (five polls of the font saver), it is {quiet_ms} ms:\n{body}"
     );
 }
+
+/// The host-invoker declarations must use azul.h's `DLLIMPORT` macro. A bare
+/// `dllimport` is a Windows-only storage class; on Linux and macOS it is an
+/// unknown type name, and the conformance program did not compile there
+/// (AZ_E2E c-cpp, 2026-12-04).
+#[test]
+fn the_host_invoker_declarations_use_the_cross_platform_import_macro() {
+    let (_ir, plan, program) = rendered();
+    assert!(
+        !program.contains("extern dllimport "),
+        "a bare `dllimport` does not compile off Windows:\n{}",
+        program
+            .lines()
+            .filter(|line| line.contains("dllimport"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        !plan.callbacks.is_empty(),
+        "the plan has no callbacks to declare"
+    );
+    for c in &plan.callbacks {
+        let decl = format!(
+            "extern DLLIMPORT {} {}(uint64_t handle);",
+            c_type(&c.wrapper),
+            c.from_handle
+        );
+        assert!(program.contains(&decl), "missing declaration: {decl}");
+    }
+}
+
+/// Every case calls `check(cond, what)`. It is a real function, not a macro:
+/// a macro named `CHECK` and calls named `check` are not the same symbol, and
+/// the c-cpp board failed on all three OSes (run 47303454653).
+#[test]
+fn the_program_defines_the_check_it_calls() {
+    let (_ir, _plan, program) = rendered();
+    assert!(
+        program.contains("static void check(int cond, const char* what)"),
+        "the program calls `check` but does not define it"
+    );
+    assert!(
+        !program.contains("#define CHECK(") && !program.contains("#define check("),
+        "`check` must be the function, not a macro"
+    );
+    assert!(
+        program.contains("    check("),
+        "no `check` call was rendered to test the function against"
+    );
+}
+
+/// `strtol`'s second argument is C's `NULL`. `null` is not a C identifier,
+/// and the generated program did not compile on Ubuntu (run 47303454653).
+#[test]
+fn the_repetition_parser_uses_the_c_null_pointer() {
+    let (_ir, _plan, program) = rendered();
+    assert!(
+        program.contains("strtol(n_env, NULL, 10)"),
+        "the repetition parser does not pass C's NULL"
+    );
+    assert!(
+        !program.contains("strtol(n_env, null, 10)"),
+        "`null` is not a C identifier"
+    );
+}

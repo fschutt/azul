@@ -1,0 +1,70 @@
+{
+  "_source_hash": "7674d4a3d5bddb9f",
+  "_source": "[css/paint-only] mount a red stretched flexbox filling the window and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "border_color_override_damages_then_settles_flex_box_7674d4a3",
+  "description": "Mount a red flexbox filling the window with a 2px red border, change its border-color to blue via set_node_css_override, assert the change produces non-empty damage and pixel change, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#box { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; box-sizing: border-box; background: red; border: 2px solid red; }",
+        "#kid { flex-grow: 1; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

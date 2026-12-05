@@ -1,0 +1,109 @@
+{
+  "_source_hash": "8fdbc2004eedd96f",
+  "_source": "[idle/noop-css] mount a virtual-view list with 5000 virtual rows then apply a set_node_css_override that re-sets font-weight to 400, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override font-weight to 700 in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_font_weight_override_recognised_virtual_view_list_8fdbc200",
+  "description": "Mount a 5000-row virtual-view list, re-set font-weight to the 400 its stylesheet already declares and expect zero layout passes, no paint damage and an identical frame, then override to 700 as a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\">",
+        "  <div id=\"label\">Weighted label text</div>",
+        "  <div id=\"list\" class=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#wrap { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; font-weight: 400; }",
+        "#label { color: black; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: #dde; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#wrap",
+      "property": "font-weight",
+      "value": "400"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#wrap",
+      "property": "font-weight",
+      "value": "700"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

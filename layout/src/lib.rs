@@ -678,6 +678,9 @@ pub mod view_bar;
 /// release), one body for the shells and the e2e runner.
 #[cfg(feature = "text_layout")]
 pub mod input_capture;
+/// Text-selection press anchors and drag autoscroll, shared by shells and the E2E runner.
+#[cfg(feature = "text_layout")]
+pub mod drag_autoscroll;
 /// Where a floating surface (tooltip, menu, popover) opens against its anchor and screen.
 pub mod placement;
 /// Render an icon-registry entry to RGBA pixels, for the system tray.

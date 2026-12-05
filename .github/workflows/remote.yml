@@ -31,6 +31,7 @@ on:
         options:
           - ubuntu-22.04
           - macos-15
+          - macos-15-intel
           - windows-2022
         default: ubuntu-22.04
       command:

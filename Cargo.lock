@@ -384,6 +384,7 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
+ "base64 0.22.1",
  "ctor",
  "pulldown-cmark",
  "serde",
@@ -1702,7 +1703,7 @@ dependencies = [
 
 [[package]]
 name = "azul-core"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "azul-css",
  "ed25519-dalek 2.2.0",
@@ -1722,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "azul-css"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "azul-simplecss",
  "libm",
@@ -1902,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "azul-layout"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "accesskit",
  "accesskit_consumer 0.38.0",
@@ -10556,9 +10557,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -10899,9 +10900,9 @@ dependencies = [
 
 [[package]]
 name = "printpdf"
-version = "0.13.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59188c84413d8fdaf0ca2f3b28a0151bbfa888961be523d314425a594c73e4d5"
+checksum = "169747e0aaf33067fd203998bc2ea01cf4a1c85c40dd3785b2739d6b764f1037"
 dependencies = [
  "allsorts-azul",
  "azul-core",
@@ -11993,9 +11994,9 @@ dependencies = [
 
 [[package]]
 name = "rust-fontconfig"
-version = "5.2.0"
+version = "5.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10876e18461604e1fd5cb10b02d2252cac31f6773fec58000c1e9e9616c93a28"
+checksum = "a995692b2df6d90ff159a516d8bc74d4f0ee3c211a36e0d9f2e62414ca6119cc"
 dependencies = [
  "allsorts-azul",
  "bincode 1.3.3",
@@ -13677,7 +13678,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.52.0",
@@ -14414,7 +14415,7 @@ version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5283634e518fe9e82c7b20520bb4bc209009fd16c82077c802f8111ecbb0117a"
 dependencies = [
- "rand 0.10.3",
+ "rand 0.9.5",
 ]
 
 [[package]]

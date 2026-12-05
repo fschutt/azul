@@ -1,0 +1,62 @@
+{
+  "_source_hash": "83568a8cbb26b078",
+  "_source": "[callback/effect] call CallbackInfo::set_focus_to_node from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_focus_to_node_refreshes_frame_focus_ring_inputs_83568a8c",
+  "description": "Call CallbackInfo::set_focus_to_node from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"field\" tabindex=\"0\">A</div>",
+        "  <div id=\"b\" class=\"field\" tabindex=\"0\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".field { width: 100px; height: 60px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#a"
+    },
+    {
+      "op": "set_focus_to_node",
+      "node_id": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

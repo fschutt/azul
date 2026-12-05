@@ -1,0 +1,53 @@
+{
+  "_source_hash": "ba770fe0133f8769",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its z-index from 0 to 5 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "z_index_override_one_layout_pass_stacked_translucent_ba770fe0",
+  "description": "Mount two z-index stacked translucent boxes, change one box's z-index from 0 to 5 via set_node_css_override, and assert exactly one layout pass with zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"a\" class=\"box a\"></div>",
+        "  <div id=\"b\" class=\"box b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 150px; height: 150px; }",
+        ".a { left: 40px; top: 40px; background: rgba(255, 0, 0, 0.5); z-index: 0; }",
+        ".b { left: 100px; top: 100px; background: rgba(0, 0, 255, 0.5); z-index: 1; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#a",
+      "property": "z-index",
+      "value": "5"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

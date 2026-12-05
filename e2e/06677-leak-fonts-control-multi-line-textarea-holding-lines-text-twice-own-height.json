@@ -1,0 +1,112 @@
+{
+  "_source_hash": "9f2f953cae153dd9",
+  "_source": "[leak/fonts-control] Mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of registered fonts is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_fonts_contenteditable_textarea_9f2f953c",
+  "description": "Mount a 40-line contenteditable textarea twice its own height, snapshot the resource counters while it is live, unmount it, run 3 frames, and assert the registered font count is strictly below the live snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ta\" class=\"ta\" contenteditable=\"true\">",
+        "<div class=\"ln\">line 01 text</div>",
+        "<div class=\"ln\">line 02 text</div>",
+        "<div class=\"ln\">line 03 text</div>",
+        "<div class=\"ln\">line 04 text</div>",
+        "<div class=\"ln\">line 05 text</div>",
+        "<div class=\"ln\">line 06 text</div>",
+        "<div class=\"ln\">line 07 text</div>",
+        "<div class=\"ln\">line 08 text</div>",
+        "<div class=\"ln\">line 09 text</div>",
+        "<div class=\"ln\">line 10 text</div>",
+        "<div class=\"ln\">line 11 text</div>",
+        "<div class=\"ln\">line 12 text</div>",
+        "<div class=\"ln\">line 13 text</div>",
+        "<div class=\"ln\">line 14 text</div>",
+        "<div class=\"ln\">line 15 text</div>",
+        "<div class=\"ln\">line 16 text</div>",
+        "<div class=\"ln\">line 17 text</div>",
+        "<div class=\"ln\">line 18 text</div>",
+        "<div class=\"ln\">line 19 text</div>",
+        "<div class=\"ln\">line 20 text</div>",
+        "<div class=\"ln\">line 21 text</div>",
+        "<div class=\"ln\">line 22 text</div>",
+        "<div class=\"ln\">line 23 text</div>",
+        "<div class=\"ln\">line 24 text</div>",
+        "<div class=\"ln\">line 25 text</div>",
+        "<div class=\"ln\">line 26 text</div>",
+        "<div class=\"ln\">line 27 text</div>",
+        "<div class=\"ln\">line 28 text</div>",
+        "<div class=\"ln\">line 29 text</div>",
+        "<div class=\"ln\">line 30 text</div>",
+        "<div class=\"ln\">line 31 text</div>",
+        "<div class=\"ln\">line 32 text</div>",
+        "<div class=\"ln\">line 33 text</div>",
+        "<div class=\"ln\">line 34 text</div>",
+        "<div class=\"ln\">line 35 text</div>",
+        "<div class=\"ln\">line 36 text</div>",
+        "<div class=\"ln\">line 37 text</div>",
+        "<div class=\"ln\">line 38 text</div>",
+        "<div class=\"ln\">line 39 text</div>",
+        "<div class=\"ln\">line 40 text</div>",
+        "</div>"
+      ],
+      "css": [
+        ".ta { width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        ".ln { height: 10px; line-height: 10px; font-family: \"Azul Mock Mono\"; font-size: 10px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "fonts": "lt"
+    }
+  ]
+}

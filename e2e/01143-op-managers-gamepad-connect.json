@@ -1,0 +1,72 @@
+{
+  "_source_hash": "9a1ee733c90e8b59",
+  "_source": "[op/managers] drive the gamepad_connect debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "gamepad_connect_manager_invariants_basic_dom_9a1ee733",
+  "description": "Drive the gamepad_connect debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 1,
+      "battery": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

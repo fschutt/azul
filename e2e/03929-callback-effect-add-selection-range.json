@@ -1,0 +1,82 @@
+{
+  "_source_hash": "69bbd148aecc32c2",
+  "_source": "[callback/effect] call CallbackInfo::add_selection_range from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "add_selection_range_refreshes_frame_text_paragraph_69bbd148",
+  "description": "Call CallbackInfo::add_selection_range from a click callback on a text paragraph and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"para\" class=\"text\">Hello selectable world</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".text { font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; margin: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "add_selection_range",
+      "node_id": "#para",
+      "range": {
+        "start": {
+          "byte": 0
+        },
+        "end": {
+          "byte": 5
+        }
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

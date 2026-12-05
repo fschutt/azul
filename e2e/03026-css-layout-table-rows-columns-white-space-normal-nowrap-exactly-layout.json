@@ -1,0 +1,85 @@
+{
+  "_source_hash": "fe7660aee037fa24",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its white-space from normal to nowrap via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_white_space_nowrap_one_layout_pass_table_20x5_fe7660ae",
+  "description": "Mount a 20x5 table, change white-space from normal to nowrap via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tbl\">",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "<div class=\"r\"><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div><div class=\"c\">alpha beta gamma delta</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#tbl { display: table; table-layout: fixed; width: 300px; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 12px; background: white; }",
+        ".r { display: table-row; }",
+        ".c { display: table-cell; background: #cde; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".r",
+      "expected": 20
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

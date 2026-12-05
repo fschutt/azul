@@ -1,0 +1,88 @@
+{
+  "_source_hash": "35ffcf54ba3beaa0",
+  "_source": "[leak/fonts-control] snapshot the resource counters on an empty window, then mount a table with 20 rows and 5 columns and, WITHOUT unmounting it, assert the count of registered fonts is STRICTLY GREATER than that snapshot — the positive control for the whole fonts family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "fonts_count_grows_table_20x5_control_35ffcf54",
+  "description": "Snapshot resource counters on an empty window, mount a 20-row, 5-column table with text, and assert the registered font counters are strictly greater than the baseline without unmounting.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr class=\"row\"><td class=\"cell\">r0c0</td><td class=\"cell\">r0c1</td><td class=\"cell\">r0c2</td><td class=\"cell\">r0c3</td><td class=\"cell\">r0c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r1c0</td><td class=\"cell\">r1c1</td><td class=\"cell\">r1c2</td><td class=\"cell\">r1c3</td><td class=\"cell\">r1c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r2c0</td><td class=\"cell\">r2c1</td><td class=\"cell\">r2c2</td><td class=\"cell\">r2c3</td><td class=\"cell\">r2c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r3c0</td><td class=\"cell\">r3c1</td><td class=\"cell\">r3c2</td><td class=\"cell\">r3c3</td><td class=\"cell\">r3c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r4c0</td><td class=\"cell\">r4c1</td><td class=\"cell\">r4c2</td><td class=\"cell\">r4c3</td><td class=\"cell\">r4c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r5c0</td><td class=\"cell\">r5c1</td><td class=\"cell\">r5c2</td><td class=\"cell\">r5c3</td><td class=\"cell\">r5c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r6c0</td><td class=\"cell\">r6c1</td><td class=\"cell\">r6c2</td><td class=\"cell\">r6c3</td><td class=\"cell\">r6c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r7c0</td><td class=\"cell\">r7c1</td><td class=\"cell\">r7c2</td><td class=\"cell\">r7c3</td><td class=\"cell\">r7c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r8c0</td><td class=\"cell\">r8c1</td><td class=\"cell\">r8c2</td><td class=\"cell\">r8c3</td><td class=\"cell\">r8c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r9c0</td><td class=\"cell\">r9c1</td><td class=\"cell\">r9c2</td><td class=\"cell\">r9c3</td><td class=\"cell\">r9c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r10c0</td><td class=\"cell\">r10c1</td><td class=\"cell\">r10c2</td><td class=\"cell\">r10c3</td><td class=\"cell\">r10c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r11c0</td><td class=\"cell\">r11c1</td><td class=\"cell\">r11c2</td><td class=\"cell\">r11c3</td><td class=\"cell\">r11c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r12c0</td><td class=\"cell\">r12c1</td><td class=\"cell\">r12c2</td><td class=\"cell\">r12c3</td><td class=\"cell\">r12c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r13c0</td><td class=\"cell\">r13c1</td><td class=\"cell\">r13c2</td><td class=\"cell\">r13c3</td><td class=\"cell\">r13c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r14c0</td><td class=\"cell\">r14c1</td><td class=\"cell\">r14c2</td><td class=\"cell\">r14c3</td><td class=\"cell\">r14c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r15c0</td><td class=\"cell\">r15c1</td><td class=\"cell\">r15c2</td><td class=\"cell\">r15c3</td><td class=\"cell\">r15c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r16c0</td><td class=\"cell\">r16c1</td><td class=\"cell\">r16c2</td><td class=\"cell\">r16c3</td><td class=\"cell\">r16c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r17c0</td><td class=\"cell\">r17c1</td><td class=\"cell\">r17c2</td><td class=\"cell\">r17c3</td><td class=\"cell\">r17c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r18c0</td><td class=\"cell\">r18c1</td><td class=\"cell\">r18c2</td><td class=\"cell\">r18c3</td><td class=\"cell\">r18c4</td></tr>",
+        "<tr class=\"row\"><td class=\"cell\">r19c0</td><td class=\"cell\">r19c1</td><td class=\"cell\">r19c2</td><td class=\"cell\">r19c3</td><td class=\"cell\">r19c4</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#grid { font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".cell { width: 60px; height: 12px; padding: 0px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "gt",
+      "parsed_fonts": "gt"
+    }
+  ]
+}

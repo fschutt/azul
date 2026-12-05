@@ -1,0 +1,95 @@
+{
+  "_source_hash": "399c43b7b9e96ca6",
+  "_source": "[cross/X10] run a scrollbar-thumb drag on the node's scroll container to completion and assert invariant X10: no manager key refers to a node that no longer exists",
+  "name": "scrollbar_thumb_drag_no_dangling_manager_keys_x10_scroll_container_399c43b7",
+  "description": "Run a scrollbar-thumb drag on a scroll container to completion (down, move, up) and assert cross-manager invariant X10: no manager key refers to a node that no longer exists.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#scroller { width: 200px; height: 100px; overflow-y: scroll; background: white; }",
+        "#tall { width: 150px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

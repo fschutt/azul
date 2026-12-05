@@ -1,0 +1,113 @@
+{
+  "_source_hash": "ae628d585977b3a8",
+  "_source": "[resize/roundtrip] window starts at 800x900 with a clipped overflow:hidden box with content larger than itself, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_clipped_box_ae628d58",
+  "description": "Start at 800x900 with an overflow:hidden box holding larger content, snapshot, resize to 500x600, settle, resize back to 800x900, and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "    <div id=\"kid2\"></div>",
+        "  </div>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 100%; height: 100%; background: white; position: relative; }",
+        "#box { width: 300px; height: 200px; overflow: hidden; background: red; }",
+        "#kid { width: 500px; height: 100px; background: blue; flex-shrink: 0; }",
+        "#kid2 { width: 100px; height: 400px; background: green; flex-shrink: 0; }",
+        "#side { width: 100px; height: 100px; background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "original"
+    }
+  ]
+}

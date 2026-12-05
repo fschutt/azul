@@ -1,0 +1,70 @@
+{
+  "_source_hash": "36e596f073d9bb51",
+  "_source": "[input/liveness] mount a form with three focusable fields and a submit button and deliver a single left click to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "click_focus_field_damage_rects_patch_form_36e596f0",
+  "description": "Mount a form with three focusable fields and a submit button, deliver a single left click to one field, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\">Name</div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\">Email</div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\">Phone</div>",
+        "  <div class=\"btn\" id=\"submit\" tabindex=\"0\">Submit</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; padding: 10px; }",
+        "#form { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field { width: 200px; height: 30px; margin-bottom: 10px; background: #dddddd; border: 2px solid #888888; }",
+        ".field:focus { background: #ffee00; border-color: #cc0000; }",
+        ".btn { width: 100px; height: 30px; background: #2255cc; color: white; }",
+        ".btn:focus { background: #00aa44; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#f2",
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

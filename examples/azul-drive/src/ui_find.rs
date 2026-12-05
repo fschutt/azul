@@ -42,9 +42,10 @@ const COLUMNS: [(&str, f32, Option<Column>); 4] = [
 /// The Status column (where something syncs): its header and width (px).
 const STATUS: (&str, f32) = ("azdrive-find-column-status", 170.0);
 
-/// A result's row: two lines of snippet under the row's height.
+/// A result's row: two lines of snippet under the row's height (the row grows with the system's
+/// text size for its own line, the snippet's line for its own).
 pub(crate) fn row_px(s: &DriveState) -> f32 {
-    s.settings.density.row_px() + 18.0
+    s.row_px() + crate::model::grown(18.0, 1.0, s.text_scale)
 }
 
 /// The width the rows draw in: the columns (each with its padding) and the check boxes'.
@@ -389,10 +390,10 @@ pub(crate) fn header(s: &DriveState, app: &RefAny) -> Dom {
 
 /// The header of a folder's results: its icon, the folders from the drive's root in the
 /// accent, how many results it holds, a rule to the edge.
-pub(crate) fn group_header(text: &str, count: usize) -> Dom {
+pub(crate) fn group_header(text: &str, count: usize, height: f32) -> Dom {
     Dom::create_div()
         .with_class(ids::FIND_GROUP_CLASS)
-        .with_css(format!("height: {}px; {}", crate::listing::HEADER_PX, look::FIND_GROUP))
+        .with_css(format!("height: {height}px; {}", look::FIND_GROUP))
         .with_accessibility_name(AzString::from(text))
         .with_child(Dom::create_icon(AzString::from("folder")).with_css("font-size: 16px; margin-right: 8px;"))
         .with_child(Dom::create_span_with_text(AzString::from(text)))

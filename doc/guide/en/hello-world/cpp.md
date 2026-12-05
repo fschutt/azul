@@ -106,7 +106,7 @@ all six `azul<NN>.hpp`, the `azul.cppm` module and one `hello-world-cpp<NN>.cpp`
 in one download:
 
 ```sh
-curl -LO https://azul.rs/ui/release/$VERSION/azul-cpp-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-cpp-$VERSION.tar.gz
 tar xzf azul-cpp-$VERSION.tar.gz
 ```
 

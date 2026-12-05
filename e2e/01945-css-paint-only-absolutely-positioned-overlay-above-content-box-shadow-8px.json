@@ -1,0 +1,64 @@
+{
+  "_source_hash": "3076fa2019cb990c",
+  "_source": "[css/paint-only] mount an absolutely positioned overlay above the content and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "box_shadow_override_damage_pixel_identity_abs_overlay_3076fa20",
+  "description": "Mount an absolutely positioned overlay above content, change its box-shadow from none to 0 0 8px black via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 300px; height: 200px; background: blue; }",
+        "#overlay { position: absolute; left: 100px; top: 80px; width: 120px; height: 80px; background: yellow; box-shadow: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#overlay",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

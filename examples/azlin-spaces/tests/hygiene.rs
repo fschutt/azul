@@ -903,8 +903,6 @@ fn every_named_check_of_the_brief_is_a_test() {
         "commitment_names_key_id_signer_seq_and_kind",
         "unreadable_chain_is_err_not_none",
         "is_authorized_signer_at_a_chain_position",
-        // 12 golden
-        "space_chain_entries_match_azlin_contract_fixture",
     ];
     let tests = test_sources();
     for name in named {

@@ -947,6 +947,12 @@ pub enum CallbackChange {
     /// This is automatically triggered after text input or cursor movement
     ScrollActiveCursorIntoView,
 
+    /// Report the on-screen keyboard's height (logical px, 0 for none): the debug op `set_keyboard_inset`.
+    ///
+    /// The window stores it as its keyboard inset and reveals the focused node above it, as for a phone's
+    /// shell (`LayoutWindow::set_keyboard_inset`).
+    SetKeyboardInset { height: f32 },
+
     // Create Text Input Event (for Debug API / Programmatic Text Input)
     /// Create a synthetic text input event
     ///
@@ -960,6 +966,26 @@ pub enum CallbackChange {
         /// The text to insert
         text: AzString,
     },
+
+    // Input-method composition (for Debug API / E2E scenarios). The three
+    // steps an IME client reports, applied through the same `LayoutWindow`
+    // calls the platform shells make, so a scenario composes the way a user
+    // with a Japanese or Chinese keyboard does.
+    /// Show `text` as the uncommitted composition (preedit) at the caret. The
+    /// first one opens the composition, later ones replace it; empty text
+    /// cancels. `cursor_begin` / `cursor_end` are byte offsets inside `text`.
+    ImePreedit {
+        text: AzString,
+        cursor_begin: i32,
+        cursor_end: i32,
+    },
+    /// End the composition by committing `text`: the preedit goes away and
+    /// `text` is inserted as typed text is.
+    ImeCommit {
+        text: AzString,
+    },
+    /// End the composition without inserting anything.
+    ImeCancel,
 
     // Wheel Input (for Debug API / E2E scenarios)
     /// Feed a raw wheel / axis delta at the current cursor position through
@@ -1845,11 +1871,28 @@ impl CallbackInfo {
                     // state per frame): the runner MUST yield here, or every
                     // post-click step executes against the pre-click DOM and
                     // the queued states only apply after the test finishes.
-                    CallbackChange::QueueWindowStateSequence { .. }
+                    CallbackChange::QueueWindowStateSequence { .. } |
+                    // The focus: the NEXT step of a scenario types into the node this one
+                    // focused (`focus_node`, then `text_input`: the order the corpus'
+                    // generator is told to write). Applied only after the slice, the focus
+                    // reached the next step a step late and `text_input` found none.
+                    CallbackChange::SetFocusTarget { .. }
                     )
                 })
             })
         }
+    }
+
+    /// Whether this callback has queued ANY change that nothing has applied yet.
+    ///
+    /// A scenario step is a callback of its own, and a shell applies the changes of one callback before the next event's callback runs: so
+    /// what a step queued must reach the window before the next step reads it. The runner yielded only for the relayout kinds
+    /// ([`Self::has_pending_relayout_change`]) and the next step read the state from before a `delete_node`, a `focus_node`, a `set_node_text`
+    /// (`text_input` found no focused node, `get_node_attribute` still answered for a deleted node). Not API: the runner's own bookkeeping.
+    #[cfg(all(feature = "std", feature = "e2e-server"))]
+    #[must_use]
+    pub(crate) fn has_pending_changes(&self) -> bool {
+        unsafe { (*self.changes).lock().is_ok_and(|changes| !changes.is_empty()) }
     }
 
     // Modern Api (using CallbackChange transactions)
@@ -3939,6 +3982,14 @@ impl CallbackInfo {
     /// Scrolls the focused text element's caret into the visible area of its scrollable ancestors.
     pub fn scroll_active_cursor_into_view(&mut self) {
         self.push_change(CallbackChange::ScrollActiveCursorIntoView);
+    }
+
+    /// Report the on-screen keyboard's height (logical px, 0 for none), applied after the callback returns.
+    ///
+    /// Not part of the API: only the e2e dispatcher puts a keyboard up on a window that has none.
+    #[cfg(feature = "e2e-server")]
+    pub(crate) fn report_keyboard_inset(&mut self, height: f32) {
+        self.push_change(CallbackChange::SetKeyboardInset { height });
     }
 
     /// Displays `menu` as a native or DOM popup menu using the position configured on `menu`.
@@ -8537,8 +8588,8 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_redo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
-            .peek_redo(node_id)
-            .map(|op| op.pre_state.text_content.clone())
+            .peek_redo_text(node_id)
+            .map(AzString::from)
     }
 
     // Clipboard Helper Methods
@@ -8709,23 +8760,8 @@ impl CallbackInfo {
     ///
     /// The requested node selection ranges as `SelectionRangeVec` (passed as `SelectionRangeVec`).
     #[must_use]
-    pub fn get_node_selection_ranges(&self, _target: DomNodeId) -> SelectionRangeVec {
-        let layout_window = self.get_layout_window();
-        let ranges: Vec<SelectionRange> = layout_window
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map(|mc| {
-                mc.selections
-                    .iter()
-                    .filter_map(|s| match &s.selection {
-                        Selection::Range(r) => Some(*r),
-                        Selection::Cursor(_) => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        ranges.into()
+    pub fn get_node_selection_ranges(&self, target: DomNodeId) -> SelectionRangeVec {
+        self.get_layout_window().node_selection_ranges(target).into()
     }
 
     /// Returns whether `target` currently has an active text selection (see `has_selection` to check an entire DOM).
@@ -10788,6 +10824,11 @@ mod autotest_generated {
             info.queue_window_state_sequence(FullWindowStateVec::from_vec(vec![
                 FullWindowState::default(),
             ]));
+            assert!(info.has_pending_relayout_change());
+        });
+        // Known-true: a focus change, which the next step reads (`focus_node`, then `text_input`).
+        with_info(node_none(), |info| {
+            info.focus_next();
             assert!(info.has_pending_relayout_change());
         });
         // A relayout change anywhere in the log counts, not just at the head.

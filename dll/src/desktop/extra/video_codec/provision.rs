@@ -614,43 +614,61 @@ pub fn reboot_safety_check(kernel_version: &str) -> RebootSafety {
     }
     #[cfg(target_os = "linux")]
     {
-        let mut reasons = Vec::new();
-        let mut safe = true;
+        reboot_safety_of(
+            kernel_version,
+            root_disk_driver().as_deref(),
+            root_is_encrypted(),
+            &|module| kernel_has_module(kernel_version, module),
+        )
+    }
+}
 
-        match root_disk_driver() {
-            Some(driver) => {
-                if kernel_has_module(kernel_version, &driver) {
-                    reasons.push(format!(
-                        "root-disk driver `{driver}` is in {kernel_version}"
-                    ));
-                } else {
-                    safe = false;
-                    reasons.push(format!(
-                        "MISSING root-disk driver `{driver}` in {kernel_version} — the disk will \
-                         not appear; install linux-modules-extra-{kernel_version}"
-                    ));
-                }
-            }
-            None => reasons.push(String::from(
-                "could not resolve the root disk's driver (check skipped)",
-            )),
-        }
+/// The verdict of [`reboot_safety_check`] on the facts it reads from the machine: the driver of the
+/// storage controller behind `/` (`None`: it could not be resolved), whether `/` is encrypted, and
+/// whether `kernel_version` has a module (`has_module`).
+#[cfg(any(target_os = "linux", test))]
+fn reboot_safety_of(
+    kernel_version: &str,
+    root_driver: Option<&str>,
+    root_encrypted: bool,
+    has_module: &dyn Fn(&str) -> bool,
+) -> RebootSafety {
+    let mut reasons = Vec::new();
+    let mut safe = true;
 
-        if root_is_encrypted() {
-            if kernel_has_module(kernel_version, "dm-crypt") {
-                reasons.push(String::from("dm-crypt present (LUKS root)"));
+    match root_driver {
+        Some(driver) => {
+            if has_module(driver) {
+                reasons.push(format!(
+                    "root-disk driver `{driver}` is in {kernel_version}"
+                ));
             } else {
                 safe = false;
                 reasons.push(format!(
-                    "MISSING dm-crypt in {kernel_version} — encrypted root unreachable"
+                    "MISSING root-disk driver `{driver}` in {kernel_version} — the disk will \
+                     not appear; install linux-modules-extra-{kernel_version}"
                 ));
             }
         }
+        None => reasons.push(String::from(
+            "could not resolve the root disk's driver (check skipped)",
+        )),
+    }
 
-        RebootSafety {
-            safe,
-            detail: reasons.join("; "),
+    if root_encrypted {
+        if has_module("dm-crypt") {
+            reasons.push(String::from("dm-crypt present (LUKS root)"));
+        } else {
+            safe = false;
+            reasons.push(format!(
+                "MISSING dm-crypt in {kernel_version} — encrypted root unreachable"
+            ));
         }
+    }
+
+    RebootSafety {
+        safe,
+        detail: reasons.join("; "),
     }
 }
 
@@ -740,31 +758,37 @@ pub fn newest_installed_kernel() -> Option<String> {
 /// Builds an elevated apt/initramfs repair plan (`linux-modules-extra-<kver>` + `update-initramfs`)
 /// when [`reboot_safety_check`] reports missing root-boot drivers; returns an empty plan if already safe.
 pub fn repair_kernel_plan(kernel_version: &str) -> ProvisionPlan {
-    let safety = reboot_safety_check(kernel_version);
+    repair_plan_for(
+        kernel_version,
+        &reboot_safety_check(kernel_version),
+        cfg!(target_os = "linux") && which("apt-get"),
+    )
+}
+
+/// The plan [`repair_kernel_plan`] makes for `kernel_version` whose reboot safety is `safety`, on a
+/// machine that has `apt-get` or not (`apt`).
+fn repair_plan_for(kernel_version: &str, safety: &RebootSafety, apt: bool) -> ProvisionPlan {
     if safety.safe {
         return ProvisionPlan::none(&format!(
             "{kernel_version} can already reach root ({}); nothing to repair",
             safety.detail
         ));
     }
-    #[cfg(target_os = "linux")]
-    {
-        if which("apt-get") {
-            let extra = format!("linux-modules-extra-{kernel_version}");
-            return ProvisionPlan::from_commands(
-                format!(
-                    "{kernel_version} cannot reach root: {}. Install {extra} (it carries the \
-                     missing driver) and rebuild that kernel's initramfs. Reboot afterwards to \
-                     use the repaired kernel.",
-                    safety.detail
-                ),
-                true, // a reboot is needed to actually run the repaired kernel
-                vec![
-                    ProvisionCommand::new("apt-get", &["install", "-y", extra.as_str()], true),
-                    ProvisionCommand::new("update-initramfs", &["-u", "-k", kernel_version], true),
-                ],
-            );
-        }
+    if apt {
+        let extra = format!("linux-modules-extra-{kernel_version}");
+        return ProvisionPlan::from_commands(
+            format!(
+                "{kernel_version} cannot reach root: {}. Install {extra} (it carries the \
+                 missing driver) and rebuild that kernel's initramfs. Reboot afterwards to \
+                 use the repaired kernel.",
+                safety.detail
+            ),
+            true, // a reboot is needed to actually run the repaired kernel
+            vec![
+                ProvisionCommand::new("apt-get", &["install", "-y", extra.as_str()], true),
+                ProvisionCommand::new("update-initramfs", &["-u", "-k", kernel_version], true),
+            ],
+        );
     }
     ProvisionPlan::none(&format!(
         "no automatic repair available for {kernel_version}: {}",
@@ -1879,24 +1903,33 @@ mod provision_tests {
         assert_eq!(overall_percent(5, 2, 999.0), 100);
     }
 
-    /// Running kernel reaches root (`safe = true`); a missing module tree fails (`safe = false`).
-    #[cfg(target_os = "linux")]
+    /// The kernel can boot when the module set of the target has the driver of the disk behind `/` (and
+    /// `dm-crypt` when `/` is encrypted); a target without one is not safe and says which is missing.
     #[test]
-    #[ignore = "needs a real Linux desktop: inspects /lib/modules + /boot for the running and a \
-                synthetic kernel; minimal CI runners lack that baseline so reboot_safety_check \
-                can't distinguish a bare kernel. Run explicitly."]
-    fn reboot_safety_passes_running_kernel_fails_a_bare_one() {
-        if let Some(kver) = capture("uname", &["-r"]) {
-            let r = reboot_safety_check(&kver);
-            eprintln!("[reboot-safety] {kver}: safe={} — {}", r.safe, r.detail);
-            assert!(r.safe, "running kernel must reach root: {}", r.detail);
-        }
-        let bad = reboot_safety_check("0.0.0-nonexistent-generic");
+    fn a_kernel_reaches_root_when_it_has_the_root_disk_driver_and_dm_crypt_if_encrypted() {
+        let with = |modules: &'static [&'static str]| move |m: &str| modules.contains(&m);
+
+        let ok = reboot_safety_of("6.8.0-1", Some("ahci"), false, &with(&["ahci"]));
+        assert!(ok.safe, "{}", ok.detail);
+        assert!(ok.detail.contains("`ahci` is in 6.8.0-1"), "{}", ok.detail);
+
+        let bare = reboot_safety_of("0.0.0-nonexistent-generic", Some("nvme"), false, &with(&[]));
+        assert!(!bare.safe, "a kernel with no module of the disk must be unsafe: {}", bare.detail);
         assert!(
-            !bad.safe,
-            "a kernel with no module tree must be unsafe: {}",
-            bad.detail
+            bare.detail.contains("MISSING root-disk driver `nvme`")
+                && bare.detail.contains("linux-modules-extra-0.0.0-nonexistent-generic"),
+            "{}",
+            bare.detail
         );
+
+        let luks = reboot_safety_of("6.8.0-1", Some("nvme"), true, &with(&["nvme"]));
+        assert!(!luks.safe && luks.detail.contains("MISSING dm-crypt"), "{}", luks.detail);
+        let luks = reboot_safety_of("6.8.0-1", Some("nvme"), true, &with(&["nvme", "dm-crypt"]));
+        assert!(luks.safe && luks.detail.contains("dm-crypt present"), "{}", luks.detail);
+
+        // A disk whose driver cannot be resolved does not fail the check (it is skipped, and says so).
+        let unknown = reboot_safety_of("6.8.0-1", None, false, &with(&[]));
+        assert!(unknown.safe && unknown.detail.contains("check skipped"), "{}", unknown.detail);
     }
 
     /// The one-call startup check is self-consistent and produces a non-empty
@@ -1920,12 +1953,68 @@ mod provision_tests {
         }
     }
 
-    /// Broken kernels produce an apt/initramfs repair plan; the running kernel needs no repair.
+    /// A kernel that cannot reach root gets an apt/initramfs repair plan (when apt is there); one that can
+    /// needs no repair.
+    #[test]
+    fn repair_plan_targets_modules_extra() {
+        let safe = RebootSafety { safe: true, detail: String::from("fine") };
+        let broken = RebootSafety { safe: false, detail: String::from("MISSING root-disk driver `ahci`") };
+
+        let none = repair_plan_for("6.8.0-1", &safe, true);
+        assert!(!none.possible, "a bootable kernel needs no repair");
+
+        let plan = repair_plan_for("0.0.0-nonexistent-generic", &broken, true);
+        assert!(plan.possible, "a broken kernel on apt should be repairable");
+        let cmds: Vec<&str> = plan.commands.iter().map(|c| c.display.as_str()).collect();
+        let joined = cmds.join(" | ");
+        assert!(
+            joined.contains("linux-modules-extra-0.0.0-nonexistent-generic"),
+            "got: {joined}"
+        );
+        assert!(joined.contains("update-initramfs"), "got: {joined}");
+        assert!(plan.needs_elevation && plan.needs_reboot);
+
+        let no_apt = repair_plan_for("0.0.0-nonexistent-generic", &broken, false);
+        assert!(!no_apt.possible, "no apt, no automatic repair");
+    }
+
+    /// The running kernel reaches root (`safe = true`) on this machine, whose `/lib/modules` is read; a kernel with no
+    /// module tree fails (`safe = false`).
+    ///
+    /// Ignored unless the feature `real-machine-tests` is on: the check names the driver of the storage controller behind `/`
+    /// from sysfs (`root_disk_driver`: the deepest PCI function of the root disk), and a machine that has none - a disk on
+    /// the Hyper-V bus, a container, a network root - skips it and calls every kernel safe (the hermetic `reboot_safety_of`
+    /// tests pin that down). A CI runner is one or the other by the VM it gets (six runners of `ubuntu-22.04`: three with an
+    /// NVMe disk on a PCI function, three with a SCSI disk on the Hyper-V bus), so this test is red on one run in two. Run it
+    /// on a real Linux desktop with
+    /// `cargo test -p azul-dll --lib --features real-machine-tests reboot_safety_passes_running_kernel -- --nocapture`.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "needs a real Linux desktop: depends on apt package metadata + kernel module trees \
-                to build a repair plan; minimal CI runners lack them. Run explicitly."]
-    fn repair_plan_targets_modules_extra() {
+    #[cfg_attr(not(feature = "real-machine-tests"), ignore = "needs a real Linux desktop: a root disk behind a PCI storage controller, which a CI runner has on one run in two")]
+    fn reboot_safety_passes_running_kernel_fails_a_bare_one() {
+        if let Some(kver) = capture("uname", &["-r"]) {
+            let r = reboot_safety_check(&kver);
+            eprintln!("[reboot-safety] {kver}: safe={} — {}", r.safe, r.detail);
+            assert!(r.safe, "running kernel must reach root: {}", r.detail);
+        }
+        let bad = reboot_safety_check("0.0.0-nonexistent-generic");
+        assert!(
+            !bad.safe,
+            "a kernel with no module tree must be unsafe: {}",
+            bad.detail
+        );
+    }
+
+    /// On this machine (its `/lib/modules`, its apt) a broken kernel gets an apt/initramfs repair plan and the running kernel needs no repair.
+    ///
+    /// Ignored unless the feature `real-machine-tests` is on, for the reason of `reboot_safety_passes_running_kernel_fails_a_bare_one`:
+    /// a machine whose root disk has no PCI storage controller gives no verdict about a bare kernel, so no repair plan. Run it on a
+    /// real Linux desktop with
+    /// `cargo test -p azul-dll --lib --features real-machine-tests the_repair_plan_of_this_machine -- --nocapture`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[cfg_attr(not(feature = "real-machine-tests"), ignore = "needs a real Linux desktop: a root disk behind a PCI storage controller, which a CI runner has on one run in two")]
+    fn the_repair_plan_of_this_machine_leaves_its_running_kernel_alone_and_mends_a_bare_one() {
         if let Some(kver) = capture("uname", &["-r"]) {
             assert!(
                 !repair_kernel_plan(&kver).possible,

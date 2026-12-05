@@ -224,6 +224,8 @@ resolve_from_digests() { # $1 channel, $2 digest file -> sets ENTRY_PATH/ENTRY_S
 
 await_published_bytes() { # $1 channel
   local ch="$1" url="$BASE/$ENTRY_PATH" tmp got started deadline
+  # The digest file names the file in the staged site. The archive of the bindings is on the Release.
+  [ "$ch" = bindings ] && url="$(on_release "$(basename "$ENTRY_PATH")")"
   tmp="$(mktemp)"
   started="$(date +%s)"
   deadline=$(( started + FRESHNESS_TIMEOUT ))
@@ -281,6 +283,10 @@ e2e_run() { # $1 label, $2.. command — runs it headless through the counter sc
   note "$label: counter e2e passed"
 }
 rel() { printf '%s/ui/release/%s/%s' "$BASE" "$VERSION" "$1"; }
+# The binding archives sit on the GitHub Release, not on Pages (is_large() in deploy.rs, the LARGE
+# collector in rust.yml). AZUL_RELEASE_BASE points a staging run at another place.
+# The base is read at the call, because main() sets VERSION after this line.
+on_release() { printf '%s/%s' "${AZUL_RELEASE_BASE:-https://github.com/fschutt/azul/releases/download/$VERSION}" "$1"; }
 fetch() { # $1 url [$2 out] — the docs say `curl -O` / `curl -LO`; same thing, failing loudly
   if [ -n "${2:-}" ]; then run curl -fsSL --retry 3 -o "$2" "$1"; else run curl -fsSL --retry 3 -O "$1"; fi \
     || fail "${CHANNEL:-verify}: cannot download $1"
@@ -524,8 +530,9 @@ verify_apt() {
 # The site's Java tab is exactly these four commands. The live mirror served
 # the JAVADOC jar as rs.azul:azul:0.2.0 for weeks (0 .class files; `ls | head
 # -1` picked "-javadoc" before "."), and no check ran the command. This one
-# does, then asserts what the jar must carry for the tab's promise ("nothing
-# native to download"): classes + libazul for all three platforms.
+# does, then asserts what the jars must carry for the tab's promise ("nothing
+# native to download"): classes in azul, and libazul for all three platforms
+# in rs.azul:azul-natives, which azul and azul-kotlin both depend on.
 # --------------------------------------------------------------------------
 verify_maven() {
   need_cmd mvn; need_cmd java
@@ -543,17 +550,20 @@ verify_maven() {
   fi
   local classes; classes="$(unzip -l "$jar" | grep -cE '\.class$')"
   [ "$classes" -gt 1000 ] || fail "maven: rs.azul:azul:$VERSION has $classes .class files — that is not the binding (the javadoc jar again?)"
+  # The natives come with the jar as its dependency, and Maven resolved them for the build above.
+  local njar="$HOME/.m2/repository/rs/azul/azul-natives/$VERSION/azul-natives-$VERSION.jar"
+  [ -s "$njar" ] || fail "maven: mvn reported success but $njar was not resolved from the mirror - rs.azul:azul:$VERSION must depend on rs.azul:azul-natives"
   for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$jar" | grep -q "$native" \
-      || fail "maven: rs.azul:azul:$VERSION carries no $native — the Java/Kotlin/Scala tabs promise the jar bundles every platform's libazul"
+    unzip -l "$njar" | grep -q "$native" \
+      || fail "maven: rs.azul:azul-natives:$VERSION carries no $native — the Java/Kotlin/Scala tabs promise every platform's libazul with the dependencies"
   done
-  note "rs.azul:azul:$VERSION: $classes classes + natives for linux/macos/windows"
+  note "rs.azul:azul:$VERSION: $classes classes, rs.azul:azul-natives:$VERSION: natives for linux/macos/windows"
   [ -s target/hello-world-1.0.0.jar ] || fail "maven: no target/hello-world-1.0.0.jar after 'mvn package'"
   e2e_run "maven" java -jar target/hello-world-1.0.0.jar
   log "maven: the documented pom + 'mvn package' + 'java -jar' run the counter e2e against $BASE/ui/maven"
 
   # The Kotlin tab: pom-kotlin.xml (as pom.xml) + HelloWorld.kt, mvn package,
-  # java -jar, resolving rs.azul:azul-kotlin (the compiled Azul.kt + natives).
+  # java -jar, resolving rs.azul:azul-kotlin (the compiled Azul.kt) and its natives.
   local wk; wk="$(mktemp -d)"; cd "$wk" || fail "maven(kotlin): cannot enter $wk"
   fetch "$(rel pom-kotlin.xml)" pom.xml; fetch "$(rel HelloWorld.kt)"
   sed -i.bak "s#https://azul.rs/ui/maven#$BASE/ui/maven#g" pom.xml && rm -f pom.xml.bak
@@ -563,12 +573,14 @@ verify_maven() {
   [ -s "$kjar" ] || fail "maven(kotlin): mvn reported success but $kjar was not resolved from the mirror"
   local kclasses; kclasses="$(unzip -l "$kjar" | grep -cE '\.class$')"
   [ "$kclasses" -gt 1000 ] || fail "maven(kotlin): rs.azul:azul-kotlin:$VERSION has $kclasses .class files — that is not the binding"
-  for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$kjar" | grep -q "$native" \
-      || fail "maven(kotlin): rs.azul:azul-kotlin:$VERSION carries no $native — the Kotlin tab promises the jar bundles every platform's libazul"
-  done
-  note "rs.azul:azul-kotlin:$VERSION: $kclasses classes + natives for linux/macos/windows"
   [ -s target/hello-world-1.0.0.jar ] || fail "maven(kotlin): no target/hello-world-1.0.0.jar after 'mvn package'"
+  # The Kotlin pom depends on the same natives jar. It was resolved before, so look at the shaded jar:
+  # the one that runs below must carry them.
+  for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
+    unzip -l target/hello-world-1.0.0.jar | grep -q "$native" \
+      || fail "maven(kotlin): the shaded jar of the Kotlin tab carries no $native — rs.azul:azul-kotlin:$VERSION must depend on rs.azul:azul-natives"
+  done
+  note "rs.azul:azul-kotlin:$VERSION: $kclasses classes, the shaded jar carries the natives for linux/macos/windows"
   e2e_run "maven(kotlin)" java -jar target/hello-world-1.0.0.jar
   log "maven(kotlin): the documented pom + 'mvn package' + 'java -jar' run the counter e2e against $BASE/ui/maven"
 }
@@ -605,7 +617,7 @@ PY
   local line key tgz listing p missing n=0
   while IFS= read -r line; do
     key="${line%%	*}"; tgz="azul-$key-$VERSION.tar.gz"
-    fetch "$(rel "$tgz")"
+    fetch "$(on_release "$tgz")"
     listing="$(tar tzf "$tgz")" || fail "bindings: $tgz is not a readable tar.gz"
     missing=""
     for p in $(printf '%s' "${line#*	}" | tr '\t' ' '); do
@@ -621,7 +633,7 @@ PY
     [ -z "$missing" ] || fail "bindings: $tgz lacks what api.json's bundle map promises:$missing"
     n=$((n+1)); note "$tgz: $(printf '%s\n' "$listing" | wc -l | tr -d ' ') files, every mapped path present"
   done <<< "$plan"
-  fetch "$(rel "bindings-$VERSION.tar.gz")"
+  fetch "$(on_release "bindings-$VERSION.tar.gz")"
   listing="$(tar tzf "bindings-$VERSION.tar.gz")" || fail "bindings: bindings-$VERSION.tar.gz is not a readable tar.gz"
   for p in "bindings-$VERSION/api.json" "bindings-$VERSION/azul.h" "bindings-$VERSION/rust/azul-rust-$VERSION/Cargo.toml" "bindings-$VERSION/java/App.java"; do
     printf '%s\n' "$listing" | grep -qx "$p" || fail "bindings: bindings-$VERSION.tar.gz lacks $p"

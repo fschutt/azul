@@ -1,0 +1,88 @@
+{
+  "_source_hash": "31198f7c49359728",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_color_override_pixel_identity_tree_view_31198f7c",
+  "description": "Mount a tree view with expandable nodes, change the border-color of a node's existing 2px solid border from red to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"root-node\">",
+        "      <div class=\"label\">Root</div>",
+        "      <div class=\"children\">",
+        "        <div class=\"node\" id=\"child-a\">",
+        "          <div class=\"label\">Child A</div>",
+        "          <div class=\"children\">",
+        "            <div class=\"node leaf\" id=\"leaf-a1\"><div class=\"label\">Leaf A1</div></div>",
+        "            <div class=\"node leaf\" id=\"leaf-a2\"><div class=\"label\">Leaf A2</div></div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"child-b\">",
+        "          <div class=\"label\">Child B</div>",
+        "          <div class=\"children\">",
+        "            <div class=\"node leaf\" id=\"leaf-b1\"><div class=\"label\">Leaf B1</div></div>",
+        "          </div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 300px; background: #eeeeee; padding: 10px; }",
+        "#tree .node { display: flex; flex-direction: column; width: 260px; margin-left: 0px; }",
+        "#tree .children { margin-left: 20px; display: flex; flex-direction: column; }",
+        "#tree .label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 20px; color: black; }",
+        "#child-a { border: 2px solid red; background: #ddddff; }",
+        "#child-b { border: 2px solid green; background: #ddffdd; }",
+        "#leaf-a1, #leaf-a2, #leaf-b1 { background: #ffffff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#child-a",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

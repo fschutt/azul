@@ -168,7 +168,7 @@ pub(crate) fn open(s: &mut DriveState, drive_id: &str) {
 
 /// The dialog's Restore.
 pub(crate) extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| start(info, app, s))
+    with_state(&mut data, &mut info, start)
 }
 
 fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {

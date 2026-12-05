@@ -161,6 +161,10 @@ azul-srcgate = { path = "../azul-srcgate" }
 [features]
 default = []
 azul = ["dep:azul"]
+# The release gate of the Azlin TLS pins (`trust::release_the_azlin_authorities_are_pinned`, ENT27-M16): a test that is red
+# until the operator has named the issuing authorities, so it is ignored unless this is on. The release procedure runs
+# `cargo test -p azul-storage --lib --features release-gate -- release_`. In no workflow's test line.
+release-gate = []
 # `testing::TempDir` for the apps' tests (a dev-dependency turns it on).
 testing = []
 # A TEST build (the E2E builds): a drive's own options may name the token endpoint its refresh token

@@ -6,13 +6,13 @@
 //! ([`guess`]: `de-DE` is Germany, `pt-BR` Brazil; a language alone guesses nothing), the
 //! buyer confirms or picks another in a searchable list ([`search`]), and the answer is
 //! remembered on this computer only (the settings file; it never leaves it but in a checkout).
-//! Countries no checkout may come from ([`NOT_SERVED`]) are neither listed nor guessed.
+//! Countries no checkout may come from (`NOT_SERVED`) are neither listed nor guessed.
 
 use azul_appkit::l10n;
 
 /// The countries Buy storage lists: ISO 3166-1 alpha-2 (and Kosovo's `XK`), each named in the
 /// resources (`azdrive-country-<code>`) - every country and territory people live in, except
-/// [`NOT_SERVED`].
+/// `NOT_SERVED`.
 pub(crate) const COUNTRIES: &[&str] = &[
     "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AR", "AS", "AT", "AU", "AW", "AX", "AZ", "BA",
     "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT",
@@ -37,6 +37,7 @@ pub(crate) const COUNTRIES: &[&str] = &[
 /// names). They are never listed or guessed; the token server refuses them too
 /// (`blocked_country`), in its own words, which the dialog shows as they are. Embargoes the EU
 /// does not share are not followed: Iran, Syria and Cuba are listed.
+#[cfg(test)]
 pub(crate) const NOT_SERVED: &[&str] = &["BY", "KP", "RU"];
 
 /// Whether `code` (any case) is a country Buy storage lists.
@@ -75,7 +76,7 @@ pub(crate) fn guess(window_locale: &str, var: impl Fn(&str) -> Option<String>) -
     region_of_locale(window_locale).or_else(|| {
         ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
-            .filter_map(|name| var(*name))
+            .filter_map(|name| var(name))
             .find_map(|locale| region_of_locale(&locale))
     })
 }

@@ -780,14 +780,16 @@ fn the_guards_pauses_say_themselves_and_ask_in_azdrives_words() {
     };
 
     let paired = setup();
-    let mut states = SyncStates::default();
-    states.last_pass = Some(1);
-    states.burst = Some(Pause {
-        reason: PauseReason::Encryption,
-        since: 1,
-        changes: 12,
-        files: vec![String::from("docs/a.txt")],
-    });
+    let mut states = SyncStates {
+        last_pass: Some(1),
+        burst: Some(Pause {
+            reason: PauseReason::Encryption,
+            since: 1,
+            changes: 12,
+            files: vec![String::from("docs/a.txt")],
+        }),
+        ..SyncStates::default()
+    };
     let text = sync_view::status_text(&paired, &states, None, false, false, false);
     assert_eq!(text.key, "azdrive-sync-status-encrypted", "{text:?}");
     states.burst = None;
@@ -1049,8 +1051,10 @@ fn a_metered_or_low_data_network_holds_back_files_over_the_auto_download_size() 
 
 #[test]
 fn the_status_line_says_paused_metered_network_while_big_transfers_wait() {
-    let mut states = SyncStates::default();
-    states.last_pass = Some(1);
+    let states = SyncStates {
+        last_pass: Some(1),
+        ..SyncStates::default()
+    };
     let mut paired = setup();
     assert_eq!(
         sync_view::status_text(&paired, &states, None, true, false, true).key,

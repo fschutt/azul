@@ -1,0 +1,143 @@
+{
+  "_source_hash": "0add0eb7a80c36af",
+  "_source": "[mut/css/paint-only] mount a 10x10 grid of coloured boxes and change its opacity from 1.0 to calc(1e308 * 1e308) via set_node_css_override; HOSTILE VALUE: the opacity value set by set_node_css_override `0.4` is replaced by calc(1e308 * 1e308); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_override_hostile_opacity_calc_grid_0add0eb7",
+  "description": "Mount a 10x10 grid of coloured boxes, override its opacity with the hostile value calc(1e308 * 1e308), and assert the window still renders, answers finite rects, settles, keeps manager invariants and handles a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div>",
+        "<div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div>",
+        "<div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div>",
+        "<div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div>",
+        "<div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div>",
+        "<div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div>",
+        "<div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div>",
+        "<div class=\"c r7\"></div><div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div>",
+        "<div class=\"c r8\"></div><div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div>",
+        "<div class=\"c r9\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r5\"></div><div class=\"c r6\"></div><div class=\"c r7\"></div><div class=\"c r8\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 300px; height: 200px; opacity: 1.0; }",
+        ".c { width: 30px; height: 20px; }",
+        ".r0 { background: red; }",
+        ".r1 { background: green; }",
+        ".r2 { background: blue; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }",
+        ".r5 { background: teal; }",
+        ".r6 { background: maroon; }",
+        ".r7 { background: navy; }",
+        ".r8 { background: olive; }",
+        ".r9 { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "opacity",
+      "value": "calc(1e308 * 1e308)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

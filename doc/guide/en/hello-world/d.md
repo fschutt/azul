@@ -56,7 +56,7 @@ curl -O https://azul.rs/ui/release/$VERSION/azul.dll.lib
 Next, download and extract the Azul `dub` package:
 
 ```sh
-curl -LO https://azul.rs/ui/release/$VERSION/azul-d-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-d-$VERSION.tar.gz
 mkdir azul-d && tar xzf azul-d-$VERSION.tar.gz -C azul-d
 ```
 
@@ -96,7 +96,7 @@ If you prefer to compile manually without a package manager, you
 can download the single-file wrapper (`azul.d`) and compile everything directly:
 
 ```sh
-curl -O https://azul.rs/ui/release/$VERSION/azul.d
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul.d
 curl -O https://azul.rs/ui/release/$VERSION/hello-world.d
 
 # macOS

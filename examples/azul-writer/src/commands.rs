@@ -445,6 +445,12 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
         }
         Command::View(view) => {
             st.view = view;
+            // The choice is kept per device, but only a window that holds a sheet makes one: on a phone the page layout cannot be
+            // shown, and a tap on it is no choice to remember.
+            let width = info.get_current_window_state().size.dimensions.width;
+            if crate::pages::holds_a_sheet(width, st.zoom_percent / 100.0) {
+                kit::set_value(&st.kit, info, crate::pages::VIEW_KEY, crate::pages::view_name(view));
+            }
             Update::RefreshDom
         }
         Command::About => {

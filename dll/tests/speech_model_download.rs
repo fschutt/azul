@@ -1,6 +1,7 @@
-//! Manual network test verifying the built-in speech model download against the real host.
+//! Network test verifying the built-in speech model download against the real host.
 //!
-//! Ignored by default (fetches 16.9 MB); checks redirects, ranged download/cancel/resume,
+//! Ignored unless the feature `real-network-tests` is on (it fetches 16.9 MB; run with
+//! `cargo test -p azul-dll --test speech_model_download --features real-network-tests`); checks redirects, ranged download/cancel/resume,
 //! and the pinned byte size and SHA-256 verification.
 
 use std::{
@@ -24,7 +25,7 @@ fn wait(store: &ModelStore, what: &str, done: impl Fn(&azul::desktop::extra::spe
 }
 
 #[test]
-#[ignore = "needs the network: it fetches the 16.9 MB model from huggingface.co (run by hand)"]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs the network: it fetches the 16.9 MB model from huggingface.co")]
 fn the_real_model_is_fetched_stopped_resumed_and_checked_against_its_pin() {
     let dir = std::env::temp_dir().join(format!("azul-speech-model-real-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&dir));

@@ -1,0 +1,164 @@
+{
+  "_source_hash": "c90bea535854ca67",
+  "_source": "[contract/undo] mount a contenteditable div#ed holding \"start\", focus_node #ed, move_cursor_to_document_end, wait_frame, assert can_undo on #ed is false, then select all with primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} + key_up), then text_input \"new\" with a wait_frame after each step, assert can_undo is now true, then press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up) once per edit made (wait_frame after each) and assert get_node_text_content is exactly \"start\" again, can_undo is false and can_redo is true, then press primary+shift+z (modifiers {\"primary\": true, \"shift\": true}) the same number of times and assert the text is byte-identical to what it was before the first undo",
+  "name": "undo_redo_roundtrip_contenteditable_div_c90bea53",
+  "description": "Mount a contenteditable div holding \"start\", select all and type \"new\", then undo once to get \"start\" back (can_undo false, can_redo true), and redo once to get a byte-identical \"new\".",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">start</div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "new"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "new"
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "start"
+    },
+    {
+      "op": "can_undo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "can_redo",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "key_down",
+      "key": "z",
+      "modifiers": {
+        "primary": true,
+        "shift": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "z",
+      "modifiers": {
+        "primary": true,
+        "shift": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "new"
+    }
+  ]
+}

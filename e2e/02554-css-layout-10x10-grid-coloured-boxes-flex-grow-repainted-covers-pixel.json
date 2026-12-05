@@ -1,0 +1,79 @@
+{
+  "_source_hash": "d303b770f14eb449",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_repaints_sound_grid_10x10_d303b770",
+  "description": "Mount a 10x10 grid of coloured boxes, override one box's flex-grow from 0 to 1, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"box\" id=\"target\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div></div>",
+        "<div class=\"row\"><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div></div>",
+        "<div class=\"row\"><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div></div>",
+        "<div class=\"row\"><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div></div>",
+        "<div class=\"row\"><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div></div>",
+        "<div class=\"row\"><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div></div>",
+        "<div class=\"row\"><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div></div>",
+        "<div class=\"row\"><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div></div>",
+        "<div class=\"row\"><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div></div>",
+        "<div class=\"row\"><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div><div class=\"box p\"></div><div class=\"box q\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { width: 400px; height: 200px; background: #dddddd; display: flex; flex-direction: column; }",
+        ".row { display: flex; flex-direction: row; width: 400px; height: 20px; }",
+        ".box { width: 20px; height: 20px; flex-grow: 0; flex-shrink: 0; }",
+        ".p { background: blue; }",
+        ".q { background: green; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

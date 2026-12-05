@@ -416,6 +416,29 @@ pub(crate) fn has_destructor(class_name: &str, ir: &CodegenIR) -> bool {
         .any(|f| f.class_name == class_name && f.kind == FunctionKind::Delete)
 }
 
+/// Is `name` a top-level type name of the generated Go package?
+///
+/// `types.go` declares the bare name of every enum, type alias and callback
+/// typedef, and of every struct (as an alias, or as the wrapper that
+/// `wrappers.go` emits). `AzulError` comes from `emit_optional_helpers`.
+fn is_emitted_type_name(name: &str, ir: &CodegenIR, config: &CodegenConfig) -> bool {
+    if name == "AzulError" {
+        return true;
+    }
+    ir.enums
+        .iter()
+        .any(|e| config.should_include_type(&e.name) && sanitize_identifier(&e.name) == name)
+        || ir.structs
+            .iter()
+            .any(|s| config.should_include_type(&s.name) && sanitize_identifier(&s.name) == name)
+        || ir.type_aliases
+            .iter()
+            .any(|t| config.should_include_type(&t.name) && sanitize_identifier(&t.name) == name)
+        || ir.callback_typedefs
+            .iter()
+            .any(|c| config.should_include_type(&c.name) && sanitize_identifier(&c.name) == name)
+}
+
 // ============================================================================
 // Wrapper struct emission
 // ============================================================================
@@ -894,13 +917,23 @@ fn emit_static_factory(
     has_delete: bool,
 ) {
     // `new` becomes `New<Type>` so users write `azul.NewApp(...)`.
-    let method_label = if f.method_name == "new" {
+    let mut method_label = if f.method_name == "new" {
         go_name.to_string()
     } else {
         // `default` -> `Default`, `from_string` -> `FromString`, etc.
         let pascal = idiomatic_method_name(&f.method_name);
         format!("{}{}", go_name, pascal)
     };
+
+    // A class+method label can be a type name: `Keyring::support` produced
+    // `KeyringSupport`, which `types.go` already declares as the alias of the
+    // `KeyringSupport` enum, and the Go compiler rejected the package
+    // (`KeyringSupport redeclared`, AZ_E2E scripting-b, 2026-12-04). Go has
+    // one file-wide namespace, so a free function must not take a type's
+    // name. `Fn` marks the free-function form; loop in case that is a type too.
+    while method_label != go_name && is_emitted_type_name(&method_label, ir, config) {
+        method_label.push_str("Fn");
+    }
 
     for d in &f.doc {
         b.line(&format!("// {}", d));
@@ -1449,11 +1482,61 @@ fn emit_enum_trait_methods(b: &mut CodeBuilder, ir: &CodegenIR, config: &Codegen
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::ir::{EnumVariantDef, EnumVariantKind};
     use super::super::super::lang_csharp::wrappers::tests::field_fixture_ir;
+    use super::super::types::tests::{plain_enum, plain_struct};
     use super::*;
 
     fn gen() -> String {
         generate(&field_fixture_ir(), &CodegenConfig::c_header()).expect("wrappers.go")
+    }
+
+    /// `Keyring::support` (a static method) is labelled `KeyringSupport` by the
+    /// class+method rule, which is already the enum alias `types.go` declares.
+    /// Go has one namespace, so the package did not compile (AZ_E2E
+    /// scripting-b, 2026-12-04). The free function gets an `Fn` suffix instead.
+    #[test]
+    fn a_static_factory_does_not_take_a_type_name() {
+        let mut ir = CodegenIR::new();
+        ir.enums.push(plain_enum(
+            "KeyringSupport",
+            "C",
+            vec![EnumVariantDef {
+                name: "Hardware".into(),
+                doc: None,
+                kind: EnumVariantKind::Unit,
+            }],
+        ));
+        ir.structs.push(plain_struct("Keyring", vec![]));
+        ir.functions.push(FunctionDef {
+            c_name: "AzKeyring_support".into(),
+            class_name: "Keyring".into(),
+            method_name: "support".into(),
+            kind: FunctionKind::StaticMethod,
+            args: vec![],
+            return_type: Some("KeyringSupport".into()),
+            fn_body: Some("body".into()),
+            doc: vec![],
+            is_const: false,
+            is_unsafe: false,
+        });
+
+        let config = CodegenConfig::c_header();
+        let types = super::super::types::generate(&ir, &config).expect("types.go");
+        let wrappers = generate(&ir, &config).expect("wrappers.go");
+
+        assert!(
+            types.contains("type KeyringSupport = AzKeyringSupport"),
+            "the enum alias is declared:\n{types}"
+        );
+        assert!(
+            !wrappers.contains("func KeyringSupport("),
+            "a free function took the enum's name:\n{wrappers}"
+        );
+        assert!(
+            wrappers.contains("func KeyringSupportFn("),
+            "the colliding free function is renamed:\n{wrappers}"
+        );
     }
 
     /// The text of `func (self *<recv>) <name>(` up to its closing brace.

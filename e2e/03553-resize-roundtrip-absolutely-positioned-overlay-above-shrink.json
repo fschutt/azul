@@ -1,0 +1,112 @@
+{
+  "_source_hash": "5ee6bfae8aa507d1",
+  "_source": "[resize/roundtrip] window starts at 800x900 with an absolutely positioned overlay above the content, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_pixel_identical_abs_overlay_5ee6bfae",
+  "description": "Window starts at 800x900 with an absolutely positioned overlay above the content; snapshot, resize to 500x600, settle, resize back to 800x900 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"content\">",
+        "    <div id=\"row\">",
+        "      <div class=\"cell\" id=\"c1\"></div>",
+        "      <div class=\"cell\" id=\"c2\"></div>",
+        "      <div class=\"cell\" id=\"c3\"></div>",
+        "    </div>",
+        "    <p id=\"label\">Resize roundtrip content</p>",
+        "  </div>",
+        "  <div id=\"overlay\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#page { position: relative; width: 100%; height: 100%; background: white; }",
+        "#content { width: 100%; height: 100%; background: #eeeeee; }",
+        "#row { display: flex; flex-direction: row; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }",
+        "#c1 { width: 120px; height: 80px; background: blue; }",
+        "#c2 { width: 120px; height: 80px; background: green; }",
+        "#c3 { width: 120px; height: 80px; background: orange; }",
+        "#overlay { position: absolute; left: 40px; top: 30px; width: 200px; height: 150px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "original",
+      "threshold": 0
+    }
+  ]
+}

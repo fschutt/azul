@@ -17,7 +17,9 @@
 //! frame-report reset generation) and its own `E2eSession`, and it starts by
 //! resetting the E2E test clock, which is scoped to the running THREAD
 //! (`azul_core::task`). Rayon runs a scenario's closure start-to-finish on one
-//! worker, so `tick_ms` moves that scenario's clock and no other's.
+//! worker, so `tick_ms` moves that scenario's clock and no other's. A scenario
+//! asserting process-RSS growth is the exception: it runs exclusively, since a
+//! concurrent window's allocations would otherwise appear in its measurement.
 //!
 //! `AZ_E2E` itself is unchanged — this is an additional front-end over the same
 //! runner, not a replacement.
@@ -26,7 +28,10 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context};
 use azul_layout::{
-    e2e::{load_e2e_tests, render_report, run_e2e_test_with_settings, E2eTest, E2eTestResult},
+    e2e::{
+        load_e2e_tests, render_report, run_e2e_test_with_settings, E2eStepResult, E2eTest,
+        E2eTestResult, ProcessRssScenarioGate,
+    },
     settings::LayoutSettings,
 };
 use rayon::prelude::*;
@@ -151,12 +156,14 @@ pub fn run_tests_in_order(
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
     });
 
-    // Every scenario runs in parallel: each owns its `LayoutWindow` (mount
+    // Ordinary scenarios run in parallel: each owns its `LayoutWindow` (mount
     // override, E2E scratch, frame-report reset generation), its `E2eSession`
     // and - since the test clock became thread-scoped and `run_e2e_test` resets
-    // it - its own clock. Rayon never migrates a running closure, so a scenario
-    // stays on the worker whose clock it is ticking. `collect` on an indexed
+    // it - its own clock. Process-RSS scenarios take the exclusive gate, so no
+    // other scenario can allocate between their baseline and final assertion.
+    // Rayon never migrates a running closure, and `collect` on an indexed
     // parallel iterator keeps the input order.
+    let gate = ProcessRssScenarioGate::default();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .thread_name(|i| format!("e2e-{i}"))
@@ -165,9 +172,49 @@ pub fn run_tests_in_order(
     Ok(pool.install(|| {
         tests
             .par_iter()
-            .map(|test| run_e2e_test_with_settings(test, layout))
+            .map(|test| gate.run(test, || run_caught(test, layout)))
             .collect::<Vec<_>>()
     }))
+}
+
+/// Run one scenario; an engine panic is that scenario's red result, not the
+/// end of the run. Only a build that unwinds can catch one: under the release
+/// profile's `panic = "abort"` the process still ends, so run a corpus that
+/// hunts for panics with `--profile e2e-unwind`.
+fn run_caught(test: &E2eTest, layout: &LayoutSettings) -> E2eTestResult {
+    let run = std::panic::AssertUnwindSafe(|| run_e2e_test_with_settings(test, layout));
+    match std::panic::catch_unwind(run) {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic with no message".to_string());
+            E2eTestResult {
+                name: test.name.clone(),
+                status: "fail".to_string(),
+                skip_reason: None,
+                duration_ms: 0,
+                step_count: test.steps.len(),
+                steps_passed: 0,
+                steps_failed: 1,
+                steps: vec![E2eStepResult {
+                    step_index: 0,
+                    op: "panic".to_string(),
+                    status: "fail".to_string(),
+                    duration_ms: 0,
+                    logs: Vec::new(),
+                    screenshot: None,
+                    error: Some(format!(
+                        "the engine panicked (its location is on stderr): {message}"
+                    )),
+                    response: None,
+                }],
+                final_screenshot: None,
+            }
+        }
+    }
 }
 
 /// Run `tests` in parallel on `jobs` threads (`None` = available parallelism)

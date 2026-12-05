@@ -1,0 +1,194 @@
+{
+  "_source_hash": "e1f95ca2d8d5a5d0",
+  "_source": "[input/over-invalidation] mount a 10x10 grid of coloured boxes and deliver a single left click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "click_no_overinvalidation_grid_10x10_e1f95ca2",
+  "description": "Mount a 10x10 grid of coloured boxes, deliver one left click that changes nothing, assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a box via set_node_css_override as a positive control that produces damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"cell\" id=\"c0\"></div>",
+        "<div class=\"cell\" id=\"c1\"></div>",
+        "<div class=\"cell\" id=\"c2\"></div>",
+        "<div class=\"cell\" id=\"c3\"></div>",
+        "<div class=\"cell\" id=\"c4\"></div>",
+        "<div class=\"cell\" id=\"c5\"></div>",
+        "<div class=\"cell\" id=\"c6\"></div>",
+        "<div class=\"cell\" id=\"c7\"></div>",
+        "<div class=\"cell\" id=\"c8\"></div>",
+        "<div class=\"cell\" id=\"c9\"></div>",
+        "<div class=\"cell\" id=\"c10\"></div>",
+        "<div class=\"cell\" id=\"c11\"></div>",
+        "<div class=\"cell\" id=\"c12\"></div>",
+        "<div class=\"cell\" id=\"c13\"></div>",
+        "<div class=\"cell\" id=\"c14\"></div>",
+        "<div class=\"cell\" id=\"c15\"></div>",
+        "<div class=\"cell\" id=\"c16\"></div>",
+        "<div class=\"cell\" id=\"c17\"></div>",
+        "<div class=\"cell\" id=\"c18\"></div>",
+        "<div class=\"cell\" id=\"c19\"></div>",
+        "<div class=\"cell\" id=\"c20\"></div>",
+        "<div class=\"cell\" id=\"c21\"></div>",
+        "<div class=\"cell\" id=\"c22\"></div>",
+        "<div class=\"cell\" id=\"c23\"></div>",
+        "<div class=\"cell\" id=\"c24\"></div>",
+        "<div class=\"cell\" id=\"c25\"></div>",
+        "<div class=\"cell\" id=\"c26\"></div>",
+        "<div class=\"cell\" id=\"c27\"></div>",
+        "<div class=\"cell\" id=\"c28\"></div>",
+        "<div class=\"cell\" id=\"c29\"></div>",
+        "<div class=\"cell\" id=\"c30\"></div>",
+        "<div class=\"cell\" id=\"c31\"></div>",
+        "<div class=\"cell\" id=\"c32\"></div>",
+        "<div class=\"cell\" id=\"c33\"></div>",
+        "<div class=\"cell\" id=\"c34\"></div>",
+        "<div class=\"cell\" id=\"c35\"></div>",
+        "<div class=\"cell\" id=\"c36\"></div>",
+        "<div class=\"cell\" id=\"c37\"></div>",
+        "<div class=\"cell\" id=\"c38\"></div>",
+        "<div class=\"cell\" id=\"c39\"></div>",
+        "<div class=\"cell\" id=\"c40\"></div>",
+        "<div class=\"cell\" id=\"c41\"></div>",
+        "<div class=\"cell\" id=\"c42\"></div>",
+        "<div class=\"cell\" id=\"c43\"></div>",
+        "<div class=\"cell\" id=\"c44\"></div>",
+        "<div class=\"cell\" id=\"c45\"></div>",
+        "<div class=\"cell\" id=\"c46\"></div>",
+        "<div class=\"cell\" id=\"c47\"></div>",
+        "<div class=\"cell\" id=\"c48\"></div>",
+        "<div class=\"cell\" id=\"c49\"></div>",
+        "<div class=\"cell\" id=\"c50\"></div>",
+        "<div class=\"cell\" id=\"c51\"></div>",
+        "<div class=\"cell\" id=\"c52\"></div>",
+        "<div class=\"cell\" id=\"c53\"></div>",
+        "<div class=\"cell\" id=\"c54\"></div>",
+        "<div class=\"cell\" id=\"c55\"></div>",
+        "<div class=\"cell\" id=\"c56\"></div>",
+        "<div class=\"cell\" id=\"c57\"></div>",
+        "<div class=\"cell\" id=\"c58\"></div>",
+        "<div class=\"cell\" id=\"c59\"></div>",
+        "<div class=\"cell\" id=\"c60\"></div>",
+        "<div class=\"cell\" id=\"c61\"></div>",
+        "<div class=\"cell\" id=\"c62\"></div>",
+        "<div class=\"cell\" id=\"c63\"></div>",
+        "<div class=\"cell\" id=\"c64\"></div>",
+        "<div class=\"cell\" id=\"c65\"></div>",
+        "<div class=\"cell\" id=\"c66\"></div>",
+        "<div class=\"cell\" id=\"c67\"></div>",
+        "<div class=\"cell\" id=\"c68\"></div>",
+        "<div class=\"cell\" id=\"c69\"></div>",
+        "<div class=\"cell\" id=\"c70\"></div>",
+        "<div class=\"cell\" id=\"c71\"></div>",
+        "<div class=\"cell\" id=\"c72\"></div>",
+        "<div class=\"cell\" id=\"c73\"></div>",
+        "<div class=\"cell\" id=\"c74\"></div>",
+        "<div class=\"cell\" id=\"c75\"></div>",
+        "<div class=\"cell\" id=\"c76\"></div>",
+        "<div class=\"cell\" id=\"c77\"></div>",
+        "<div class=\"cell\" id=\"c78\"></div>",
+        "<div class=\"cell\" id=\"c79\"></div>",
+        "<div class=\"cell\" id=\"c80\"></div>",
+        "<div class=\"cell\" id=\"c81\"></div>",
+        "<div class=\"cell\" id=\"c82\"></div>",
+        "<div class=\"cell\" id=\"c83\"></div>",
+        "<div class=\"cell\" id=\"c84\"></div>",
+        "<div class=\"cell\" id=\"c85\"></div>",
+        "<div class=\"cell\" id=\"c86\"></div>",
+        "<div class=\"cell\" id=\"c87\"></div>",
+        "<div class=\"cell\" id=\"c88\"></div>",
+        "<div class=\"cell\" id=\"c89\"></div>",
+        "<div class=\"cell\" id=\"c90\"></div>",
+        "<div class=\"cell\" id=\"c91\"></div>",
+        "<div class=\"cell\" id=\"c92\"></div>",
+        "<div class=\"cell\" id=\"c93\"></div>",
+        "<div class=\"cell\" id=\"c94\"></div>",
+        "<div class=\"cell\" id=\"c95\"></div>",
+        "<div class=\"cell\" id=\"c96\"></div>",
+        "<div class=\"cell\" id=\"c97\"></div>",
+        "<div class=\"cell\" id=\"c98\"></div>",
+        "<div class=\"cell\" id=\"c99\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 400px; height: 300px; background: white; }",
+        ".cell { width: 40px; height: 30px; background: blue; }",
+        "#c0 { background: green; }",
+        "#c11 { background: orange; }",
+        "#c22 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "x": 200,
+      "y": 150,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c55",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

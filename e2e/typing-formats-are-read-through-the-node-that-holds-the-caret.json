@@ -1,0 +1,103 @@
+{
+  "name": "typing_formats_are_read_and_toggled_through_the_node_that_holds_the_caret",
+  "description": "The pending format of a caret is read, and a format toggled, through any node that holds the text the caret is in: the editing host, a node around the text (the span a click names), a node above the host. Only the host and the block were taken: through the span the engine answered that there was no caret (null), and a toggle through it did not happen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"ed\" contenteditable=\"true\"><span id=\"txt\">Hello</span></div>",
+        "  <div id=\"other\">Elsewhere</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#ed { width: 300px; height: 40px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_typing_formats",
+      "node": "#txt"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "bold: false"
+    },
+    {
+      "op": "toggle_text_format",
+      "host": "#txt",
+      "format": "bold"
+    },
+    {
+      "op": "get_typing_formats",
+      "node": "#txt"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "bold: true"
+    },
+    {
+      "op": "get_typing_formats",
+      "node": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "bold: true"
+    },
+    {
+      "op": "get_typing_formats",
+      "node": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "bold: true"
+    },
+    {
+      "op": "toggle_text_format",
+      "host": "#ed",
+      "format": "italic"
+    },
+    {
+      "op": "get_typing_formats",
+      "node": "#txt"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "italic: true"
+    },
+    {
+      "op": "get_typing_formats",
+      "node": "#other"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    }
+  ]
+}

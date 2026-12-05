@@ -630,16 +630,17 @@ extern "C" fn on_deck_picked(mut data: RefAny, mut info: CallbackInfo, result: R
 }
 
 /// File > Export: a copy of the shown deck as `<title>.show` in `show/exports/`, the file another
-/// AzShow opens.
+/// AzShow opens: the deck's JSON and the pictures it uses (the storage thread reads them from the
+/// deck's folder).
 pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
     sync_editing(s, info);
     let Some(ed) = s.editor() else {
         return Update::DoNothing;
     };
     let name = export_name(&ed.deck.title, "show");
-    let bytes = ed.deck.to_json().into_bytes();
+    let deck = Box::new(ed.deck.clone());
     s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
-    spawn(info, app, s, Job::Export { name, bytes });
+    spawn(info, app, s, Job::ExportDeck { name, deck });
     Update::RefreshDom
 }
 

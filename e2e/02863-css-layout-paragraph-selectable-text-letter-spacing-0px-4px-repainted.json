@@ -1,0 +1,65 @@
+{
+  "_source_hash": "2f7693e6769c33fe",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "letter_spacing_override_damage_sound_paragraph_2f7693e6",
+  "description": "Mount a paragraph of selectable text, change its letter-spacing from 0px to 4px via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\">The quick brown fox jumps over the lazy dog</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { margin: 10px; width: 300px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; letter-spacing: 0px; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#para",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

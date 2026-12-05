@@ -1,0 +1,107 @@
+{
+  "_source_hash": "973ff9522e552292",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "opacity_override_damages_then_settles_tree_view_973ff952",
+  "description": "Mount a tree view with expandable nodes, change its opacity from 1.0 to 0.4 via set_node_css_override, assert the change produces non-empty damage and pixels change, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">",
+        "      <div class=\"label\" id=\"l1\">Root</div>",
+        "      <div class=\"children\">",
+        "        <div class=\"node\" id=\"n2\">",
+        "          <div class=\"label\" id=\"l2\">Child A</div>",
+        "          <div class=\"children\">",
+        "            <div class=\"leaf\" id=\"n3\">Leaf 1</div>",
+        "            <div class=\"leaf\" id=\"n4\">Leaf 2</div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"leaf\" id=\"n5\">Child B</div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 300px; height: 200px; background: blue; opacity: 1.0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tree .label { height: 24px; background: #204080; color: white; }",
+        "#tree .children { margin-left: 20px; }",
+        "#tree .leaf { height: 20px; background: #cc3333; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

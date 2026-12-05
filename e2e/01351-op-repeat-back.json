@@ -1,0 +1,89 @@
+{
+  "_source_hash": "48f1c594d868626f",
+  "_source": "[op/repeat] drive the back debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "back_op_repeated_settles_simple_dom_48f1c594",
+  "description": "Mount a simple DOM, issue the back op 50 times in a row, and assert no resource counter grows and the frame still settles to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Alpha</div>",
+        "  <div class=\"box\" id=\"b\">Beta</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; font-family: \"Azul Mock Mono\"; }",
+        ".box { width: 100px; height: 40px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "back",
+      "repeat": 50,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 50,
+      "max_dom_regens": 50
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "le",
+      "font_hash_map": "le",
+      "images": "le",
+      "image_key_map": "le",
+      "parsed_fonts": "le",
+      "font_hash_to_families": "le",
+      "font_chain_cache": "le"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

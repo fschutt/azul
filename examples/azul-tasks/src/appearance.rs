@@ -88,10 +88,10 @@ mod tests {
             ..Args::default()
         };
         assert_eq!(effective(&system, &saved), (Theme::Flora, ModePref::System));
-        // A first run: flat, following the system.
+        // A first run: the kit's default theme, following the system.
         assert_eq!(
             effective(&Args::default(), &AppSettings::default()),
-            (Theme::Flat, ModePref::System)
+            (Theme::Flora, ModePref::System)
         );
     }
 

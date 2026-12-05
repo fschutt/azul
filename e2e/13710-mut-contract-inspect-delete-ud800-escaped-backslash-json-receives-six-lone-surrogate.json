@@ -1,0 +1,150 @@
+{
+  "_source_hash": "7dff8ee3579d18d4",
+  "_source": "[mut/contract/inspect-delete] mount a contenteditable div#ed holding \"\\\\uD800\", focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 10}, wait_frame, call inspect_backspace on #ed and keep the range and text it predicts, then call delete_backward {\"target\": \"#ed\"}, wait_frame; HOSTILE VALUE: the text `\"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\"` is replaced by \"\\\\uD800\" (an escaped backslash in the JSON, so the engine receives the six characters of a lone surrogate escape; JSON cannot carry a real lone surrogate); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "backspace_lone_surrogate_text_survives_contenteditable_7dff8ee3",
+  "description": "Mount a contenteditable #ed holding the escaped text \\uD800, focus it, move the caret to byte 10, inspect_backspace then delete_backward, and check the window still renders, settles, keeps manager invariants and takes a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">\\uD800</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#ed { width: 200px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 10,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_backspace",
+      "target": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

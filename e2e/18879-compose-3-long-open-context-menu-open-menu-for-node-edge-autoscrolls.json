@@ -1,0 +1,248 @@
+{
+  "_source_hash": "9af33a5e484b7a04",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_buffer_matches_oracle_longpress_menu_scrollbar_autoscroll_9af33a5e",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"row0\">Row 0</div>",
+        "<div class=\"row alt\" id=\"row1\">Row 1</div>",
+        "<div class=\"row\" id=\"row2\">Row 2</div>",
+        "<div class=\"row alt\" id=\"row3\">Row 3</div>",
+        "<div class=\"row\" id=\"row4\">Row 4</div>",
+        "<div class=\"row alt\" id=\"row5\">Row 5</div>",
+        "<div class=\"row\" id=\"row6\">Row 6</div>",
+        "<div class=\"row alt\" id=\"row7\">Row 7</div>",
+        "<div class=\"row\" id=\"row8\">Row 8</div>",
+        "<div class=\"row alt\" id=\"row9\">Row 9</div>",
+        "<div class=\"row\" id=\"row10\">Row 10</div>",
+        "<div class=\"row alt\" id=\"row11\">Row 11</div>",
+        "<div class=\"row\" id=\"row12\">Row 12</div>",
+        "<div class=\"row alt\" id=\"row13\">Row 13</div>",
+        "<div class=\"row\" id=\"row14\">Row 14</div>",
+        "<div class=\"row alt\" id=\"row15\">Row 15</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#list { position: absolute; left: 0px; top: 0px; width: 200px; height: 200px; overflow-y: scroll; background: #eeeeee; }",
+        ".row { height: 40px; width: 180px; background: #4477cc; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; flex-shrink: 0; }",
+        ".alt { background: #cc7744; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#list",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "stage1_before"
+    },
+    {
+      "op": "long_press",
+      "x": 60,
+      "y": 100,
+      "duration_ms": 600
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#row2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "stage1_before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "stage2_before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "stage2_before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "stage3_before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 150
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 290
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "stage3_before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "stage4_before"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 290,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "stage4_before",
+      "pixel_identity": true
+    }
+  ]
+}

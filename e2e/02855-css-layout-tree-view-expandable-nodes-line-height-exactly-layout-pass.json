@@ -1,0 +1,68 @@
+{
+  "_source_hash": "52274ad50502f11b",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its line-height from 1.0 to 2.0 via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "line_height_override_one_layout_pass_tree_view_52274ad5",
+  "description": "Mount a tree view with expandable nodes, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><span class=\"label\">Root</span>",
+        "    <div class=\"node\" id=\"n2\"><span class=\"label\">Child A</span>",
+        "      <div class=\"node\" id=\"n3\"><span class=\"label\">Leaf A1</span></div>",
+        "      <div class=\"node\" id=\"n4\"><span class=\"label\">Leaf A2</span></div>",
+        "    </div>",
+        "    <div class=\"node\" id=\"n5\"><span class=\"label\">Child B</span>",
+        "      <div class=\"node\" id=\"n6\"><span class=\"label\">Leaf B1</span></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; line-height: 1.0; }",
+        ".node { padding-left: 16px; background: #eef; }",
+        ".label { color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

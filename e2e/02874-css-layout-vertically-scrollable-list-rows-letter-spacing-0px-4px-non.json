@@ -1,0 +1,124 @@
+{
+  "_source_hash": "74cb52790fa1c868",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "letter_spacing_override_damages_then_settles_scroll_list_74cb5279",
+  "description": "Mount a vertically scrollable list of 40 rows, change its letter-spacing from 0px to 4px via set_node_css_override, assert the change first produces non-empty damage and changed pixels, and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1 alpha</div>",
+        "<div class=\"row\">Row 2 alpha</div>",
+        "<div class=\"row\">Row 3 alpha</div>",
+        "<div class=\"row\">Row 4 alpha</div>",
+        "<div class=\"row\">Row 5 alpha</div>",
+        "<div class=\"row\">Row 6 alpha</div>",
+        "<div class=\"row\">Row 7 alpha</div>",
+        "<div class=\"row\">Row 8 alpha</div>",
+        "<div class=\"row\">Row 9 alpha</div>",
+        "<div class=\"row\">Row 10 alpha</div>",
+        "<div class=\"row\">Row 11 alpha</div>",
+        "<div class=\"row\">Row 12 alpha</div>",
+        "<div class=\"row\">Row 13 alpha</div>",
+        "<div class=\"row\">Row 14 alpha</div>",
+        "<div class=\"row\">Row 15 alpha</div>",
+        "<div class=\"row\">Row 16 alpha</div>",
+        "<div class=\"row\">Row 17 alpha</div>",
+        "<div class=\"row\">Row 18 alpha</div>",
+        "<div class=\"row\">Row 19 alpha</div>",
+        "<div class=\"row\">Row 20 alpha</div>",
+        "<div class=\"row\">Row 21 alpha</div>",
+        "<div class=\"row\">Row 22 alpha</div>",
+        "<div class=\"row\">Row 23 alpha</div>",
+        "<div class=\"row\">Row 24 alpha</div>",
+        "<div class=\"row\">Row 25 alpha</div>",
+        "<div class=\"row\">Row 26 alpha</div>",
+        "<div class=\"row\">Row 27 alpha</div>",
+        "<div class=\"row\">Row 28 alpha</div>",
+        "<div class=\"row\">Row 29 alpha</div>",
+        "<div class=\"row\">Row 30 alpha</div>",
+        "<div class=\"row\">Row 31 alpha</div>",
+        "<div class=\"row\">Row 32 alpha</div>",
+        "<div class=\"row\">Row 33 alpha</div>",
+        "<div class=\"row\">Row 34 alpha</div>",
+        "<div class=\"row\">Row 35 alpha</div>",
+        "<div class=\"row\">Row 36 alpha</div>",
+        "<div class=\"row\">Row 37 alpha</div>",
+        "<div class=\"row\">Row 38 alpha</div>",
+        "<div class=\"row\">Row 39 alpha</div>",
+        "<div class=\"row\">Row 40 alpha</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#list { width: 400px; height: 300px; overflow-y: scroll; overflow-x: hidden; background: white; letter-spacing: 0px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        ".row { height: 30px; background: #dde; border-bottom: 1px solid #889; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

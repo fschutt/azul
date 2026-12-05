@@ -34,6 +34,22 @@ pub(crate) mod system_style {
     ) -> Option<std::sync::Arc<azul_css::system::SystemStyle>> {
         None
     }
+
+    /// The desktop's accessibility settings are not watched on macOS: a watcher that never says anything (the
+    /// settings are read at the start only), so the X11 window has the same field and the same calls everywhere.
+    pub(crate) struct PreferenceWatcher;
+
+    impl PreferenceWatcher {
+        /// Nothing to watch.
+        pub(crate) fn start(_env: &crate::desktop::platform_settings::PlatformEnv) -> Self {
+            Self
+        }
+
+        /// Never finds a change.
+        pub(crate) fn newest(&self) -> Option<azul_css::accessibility::AccessibilityPreferences> {
+            None
+        }
+    }
 }
 
 /// D-Bus dynamic loader (used by GNOME menus).

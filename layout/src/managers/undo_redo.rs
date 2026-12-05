@@ -478,6 +478,29 @@ impl UndoRedoManager {
         self.get_stack(node_id).and_then(|s| s.peek_redo())
     }
 
+    /// The text a redo of `node_id`'s latest undone edit puts back: the text AFTER the edit.
+    ///
+    /// An operation keeps the state BEFORE its edit (`pre_state`), which is what the node shows once the
+    /// edit is undone, so that text is the one a redo REPLACES. A redo restores the styled snapshot's
+    /// post content, else (an insert without a snapshot) the pre-text plus the inserted text: the same
+    /// two sources `redo_text_edit_for_seat` reads, so what a callback is told and what the redo then
+    /// does cannot disagree. `None` = nothing to redo, or an edit a redo has no source to restore.
+    #[must_use]
+    pub fn peek_redo_text(&self, node_id: NodeId) -> Option<String> {
+        use crate::managers::changeset::TextOperation;
+
+        let operation = self.peek_redo(node_id)?;
+        if let Some(snapshot) = self.get_content_snapshot(operation.changeset.id) {
+            return Some(crate::overlay::flatten_inline_content(&snapshot.post));
+        }
+        if let TextOperation::InsertText(insert) = &operation.changeset.operation {
+            let mut text = String::from(operation.pre_state.text_content.as_str());
+            text.push_str(insert.text.as_str());
+            return Some(text);
+        }
+        None
+    }
+
     /// Pop an operation from the undo stack
     ///
     /// This should be called during undo processing to get the operation to revert.
@@ -849,6 +872,41 @@ mod undo_redo_tests {
         assert!(mgr
             .get_content_snapshot(100 + MAX_CONTENT_SNAPSHOTS - 1)
             .is_some());
+    }
+
+    #[test]
+    fn the_text_a_redo_restores_is_the_text_after_the_edit() {
+        use alloc::sync::Arc;
+
+        use crate::text3::cache::{InlineContent, StyleProperties, StyledRun};
+
+        let node = NodeId::new(3);
+        let mut mgr = UndoRedoManager::new();
+        assert_eq!(mgr.peek_redo_text(node), None, "nothing undone, nothing to redo");
+
+        // An insert of "x" into "ab", undone: the redo entry holds the state BEFORE the edit ("ab").
+        let mut edit = op(1, 3);
+        edit.pre_state.text_content = "ab".into();
+        mgr.record_operation(edit.changeset, edit.pre_state);
+        let undone = mgr.pop_undo(node).unwrap();
+        mgr.push_redo(undone);
+        assert_eq!(
+            mgr.peek_redo_text(node).as_deref(),
+            Some("abx"),
+            "a redo puts the inserted text back: it is not the text it replaces"
+        );
+
+        // With the styled snapshot of the edit, the snapshot's AFTER content is what a redo restores.
+        let run = |text: &str| {
+            vec![InlineContent::Text(StyledRun {
+                text: Arc::from(text),
+                style: Arc::new(StyleProperties::default()),
+                logical_start_byte: 0,
+                source_node_id: None,
+            })]
+        };
+        mgr.store_content_snapshot(1, run("ab"), run("abXYZ"));
+        assert_eq!(mgr.peek_redo_text(node).as_deref(), Some("abXYZ"));
     }
 
     #[test]

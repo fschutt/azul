@@ -1,0 +1,199 @@
+{
+  "_source_hash": "c99b281b023b14ef",
+  "_source": "[mut/resize/settle] window starts at 1x100000 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 801x600 (grow the width by a single pixel); HOSTILE VALUE: the window size `800x600` is replaced by 1x100000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_size_nested_scroll_survives_c99b281b",
+  "description": "Resize a window holding a 40-row scroll container nested in another 40-row scroll container to the hostile size 1x100000; the engine may refuse or clamp it, but it must not panic or hang, and the window must keep working.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div class=\"orow\" id=\"o0\">outer 0</div>",
+        "  <div class=\"orow\" id=\"o1\">outer 1</div>",
+        "  <div class=\"orow\" id=\"o2\">outer 2</div>",
+        "  <div class=\"orow\" id=\"o3\">outer 3</div>",
+        "  <div class=\"orow\" id=\"o4\">outer 4</div>",
+        "  <div class=\"orow\" id=\"o5\">outer 5</div>",
+        "  <div class=\"orow\" id=\"o6\">outer 6</div>",
+        "  <div class=\"orow\" id=\"o7\">outer 7</div>",
+        "  <div class=\"orow\" id=\"o8\">outer 8</div>",
+        "  <div class=\"orow\" id=\"o9\">outer 9</div>",
+        "  <div class=\"orow\" id=\"o10\">outer 10</div>",
+        "  <div class=\"orow\" id=\"o11\">outer 11</div>",
+        "  <div class=\"orow\" id=\"o12\">outer 12</div>",
+        "  <div class=\"orow\" id=\"o13\">outer 13</div>",
+        "  <div class=\"orow\" id=\"o14\">outer 14</div>",
+        "  <div class=\"orow\" id=\"o15\">outer 15</div>",
+        "  <div class=\"orow\" id=\"o16\">outer 16</div>",
+        "  <div class=\"orow\" id=\"o17\">outer 17</div>",
+        "  <div class=\"orow\" id=\"o18\">outer 18</div>",
+        "  <div class=\"orow\" id=\"o19\">outer 19</div>",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\">inner 0</div>",
+        "    <div class=\"irow\">inner 1</div>",
+        "    <div class=\"irow\">inner 2</div>",
+        "    <div class=\"irow\">inner 3</div>",
+        "    <div class=\"irow\">inner 4</div>",
+        "    <div class=\"irow\">inner 5</div>",
+        "    <div class=\"irow\">inner 6</div>",
+        "    <div class=\"irow\">inner 7</div>",
+        "    <div class=\"irow\">inner 8</div>",
+        "    <div class=\"irow\">inner 9</div>",
+        "    <div class=\"irow\">inner 10</div>",
+        "    <div class=\"irow\">inner 11</div>",
+        "    <div class=\"irow\">inner 12</div>",
+        "    <div class=\"irow\">inner 13</div>",
+        "    <div class=\"irow\">inner 14</div>",
+        "    <div class=\"irow\">inner 15</div>",
+        "    <div class=\"irow\">inner 16</div>",
+        "    <div class=\"irow\">inner 17</div>",
+        "    <div class=\"irow\">inner 18</div>",
+        "    <div class=\"irow\">inner 19</div>",
+        "    <div class=\"irow\">inner 20</div>",
+        "    <div class=\"irow\">inner 21</div>",
+        "    <div class=\"irow\">inner 22</div>",
+        "    <div class=\"irow\">inner 23</div>",
+        "    <div class=\"irow\">inner 24</div>",
+        "    <div class=\"irow\">inner 25</div>",
+        "    <div class=\"irow\">inner 26</div>",
+        "    <div class=\"irow\">inner 27</div>",
+        "    <div class=\"irow\">inner 28</div>",
+        "    <div class=\"irow\">inner 29</div>",
+        "    <div class=\"irow\">inner 30</div>",
+        "    <div class=\"irow\">inner 31</div>",
+        "    <div class=\"irow\">inner 32</div>",
+        "    <div class=\"irow\">inner 33</div>",
+        "    <div class=\"irow\">inner 34</div>",
+        "    <div class=\"irow\">inner 35</div>",
+        "    <div class=\"irow\">inner 36</div>",
+        "    <div class=\"irow\">inner 37</div>",
+        "    <div class=\"irow\">inner 38</div>",
+        "    <div class=\"irow\">inner 39</div>",
+        "  </div>",
+        "  <div class=\"orow\" id=\"o20\">outer 20</div>",
+        "  <div class=\"orow\" id=\"o21\">outer 21</div>",
+        "  <div class=\"orow\" id=\"o22\">outer 22</div>",
+        "  <div class=\"orow\" id=\"o23\">outer 23</div>",
+        "  <div class=\"orow\" id=\"o24\">outer 24</div>",
+        "  <div class=\"orow\" id=\"o25\">outer 25</div>",
+        "  <div class=\"orow\" id=\"o26\">outer 26</div>",
+        "  <div class=\"orow\" id=\"o27\">outer 27</div>",
+        "  <div class=\"orow\" id=\"o28\">outer 28</div>",
+        "  <div class=\"orow\" id=\"o29\">outer 29</div>",
+        "  <div class=\"orow\" id=\"o30\">outer 30</div>",
+        "  <div class=\"orow\" id=\"o31\">outer 31</div>",
+        "  <div class=\"orow\" id=\"o32\">outer 32</div>",
+        "  <div class=\"orow\" id=\"o33\">outer 33</div>",
+        "  <div class=\"orow\" id=\"o34\">outer 34</div>",
+        "  <div class=\"orow\" id=\"o35\">outer 35</div>",
+        "  <div class=\"orow\" id=\"o36\">outer 36</div>",
+        "  <div class=\"orow\" id=\"o37\">outer 37</div>",
+        "  <div class=\"orow\" id=\"o38\">outer 38</div>",
+        "  <div class=\"orow\" id=\"o39\">outer 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".orow { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #dde; }",
+        "#inner { width: 300px; height: 150px; overflow: auto; background: #eed; }",
+        ".irow { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; background: #ded; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 1,
+      "height": 100000,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

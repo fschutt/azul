@@ -156,6 +156,7 @@ azsheets-not-in-edit = „{ $text }“ steht nicht in der bearbeiteten Zelle.
 azsheets-copy-title = { $title } (Kopie)
 azsheets-opening = Wird geöffnet...
 azsheets-opening-path = { $path } wird geöffnet...
+azsheets-opened = { $name } geöffnet
 azsheets-csv-cut = Die Datei ist größer als es passt: die ersten { $rows } Zeilen und { $columns } Spalten wurden geöffnet.
 azsheets-limit-cell = Eine Zelle fasst höchstens { $max } Zeichen: der Text wurde gekürzt.
 azsheets-limit-paste = Beim Einfügen sind höchstens { $max } MiB möglich: der Rest wurde weggelassen.

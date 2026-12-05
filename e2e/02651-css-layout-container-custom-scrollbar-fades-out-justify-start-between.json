@@ -1,0 +1,95 @@
+{
+  "_source_hash": "10227eb3eba15178",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_override_justify_content_one_layout_pass_fading_scrollbar_column_10227eb3",
+  "description": "Mount a 40-row flex container with a custom fading scrollbar, change justify-content from flex-start to space-between via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "<div class=\"row\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { display: flex; flex-direction: column; justify-content: flex-start; width: 300px; height: 280px; overflow-y: scroll; background: #eeeeee; -azul-scrollbar-fade-delay: 100ms; -azul-scrollbar-fade-duration: 100ms; scrollbar-width: thin; scrollbar-color: #336699 #dddddd; }",
+        ".row { width: 200px; height: 5px; flex-shrink: 0; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

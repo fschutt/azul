@@ -1,0 +1,96 @@
+{
+  "_source_hash": "68aaaedb0b17a553",
+  "_source": "[css/paint-only] mount an image node inside a flex row and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_image_override_damages_then_settles_image_flex_row_68aaaedb",
+  "description": "Mount an img in a flex row, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change first produces damage and different pixels, and that the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div class=\"side\" id=\"left\"></div>",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div class=\"side\" id=\"right\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 100px; background: white; }",
+        "#row .side { width: 60px; height: 60px; background: blue; }",
+        "#pic { width: 80px; height: 80px; background-color: white; background-image: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "px4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "background-image",
+      "value": "url(\"px4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

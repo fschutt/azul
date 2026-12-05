@@ -46,7 +46,6 @@ fn a_file_that_is_not_there_is_the_headless_state_and_one_that_is_there_is_read_
 /// somewhere on the desktop, and a person who runs the test is neither locked out nor asleep.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "X-EDGE-C-2: reads the real desktop of the machine it runs on, run by hand: cargo test -p azul-dll --lib the_real_desktop_of_a_mac -- --ignored"]
 fn the_real_desktop_of_a_mac_has_an_app_in_front_and_a_pointer() {
     let s = platform::read();
     assert!(bundle(&s).is_some_and(|b| b.contains('.')), "{s:?}");

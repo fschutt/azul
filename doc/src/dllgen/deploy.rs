@@ -11,7 +11,7 @@ use anyhow::Result;
 use crate::{
     api::ApiData,
     dllgen::{bundles, demo_apps, license::License},
-    docgen::HTML_ROOT,
+    docgen::UI_PATH,
 };
 
 /// Verifies that all example files referenced in api.json exist on the filesystem.
@@ -1826,7 +1826,7 @@ pub fn create_java_bindings_zip(version_dir: &Path, codegen_dir: &Path) -> Resul
 }
 
 /// Render an unconditional `<li>` link into the per-release artifact dir
-/// (`https://azul.rs/ui/release/{version}/{filename}`).
+/// (`/ui/release/{version}/{filename}`).
 ///
 /// Unlike [`generate_asset_card`], this does NOT probe the filesystem: it always
 /// emits a live link. The release page is built by the website-skeleton job
@@ -1861,6 +1861,45 @@ const PAGES_PINNED: &[&str] = &[
     "azul.dll.lib",
 ];
 
+/// Single-file bindings that live on the GitHub Release only.
+///
+/// The install steps fetch the first eleven with `curl -LO` from the Release. Nothing fetches the rest:
+/// the per-language archive holds them, and the guides build from the archive.
+/// Every name here is one file in the top level of `release/{version}/`.
+/// The LARGE collector of rust.yml names the same files.
+static RELEASE_ONLY_BINDINGS: &[&str] = &[
+    "azul.js",
+    "Azul.kt",
+    "azul.pas",
+    "azul.d",
+    "azul.bi",
+    "azul.rkt",
+    "azul.nim",
+    "azul.cpy",
+    "azul.a68",
+    "azul.reds",
+    "azul.rb",
+    "Azul.php",
+    "azul.lisp",
+    "azul_cffi.lua",
+    "azul.zig",
+    "Azul.st",
+    "azul.ads",
+    "azul.adb",
+    "Azul.bas",
+    "Azul.pm",
+];
+
+/// The archives of the bindings: `bindings-<version>.tar.gz` holds every binding, and
+/// `azul-<key>-<version>.tar.gz` holds one language. `azul-java.zip` is the Java sources.
+/// The `azul` crate (`azul-rust-<version>.tar.gz`) stays on Pages: a cargo route reads it there.
+fn is_binding_archive(basename: &str) -> bool {
+    let tarball = basename.ends_with(".tar.gz");
+    (tarball && basename.starts_with("bindings-"))
+        || (tarball && basename.starts_with("azul-") && !basename.starts_with("azul-rust-"))
+        || basename == "azul-java.zip"
+}
+
 /// Is `filename` a LARGE asset that must be hosted on the GitHub Release rather
 /// than bundled into the GitHub Pages site?
 ///
@@ -1878,9 +1917,12 @@ const PAGES_PINNED: &[&str] = &[
 /// `.dll`, `.pyd`), system packages (`.deb`, `.rpm`), plus `examples.zip` and
 /// `guide.pdf` by name.
 ///
+/// The archives of the bindings and the single-file bindings are LARGE too
+/// ([`is_binding_archive`], [`RELEASE_ONLY_BINDINGS`]).
+///
 /// Everything else stays SMALL and on Pages: the pinned libs above, the C/C++
-/// headers, `api.json`, `azul-java.zip`, the per-language binding sources, the
-/// `LICENSE-*.txt` files, `statistics/`, `coverage/`.
+/// headers, `api.json`, the `azul` crate, the bindings that sit in a sub directory,
+/// the `LICENSE-*.txt` files, `statistics/`, `coverage/`.
 ///
 /// `demos/<file>` and `mobile-apps/<file>` are LARGE as well, but nothing is stored under those
 /// paths any more: they are only the NAMES the Demos table of the release page builds its links
@@ -1899,9 +1941,9 @@ pub(crate) fn is_large(filename: &str) -> bool {
     if filename.ends_with(".a") {
         return true;
     }
-    // `mobile/<label>/` keeps its drop-in .so/.dylib + link stubs on Pages (the
-    // deploy trims only the .a from it), so the shared-library rules below must
-    // not reroute them to Release assets that were never uploaded.
+    // `mobile/<label>/` keeps its link stubs on Pages. The trim step uploads its libraries
+    // under their own names (`libazul-<label>.a.tar.gz`, `libazul-<label>.so|dylib`, see
+    // MOBILE_BUILDS), so the shared-library rules below must not name them again.
     if filename.starts_with("mobile/") {
         return false;
     }
@@ -1915,8 +1957,14 @@ pub(crate) fn is_large(filename: &str) -> bool {
     // with the rest of the large build output (2026-09-08: the Pages artifact
     // reached 917 MB against a 900 MB gate and GitHub's 1 GB hard cap, and
     // these two are 24 MB of it).
-    filename.ends_with(".cs")
+    //
+    // The binding archives and the single-file bindings follow them (2026-12-05: the Pages
+    // artifact was 1.4 GB against the 1 GB cap, and these are 150 MB of it). The install
+    // steps and the guides name the Release for them, and rust.yml's contracts keep it so.
+    basename == "Azul.cs"
         || filename.ends_with(".psm1")
+        || is_binding_archive(basename)
+        || (!filename.contains('/') && RELEASE_ONLY_BINDINGS.contains(&basename))
         || filename.ends_with(".lib")
         || filename.ends_with(".so")
         || filename.contains(".so.")
@@ -1958,7 +2006,7 @@ pub(crate) fn is_tarred(filename: &str) -> bool {
 /// (GitHub flattens the path, and a tarred asset gains `.tar.gz`: the name `demos/AzMaps-linux`
 /// is the release asset `AzMaps-linux.tar.gz`, the name `mobile-apps/AzMaps-android-arm64.apk` the
 /// asset `AzMaps-android-arm64.apk`; both are names only, nothing is stored under those paths).
-/// SMALL → `https://azul.rs/ui/release/{version}/{filename}`.
+/// SMALL → `/ui/release/{version}/{filename}`, from the root of whatever serves the page.
 pub(crate) fn asset_url(version: &str, filename: &str) -> String {
     if is_large(filename) {
         // GitHub Release assets are flat — strip any `demos/` path prefix so the
@@ -1968,7 +2016,7 @@ pub(crate) fn asset_url(version: &str, filename: &str) -> String {
         let suffix = if is_tarred(filename) { ".tar.gz" } else { "" };
         format!("https://github.com/fschutt/azul/releases/download/{version}/{basename}{suffix}")
     } else {
-        format!("{HTML_ROOT}/release/{version}/{filename}")
+        format!("{UI_PATH}/release/{version}/{filename}")
     }
 }
 
@@ -2008,6 +2056,31 @@ fn file_card(url: &str, title: &str, filename: &str) -> String {
         title = title,
         filename = filename
     )
+}
+
+/// The phone builds of libazul: the directory `mobile/<label>/`, the extension of the shared
+/// library and the title of the tiles. The trim step of rust.yml uploads two files per build:
+/// `libazul-<label>.a.tar.gz` and `libazul-<label>.<ext>`.
+static MOBILE_BUILDS: &[(&str, &str, &str)] = &[
+    ("android-arm64", "so", "Android arm64-v8a"),
+    ("android-x64", "so", "Android x86_64 (emulator)"),
+    ("ios-arm64", "dylib", "iOS arm64 (device)"),
+    ("ios-sim-arm64", "dylib", "iOS arm64 (simulator)"),
+];
+
+/// The tiles of the drop-in libraries of the phones: the static and the shared library of every build.
+fn mobile_library_cards(version: &str) -> String {
+    let base = format!("https://github.com/fschutt/azul/releases/download/{version}");
+    let mut cards = Vec::new();
+    for (label, ext, title) in MOBILE_BUILDS {
+        let static_lib = format!("libazul-{label}.a.tar.gz");
+        let shared_lib = format!("libazul-{label}.{ext}");
+        let static_url = format!("{base}/{static_lib}");
+        let shared_url = format!("{base}/{shared_lib}");
+        cards.push(file_card(&static_url, &format!("{title}, static library"), &static_lib));
+        cards.push(file_card(&shared_url, &format!("{title}, shared library"), &shared_lib));
+    }
+    cards.join("\n                ")
 }
 
 /// Unconditional release-artifact tile (routes LARGE assets to the GitHub
@@ -2087,7 +2160,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
 
     // C++ header tiles (same present/missing handling + URLs as the asset
     // tiles: .hpp files are SMALL assets, so asset_url yields the identical
-    // {HTML_ROOT}/release/{version}/{filename} href as before)
+    // {UI_PATH}/release/{version}/{filename} href as before)
     let cpp_header_links: String = assets
         .cpp_headers
         .iter()
@@ -2130,6 +2203,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
     // API/examples tiles
     let api_json_link = generate_asset_card(version, &assets.api_json);
     let examples_zip_link = generate_asset_card(version, &assets.examples_zip);
+    let mobile_library_cards = mobile_library_cards(version);
 
     // ---- Pre-rendered bindings (dllgen::bundles) --------------------------
     // One tile per archive the deploy wrote. The per-language tiles carry
@@ -2307,7 +2381,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
         .map(|(lang, label)| {
             // No subtitle: every one of these said the same sentence, under
             // a card whose title is the language.
-            card(&format!("{HTML_ROOT}/guide/hello-world/{lang}"), label, "")
+            card(&format!("{UI_PATH}/guide/hello-world/{lang}"), label, "")
         })
         .collect::<Vec<_>>()
         .join("\n                ");
@@ -2367,11 +2441,11 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
 
               <h2 id='demos'>Demos</h2>
               <div class='release-builder'>
-                <img src='{HTML_ROOT}/guide/images/debugger-initial.png' alt='AzBuilder in the browser: the DOM explorer with the component palette, the inspector and the terminal' loading='lazy'>
+                <img src='{UI_PATH}/guide/images/debugger-initial.png' alt='AzBuilder in the browser: the DOM explorer with the component palette, the inspector and the terminal' loading='lazy'>
                 <div>
                   <h3>AzBuilder - the visual GUI builder</h3>
                   <p>Download AzBuilder for your OS below and run it: it opens a native window and, in your browser, a drag-and-drop editor for it - a palette of components with live native previews, a document tree with undo, convert-to-component, a project folder with a file tree and an editor, and export to code.</p>
-                  <p><a href='{HTML_ROOT}/guide/architecture/gui-builder'>GUI builder guide</a></p>
+                  <p><a href='{UI_PATH}/guide/architecture/gui-builder'>GUI builder guide</a></p>
                 </div>
               </div>
               {demos_section}
@@ -2392,18 +2466,15 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
               {cross_arch_section}
 
               <h2 id='debug-libraries'>Debug libraries</h2>
-              <p class='release-note'>For debugging desktop applications, see the <a href='{HTML_ROOT}/guide/debugging'>Debugging guide</a>.</p>
+              <p class='release-note'>For debugging desktop applications, see the <a href='{UI_PATH}/guide/debugging'>Debugging guide</a>.</p>
               <div class='docs-card-grid'>
                 {debug_library_links}
               </div>
 
               <h3>Mobile (iOS &amp; Android): drop-in libraries</h3>
-              <p class='release-note'>For shipping on mobile, see the <a href='{HTML_ROOT}/guide/deploying/mobile'>mobile deploy guide</a>.</p>
+              <p class='release-note'>For shipping on mobile, see the <a href='{UI_PATH}/guide/deploying/mobile'>mobile deploy guide</a>.</p>
               <div class='docs-card-grid'>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-android-arm64.a.tar.gz'><h4>Android arm64-v8a</h4><p class='docs-card-file'>libazul-android-arm64.a.tar.gz</p></a>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-android-x64.a.tar.gz'><h4>Android x86_64 (emulator)</h4><p class='docs-card-file'>libazul-android-x64.a.tar.gz</p></a>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-ios-arm64.a.tar.gz'><h4>iOS arm64 (device)</h4><p class='docs-card-file'>libazul-ios-arm64.a.tar.gz</p></a>
-                <a class='docs-card' href='https://github.com/fschutt/azul/releases/download/{version}/libazul-ios-sim-arm64.a.tar.gz'><h4>iOS arm64 (simulator)</h4><p class='docs-card-file'>libazul-ios-sim-arm64.a.tar.gz</p></a>
+                {mobile_library_cards}
               </div>
 
               <h3>C / C++ headers</h3>
@@ -2426,12 +2497,12 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
               <div class='docs-card-grid'>
                 {binding_links}
               </div>
-              <p>For detailed installation instructions please see the main <a href='{HTML_ROOT}/'>/ui page</a>.</p>
+              <p>For detailed installation instructions please see the main <a href='{UI_PATH}/'>/ui page</a>.</p>
 
               <h2 id='docs-guide'>Docs &amp; Guide</h2>
               <div class='docs-card-grid'>
-                <a class='docs-card' href='{HTML_ROOT}/api/{version}'><h4>API documentation</h4></a>
-                <a class='docs-card' href='{HTML_ROOT}/guide'><h4>Online guide</h4></a>
+                <a class='docs-card' href='{UI_PATH}/api/{version}'><h4>API documentation</h4></a>
+                <a class='docs-card' href='{UI_PATH}/guide'><h4>Online guide</h4></a>
                 {pdf_link}
                 {api_json_link}
                 {examples_zip_link}
@@ -2439,13 +2510,13 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
 
               <h2 id='agentic'>Agentic</h2>
               <div class='docs-card-grid'>
-                <a class='docs-card' href='{HTML_ROOT}/skill.md'><h4>skill.md</h4></a>
-                <a class='docs-card' href='{HTML_ROOT}/llms.txt'><h4>llms.txt</h4></a>
-                <a class='docs-card' href='{HTML_ROOT}/llms-full.txt'><h4>llms-full.txt</h4></a>
+                <a class='docs-card' href='{UI_PATH}/skill.md'><h4>skill.md</h4></a>
+                <a class='docs-card' href='{UI_PATH}/llms.txt'><h4>llms.txt</h4></a>
+                <a class='docs-card' href='{UI_PATH}/llms-full.txt'><h4>llms-full.txt</h4></a>
               </div>
 
               <h3>Web Apps (experimental)</h3>
-              <p><a href='{HTML_ROOT}/guide/deploying/web'>Guide: deploying azul web apps</a></p>
+              <p><a href='{UI_PATH}/guide/deploying/web'>Guide: deploying azul web apps</a></p>
               <pre><code class='language-bash'>docker pull ghcr.io/fschutt/azul:{version}</code></pre>
 
               <h2 id='statistics'>Statistics</h2>
@@ -2560,7 +2631,7 @@ pub fn generate_releases_index(versions: &[String]) -> String {
         // notes" under it was a second link to the same page.
         let _ = meta;
         version_items.push_str(&format!(
-            "<a class='guide-card-btn' href='{HTML_ROOT}/release/{version}'>v{version}</a>\n      ",
+            "<a class='guide-card-btn' href='{UI_PATH}/release/{version}'>v{version}</a>\n      ",
         ));
     }
 
@@ -2627,7 +2698,7 @@ fn redirect_stub_html(target: &str) -> String {
 ///
 /// Non-HTML assets (release binaries, CSS, images) are NOT mirrored — a stray
 /// legacy link to `/release/...` can't be HTML-redirected sensibly; those are
-/// fixed at the source by routing asset URLs through `HTML_ROOT`.
+/// fixed at the source by routing asset URLs through `UI_PATH`.
 pub fn generate_redirect_stubs(root_dir: &Path, ui_dir: &Path) -> Result<usize> {
     let mut count = 0usize;
     let mut stack = vec![ui_dir.to_path_buf()];
@@ -2878,7 +2949,7 @@ pub fn generate_nfpm_yaml(version: &str, api_data: &ApiData, output_dir: &Path) 
     let output_path = output_dir.join("nfpm.yaml");
     fs::write(&output_path, &yaml)?;
 
-    println!("Generated NFPM config: {}", output_path.display());
+    println!("Generated nfpm config: {}", output_path.display());
     Ok(output_path)
 }
 
@@ -2930,9 +3001,11 @@ fn generate_nfpm_yaml_content(version: &str, package: &crate::api::PackageConfig
         }
     }
 
-    // RPM-specific configuration (only group is a valid field here)
+    // Packager settings. nfpm packs with gzip unless told otherwise.
+    // xz packs the six C++ headers, 11 MB each and nearly equal, much smaller.
+    yaml.push_str("\ndeb:\n  compression: xz\n");
+    yaml.push_str("\nrpm:\n  compression: xz\n");
     if !package.rpm.group.is_empty() {
-        yaml.push_str("\nrpm:\n");
         yaml.push_str(&format!("  group: {}\n", package.rpm.group));
     }
 
@@ -2975,6 +3048,143 @@ fn generate_nfpm_yaml_content(version: &str, package: &crate::api::PackageConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// nfpm packs with gzip unless the yaml names another codec.
+    /// The deb and the rpm ask for xz. An rpm group stays inside `rpm:`.
+    #[test]
+    fn nfpm_yaml_asks_for_xz_in_deb_and_rpm() {
+        let package = crate::api::PackageConfig {
+            name: "azul".to_string(),
+            rpm: crate::api::RpmPackageConfig {
+                group: "Development/Libraries".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let yaml = generate_nfpm_yaml_content("0.2.0", &package);
+        assert!(yaml.contains("\ndeb:\n  compression: xz\n"), "{yaml}");
+        assert!(
+            yaml.contains("\nrpm:\n  compression: xz\n  group: Development/Libraries\n"),
+            "{yaml}"
+        );
+        let plain = generate_nfpm_yaml_content("0.2.0", &crate::api::PackageConfig::default());
+        assert!(plain.contains("\nrpm:\n  compression: xz\n"), "{plain}");
+        assert!(!plain.contains("group:"), "{plain}");
+    }
+
+    /// The names the LARGE collector in rust.yml moves, and the names it keeps.
+    /// It reads the `-name '...'` patterns of the `find` between `LARGE=()` and `UPLOADED_NAMES=()`.
+    fn collector_patterns() -> (Vec<String>, Vec<String>) {
+        let yml = include_str!("../../../.github/workflows/rust.yml");
+        let start = yml.find("LARGE=()").expect("the LARGE collector in rust.yml");
+        let end = start + yml[start..].find("UPLOADED_NAMES=()").expect("the end of the collector");
+        let (mut moves, mut keeps) = (Vec::new(), Vec::new());
+        for line in yml[start..end].lines() {
+            let mut rest = line;
+            while let Some(at) = rest.find("-name '") {
+                let after = &rest[at + "-name '".len()..];
+                let Some(close) = after.find('\'') else { break };
+                let pattern = after[..close].to_string();
+                if rest[..at].trim_end().ends_with('!') {
+                    keeps.push(pattern);
+                } else {
+                    moves.push(pattern);
+                }
+                rest = &after[close + 1..];
+            }
+        }
+        (moves, keeps)
+    }
+
+    /// A glob with `*` only, as `find -name` reads the patterns of the collector.
+    fn glob(pattern: &[u8], name: &[u8]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some((b'*', rest)) => (0..=name.len()).any(|i| glob(rest, &name[i..])),
+            Some((c, rest)) => name.first() == Some(c) && glob(rest, &name[1..]),
+        }
+    }
+
+    /// `is_large` decides where a link points, the collector decides where the file ends up.
+    /// A disagreement is a 404, so every top-level name of the release dir that either one knows
+    /// must get the same answer from both.
+    #[test]
+    fn the_collector_of_rust_yml_and_is_large_name_the_same_files() {
+        let (moves, keeps) = collector_patterns();
+        assert!(moves.len() > 30 && !keeps.is_empty(), "{moves:?} {keeps:?}");
+        let mut names: Vec<String> = BINDING_FILES
+            .iter()
+            .map(|b| b.dst)
+            .filter(|dst| !dst.contains('/'))
+            .map(String::from)
+            .collect();
+        names.extend(RELEASE_ONLY_BINDINGS.iter().map(|n| n.to_string()));
+        names.extend(PAGES_PINNED.iter().map(|n| n.to_string()));
+        for fixed in [
+            "azul.h", "azul11.hpp", "api.json", "examples.zip", "guide.pdf", "Azul.cs", "Azul.psm1",
+            "libazul.linux.a", "azul.cpython.so", "azul.lib", "azul_0.2.0_amd64.deb",
+            "azul-0.2.0-1.x86_64.rpm", "azul-0.2.0.crate", "azul-rust-0.2.0.tar.gz",
+            "bindings-0.2.0.tar.gz", "azul-java.zip", "azul-cpp-0.2.0.tar.gz",
+            "azul-haskell-0.2.0.tar.gz", "azul-powershell-0.2.0.tar.gz", "hello-world.cs",
+            "azul.lua", "azul.gemspec", "shard.yml",
+        ] {
+            names.push(fixed.to_string());
+        }
+        for name in &names {
+            let moved = moves.iter().any(|p| glob(p.as_bytes(), name.as_bytes()))
+                && !keeps.iter().any(|p| glob(p.as_bytes(), name.as_bytes()));
+            assert_eq!(
+                moved,
+                is_large(name),
+                "{name}: the collector in rust.yml and is_large() disagree"
+            );
+        }
+    }
+
+    /// The release page links the static and the shared library of every phone build,
+    /// and the names are the ones the trim step of rust.yml uploads.
+    #[test]
+    fn the_release_page_links_both_libraries_of_every_phone_build() {
+        let cards = mobile_library_cards("0.2.0");
+        let base = "https://github.com/fschutt/azul/releases/download/0.2.0";
+        for name in [
+            "libazul-android-arm64.a.tar.gz",
+            "libazul-android-arm64.so",
+            "libazul-android-x64.a.tar.gz",
+            "libazul-android-x64.so",
+            "libazul-ios-arm64.a.tar.gz",
+            "libazul-ios-arm64.dylib",
+            "libazul-ios-sim-arm64.a.tar.gz",
+            "libazul-ios-sim-arm64.dylib",
+        ] {
+            assert!(cards.contains(&format!("href='{base}/{name}'")), "{name}\n{cards}");
+        }
+        let yml = include_str!("../../../.github/workflows/rust.yml");
+        assert!(yml.contains("libazul-${label}.${ext}"), "the trim step uploads libazul-<label>.<ext>");
+        assert!(yml.contains("libazul-${label}.a.tar.gz"), "the trim step uploads libazul-<label>.a.tar.gz");
+    }
+
+    /// The archives of the bindings go to the Release, the `azul` crate stays on Pages.
+    #[test]
+    fn the_binding_archives_link_to_the_release_and_the_crate_to_pages() {
+        let base = "https://github.com/fschutt/azul/releases/download/0.2.0";
+        for name in [
+            "bindings-0.2.0.tar.gz",
+            "azul-java.zip",
+            "azul-cpp-0.2.0.tar.gz",
+            "azul-go-0.2.0.tar.gz",
+            "azul.js",
+            "Azul.kt",
+            "Azul.php",
+        ] {
+            assert_eq!(asset_url("0.2.0", name), format!("{base}/{name}"));
+        }
+        for name in ["azul-rust-0.2.0.tar.gz", "azul-0.2.0.crate", "azul.lua", "azul.h", "api.json"] {
+            assert_eq!(asset_url("0.2.0", name), format!("{UI_PATH}/release/0.2.0/{name}"));
+        }
+        // a single-file binding in a sub directory is not collected, so it stays on Pages
+        assert!(!is_large("lib/azul.cr") && !is_large("azul/azul.jl"));
+    }
 
     /// The Go package ships as a directory copied by glob — every `*.go` the
     /// generator wrote plus its `go.mod` and `azul.h` — and the hello-world's

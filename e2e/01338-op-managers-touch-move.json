@@ -1,0 +1,104 @@
+{
+  "_source_hash": "f8ec16a22e932836",
+  "_source": "[op/managers] drive the touch_move debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "touch_move_manager_invariants_flex_row_f8ec16a2",
+  "description": "Drive touch_start and touch_move against a mounted DOM, then assert no manager holds state pointing at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"box\" id=\"a\">A</div>",
+        "<div class=\"box\" id=\"b\">B</div>",
+        "<div class=\"box\" id=\"c\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 100px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#b { background: green; }",
+        "#c { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 150,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 250,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 390,
+      "y": 290
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 500,
+      "y": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

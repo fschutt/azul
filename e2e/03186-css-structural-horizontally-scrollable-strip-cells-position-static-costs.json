@@ -1,0 +1,103 @@
+{
+  "_source_hash": "2101f64e078e502b",
+  "_source": "[css/structural] mount a horizontally scrollable strip of 40 cells and change its position from static to absolute via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "position_override_costs_one_layout_pass_scroll_strip_2101f64e",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its position from static to absolute via set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell\">0</div>",
+        "    <div class=\"cell\">1</div>",
+        "    <div class=\"cell\">2</div>",
+        "    <div class=\"cell\">3</div>",
+        "    <div class=\"cell\">4</div>",
+        "    <div class=\"cell\">5</div>",
+        "    <div class=\"cell\">6</div>",
+        "    <div class=\"cell\">7</div>",
+        "    <div class=\"cell\">8</div>",
+        "    <div class=\"cell\">9</div>",
+        "    <div class=\"cell\">10</div>",
+        "    <div class=\"cell\">11</div>",
+        "    <div class=\"cell\">12</div>",
+        "    <div class=\"cell\">13</div>",
+        "    <div class=\"cell\">14</div>",
+        "    <div class=\"cell\">15</div>",
+        "    <div class=\"cell\">16</div>",
+        "    <div class=\"cell\">17</div>",
+        "    <div class=\"cell\">18</div>",
+        "    <div class=\"cell\">19</div>",
+        "    <div class=\"cell\">20</div>",
+        "    <div class=\"cell\">21</div>",
+        "    <div class=\"cell\">22</div>",
+        "    <div class=\"cell\">23</div>",
+        "    <div class=\"cell\">24</div>",
+        "    <div class=\"cell\">25</div>",
+        "    <div class=\"cell\">26</div>",
+        "    <div class=\"cell\">27</div>",
+        "    <div class=\"cell\">28</div>",
+        "    <div class=\"cell\">29</div>",
+        "    <div class=\"cell\">30</div>",
+        "    <div class=\"cell\">31</div>",
+        "    <div class=\"cell\">32</div>",
+        "    <div class=\"cell\">33</div>",
+        "    <div class=\"cell\">34</div>",
+        "    <div class=\"cell\">35</div>",
+        "    <div class=\"cell\">36</div>",
+        "    <div class=\"cell\">37</div>",
+        "    <div class=\"cell\">38</div>",
+        "    <div class=\"cell\">39</div>",
+        "  </div>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 60px; overflow-x: scroll; overflow-y: hidden; background: #dddddd; position: static; }",
+        "#after { width: 100px; height: 40px; background: green; }",
+        ".cell { width: 60px; height: 40px; flex-shrink: 0; background: blue; border: 1px solid red; font-family: \"Azul Mock Mono\"; font-size: 12px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

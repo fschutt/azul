@@ -1,0 +1,80 @@
+{
+  "_source_hash": "ae2aa48132fb3bf7",
+  "_source": "[css/paint-only] mount a sticky header above a scrolling body and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "css_override_bg_pixel_identity_sticky_header_ae2aa481",
+  "description": "Mount a sticky header above a scrolling body, change its background-color from #ff0000 to #0000ff via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\"></div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; width: 400px; height: 50px; background-color: #ff0000; flex-shrink: 0; }",
+        "#body { width: 400px; height: 250px; overflow: auto; background: white; }",
+        ".row { width: 380px; height: 80px; flex-shrink: 0; }",
+        ".r1 { background: #00aa00; }",
+        ".r2 { background: #cccc00; }",
+        ".r3 { background: #00aaaa; }",
+        ".r4 { background: #aa00aa; }",
+        ".r5 { background: #888888; }",
+        ".r6 { background: #444444; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

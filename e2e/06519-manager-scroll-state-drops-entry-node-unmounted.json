@@ -1,0 +1,92 @@
+{
+  "_source_hash": "bb9da33ad9c39da3",
+  "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it drops its entry when the node is unmounted",
+  "name": "scroll_state_entry_dropped_on_unmount_overflow_container_bb9da33a",
+  "description": "Scroll a container so the scroll_state manager holds an entry for it, then unmount the node by mounting a document without it and assert the manager drops that entry.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; }",
+        "#tall { width: 150px; height: 400px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 73
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 73
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "73"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"other\"></div>"
+      ],
+      "css": [
+        "#other { width: 100px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#list"
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "73"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ]
+    }
+  ]
+}

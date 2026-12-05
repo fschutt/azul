@@ -1,0 +1,105 @@
+{
+  "_source_hash": "7b1b4a8f2f32884e",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "letter_spacing_repaint_sound_contenteditable_textarea_40_lines_7b1b4a8f",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines (content twice its height), change letter-spacing 0px to 4px via set_node_css_override, and assert the change repaints, damage covers every differing pixel and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div>line 01 alpha beta</div>",
+        "<div>line 02 alpha beta</div>",
+        "<div>line 03 alpha beta</div>",
+        "<div>line 04 alpha beta</div>",
+        "<div>line 05 alpha beta</div>",
+        "<div>line 06 alpha beta</div>",
+        "<div>line 07 alpha beta</div>",
+        "<div>line 08 alpha beta</div>",
+        "<div>line 09 alpha beta</div>",
+        "<div>line 10 alpha beta</div>",
+        "<div>line 11 alpha beta</div>",
+        "<div>line 12 alpha beta</div>",
+        "<div>line 13 alpha beta</div>",
+        "<div>line 14 alpha beta</div>",
+        "<div>line 15 alpha beta</div>",
+        "<div>line 16 alpha beta</div>",
+        "<div>line 17 alpha beta</div>",
+        "<div>line 18 alpha beta</div>",
+        "<div>line 19 alpha beta</div>",
+        "<div>line 20 alpha beta</div>",
+        "<div>line 21 alpha beta</div>",
+        "<div>line 22 alpha beta</div>",
+        "<div>line 23 alpha beta</div>",
+        "<div>line 24 alpha beta</div>",
+        "<div>line 25 alpha beta</div>",
+        "<div>line 26 alpha beta</div>",
+        "<div>line 27 alpha beta</div>",
+        "<div>line 28 alpha beta</div>",
+        "<div>line 29 alpha beta</div>",
+        "<div>line 30 alpha beta</div>",
+        "<div>line 31 alpha beta</div>",
+        "<div>line 32 alpha beta</div>",
+        "<div>line 33 alpha beta</div>",
+        "<div>line 34 alpha beta</div>",
+        "<div>line 35 alpha beta</div>",
+        "<div>line 36 alpha beta</div>",
+        "<div>line 37 alpha beta</div>",
+        "<div>line 38 alpha beta</div>",
+        "<div>line 39 alpha beta</div>",
+        "<div>line 40 alpha beta</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #dddddd; }",
+        "#editor { width: 300px; height: 200px; overflow: hidden; background: white; color: black; font-family: \"Azul Mock Mono\"; font-size: 10px; line-height: 10px; letter-spacing: 0px; }",
+        "#editor div { height: 10px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

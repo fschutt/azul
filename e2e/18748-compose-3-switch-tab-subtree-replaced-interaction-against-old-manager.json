@@ -1,0 +1,172 @@
+{
+  "_source_hash": "53d0ab1e350a5ded",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "selection_no_dead_node_keys_after_subtree_replace_tabs_53d0ab1e",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, replace the subtree again and repeat the drag, asserting at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div class=\"panel\" id=\"panel-a\"><p id=\"text-a\">Alpha panel text that can be selected</p></div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #cccccc; }",
+        ".tab { width: 60px; height: 30px; background: #999999; }",
+        ".panel { width: 400px; height: 200px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 20px; }",
+        "p { margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div class=\"panel\" id=\"panel-b\"><p id=\"text-b\">Bravo panel text that can be selected</p></div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #cccccc; }",
+        ".tab { width: 60px; height: 30px; background: #999999; }",
+        ".panel { width: 400px; height: 200px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 20px; }",
+        "p { margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 40
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "click",
+      "selector": "#tab-a"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div class=\"panel\" id=\"panel-c\"><p id=\"text-c\">Charlie replacement text that can be selected</p></div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #cccccc; }",
+        ".tab { width: 60px; height: 30px; background: #999999; }",
+        ".panel { width: 400px; height: 200px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 20px; }",
+        "p { margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 160,
+      "y": 40
+    },
+    {
+      "op": "mouse_up",
+      "x": 160,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

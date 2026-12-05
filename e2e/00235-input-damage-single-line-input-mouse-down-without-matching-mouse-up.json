@@ -1,0 +1,64 @@
+{
+  "_source_hash": "98ec11246abb3641",
+  "_source": "[input/damage] mount a contenteditable single-line input and deliver a mouse_down without a matching mouse_up to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "mouse_down_damage_sound_tight_contenteditable_input_98ec1124",
+  "description": "Mount a single-line contenteditable input, deliver a mouse_down with no mouse_up to it, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a whole-window redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#wrap { width: 400px; height: 300px; background: #dddddd; }",
+        "#input { width: 200px; height: 30px; margin: 0; padding: 0; background: white; border: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; white-space: nowrap; overflow: hidden; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

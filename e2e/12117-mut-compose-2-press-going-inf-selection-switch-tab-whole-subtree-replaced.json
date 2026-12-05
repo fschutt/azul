@@ -1,0 +1,157 @@
+{
+  "_source_hash": "03ad8dbfe6b9b450",
+  "_source": "[mut/compose/2] in one timeline, press and drag (the drag's mouse_move going to x = -inf, y = -inf) to start a text selection, then switch a tab so a whole subtree is replaced; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is -inf (written as the JSON string \"-inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "selection_drag_neg_inf_then_tab_swap_tabs_fixture_03ad8dbf",
+  "description": "Press and drag a text selection with the drag's mouse_move going to x=-inf, y=-inf (may be refused or clamped), switch a tab so the content subtree is replaced, then check the window still renders, body rect answers finite numbers, it settles to idle, manager invariants hold and a mouse_move to (10,10) renders.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab1\" class=\"tab active\">One</div><div id=\"tab2\" class=\"tab\">Two</div></div>",
+        "  <div id=\"content\"><p id=\"para1\">First tab paragraph with some selectable text</p><p id=\"para2\">More selectable text on the first tab</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 24px; }",
+        ".tab { width: 60px; height: 24px; background: #ddd; }",
+        ".active { background: #99f; }",
+        "#content { width: 380px; }",
+        "p { margin: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": "-inf",
+      "y": "-inf",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 20,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab1\" class=\"tab\">One</div><div id=\"tab2\" class=\"tab active\">Two</div></div>",
+        "  <div id=\"content\"><div id=\"panel2\"><span id=\"s1\">Second tab entirely different subtree</span><span id=\"s2\">another span</span></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 24px; }",
+        ".tab { width: 60px; height: 24px; background: #ddd; }",
+        ".active { background: #99f; }",
+        "#content { width: 380px; }",
+        "#panel2 { padding: 4px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

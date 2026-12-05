@@ -1,0 +1,75 @@
+{
+  "_source_hash": "b4dd5ae2e6907e5e",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its border-width from 2px to 10px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "border_width_override_one_layout_pass_tab_strip_b4dd5ae2",
+  "description": "Mount a tab strip with three switchable panels, change its border-width from 2px to 10px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div class=\"panel\" id=\"panel1\">Panel one</div>",
+        "  <div class=\"panel hidden\" id=\"panel2\">Panel two</div>",
+        "  <div class=\"panel hidden\" id=\"panel3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#tabs { display: flex; flex-direction: row; width: 300px; height: 40px; background: lightgray; border: 2px solid black; }",
+        ".tab { width: 80px; height: 30px; background: steelblue; color: white; font-size: 14px; }",
+        ".panel { width: 300px; height: 100px; background: lightyellow; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tabs"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".tab",
+      "expected": 3
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

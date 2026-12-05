@@ -39,7 +39,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    #[cfg_attr(miri, ignore)] // Miri doesn't support dlopen
+    #[cfg_attr(miri, ignore = "Miri does not support dlopen")]
     fn test_dbus_library_loading() {
         // This test requires libdbus-1.so to be installed
         match get_shared_dbus_lib() {
@@ -53,7 +53,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Miri doesn't support dlopen
+    #[cfg_attr(miri, ignore = "Miri does not support dlopen")]
     fn test_shared_instance() {
         let lib1 = get_shared_dbus_lib();
         let lib2 = get_shared_dbus_lib();

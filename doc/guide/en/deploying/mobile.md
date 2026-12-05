@@ -92,7 +92,9 @@ links against it:
   `lib/<abi>/` (e.g. `lib/arm64-v8a/`); on iOS, embed `libazul.dylib` in
   `MyApp.app/Frameworks/` and set the app binary's rpath to
   `@executable_path/Frameworks`. CI publishes a `libazul` per mobile target on
-  the [release page](https://azul.rs/ui/release/$VERSION) for download. Your app can be C, Rust, or any
+  the [release page](https://azul.rs/ui/release/$VERSION) for download: `libazul-android-arm64.so`
+  and `libazul-android-x64.so` (save them as `libazul.so`), `libazul-ios-arm64.dylib` and
+  `libazul-ios-sim-arm64.dylib` (save them as `libazul.dylib`). Your app can be C, Rust, or any
   binding — a C `hello-world.c` links `libazul` and calls `AzApp_create` /
   `AzApp_run` exactly as on desktop. On iOS the app binary **and** the embedded
   `libazul.dylib` must both be code-signed.
@@ -550,7 +552,12 @@ after the first frame and move on a rotation; the engine lays the root out again
 that never changes by itself (a map, a canvas). An app that wants to draw under the bars (a full-bleed map, a
 video) sets `WindowFlags::extend_into_safe_area` (the browser's `viewport-fit=cover`) and puts its own controls
 inside `info.get_safe_area_insets()`. The soft keyboard is a separate inset (`SafeAreaInsets::keyboard`): it
-does not shrink the root, the engine scrolls the focused text field into view above it.
+does not shrink the root, the engine scrolls the focused text field into view above it when the keyboard comes up
+or grows (every scroll container, the page's own included, aims at the part of itself above the keyboard; the caret
+that follows typing too; the page glides to its place where the system reports the keyboard once, iOS, and follows the keyboard's frames where it reports every one, Android; Android 10 and older report no keyboard height, so the engine does not hear of the keyboard there). A page that does not scroll (a chat with its input at the bottom) sets
+`WindowFlags::resize_by_keyboard` (Android's `adjustResize`): the root then ends above the keyboard and the bottom
+bar sits on it, so such an app does not lift the bar by the keyboard itself. The e2e ops `set_keyboard_inset` and
+`assert_above_keyboard` put a keyboard up in a scenario and check that a node is above it, on a desktop as on a phone.
 
 **Touch targets.** Material asks for 48 dp, Apple for 44 pt. On a phone the engine's `Button`, `TextInput` and
 `DropDown`, the tools of a `Toolbar`, the choices of a `Segmented`, the arrows and the AM/PM toggle of a `TimePicker` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the

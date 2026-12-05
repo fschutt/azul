@@ -1,0 +1,199 @@
+{
+  "_source_hash": "e8a7c4923ff205dd",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_smooth_scroll_then_thumb_drag_pixel_identity_overflow_column_e8a7c492",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then drag the scrollbar thumb, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row r0\" id=\"row0\"></div>",
+        "  <div class=\"row r1\" id=\"row1\"></div>",
+        "  <div class=\"row r2\" id=\"row2\"></div>",
+        "  <div class=\"row r3\" id=\"row3\"></div>",
+        "  <div class=\"row r4\" id=\"row4\"></div>",
+        "  <div class=\"row r5\" id=\"row5\"></div>",
+        "  <div class=\"row r6\" id=\"target\"></div>",
+        "  <div class=\"row r7\" id=\"row7\"></div>",
+        "  <div class=\"row r8\" id=\"row8\"></div>",
+        "  <div class=\"row r9\" id=\"row9\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow-y: scroll; background: white; }",
+        ".row { width: 260px; height: 100px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: green; }",
+        ".r2 { background: blue; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }",
+        ".r5 { background: teal; }",
+        ".r6 { background: black; }",
+        ".r7 { background: maroon; }",
+        ".r8 { background: navy; }",
+        ".r9 { background: olive; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp2"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 140
+    },
+    {
+      "op": "mouse_down",
+      "x": 294,
+      "y": 140,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_move",
+      "x": 294,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 294,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "cp2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -22,20 +22,54 @@
         "#below { position: absolute; left: 0; top: 0; width: 100px; height: 50px; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 150 },
-    { "op": "assert_exists", "selector": "#box" },
-
-    { "op": "click", "x": 160, "y": 105 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "box" },
-
-    { "op": "click", "x": 50, "y": 25 },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 100 },
-    { "op": "get_focus_state" },
-    { "op": "assert_response", "contains": "below" }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "click",
+      "x": 160,
+      "y": 105
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "box"
+    },
+    {
+      "op": "click",
+      "x": 50,
+      "y": 25
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "below"
+    }
   ]
 }

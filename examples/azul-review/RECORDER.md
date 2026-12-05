@@ -527,9 +527,8 @@ PSNR 41 dB at 3M at once and 46-47 dB after twenty repeats, which is why a burst
 repeats. Per hour: screen 0.1-0.4 GB typical (1.2 GB when scrolling the whole time), camera 720p15 at
 800 kbit/s 0.36 GB, microphone 0.014 GB.
 
-The recorder's own code, measured by the ignored test
-`a_simulated_session_of_ten_minutes_is_priced_in_cpu_seconds_per_hour_and_memory` in `recorder_test.rs`
-(`cargo test --release -p AzReview --lib -- --ignored --nocapture a_simulated_session`, macOS): a simulated
+The recorder's own code, measured once by a hand-run test of `recorder_test.rs` (a measurement, not a
+check: it is not in the suite), on macOS: a simulated
 600-second session run as fast as it goes at a mock clock with stand-in encoders that keep no picture (so
 the encoders' own cost is not in it), a 2880 x 1800 window, a 1280 x 720 camera at 15 pictures a second and
 the voice in 20 ms chunks. Two runs on this Mac (Apple M2, 8 GB, other builds running), release build:

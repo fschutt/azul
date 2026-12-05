@@ -1,5 +1,6 @@
 //! Tests for engine local-network discovery: config selection, startup error handling,
-//! dialing by endpoint ID via lookup, and manual multicast mDNS tests.
+//! dialing by endpoint ID via lookup, the listing of the neighbours a lookup reports. (What the real
+//! mDNS does on a network that carries multicast is iroh's, and no CI runner's network carries it.)
 
 use std::{
     sync::{atomic::AtomicU64, Arc, Mutex},
@@ -550,10 +551,12 @@ fn hostile_datagrams() -> usize {
     sent
 }
 
-/// Manual test: two endpoints in this process discover each other over real mDNS while
-/// discarding multicast garbage (ignored in CI because runners lack reliable local multicast).
+/// Test of the real network, off by default (`real-network-tests`): two endpoints in this process discover each other over real mDNS while
+/// discarding multicast garbage (a CI runner has no reliable local multicast).
+///
+/// Run with `cargo test -p azul-dll --lib --features iroh,real-network-tests -- two_endpoints_find_each_other_by_id`.
 #[test]
-#[ignore = "X-EDGE-C-2: needs a network that carries multicast (a CI runner's does not): run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture two_endpoints_find_each_other_by_id_over_real_mdns"]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs a network that carries multicast, which a CI runner's does not")]
 fn two_endpoints_find_each_other_by_id_over_real_mdns() {
     let host = Engine::bind(&config()).expect("the host binds");
     let guest = Engine::bind(&config()).expect("the guest binds");
@@ -600,10 +603,12 @@ fn two_endpoints_find_each_other_by_id_over_real_mdns() {
     );
 }
 
-/// Manual test: two endpoints in this process list each other's advertised text, updates,
+/// Test of the real network, off by default (`real-network-tests`): two endpoints in this process list each other's advertised text, updates,
 /// and expiration over real mDNS without dialing.
+///
+/// Run with `cargo test -p azul-dll --lib --features iroh,real-network-tests -- two_endpoints_list_each_other`.
 #[test]
-#[ignore = "X-EDGE-C-2: needs a network that carries multicast (a CI runner's does not): run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture two_endpoints_list_each_other_over_real_mdns"]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs a network that carries multicast, which a CI runner's does not")]
 fn two_endpoints_list_each_other_over_real_mdns() {
     let host = Engine::bind(
         &config().with_advertised(AzString::from_const_str("azreview/1;p=ab12;n=Studio Mac")),

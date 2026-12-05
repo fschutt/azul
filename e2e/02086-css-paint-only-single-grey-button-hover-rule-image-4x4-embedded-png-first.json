@@ -1,0 +1,97 @@
+{
+  "_source_hash": "a924205a8d9b9f82",
+  "_source": "[css/paint-only] mount a single grey button with a :hover rule and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "css_background_image_override_damages_then_idles_button_hover_a924205a",
+  "description": "Mount a grey button with a :hover rule, override its background-image from none to a registered 4x4 image via set_node_css_override, assert the change produces damage and changed pixels first, and that the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <button id=\"btn\">Go</button>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 120px; height: 40px; background-color: #808080; background-image: none; border: none; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#btn:hover { background-color: #a0a0a0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tile4x4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "background-image",
+      "value": "url(\"tile4x4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

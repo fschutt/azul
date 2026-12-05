@@ -1,0 +1,157 @@
+{
+  "_source_hash": "6e2726c3d6f05688",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then resize the window, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_hover_resize_pixel_identity_tabs_6e2726c3",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, re-run the hover interaction against the replacing subtree, then resize the window, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tabA\"></div>",
+        "    <div class=\"tab\" id=\"tabB\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panelA\" class=\"panel\">",
+        "      <div class=\"btn\" id=\"a1\"></div>",
+        "      <div class=\"card\" id=\"a2\"></div>",
+        "    </div>",
+        "    <div id=\"panelB\" class=\"hidden\">",
+        "      <div class=\"btn\" id=\"b1\"></div>",
+        "      <div class=\"card2\" id=\"b2\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 80px; height: 30px; background: darkgray; }",
+        "#content { width: 400px; height: 270px; }",
+        ".panel { display: flex; flex-direction: column; }",
+        ".hidden { display: none; }",
+        ".btn { width: 120px; height: 40px; background: blue; }",
+        ".btn:hover { background: orange; }",
+        ".card { width: 200px; height: 80px; background: green; }",
+        ".card2 { width: 250px; height: 100px; background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 300,
+      "height": 200
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ]
+}

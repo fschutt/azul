@@ -89,12 +89,19 @@ def libazul_candidates():
     return found
 
 
-def require_keyring_hooks():
+def require_keyring_hooks(binary=None):
     """A run that names AZ_KEYRING_FILE (a test stack's keyring file) needs a libazul built with the
     test hooks: `cargo build --release -p azul-dll --features build-dll,test-hooks`. A libazul
     without them ignores the variable and the app would use the user's own keychain. Raises
     Failure when the libazul found has none; does nothing when none is found (the loader's own
-    choice is not guessed)."""
+    choice is not guessed). `binary`, the app: an app that holds the engine itself (the desktop QA build is linked
+    statically against a libazul with the hooks) says so with the marker in its own file."""
+    if binary and os.path.isfile(binary):
+        with open(binary, "rb") as app_file:
+            import mmap
+            with mmap.mmap(app_file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                if data.find(KEYRING_HOOKS_MARKER) >= 0:
+                    return
     found = libazul_candidates()
     if not found:
         return
@@ -359,7 +366,7 @@ class App:
             env.pop("AZ_BACKEND", None)
         env.update(extra_env or {})
         if "AZ_KEYRING_FILE" in env:
-            require_keyring_hooks()
+            require_keyring_hooks(binary)
         command = [binary] + list(args)
         self.capped = bool(capped)
         if capped:

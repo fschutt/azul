@@ -1,0 +1,81 @@
+{
+  "_source_hash": "5395e07ab5d7e729",
+  "_source": "[css/paint-only] mount a form with three focusable fields and a submit button and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_override_pixel_identity_form_5395e07a",
+  "description": "Mount a form with three focusable fields and a submit button, change the form's background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" />",
+        "  <input type=\"text\" id=\"f2\" />",
+        "  <input type=\"text\" id=\"f3\" />",
+        "  <button type=\"submit\" id=\"submit\">Send</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: #cccccc; margin: 0; }",
+        "#form { display: flex; flex-direction: column; width: 300px; height: 200px; background-color: white; background-image: none; }",
+        "input { width: 120px; height: 24px; }",
+        "#submit { width: 80px; height: 30px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tiny4x4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "background-image",
+      "value": "url(\"tiny4x4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

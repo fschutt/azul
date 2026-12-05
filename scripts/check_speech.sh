@@ -76,9 +76,9 @@ goldens() {
 source_gates() {
   section "SRCGATE"
   cargo test -p azul-srcgate 2>&1 | grep -E "^test result|FAILED|failed|panicked" | sort | uniq -c
-  section "LEDGER OF IGNORED TESTS"
-  (cd layout && CARGO_MANIFEST_DIR="$PWD" rustc --edition 2021 --test tests/ignored_tests_are_on_the_ledger.rs -o /tmp/ledger_test 2>&1 | tail -3)
-  (cd layout && CARGO_MANIFEST_DIR="$PWD" /tmp/ledger_test 2>&1 | tail -4)
+  section "IGNORED TESTS ARE CONDITIONAL"
+  (cd layout && CARGO_MANIFEST_DIR="$PWD" rustc --edition 2021 --test tests/ignored_tests_are_conditional_and_say_why.rs -o /tmp/ignored_test 2>&1 | tail -3)
+  (cd layout && CARGO_MANIFEST_DIR="$PWD" /tmp/ignored_test 2>&1 | tail -4)
 }
 
 compile_checks() {
@@ -122,7 +122,7 @@ sentences_macos() {
 
 real_engine() {
   section "REAL ENGINE, linked, on the real model"
-  cargo test -p azul-dll --test speech_builtin_engine --features speech-engine-static -- --ignored --nocapture > /tmp/real.log 2>&1
+  cargo test -p azul-dll --test speech_builtin_engine --features speech-engine-static -- --nocapture > /tmp/real.log 2>&1
   echo "real engine exit $?"
   verdict /tmp/real.log 12
   grep -E "english|german|text:" /tmp/real.log | head -6
@@ -130,7 +130,7 @@ real_engine() {
 
 real_download() {
   section "THE REAL MODEL FROM THE REAL SERVER"
-  cargo test -p azul-dll --test speech_model_download -- --ignored --nocapture > /tmp/download.log 2>&1
+  cargo test -p azul-dll --test speech_model_download --features real-network-tests -- --nocapture > /tmp/download.log 2>&1
   echo "download test exit $?"
   grep -E "test result|FAILED|panicked|stopped with|the model is" /tmp/download.log | head -8
 }

@@ -1,0 +1,102 @@
+{
+  "_source_hash": "0a5963c77232392d",
+  "_source": "[resize/roundtrip] window starts at 800x900 with a 10x10 grid of coloured boxes, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900 and assert the frame is pixel-identical to that first snapshot — a resize that loses, clips or corrupts content shows up as a diff at the ORIGINAL size, which is the only size at which a pixel comparison across a resize means anything",
+  "name": "resize_roundtrip_restores_pixels_grid_10x10_0a5963c7",
+  "description": "Window starts at 800x900 with a 10x10 grid of coloured boxes; snapshot, shrink to 500x600, settle, resize back to 800x900 and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div></div>",
+        "<div class=\"row\"><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div></div>",
+        "<div class=\"row\"><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div></div>",
+        "<div class=\"row\"><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div></div>",
+        "<div class=\"row\"><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div></div>",
+        "<div class=\"row\"><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div></div>",
+        "<div class=\"row\"><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div></div>",
+        "<div class=\"row\"><div class=\"box c7\"></div><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div></div>",
+        "<div class=\"row\"><div class=\"box c8\"></div><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div></div>",
+        "<div class=\"row\"><div class=\"box c9\"></div><div class=\"box c0\"></div><div class=\"box c1\"></div><div class=\"box c2\"></div><div class=\"box c3\"></div><div class=\"box c4\"></div><div class=\"box c5\"></div><div class=\"box c6\"></div><div class=\"box c7\"></div><div class=\"box c8\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#grid { width: 700px; height: 800px; }",
+        "\n.row { display: flex; flex-direction: row; width: 700px; height: 80px; }",
+        ".box { width: 70px; height: 80px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }",
+        ".c5 { background: teal; }",
+        ".c6 { background: yellow; }",
+        ".c7 { background: pink; }",
+        ".c8 { background: brown; }",
+        ".c9 { background: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "original"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "original"
+    }
+  ]
+}

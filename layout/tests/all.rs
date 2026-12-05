@@ -1533,8 +1533,8 @@ mod a_class_swap_applies_the_rules_of_the_new_class;
 mod a_scrollbar_fades_by_the_fade_css_of_its_box;
 #[path = "a_line_before_a_forced_break_is_not_justified.rs"]
 mod a_line_before_a_forced_break_is_not_justified;
-#[path = "ignored_tests_are_on_the_ledger.rs"]
-mod ignored_tests_are_on_the_ledger;
+#[path = "ignored_tests_are_conditional_and_say_why.rs"]
+mod ignored_tests_are_conditional_and_say_why;
 #[path = "a_typed_field_keeps_laying_out_when_the_page_shrinks_before_it.rs"]
 mod a_typed_field_keeps_laying_out_when_the_page_shrinks_before_it;
 #[path = "a_rotated_window_paints_its_canvas_across_its_new_width.rs"]
@@ -1555,3 +1555,15 @@ mod a_step_of_text_editing_builds_the_list_of_the_page_once;
 mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
 #[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
 mod an_edit_of_text_paints_only_the_boxes_it_changed;
+#[path = "the_keyboard_never_covers_the_focused_field_of_a_scrolling_page.rs"]
+mod the_keyboard_never_covers_the_focused_field_of_a_scrolling_page;
+#[path = "a_window_that_resizes_by_the_keyboard_ends_its_root_above_it.rs"]
+mod a_window_that_resizes_by_the_keyboard_ends_its_root_above_it;
+#[path = "a_caret_that_follows_typing_stays_above_the_keyboard.rs"]
+mod a_caret_that_follows_typing_stays_above_the_keyboard;
+#[path = "a_caret_in_a_view_stays_above_the_keyboard.rs"]
+mod a_caret_in_a_view_stays_above_the_keyboard;
+#[path = "a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone.rs"]
+mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;
+#[path = "the_ellipsis_does_not_lie_over_the_letter_it_follows.rs"]
+mod the_ellipsis_does_not_lie_over_the_letter_it_follows;

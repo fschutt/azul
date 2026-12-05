@@ -1,0 +1,144 @@
+{
+  "_source_hash": "bc69cd50176757db",
+  "_source": "[mut/css/paint-only] mount a table with 20 rows and 0 columns and change its opacity from 1.0 to 0.4 via set_node_css_override; HOSTILE VALUE: the columns count `5` is replaced by 0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "mutate_opacity_hostile_zero_columns_table_survives_bc69cd50",
+  "description": "Mount a table with 20 rows and 0 columns (hostile: 5 replaced by 0), override its opacity from 1.0 to 0.4, then check the window still renders, answers sane body rects, settles, keeps manager invariants and takes a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "html": [
+        "<table id=\"t\">",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "<tr class=\"r\"></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#t { background: blue; opacity: 1.0; }",
+        ".r { height: 10px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "may_refuse": true,
+      "selector": "#t",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

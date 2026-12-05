@@ -1,0 +1,80 @@
+{
+  "_source_hash": "32a84fe466f5e9c4",
+  "_source": "[css/layout] mount a virtual-view list with 5000 virtual rows and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "align_items_override_damage_sound_virtual_view_flex_row_32a84fe4",
+  "description": "Mount a 5000-row virtual-view list in a flex row, switch the row's align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"wrap\">",
+        "  <div id=\"list\"></div>",
+        "  <div id=\"side\"><div id=\"dot\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#wrap { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 200px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow: auto; }",
+        "#side { width: 100px; background: red; }",
+        "#dot { width: 50px; height: 20px; background: blue; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#wrap",
+      "property": "align-items",
+      "value": "center"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

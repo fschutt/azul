@@ -1,0 +1,103 @@
+{
+  "_source_hash": "ceaba97fca196e8e",
+  "_source": "[css/paint-only] mount a tab strip with three switchable panels and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "opacity_override_damages_then_settles_tab_strip_ceaba97f",
+  "description": "Mount a tab strip with three switchable panels, change its opacity from 1.0 to 0.4 via set_node_css_override, assert the change first produces non-empty damage and pixel change, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"strip\">",
+        "    <div id=\"tabs\">",
+        "      <div class=\"tab t1\" id=\"tab1\"></div>",
+        "      <div class=\"tab t2\" id=\"tab2\"></div>",
+        "      <div class=\"tab t3\" id=\"tab3\"></div>",
+        "    </div>",
+        "    <div id=\"panels\">",
+        "      <div class=\"panel p1\" id=\"panel1\"></div>",
+        "      <div class=\"panel p2\" id=\"panel2\"></div>",
+        "      <div class=\"panel p3\" id=\"panel3\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#strip { width: 300px; height: 200px; opacity: 1; background: #202020; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        "#panels { height: 160px; }",
+        ".tab { width: 100px; height: 40px; }",
+        ".t1 { background: red; }",
+        ".t2 { background: green; }",
+        ".t3 { background: blue; }",
+        ".panel { width: 300px; height: 160px; display: none; }",
+        ".p1 { display: block; background: orange; }",
+        ".p2 { background: purple; }",
+        ".p3 { background: teal; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "opacity",
+      "value": "0.4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

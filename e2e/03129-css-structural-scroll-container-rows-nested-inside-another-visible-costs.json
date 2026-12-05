@@ -1,0 +1,74 @@
+{
+  "_source_hash": "57d19abe473a1983",
+  "_source": "[css/structural] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its overflow from visible to hidden via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_overflow_nested_scroll_one_layout_pass_no_regen_57d19abe",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, override the inner one's overflow from visible to hidden, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div><div class=\"orow\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "<div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div><div class=\"irow\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 250px; overflow: auto; background: #eeeeee; }",
+        ".orow { height: 20px; background: #3366cc; margin-bottom: 2px; }",
+        "#inner { width: 200px; height: 100px; overflow: visible; background: #cccccc; }",
+        ".irow { height: 20px; background: #cc3333; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "_source_hash": "954af6b3674e3af3",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its white-space from normal to nowrap via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "white_space_nowrap_repaint_sound_form_954af6b3",
+  "description": "Mount a form with three focusable fields and a submit button, change white-space from normal to nowrap via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <div class=\"lbl\" id=\"l1\">Full name of the person registering</div>",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"0\" />",
+        "  <div class=\"lbl\" id=\"l2\">Email address used for the account</div>",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"0\" />",
+        "  <div class=\"lbl\" id=\"l3\">Postal address including the city</div>",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"0\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#form { display: block; width: 200px; background: #eeeeee; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".lbl { background: #3399ff; color: black; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "input { display: block; width: 150px; height: 24px; background: #ffcc00; }",
+        "button { display: block; width: 80px; height: 30px; background: #44aa44; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

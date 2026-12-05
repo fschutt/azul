@@ -454,6 +454,34 @@ impl PythonGenerator {
         // File header
         self.generate_header(&mut builder);
 
+        // This file is `include!`d into `mod python` (dll/src/lib.rs), and an
+        // include! cannot carry a file-level `#![allow(...)]`. Wrap the whole
+        // generated body in a module whose OUTER attribute carries the allow
+        // list, then re-export it at the include! site. The list is the same
+        // uniform-emitter allowance as RustGenerator's `__dll_api_inner`: these
+        // wrappers spell out every path and mirror shape, so the lints report
+        // the emitter's uniform choice, not an author error. Before this, one
+        // macOS build wrote 21,071 of them into a 19 MB log and buried every
+        // real warning.
+        builder.line("#[allow(");
+        builder.line("    unused_qualifications,");
+        builder.line("    elided_lifetimes_in_paths,");
+        builder.line("    missing_copy_implementations,");
+        builder.line("    missing_debug_implementations,");
+        builder.line("    unreachable_pub,");
+        builder.line("    trivial_casts,");
+        builder.line("    trivial_numeric_casts,");
+        builder.line("    non_upper_case_globals,");
+        builder.line("    variant_size_differences,");
+        builder.line("    let_underscore_drop,");
+        builder.line("    unused_braces,");
+        builder.line("    unsafe_op_in_unsafe_fn,");
+        builder.line(")]");
+        builder.line("pub mod __python_generated {");
+        // No indent: the generated file keeps its historical column-0 layout,
+        // which the doc tests and readers rely on. A module body does not need
+        // to be indented.
+
         // Generate inner DLL API module (C-API types for transmute)
         self.generate_inner_dll_module(&mut builder, ir, config)?;
 
@@ -483,6 +511,10 @@ impl PythonGenerator {
 
         // Module registration
         self.generate_module_registration(&mut builder, ir, config)?;
+
+        builder.line("}");
+        builder.blank();
+        builder.line("pub use __python_generated::*;");
 
         Ok(builder.finish())
     }

@@ -1,0 +1,113 @@
+{
+  "_source_hash": "425c82d89ab21824",
+  "_source": "[idle/growth] mount an image node inside a flex row, snapshot the resource counters, then drive 40 idle frames as explicit tick_ms(16) + wait_frame pairs, re-snapshotting and comparing the font and image counters at frames 1, 10, 20 and 40, and assert all four samples equal the baseline — four samples, not two, so a counter that rises and is swept cannot hide between them",
+  "name": "idle_resource_counters_stable_image_flex_row_425c82d8",
+  "description": "Mount an image node in a flex row, snapshot resource counters, drive 40 idle tick_ms(16)+wait_frame frames and assert the font and image counters equal the baseline at frames 1, 10, 20 and 40.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "<img id=\"pic\" class=\"pic\" />",
+        "<div id=\"label\">idle</div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 100px; background: white; }",
+        ".pic { width: 40px; height: 40px; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 9,
+      "frame_each": true
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    }
+  ]
+}

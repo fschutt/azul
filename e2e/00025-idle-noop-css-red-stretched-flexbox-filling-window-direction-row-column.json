@@ -1,0 +1,98 @@
+{
+  "_source_hash": "fcd34afe91e06fa5",
+  "_source": "[idle/noop-css] mount a red stretched flexbox filling the window then apply a set_node_css_override that re-sets flex-direction to row, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override flex-direction to column in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_flex_direction_override_zero_layout_flex_row_red_fcd34afe",
+  "description": "Re-setting flex-direction to its stylesheet value (row) on a red stretched flexbox is a no-op: zero layout passes, no paint damage, identical pixels. Then overriding to column as a positive control spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"flex\">",
+        "  <div id=\"a\" class=\"item\"></div>",
+        "  <div id=\"b\" class=\"item\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#flex { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }",
+        ".item { width: 100px; height: 50px; flex-shrink: 0; }",
+        "#a { background: blue; }",
+        "#b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#flex",
+      "property": "flex-direction",
+      "value": "row"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#flex",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

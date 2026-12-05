@@ -1,0 +1,84 @@
+{
+  "_source_hash": "e05e86029eca3f05",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "line_height_override_repaint_sound_tab_strip_e05e8602",
+  "description": "Mount a tab strip with three switchable panels, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel shown\" id=\"p1\">Panel one first line of text that wraps across several lines in this panel body</div>",
+        "    <div class=\"panel\" id=\"p2\">Panel two</div>",
+        "    <div class=\"panel\" id=\"p3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; line-height: 1.0; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".tab { width: 100px; background: #cccccc; color: black; border-bottom: 2px solid blue; }",
+        ".active { background: #8888ff; }",
+        "#panels { width: 300px; background: #ffeeaa; margin-top: 10px; line-height: 1.0; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        ".panel { display: none; width: 300px; background: #ffeeaa; }",
+        ".shown { display: block; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#panels",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

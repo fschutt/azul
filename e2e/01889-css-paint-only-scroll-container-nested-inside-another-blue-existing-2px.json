@@ -1,0 +1,146 @@
+{
+  "_source_hash": "4577c13719f501fe",
+  "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_color_override_damage_pixel_identical_nested_scrollers_4577c137",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, change the inner container's border-color from red to blue on its existing 2px border via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div class=\"orow\">Outer 0</div>",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\">Inner 0</div>",
+        "    <div class=\"irow\">Inner 1</div>",
+        "    <div class=\"irow\">Inner 2</div>",
+        "    <div class=\"irow\">Inner 3</div>",
+        "    <div class=\"irow\">Inner 4</div>",
+        "    <div class=\"irow\">Inner 5</div>",
+        "    <div class=\"irow\">Inner 6</div>",
+        "    <div class=\"irow\">Inner 7</div>",
+        "    <div class=\"irow\">Inner 8</div>",
+        "    <div class=\"irow\">Inner 9</div>",
+        "    <div class=\"irow\">Inner 10</div>",
+        "    <div class=\"irow\">Inner 11</div>",
+        "    <div class=\"irow\">Inner 12</div>",
+        "    <div class=\"irow\">Inner 13</div>",
+        "    <div class=\"irow\">Inner 14</div>",
+        "    <div class=\"irow\">Inner 15</div>",
+        "    <div class=\"irow\">Inner 16</div>",
+        "    <div class=\"irow\">Inner 17</div>",
+        "    <div class=\"irow\">Inner 18</div>",
+        "    <div class=\"irow\">Inner 19</div>",
+        "    <div class=\"irow\">Inner 20</div>",
+        "    <div class=\"irow\">Inner 21</div>",
+        "    <div class=\"irow\">Inner 22</div>",
+        "    <div class=\"irow\">Inner 23</div>",
+        "    <div class=\"irow\">Inner 24</div>",
+        "    <div class=\"irow\">Inner 25</div>",
+        "    <div class=\"irow\">Inner 26</div>",
+        "    <div class=\"irow\">Inner 27</div>",
+        "    <div class=\"irow\">Inner 28</div>",
+        "    <div class=\"irow\">Inner 29</div>",
+        "    <div class=\"irow\">Inner 30</div>",
+        "    <div class=\"irow\">Inner 31</div>",
+        "    <div class=\"irow\">Inner 32</div>",
+        "    <div class=\"irow\">Inner 33</div>",
+        "    <div class=\"irow\">Inner 34</div>",
+        "    <div class=\"irow\">Inner 35</div>",
+        "    <div class=\"irow\">Inner 36</div>",
+        "    <div class=\"irow\">Inner 37</div>",
+        "    <div class=\"irow\">Inner 38</div>",
+        "    <div class=\"irow\">Inner 39</div>",
+        "  </div>",
+        "  <div class=\"orow\">Outer 2</div>",
+        "  <div class=\"orow\">Outer 3</div>",
+        "  <div class=\"orow\">Outer 4</div>",
+        "  <div class=\"orow\">Outer 5</div>",
+        "  <div class=\"orow\">Outer 6</div>",
+        "  <div class=\"orow\">Outer 7</div>",
+        "  <div class=\"orow\">Outer 8</div>",
+        "  <div class=\"orow\">Outer 9</div>",
+        "  <div class=\"orow\">Outer 10</div>",
+        "  <div class=\"orow\">Outer 11</div>",
+        "  <div class=\"orow\">Outer 12</div>",
+        "  <div class=\"orow\">Outer 13</div>",
+        "  <div class=\"orow\">Outer 14</div>",
+        "  <div class=\"orow\">Outer 15</div>",
+        "  <div class=\"orow\">Outer 16</div>",
+        "  <div class=\"orow\">Outer 17</div>",
+        "  <div class=\"orow\">Outer 18</div>",
+        "  <div class=\"orow\">Outer 19</div>",
+        "  <div class=\"orow\">Outer 20</div>",
+        "  <div class=\"orow\">Outer 21</div>",
+        "  <div class=\"orow\">Outer 22</div>",
+        "  <div class=\"orow\">Outer 23</div>",
+        "  <div class=\"orow\">Outer 24</div>",
+        "  <div class=\"orow\">Outer 25</div>",
+        "  <div class=\"orow\">Outer 26</div>",
+        "  <div class=\"orow\">Outer 27</div>",
+        "  <div class=\"orow\">Outer 28</div>",
+        "  <div class=\"orow\">Outer 29</div>",
+        "  <div class=\"orow\">Outer 30</div>",
+        "  <div class=\"orow\">Outer 31</div>",
+        "  <div class=\"orow\">Outer 32</div>",
+        "  <div class=\"orow\">Outer 33</div>",
+        "  <div class=\"orow\">Outer 34</div>",
+        "  <div class=\"orow\">Outer 35</div>",
+        "  <div class=\"orow\">Outer 36</div>",
+        "  <div class=\"orow\">Outer 37</div>",
+        "  <div class=\"orow\">Outer 38</div>",
+        "  <div class=\"orow\">Outer 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".orow { height: 24px; width: 360px; font-size: 14px; background: #eeeeee; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: #cccccc; border: 2px solid red; font-family: \"Azul Mock Mono\"; }",
+        ".irow { height: 20px; width: 260px; font-size: 14px; background: #dddddd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

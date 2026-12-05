@@ -324,6 +324,9 @@ pub struct AppState {
     pub show_replace: bool,
     /// A line for the user (an error, a result).
     pub message: String,
+    /// A workbook the person asked for is being read ("Opening ..." is the message): when it is open the message says so. A workbook
+    /// opened at the start is no such request, and says nothing.
+    pub opening: bool,
     /// The internal clipboard of the ribbon's Copy / Cut: the range, cut?,
     /// its inputs.
     pub clipboard: Option<(CellArea, bool, Vec<Vec<String>>)>,
@@ -416,6 +419,7 @@ impl AppState {
             find_status: String::new(),
             show_replace: false,
             message: String::new(),
+            opening: false,
             clipboard: None,
             drive: Arc::new(LocalDrive::new(data_root.clone())),
             data_root,
@@ -1184,6 +1188,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         JobDone::Listed(Ok(list)) => s.workbooks = list,
         JobDone::Listed(Err(e)) | JobDone::Wrote(Err(e)) | JobDone::Loaded(Err(e)) | JobDone::LoadedCsv(Err(e)) => {
             s.message = t_text(&e);
+            s.opening = false;
         }
         JobDone::LoadedCsv(Ok((id, parsed, title))) => open_csv(&mut info, &handle, s, id, parsed, title),
         JobDone::Wrote(Ok(path)) => {
@@ -1195,6 +1200,14 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         }
     }
     Update::RefreshDom
+}
+
+/// The status bar says which workbook was opened, when the person asked for it (`AppState::opening`): it said "Opening ..." while the
+/// file was read on its thread, and that sentence would stay over a workbook that is open.
+fn said_opened(s: &mut AppState) {
+    if std::mem::take(&mut s.opening) {
+        s.message = t_args("azsheets-opened", &[("name", Arg::from(s.doc.title.clone()))]);
+    }
 }
 
 /// Shows a loaded workbook: the engine loads the bytes, the view comes
@@ -1211,9 +1224,11 @@ fn open_bytes(
     if s.is_open(&id) {
         // the same file twice: the one that is open is shown
         switch_book(info, app, s, &id);
+        said_opened(s);
         return;
     }
     if !s.make_room(&id, spawn_book_engine) {
+        s.opening = false;
         return;
     }
     s.blank = false;
@@ -1230,6 +1245,7 @@ fn open_bytes(
         },
         dirty: imported,
     };
+    said_opened(s);
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     s.screen = Screen::Workbook;
     let active = to_cell(CellAddr::new(sidecar.sheet, sidecar.active.0.max(1), sidecar.active.1.max(1)));
@@ -1250,6 +1266,7 @@ fn open_bytes(
 /// Shows a CSV file as a new workbook: the engine starts an empty one and the table is pasted at A1 (a workbook nobody saved yet).
 fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String, parsed: csv_tsv::Parsed, title: String) {
     if !s.make_room(&id, spawn_book_engine) {
+        s.opening = false;
         return;
     }
     s.blank = false;
@@ -1262,6 +1279,7 @@ fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String,
         title: title.clone(),
         dirty: true,
     };
+    said_opened(s);
     s.sheet = 0;
     s.view = CellGridView::create();
     s.zoom = 100;
@@ -1370,6 +1388,7 @@ fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: 
         return;
     }
     s.message = t_args("azsheets-opening-path", &[("path", Arg::from(path.display().to_string()))]);
+    s.opening = true;
     let job = if csv_tsv::is_csv(&path) {
         Job::ImportCsv { path }
     } else {
@@ -3664,6 +3683,7 @@ extern "C" fn on_open_entry(mut data: RefAny, mut info: CallbackInfo) -> Update 
                 return;
             }
             s.message = t("azsheets-opening");
+            s.opening = true;
             spawn_job(
                 info,
                 app,

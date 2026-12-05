@@ -1,0 +1,32 @@
+[
+  {
+    "name": "azdrive_first_look",
+    "description": "The window as it opens at 1280 x 800 over the sample files: the five steps of QA's qa_probe_azdrive_first_look (resize, two frames, settle, one picture; nothing is asserted) and a caption. The old AzDrive and the new one run the same file, so the two pictures are a pair.",
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "print",
+        "text": "SHOT First look at 1280 x 800: Home with the sample files"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
+  }
+]

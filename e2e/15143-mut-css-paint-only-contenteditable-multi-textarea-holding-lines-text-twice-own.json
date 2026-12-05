@@ -1,0 +1,136 @@
+{
+  "_source_hash": "9cfed9e55461b774",
+  "_source": "[mut/css/paint-only] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its opacity from 1.0 to 1e+10 via set_node_css_override; HOSTILE VALUE: the opacity value set by set_node_css_override `0.4` is replaced by 1e+10; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "opacity_hostile_value_survives_textarea_40_lines_9cfed9e5",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines twice its own height, set its opacity to the hostile value 1e+10 via set_node_css_override (may be refused or clamped, never panic), then assert the window still renders, answers sane rects, settles, keeps manager invariants and takes a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <div>Line 1</div><div>Line 2</div><div>Line 3</div><div>Line 4</div><div>Line 5</div>",
+        "    <div>Line 6</div><div>Line 7</div><div>Line 8</div><div>Line 9</div><div>Line 10</div>",
+        "    <div>Line 11</div><div>Line 12</div><div>Line 13</div><div>Line 14</div><div>Line 15</div>",
+        "    <div>Line 16</div><div>Line 17</div><div>Line 18</div><div>Line 19</div><div>Line 20</div>",
+        "    <div>Line 21</div><div>Line 22</div><div>Line 23</div><div>Line 24</div><div>Line 25</div>",
+        "    <div>Line 26</div><div>Line 27</div><div>Line 28</div><div>Line 29</div><div>Line 30</div>",
+        "    <div>Line 31</div><div>Line 32</div><div>Line 33</div><div>Line 34</div><div>Line 35</div>",
+        "    <div>Line 36</div><div>Line 37</div><div>Line 38</div><div>Line 39</div><div>Line 40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 120px; overflow: auto; background: #cccccc; opacity: 1.0; font-family: \"Azul Mock Mono\"; font-size: 14px; line-height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "opacity",
+      "value": "1e+10",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

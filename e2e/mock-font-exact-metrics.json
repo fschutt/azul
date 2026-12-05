@@ -20,15 +20,45 @@
         "#wide { width: 60px; font-family: \"Azul Mock Wide\"; font-size: 20px; color: black; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 300 },
-
-    { "op": "assert_exists", "selector": "#one" },
-    { "op": "assert_exists", "selector": "#two" },
-    { "op": "assert_exists", "selector": "#wide" },
-
-    { "op": "assert_layout", "selector": "#one", "property": "height", "expected": 20.0, "tolerance": 0.01 },
-    { "op": "assert_layout", "selector": "#two", "property": "height", "expected": 40.0, "tolerance": 0.01 },
-    { "op": "assert_layout", "selector": "#wide", "property": "height", "expected": 20.0, "tolerance": 0.01 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 300
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#one"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#two"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#wide"
+    },
+    {
+      "op": "assert_layout",
+      "selector": "#one",
+      "property": "height",
+      "expected": 20.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_layout",
+      "selector": "#two",
+      "property": "height",
+      "expected": 40.0,
+      "tolerance": 0.01
+    },
+    {
+      "op": "assert_layout",
+      "selector": "#wide",
+      "property": "height",
+      "expected": 20.0,
+      "tolerance": 0.01
+    }
   ]
 }

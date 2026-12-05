@@ -1,0 +1,217 @@
+{
+  "_source_hash": "e92f62bb864cb7e6",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then focus a contenteditable node and blink the caret, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_tab_swap_caret_blink_incremental_damage_e92f62bb",
+  "description": "Replace a tab's subtree, focus a contenteditable and blink the caret, then replace the subtree again and repeat on its replacement, asserting every repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"t1\">A</div><div class=\"tab\" id=\"t2\">B</div><div class=\"tab\" id=\"t3\">C</div></div>",
+        "<div id=\"panel\"><div id=\"pa\" class=\"pane\">First tab</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel { width: 200px; height: 80px; background: lightblue; }",
+        ".pane { width: 200px; height: 80px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".edit { width: 180px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_swap1"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"t1\">A</div><div class=\"tab\" id=\"t2\">B</div><div class=\"tab\" id=\"t3\">C</div></div>",
+        "<div id=\"panel\"><div id=\"pb\" class=\"pane\"><div id=\"ed1\" class=\"edit\" contenteditable=\"true\">hello</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel { width: 200px; height: 80px; background: lightblue; }",
+        ".pane { width: 200px; height: 80px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".edit { width: 180px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_swap1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_swap1",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_swap2"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"t1\">A</div><div class=\"tab\" id=\"t2\">B</div><div class=\"tab\" id=\"t3\">C</div></div>",
+        "<div id=\"panel\"><div id=\"pc\" class=\"pane\"><div id=\"ed2\" class=\"edit\" contenteditable=\"true\">world</div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panel { width: 200px; height: 80px; background: lightblue; }",
+        ".pane { width: 200px; height: 80px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".edit { width: 180px; height: 40px; background: orange; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_swap2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_swap2",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

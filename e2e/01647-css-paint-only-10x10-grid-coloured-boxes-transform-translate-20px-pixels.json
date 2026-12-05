@@ -1,0 +1,82 @@
+{
+  "_source_hash": "06582b38f31d5636",
+  "_source": "[css/paint-only] mount a 10x10 grid of coloured boxes and change its transform from none to translate(20px, 0) via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "transform_override_paint_only_grid_06582b38",
+  "description": "Mount a 10x10 grid of coloured boxes, change its transform from none to translate(20px, 0) via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"grid\">",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div>",
+        "<div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div>",
+        "<div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div>",
+        "<div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div>",
+        "<div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div><div class=\"d\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"c\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 150px; height: 150px; transform: none; }",
+        "#grid div { width: 15px; height: 15px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: green; }",
+        ".c { background: blue; }",
+        ".d { background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "transform",
+      "value": "translate(20px, 0px)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

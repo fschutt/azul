@@ -572,7 +572,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "selects 32/64-bit limbs + serial/simd backend from CARGO_CFG_*; probes rustc version"
-reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.0.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
+reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.1.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
 
 [crate."curve25519-dalek-derive"]  # proc-macro
 allow = true
@@ -1790,7 +1790,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.17:8cdd4d9c83afa19a828b88339cd0204b7ea450c076c884bc46471570b751d4e8"]
+reviewed = ["0.2.19:9d5fe87e67dd84fc866ded08afdff5c854f5009ae21badcc512f1a955a8c08ed"]
 
 [crate."pkg-config"]  # build-dependency
 allow = true

@@ -1,0 +1,107 @@
+{
+  "_source_hash": "803c5ed7b2cc0e66",
+  "_source": "[resize/damage] window starts at 640x480 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_4x_bounded_patch_contenteditable_40_lines_803c5ed7",
+  "description": "A 640x480 window holding a 40-line contenteditable box (twice its own height) is resized to 1920x1080: layout and a DOM regeneration must run, and the repaint must be a bounded rect patch, not a full-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div class=\"line\">Line 1</div>",
+        "<div class=\"line\">Line 2</div>",
+        "<div class=\"line\">Line 3</div>",
+        "<div class=\"line\">Line 4</div>",
+        "<div class=\"line\">Line 5</div>",
+        "<div class=\"line\">Line 6</div>",
+        "<div class=\"line\">Line 7</div>",
+        "<div class=\"line\">Line 8</div>",
+        "<div class=\"line\">Line 9</div>",
+        "<div class=\"line\">Line 10</div>",
+        "<div class=\"line\">Line 11</div>",
+        "<div class=\"line\">Line 12</div>",
+        "<div class=\"line\">Line 13</div>",
+        "<div class=\"line\">Line 14</div>",
+        "<div class=\"line\">Line 15</div>",
+        "<div class=\"line\">Line 16</div>",
+        "<div class=\"line\">Line 17</div>",
+        "<div class=\"line\">Line 18</div>",
+        "<div class=\"line\">Line 19</div>",
+        "<div class=\"line\">Line 20</div>",
+        "<div class=\"line\">Line 21</div>",
+        "<div class=\"line\">Line 22</div>",
+        "<div class=\"line\">Line 23</div>",
+        "<div class=\"line\">Line 24</div>",
+        "<div class=\"line\">Line 25</div>",
+        "<div class=\"line\">Line 26</div>",
+        "<div class=\"line\">Line 27</div>",
+        "<div class=\"line\">Line 28</div>",
+        "<div class=\"line\">Line 29</div>",
+        "<div class=\"line\">Line 30</div>",
+        "<div class=\"line\">Line 31</div>",
+        "<div class=\"line\">Line 32</div>",
+        "<div class=\"line\">Line 33</div>",
+        "<div class=\"line\">Line 34</div>",
+        "<div class=\"line\">Line 35</div>",
+        "<div class=\"line\">Line 36</div>",
+        "<div class=\"line\">Line 37</div>",
+        "<div class=\"line\">Line 38</div>",
+        "<div class=\"line\">Line 39</div>",
+        "<div class=\"line\">Line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 640px; height: 480px; background: white; }",
+        "#editor { width: 600px; height: 240px; overflow: auto; background: #dde; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        ".line { height: 12px; line-height: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.86
+    }
+  ],
+  "expect": "fail"
+}

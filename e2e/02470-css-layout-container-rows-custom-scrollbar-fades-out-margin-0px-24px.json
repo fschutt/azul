@@ -1,0 +1,139 @@
+{
+  "_source_hash": "b7f0fd154dea22bf",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its margin from 0px to 24px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "margin_change_repaints_sound_scroll_container_fading_scrollbar_b7f0fd15",
+  "description": "Mount a 40-row scroll container with a custom fading scrollbar, change its margin from 0px to 24px via set_node_css_override, and assert the change repaints, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\">1</div>",
+        "<div class=\"row b\">2</div>",
+        "<div class=\"row a\">3</div>",
+        "<div class=\"row b\">4</div>",
+        "<div class=\"row a\">5</div>",
+        "<div class=\"row b\">6</div>",
+        "<div class=\"row a\">7</div>",
+        "<div class=\"row b\">8</div>",
+        "<div class=\"row a\">9</div>",
+        "<div class=\"row b\">10</div>",
+        "<div class=\"row a\">11</div>",
+        "<div class=\"row b\">12</div>",
+        "<div class=\"row a\">13</div>",
+        "<div class=\"row b\">14</div>",
+        "<div class=\"row a\">15</div>",
+        "<div class=\"row b\">16</div>",
+        "<div class=\"row a\">17</div>",
+        "<div class=\"row b\">18</div>",
+        "<div class=\"row a\">19</div>",
+        "<div class=\"row b\">20</div>",
+        "<div class=\"row a\">21</div>",
+        "<div class=\"row b\">22</div>",
+        "<div class=\"row a\">23</div>",
+        "<div class=\"row b\">24</div>",
+        "<div class=\"row a\">25</div>",
+        "<div class=\"row b\">26</div>",
+        "<div class=\"row a\">27</div>",
+        "<div class=\"row b\">28</div>",
+        "<div class=\"row a\">29</div>",
+        "<div class=\"row b\">30</div>",
+        "<div class=\"row a\">31</div>",
+        "<div class=\"row b\">32</div>",
+        "<div class=\"row a\">33</div>",
+        "<div class=\"row b\">34</div>",
+        "<div class=\"row a\">35</div>",
+        "<div class=\"row b\">36</div>",
+        "<div class=\"row a\">37</div>",
+        "<div class=\"row b\">38</div>",
+        "<div class=\"row a\">39</div>",
+        "<div class=\"row b\">40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; margin: 0px; overflow: auto; background: #dddddd; scrollbar-width: thin; scrollbar-color: red lightgray; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }",
+        ".a { background: blue; color: white; }",
+        ".b { background: green; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

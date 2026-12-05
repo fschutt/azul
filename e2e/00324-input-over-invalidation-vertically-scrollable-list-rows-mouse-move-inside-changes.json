@@ -1,0 +1,169 @@
+{
+  "_source_hash": "65bfe6707bf36a8c",
+  "_source": "[input/over-invalidation] mount a vertically scrollable list of 40 rows and deliver a mouse_move that stays inside the node and changes nothing to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "mouse_move_no_over_invalidation_scroll_list_65bfe670",
+  "description": "A mouse_move inside a 40-row scrollable list that changes nothing must cause no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; a background-color override is then the positive control that does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 150px; height: 30px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "background-color",
+      "value": "green"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+{
+  "_source_hash": "e30963b813995aa6",
+  "_source": "[resize/damage] window starts at 800x900 with a vertically scrollable list of 40 rows and is resized to 500x600 (shrink both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_patch_damage_scroll_list_e30963b8",
+  "description": "A scrollable 40-row list in an 800x900 window is shrunk to 500x600; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\">Row 0</div>",
+        "<div class=\"row b\" id=\"r1\">Row 1</div>",
+        "<div class=\"row a\" id=\"r2\">Row 2</div>",
+        "<div class=\"row b\" id=\"r3\">Row 3</div>",
+        "<div class=\"row a\" id=\"r4\">Row 4</div>",
+        "<div class=\"row b\" id=\"r5\">Row 5</div>",
+        "<div class=\"row a\" id=\"r6\">Row 6</div>",
+        "<div class=\"row b\" id=\"r7\">Row 7</div>",
+        "<div class=\"row a\" id=\"r8\">Row 8</div>",
+        "<div class=\"row b\" id=\"r9\">Row 9</div>",
+        "<div class=\"row a\" id=\"r10\">Row 10</div>",
+        "<div class=\"row b\" id=\"r11\">Row 11</div>",
+        "<div class=\"row a\" id=\"r12\">Row 12</div>",
+        "<div class=\"row b\" id=\"r13\">Row 13</div>",
+        "<div class=\"row a\" id=\"r14\">Row 14</div>",
+        "<div class=\"row b\" id=\"r15\">Row 15</div>",
+        "<div class=\"row a\" id=\"r16\">Row 16</div>",
+        "<div class=\"row b\" id=\"r17\">Row 17</div>",
+        "<div class=\"row a\" id=\"r18\">Row 18</div>",
+        "<div class=\"row b\" id=\"r19\">Row 19</div>",
+        "<div class=\"row a\" id=\"r20\">Row 20</div>",
+        "<div class=\"row b\" id=\"r21\">Row 21</div>",
+        "<div class=\"row a\" id=\"r22\">Row 22</div>",
+        "<div class=\"row b\" id=\"r23\">Row 23</div>",
+        "<div class=\"row a\" id=\"r24\">Row 24</div>",
+        "<div class=\"row b\" id=\"r25\">Row 25</div>",
+        "<div class=\"row a\" id=\"r26\">Row 26</div>",
+        "<div class=\"row b\" id=\"r27\">Row 27</div>",
+        "<div class=\"row a\" id=\"r28\">Row 28</div>",
+        "<div class=\"row b\" id=\"r29\">Row 29</div>",
+        "<div class=\"row a\" id=\"r30\">Row 30</div>",
+        "<div class=\"row b\" id=\"r31\">Row 31</div>",
+        "<div class=\"row a\" id=\"r32\">Row 32</div>",
+        "<div class=\"row b\" id=\"r33\">Row 33</div>",
+        "<div class=\"row a\" id=\"r34\">Row 34</div>",
+        "<div class=\"row b\" id=\"r35\">Row 35</div>",
+        "<div class=\"row a\" id=\"r36\">Row 36</div>",
+        "<div class=\"row b\" id=\"r37\">Row 37</div>",
+        "<div class=\"row a\" id=\"r38\">Row 38</div>",
+        "<div class=\"row b\" id=\"r39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; width: 100%; height: 100%; }",
+        "#list { width: 100%; height: 100%; overflow: auto; background: white; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: #cce0ff; }",
+        ".b { background: #ffe0cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

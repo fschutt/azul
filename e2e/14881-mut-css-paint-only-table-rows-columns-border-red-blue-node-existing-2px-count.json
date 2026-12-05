@@ -1,0 +1,155 @@
+{
+  "_source_hash": "0565e51b3176558d",
+  "_source": "[mut/css/paint-only] mount a table with 20 rows and 1 columns and change its border-color from red to blue on the node's existing 2px border via set_node_css_override; HOSTILE VALUE: the columns count `5` is replaced by 1; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "css_border_color_hostile_columns_survives_table_rows_0565e51b",
+  "description": "Mount a 20-row, 1-column table, change the border-color of its 2px border from red to blue via set_node_css_override with a hostile columns count of 5 replaced by 1, then check the window still renders, answers sane rects, settles, keeps manager invariants and accepts a mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tbl\">",
+        "<div class=\"row\" id=\"r0\"><div class=\"cell\">0</div></div>",
+        "<div class=\"row\" id=\"r1\"><div class=\"cell\">1</div></div>",
+        "<div class=\"row\" id=\"r2\"><div class=\"cell\">2</div></div>",
+        "<div class=\"row\" id=\"r3\"><div class=\"cell\">3</div></div>",
+        "<div class=\"row\" id=\"r4\"><div class=\"cell\">4</div></div>",
+        "<div class=\"row\" id=\"r5\"><div class=\"cell\">5</div></div>",
+        "<div class=\"row\" id=\"r6\"><div class=\"cell\">6</div></div>",
+        "<div class=\"row\" id=\"r7\"><div class=\"cell\">7</div></div>",
+        "<div class=\"row\" id=\"r8\"><div class=\"cell\">8</div></div>",
+        "<div class=\"row\" id=\"r9\"><div class=\"cell\">9</div></div>",
+        "<div class=\"row\" id=\"r10\"><div class=\"cell\">10</div></div>",
+        "<div class=\"row\" id=\"r11\"><div class=\"cell\">11</div></div>",
+        "<div class=\"row\" id=\"r12\"><div class=\"cell\">12</div></div>",
+        "<div class=\"row\" id=\"r13\"><div class=\"cell\">13</div></div>",
+        "<div class=\"row\" id=\"r14\"><div class=\"cell\">14</div></div>",
+        "<div class=\"row\" id=\"r15\"><div class=\"cell\">15</div></div>",
+        "<div class=\"row\" id=\"r16\"><div class=\"cell\">16</div></div>",
+        "<div class=\"row\" id=\"r17\"><div class=\"cell\">17</div></div>",
+        "<div class=\"row\" id=\"r18\"><div class=\"cell\">18</div></div>",
+        "<div class=\"row\" id=\"r19\"><div class=\"cell\">19</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tbl { display: flex; flex-direction: column; width: 200px; border: 2px solid red; background: #eeeeee; }",
+        ".row { display: flex; flex-direction: row; height: 10px; }",
+        ".cell { width: 200px; height: 10px; font-family: \"Azul Mock Mono\"; font-size: 8px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "border-color",
+      "value": "blue",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

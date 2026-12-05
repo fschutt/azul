@@ -1,0 +1,73 @@
+{
+  "_source_hash": "97f22db092b65f3e",
+  "_source": "[input/damage] mount a form with three focusable fields and a submit button and deliver a single left click to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "click_damage_sound_tight_form_fields_97f22db0",
+  "description": "Mount a form with three focusable fields and a submit button, deliver a single left click, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a full redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\" />",
+        "  <button id=\"submit\" class=\"btn\" tabindex=\"4\">Submit</button>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 30px; margin: 8px; background: #eeeeee; border: 2px solid #333333; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".field:focus { background: #ffff99; border: 2px solid #0000ff; }",
+        ".btn { width: 100px; height: 36px; margin: 8px; background: #3366cc; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#f2",
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

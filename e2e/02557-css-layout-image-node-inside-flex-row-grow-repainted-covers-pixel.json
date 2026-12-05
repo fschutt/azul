@@ -1,0 +1,80 @@
+{
+  "_source_hash": "485847d532598da1",
+  "_source": "[css/layout] mount an image node inside a flex row and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_repaints_without_underpaint_image_flex_row_485847d5",
+  "description": "Mount an image node in a flex row, change its flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted, the damage covers every pixel that differs, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"a\"></div>",
+        "  <img id=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 40px; background: white; }",
+        "#a { width: 60px; height: 40px; background: blue; flex-shrink: 0; flex-grow: 0; }",
+        "#pic { width: 60px; height: 40px; flex-grow: 0; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 60,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

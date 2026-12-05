@@ -1,0 +1,66 @@
+{
+  "_source_hash": "7b6416440767a860",
+  "_source": "[callback/headless] call CallbackInfo::get_current_monitor under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_current_monitor_degrades_cleanly_headless_7b641644",
+  "description": "Call CallbackInfo::get_current_monitor under the headless backend where no real monitor exists and assert it answers cleanly (null or an object) without panic or abort, and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_current_monitor"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_current_monitor"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "panic"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "get_monitors"
+    },
+    {
+      "op": "get_current_monitor"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_current_monitor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_stderr",
+      "not_contains": "panicked"
+    }
+  ]
+}

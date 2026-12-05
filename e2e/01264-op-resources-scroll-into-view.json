@@ -1,0 +1,121 @@
+{
+  "_source_hash": "0aa4dc2e71ee6a8d",
+  "_source": "[op/resources] drive the scroll_into_view debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "scroll_into_view_resources_return_to_baseline_scroller_0aa4dc2e",
+  "description": "Drive the scroll_into_view op against a mounted scrollable DOM with text and an image, then assert every real resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p id=\"top\" class=\"row\">Top row</p>",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "  <div class=\"spacer\"></div>",
+        "  <p id=\"bottom\" class=\"row\">Bottom row</p>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 150px; overflow: auto; background: white; }",
+        ".row { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 30px; background: lightgray; }",
+        ".pic { width: 40px; height: 40px; }",
+        ".spacer { width: 100px; height: 600px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#bottom"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#top"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#bottom"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "_source_hash": "4bf875946689bcd0",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its margin from 0px to 24px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "nested_scroll_margin_change_damage_sound_40_rows_4bf87594",
+  "description": "Mount a 40-row scroll container nested in a 40-row scroll container, change the inner container's margin from 0px to 24px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div>",
+        "    <div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div>",
+        "    <div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div>",
+        "    <div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div><div class=\"i ia\"></div><div class=\"i ib\"></div>",
+        "  </div>",
+        "  <div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div>",
+        "  <div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div>",
+        "  <div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div>",
+        "  <div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div><div class=\"r rb\"></div><div class=\"r ra\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { display: block; width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { display: block; width: 300px; height: 150px; overflow: auto; background: #dde8ff; margin: 0px; }",
+        ".i { width: 280px; height: 20px; flex-shrink: 0; }",
+        ".ia { background: #33aa55; }",
+        ".ib { background: #aadd88; }",
+        ".r { width: 360px; height: 30px; flex-shrink: 0; }",
+        ".ra { background: #cc4444; }",
+        ".rb { background: #4444cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "margin",
+      "value": "24px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

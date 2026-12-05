@@ -1,0 +1,120 @@
+{
+  "_source_hash": "f0a1c7a2a7b48697",
+  "_source": "[cross/X1] run a momentum scroll of the node's container to completion and assert invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
+  "name": "scroll_into_view_agrees_with_scroll_manager_after_momentum_x1_f0a1c7a2",
+  "description": "Run a momentum scroll of a container to completion, then scroll_into_view a row and assert cross-manager invariant X1: scroll_into_view and ScrollManager agree on which container scrolled and by how much.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"row0\">Row 0</div>",
+        "  <div class=\"row\" id=\"row1\">Row 1</div>",
+        "  <div class=\"row\" id=\"row2\">Row 2</div>",
+        "  <div class=\"row\" id=\"row3\">Row 3</div>",
+        "  <div class=\"row\" id=\"row4\">Row 4</div>",
+        "  <div class=\"row\" id=\"row5\">Row 5</div>",
+        "  <div class=\"row\" id=\"row6\">Row 6</div>",
+        "  <div class=\"row\" id=\"row7\">Row 7</div>",
+        "  <div class=\"row\" id=\"row8\">Row 8</div>",
+        "  <div class=\"row\" id=\"row9\">Row 9</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".row { height: 50px; width: 180px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; flex-shrink: 0; }",
+        "#row9 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#row9",
+      "block": "end"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 400
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X1"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

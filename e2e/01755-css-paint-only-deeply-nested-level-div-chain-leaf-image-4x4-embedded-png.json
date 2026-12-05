@@ -1,0 +1,103 @@
+{
+  "_source_hash": "4826b8ad70fbf2ba",
+  "_source": "[css/paint-only] mount a deeply nested 12-level div chain with one leaf and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "css_background_image_paint_only_no_layout_nested_chain_4826b8ad",
+  "description": "Mount a 12-level nested div chain with one leaf, switch the leaf's background-image from none to a 4x4 image via set_node_css_override, and assert pixels change, damage is a bounded patch, and zero layout passes run.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"lvl\" id=\"l1\">",
+        "<div class=\"lvl\" id=\"l2\">",
+        "<div class=\"lvl\" id=\"l3\">",
+        "<div class=\"lvl\" id=\"l4\">",
+        "<div class=\"lvl\" id=\"l5\">",
+        "<div class=\"lvl\" id=\"l6\">",
+        "<div class=\"lvl\" id=\"l7\">",
+        "<div class=\"lvl\" id=\"l8\">",
+        "<div class=\"lvl\" id=\"l9\">",
+        "<div class=\"lvl\" id=\"l10\">",
+        "<div class=\"lvl\" id=\"l11\">",
+        "<div class=\"lvl\" id=\"l12\">",
+        "<div id=\"leaf\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        ".lvl { padding: 2px; }",
+        "#leaf { width: 100px; height: 100px; background-color: white; background-image: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tiny4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "background-image",
+      "value": "url(\"tiny4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

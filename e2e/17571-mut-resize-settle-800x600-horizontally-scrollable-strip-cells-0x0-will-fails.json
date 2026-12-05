@@ -1,0 +1,159 @@
+{
+  "_source_hash": "0c7444c18a49bc5b",
+  "_source": "[mut/resize/settle] window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to 0x0; HOSTILE VALUE: the window size `800x600` is replaced by 0x0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_to_zero_settles_scroll_strip_0c7444c1",
+  "description": "Window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to 0x0 (hostile value, may be refused); afterwards the window still renders, body rect answers finite numbers, settles to idle, manager invariants hold and a mouse_move still renders.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "<div class=\"cell\">0</div>",
+        "<div class=\"cell\">1</div>",
+        "<div class=\"cell\">2</div>",
+        "<div class=\"cell\">3</div>",
+        "<div class=\"cell\">4</div>",
+        "<div class=\"cell\">5</div>",
+        "<div class=\"cell\">6</div>",
+        "<div class=\"cell\">7</div>",
+        "<div class=\"cell\">8</div>",
+        "<div class=\"cell\">9</div>",
+        "<div class=\"cell\">10</div>",
+        "<div class=\"cell\">11</div>",
+        "<div class=\"cell\">12</div>",
+        "<div class=\"cell\">13</div>",
+        "<div class=\"cell\">14</div>",
+        "<div class=\"cell\">15</div>",
+        "<div class=\"cell\">16</div>",
+        "<div class=\"cell\">17</div>",
+        "<div class=\"cell\">18</div>",
+        "<div class=\"cell\">19</div>",
+        "<div class=\"cell\">20</div>",
+        "<div class=\"cell\">21</div>",
+        "<div class=\"cell\">22</div>",
+        "<div class=\"cell\">23</div>",
+        "<div class=\"cell\">24</div>",
+        "<div class=\"cell\">25</div>",
+        "<div class=\"cell\">26</div>",
+        "<div class=\"cell\">27</div>",
+        "<div class=\"cell\">28</div>",
+        "<div class=\"cell\">29</div>",
+        "<div class=\"cell\">30</div>",
+        "<div class=\"cell\">31</div>",
+        "<div class=\"cell\">32</div>",
+        "<div class=\"cell\">33</div>",
+        "<div class=\"cell\">34</div>",
+        "<div class=\"cell\">35</div>",
+        "<div class=\"cell\">36</div>",
+        "<div class=\"cell\">37</div>",
+        "<div class=\"cell\">38</div>",
+        "<div class=\"cell\">39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#strip { display: flex; flex-direction: row; width: 800px; height: 100px; overflow-x: auto; overflow-y: hidden; background: white; }",
+        ".cell { width: 80px; height: 100px; flex-shrink: 0; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 0,
+      "height": 0,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

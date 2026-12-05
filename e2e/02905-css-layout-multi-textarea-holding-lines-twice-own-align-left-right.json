@@ -1,0 +1,135 @@
+{
+  "_source_hash": "9e7e43579b3fc69a",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its text-align from left to right via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "text_align_change_repaints_contenteditable_textarea_40_lines_9e7e4357",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text (twice its own height), change its text-align from left to right via set_node_css_override, and assert the change is repainted with damage covering every differing pixel and no stale region left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<p>Line 01 text</p>",
+        "<p>Line 02 text</p>",
+        "<p>Line 03 text</p>",
+        "<p>Line 04 text</p>",
+        "<p>Line 05 text</p>",
+        "<p>Line 06 text</p>",
+        "<p>Line 07 text</p>",
+        "<p>Line 08 text</p>",
+        "<p>Line 09 text</p>",
+        "<p>Line 10 text</p>",
+        "<p>Line 11 text</p>",
+        "<p>Line 12 text</p>",
+        "<p>Line 13 text</p>",
+        "<p>Line 14 text</p>",
+        "<p>Line 15 text</p>",
+        "<p>Line 16 text</p>",
+        "<p>Line 17 text</p>",
+        "<p>Line 18 text</p>",
+        "<p>Line 19 text</p>",
+        "<p>Line 20 text</p>",
+        "<p>Line 21 text</p>",
+        "<p>Line 22 text</p>",
+        "<p>Line 23 text</p>",
+        "<p>Line 24 text</p>",
+        "<p>Line 25 text</p>",
+        "<p>Line 26 text</p>",
+        "<p>Line 27 text</p>",
+        "<p>Line 28 text</p>",
+        "<p>Line 29 text</p>",
+        "<p>Line 30 text</p>",
+        "<p>Line 31 text</p>",
+        "<p>Line 32 text</p>",
+        "<p>Line 33 text</p>",
+        "<p>Line 34 text</p>",
+        "<p>Line 35 text</p>",
+        "<p>Line 36 text</p>",
+        "<p>Line 37 text</p>",
+        "<p>Line 38 text</p>",
+        "<p>Line 39 text</p>",
+        "<p>Line 40 text</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 300px; height: 200px; overflow: auto; background: #dde8ff; text-align: left; font-family: \"Azul Mock Mono\"; font-size: 20px; line-height: 20px; color: black; }",
+        "p { margin: 0; height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#ta",
+      "property": "text-align",
+      "value": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

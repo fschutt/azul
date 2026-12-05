@@ -1,0 +1,142 @@
+{
+  "_source_hash": "2c6bb4b58d9282f9",
+  "_source": "[mut/css/paint-only] mount a table with 20 rows and 5 columns and change its border-color from red to rgb(1e10,-1e10,0) on the node's existing 2px border via set_node_css_override; HOSTILE VALUE: the border-color value set by set_node_css_override `blue` is replaced by rgb(1e10,-1e10,0); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "border_color_hostile_value_survives_table_20x5_2c6bb4b5",
+  "description": "Mount a 20x5 table with a 2px red border, override border-color with the hostile rgb(1e10,-1e10,0) (may be refused or clamped, never panic), then assert the window still renders, reports finite rects, settles, keeps manager invariants and handles a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr><td>1</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>2</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>3</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>4</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>5</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>6</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>7</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>8</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>9</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>10</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>11</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>12</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>13</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>14</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>15</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>16</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>17</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>18</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>19</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "<tr><td>20</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tbl { border: 2px solid red; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        "td { width: 40px; height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "border-color",
+      "value": "rgb(1e10,-1e10,0)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

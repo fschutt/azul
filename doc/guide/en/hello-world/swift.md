@@ -42,7 +42,7 @@ curl -O https://azul.rs/ui/release/$VERSION/libazul.so
 curl -O https://azul.rs/ui/release/$VERSION/azul.dll
 curl -O https://azul.rs/ui/release/$VERSION/azul.dll.lib
 
-curl -LO https://azul.rs/ui/release/$VERSION/azul-swift-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-swift-$VERSION.tar.gz
 tar xzf azul-swift-$VERSION.tar.gz
 ```
 

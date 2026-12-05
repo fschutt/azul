@@ -1,0 +1,82 @@
+{
+  "_source_hash": "4b4c9e5c53837633",
+  "_source": "[callback/effect] call CallbackInfo::scroll_to_unclamped from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "scroll_to_unclamped_refreshes_frame_scroll_box_4b4c9e5c",
+  "description": "Call CallbackInfo::scroll_to_unclamped on a scroll container from a click callback and assert the resulting frame has non-empty damage and pixels that differ from before.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"a\" class=\"band red\"></div>",
+        "    <div id=\"b\" class=\"band blue\"></div>",
+        "    <div id=\"c\" class=\"band green\"></div>",
+        "    <div id=\"d\" class=\"band black\"></div>",
+        "  </div>",
+        "  <div id=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; position: relative; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".band { width: 280px; height: 100px; flex-shrink: 0; }",
+        ".red { background: red; }",
+        ".blue { background: blue; }",
+        ".green { background: green; }",
+        ".black { background: black; }",
+        "#btn { width: 50px; height: 30px; background: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "scroll_to_unclamped",
+      "node_id": "#scroller",
+      "position": {
+        "x": 0,
+        "y": 100
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

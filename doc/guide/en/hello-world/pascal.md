@@ -47,7 +47,7 @@ curl -O https://azul.rs/ui/release/$VERSION/libazul.so
 # Windows
 curl -O https://azul.rs/ui/release/$VERSION/azul.dll
 
-curl -O https://azul.rs/ui/release/$VERSION/azul.pas
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul.pas
 curl -O https://azul.rs/ui/release/$VERSION/hello-world.pas
 fpc -Fl. hello-world.pas        # macOS, Windows
 fpc -Aas -Fl. hello-world.pas   # Linux (see below)

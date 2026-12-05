@@ -1,0 +1,58 @@
+{
+  "_source_hash": "3aded357f2f82286",
+  "_source": "[op/managers] drive the add_timer debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "add_timer_manager_keys_valid_text_node_3aded357",
+  "description": "Drive the add_timer debug op against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">0</div>"
+      ],
+      "css": [
+        "#label { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 50,
+      "node_id": 3,
+      "text": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

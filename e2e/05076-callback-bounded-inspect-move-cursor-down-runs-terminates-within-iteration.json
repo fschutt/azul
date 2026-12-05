@@ -1,0 +1,61 @@
+{
+  "_source_hash": "54e44ef4befb7f03",
+  "_source": "[callback/bounded] call CallbackInfo::inspect_move_cursor_down from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "inspect_move_cursor_down_bounded_relayout_contenteditable_54e44ef4",
+  "description": "Call CallbackInfo::inspect_move_cursor_down on a multi-line contenteditable from a callback and assert the event pass still terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">first line of text that wraps onto several lines in this narrow box</div>"
+      ],
+      "css": [
+        "#editor { width: 80px; height: 120px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "inspect_move_cursor_down",
+      "target": "#editor"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "inspect_move_cursor_down"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 0
+    }
+  ]
+}

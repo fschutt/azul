@@ -1,0 +1,73 @@
+{
+  "_source_hash": "d158ac46f7e3ca2d",
+  "_source": "[manager/permission] exercise the permission manager by requesting a permission from a callback, then assert it holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it",
+  "name": "permission_manager_keys_match_live_nodes_invariants_d158ac46",
+  "description": "Request a permission from a callback, then assert via assert_manager_invariants that the permission manager holds one key per live node and none for a node the DOM lacks, including after a node is deleted.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div class=\"box\" id=\"a\"></div>",
+        "<div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "request_notification_permission"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "permission"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "permission"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "_source_hash": "0d18ac5f2e0afd50",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its visibility from visible to hidden via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "visibility_override_one_layout_pass_tree_view_0d18ac5f",
+  "description": "Mount a tree view with expandable nodes, switch one node's visibility from visible to hidden via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"root-node\">",
+        "    <div class=\"label\">Root</div>",
+        "    <div class=\"children\" id=\"root-children\">",
+        "      <div class=\"node\" id=\"branch-a\">",
+        "        <div class=\"label\">Branch A</div>",
+        "        <div class=\"children\">",
+        "          <div class=\"leaf\" id=\"leaf-a1\">Leaf A1</div>",
+        "          <div class=\"leaf\" id=\"leaf-a2\">Leaf A2</div>",
+        "        </div>",
+        "      </div>",
+        "      <div class=\"node\" id=\"branch-b\">",
+        "        <div class=\"label\">Branch B</div>",
+        "        <div class=\"children\">",
+        "          <div class=\"leaf\" id=\"leaf-b1\">Leaf B1</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { width: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { visibility: visible; background: #dde; }",
+        ".label { height: 20px; background: #99c; }",
+        ".children { margin-left: 16px; }",
+        ".leaf { visibility: visible; height: 18px; background: #9c9; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#branch-a",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

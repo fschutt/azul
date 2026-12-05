@@ -1,0 +1,105 @@
+{
+  "_source_hash": "e7c0d38fb83898b3",
+  "_source": "[op/managers] drive the key_down debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "key_down_manager_invariants_focus_input_e7c0d38f",
+  "description": "Drive key_down against a mounted DOM with a focused input and assert no manager holds a key that points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\" tabindex=\"0\">hello</div>",
+        "  <div id=\"other\" tabindex=\"0\">other</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#editor { width: 200px; height: 40px; background: lightblue; }",
+        "#other { width: 200px; height: 40px; background: lightgreen; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "a"
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Tab"
+    },
+    {
+      "op": "key_up",
+      "key": "Tab"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowLeft"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowLeft"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Backspace"
+    },
+    {
+      "op": "key_up",
+      "key": "Backspace"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

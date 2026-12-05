@@ -1,0 +1,88 @@
+{
+  "_source_hash": "91766730c94e9762",
+  "_source": "[idle/growth] mount an empty body with no content at all, snapshot the resource counters, then drive 40 idle frames as explicit tick_ms(16) + wait_frame pairs, re-snapshotting and comparing the font and image counters at frames 1, 10, 20 and 40, and assert all four samples equal the baseline — four samples, not two, so a counter that rises and is swept cannot hide between them",
+  "name": "idle_resource_counts_stable_empty_body_91766730",
+  "description": "Mount an empty body, snapshot resource counters, drive 40 idle tick_ms(16)+frame pairs and assert the font and image counters equal the baseline at frames 1, 10, 20 and 40.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": []
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 9,
+      "frame_each": true
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "_source_hash": "b35a0c74d5ec78f9",
+  "_source": "[resize/damage] window starts at 400x300 with two z-index stacked translucent boxes and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_height_grow_bounded_damage_stacked_translucent_b35a0c74",
+  "description": "Mount two z-index stacked translucent boxes in a 400x300 window, resize to 400x900 (height only), assert layout and DOM regeneration ran at least once and the repaint is a bounded patch, not a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div id=\"under\" class=\"box under\"></div>",
+        "  <div id=\"over\" class=\"box over\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#stage { position: relative; width: 400px; height: 300px; }",
+        ".box { position: absolute; width: 200px; height: 120px; }",
+        ".under { left: 20px; top: 20px; z-index: 1; background: rgba(255,0,0,0.5); }",
+        ".over { left: 80px; top: 60px; z-index: 2; background: rgba(0,0,255,0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.68
+    }
+  ]
+}

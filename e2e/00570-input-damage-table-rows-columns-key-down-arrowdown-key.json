@@ -1,0 +1,99 @@
+{
+  "_source_hash": "9ed2113c87e37fd0",
+  "_source": "[input/damage] mount a table with 20 rows and 5 columns and deliver a key_down of the ArrowDown key to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "key_down_arrow_down_damage_sound_tight_table_20x5_9ed2113c",
+  "description": "Mount a 20-row, 5-column table, deliver an ArrowDown key_down to it, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a full redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\" tabindex=\"0\">",
+        "<div class=\"row even\"><div class=\"cell\">r1c1</div><div class=\"cell\">r1c2</div><div class=\"cell\">r1c3</div><div class=\"cell\">r1c4</div><div class=\"cell\">r1c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r2c1</div><div class=\"cell\">r2c2</div><div class=\"cell\">r2c3</div><div class=\"cell\">r2c4</div><div class=\"cell\">r2c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r3c1</div><div class=\"cell\">r3c2</div><div class=\"cell\">r3c3</div><div class=\"cell\">r3c4</div><div class=\"cell\">r3c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r4c1</div><div class=\"cell\">r4c2</div><div class=\"cell\">r4c3</div><div class=\"cell\">r4c4</div><div class=\"cell\">r4c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r5c1</div><div class=\"cell\">r5c2</div><div class=\"cell\">r5c3</div><div class=\"cell\">r5c4</div><div class=\"cell\">r5c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r6c1</div><div class=\"cell\">r6c2</div><div class=\"cell\">r6c3</div><div class=\"cell\">r6c4</div><div class=\"cell\">r6c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r7c1</div><div class=\"cell\">r7c2</div><div class=\"cell\">r7c3</div><div class=\"cell\">r7c4</div><div class=\"cell\">r7c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r8c1</div><div class=\"cell\">r8c2</div><div class=\"cell\">r8c3</div><div class=\"cell\">r8c4</div><div class=\"cell\">r8c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r9c1</div><div class=\"cell\">r9c2</div><div class=\"cell\">r9c3</div><div class=\"cell\">r9c4</div><div class=\"cell\">r9c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r10c1</div><div class=\"cell\">r10c2</div><div class=\"cell\">r10c3</div><div class=\"cell\">r10c4</div><div class=\"cell\">r10c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r11c1</div><div class=\"cell\">r11c2</div><div class=\"cell\">r11c3</div><div class=\"cell\">r11c4</div><div class=\"cell\">r11c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r12c1</div><div class=\"cell\">r12c2</div><div class=\"cell\">r12c3</div><div class=\"cell\">r12c4</div><div class=\"cell\">r12c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r13c1</div><div class=\"cell\">r13c2</div><div class=\"cell\">r13c3</div><div class=\"cell\">r13c4</div><div class=\"cell\">r13c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r14c1</div><div class=\"cell\">r14c2</div><div class=\"cell\">r14c3</div><div class=\"cell\">r14c4</div><div class=\"cell\">r14c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r15c1</div><div class=\"cell\">r15c2</div><div class=\"cell\">r15c3</div><div class=\"cell\">r15c4</div><div class=\"cell\">r15c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r16c1</div><div class=\"cell\">r16c2</div><div class=\"cell\">r16c3</div><div class=\"cell\">r16c4</div><div class=\"cell\">r16c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r17c1</div><div class=\"cell\">r17c2</div><div class=\"cell\">r17c3</div><div class=\"cell\">r17c4</div><div class=\"cell\">r17c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r18c1</div><div class=\"cell\">r18c2</div><div class=\"cell\">r18c3</div><div class=\"cell\">r18c4</div><div class=\"cell\">r18c5</div></div>",
+        "<div class=\"row even\"><div class=\"cell\">r19c1</div><div class=\"cell\">r19c2</div><div class=\"cell\">r19c3</div><div class=\"cell\">r19c4</div><div class=\"cell\">r19c5</div></div>",
+        "<div class=\"row odd\"><div class=\"cell\">r20c1</div><div class=\"cell\">r20c2</div><div class=\"cell\">r20c3</div><div class=\"cell\">r20c4</div><div class=\"cell\">r20c5</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#table { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 30px; flex-shrink: 0; }",
+        ".even { background: #dde8ff; }",
+        ".odd { background: #ffe8dd; }",
+        ".cell { width: 80px; height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#table"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

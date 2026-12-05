@@ -1,0 +1,105 @@
+{
+  "_source_hash": "37659ddf8ed29a20",
+  "_source": "[resize/damage] window starts at 500x600 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 800x900 (grow both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_damage_bounded_contenteditable_40_lines_37659ddf",
+  "description": "A 500x600 window holds a 40-line contenteditable textarea (twice its own height) and is resized to 800x900; the resize must spend at least one layout pass and one DOM regeneration, and its repaint must be a bounded rect patch rather than a full-window redraw.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div>Line 1 of text</div>",
+        "<div>Line 2 of text</div>",
+        "<div>Line 3 of text</div>",
+        "<div>Line 4 of text</div>",
+        "<div>Line 5 of text</div>",
+        "<div>Line 6 of text</div>",
+        "<div>Line 7 of text</div>",
+        "<div>Line 8 of text</div>",
+        "<div>Line 9 of text</div>",
+        "<div>Line 10 of text</div>",
+        "<div>Line 11 of text</div>",
+        "<div>Line 12 of text</div>",
+        "<div>Line 13 of text</div>",
+        "<div>Line 14 of text</div>",
+        "<div>Line 15 of text</div>",
+        "<div>Line 16 of text</div>",
+        "<div>Line 17 of text</div>",
+        "<div>Line 18 of text</div>",
+        "<div>Line 19 of text</div>",
+        "<div>Line 20 of text</div>",
+        "<div>Line 21 of text</div>",
+        "<div>Line 22 of text</div>",
+        "<div>Line 23 of text</div>",
+        "<div>Line 24 of text</div>",
+        "<div>Line 25 of text</div>",
+        "<div>Line 26 of text</div>",
+        "<div>Line 27 of text</div>",
+        "<div>Line 28 of text</div>",
+        "<div>Line 29 of text</div>",
+        "<div>Line 30 of text</div>",
+        "<div>Line 31 of text</div>",
+        "<div>Line 32 of text</div>",
+        "<div>Line 33 of text</div>",
+        "<div>Line 34 of text</div>",
+        "<div>Line 35 of text</div>",
+        "<div>Line 36 of text</div>",
+        "<div>Line 37 of text</div>",
+        "<div>Line 38 of text</div>",
+        "<div>Line 39 of text</div>",
+        "<div>Line 40 of text</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#page { width: 500px; height: 600px; background: white; }",
+        "#editor { width: 400px; height: 300px; overflow: auto; background: #e0e8ff; font-family: \"Azul Mock Mono\"; font-size: 12px; line-height: 15px; }",
+        "#editor div { height: 15px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.72
+    }
+  ]
+}

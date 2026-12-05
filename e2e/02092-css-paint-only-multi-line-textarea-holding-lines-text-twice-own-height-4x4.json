@@ -1,0 +1,130 @@
+{
+  "_source_hash": "bdce3dfdb4eb04cc",
+  "_source": "[css/paint-only] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_image_override_damages_then_settles_contenteditable_textarea_bdce3dfd",
+  "description": "Mount a 40-line contenteditable textarea twice its own height, switch its background-image from none to a 4x4 image via set_node_css_override, assert the change produces damage and changes pixels, then assert the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"ta\" contenteditable=\"true\">",
+        "    <div class=\"ln\">line 01</div>",
+        "    <div class=\"ln\">line 02</div>",
+        "    <div class=\"ln\">line 03</div>",
+        "    <div class=\"ln\">line 04</div>",
+        "    <div class=\"ln\">line 05</div>",
+        "    <div class=\"ln\">line 06</div>",
+        "    <div class=\"ln\">line 07</div>",
+        "    <div class=\"ln\">line 08</div>",
+        "    <div class=\"ln\">line 09</div>",
+        "    <div class=\"ln\">line 10</div>",
+        "    <div class=\"ln\">line 11</div>",
+        "    <div class=\"ln\">line 12</div>",
+        "    <div class=\"ln\">line 13</div>",
+        "    <div class=\"ln\">line 14</div>",
+        "    <div class=\"ln\">line 15</div>",
+        "    <div class=\"ln\">line 16</div>",
+        "    <div class=\"ln\">line 17</div>",
+        "    <div class=\"ln\">line 18</div>",
+        "    <div class=\"ln\">line 19</div>",
+        "    <div class=\"ln\">line 20</div>",
+        "    <div class=\"ln\">line 21</div>",
+        "    <div class=\"ln\">line 22</div>",
+        "    <div class=\"ln\">line 23</div>",
+        "    <div class=\"ln\">line 24</div>",
+        "    <div class=\"ln\">line 25</div>",
+        "    <div class=\"ln\">line 26</div>",
+        "    <div class=\"ln\">line 27</div>",
+        "    <div class=\"ln\">line 28</div>",
+        "    <div class=\"ln\">line 29</div>",
+        "    <div class=\"ln\">line 30</div>",
+        "    <div class=\"ln\">line 31</div>",
+        "    <div class=\"ln\">line 32</div>",
+        "    <div class=\"ln\">line 33</div>",
+        "    <div class=\"ln\">line 34</div>",
+        "    <div class=\"ln\">line 35</div>",
+        "    <div class=\"ln\">line 36</div>",
+        "    <div class=\"ln\">line 37</div>",
+        "    <div class=\"ln\">line 38</div>",
+        "    <div class=\"ln\">line 39</div>",
+        "    <div class=\"ln\">line 40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #dddddd; }",
+        "#ta { width: 300px; height: 120px; overflow: auto; background-color: white; background-image: none; font-family: \"Azul Mock Mono\"; font-size: 5px; color: black; }",
+        ".ln { height: 6px; line-height: 6px; font-size: 5px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tile",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#ta",
+      "property": "background-image",
+      "value": "url(\"tile\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

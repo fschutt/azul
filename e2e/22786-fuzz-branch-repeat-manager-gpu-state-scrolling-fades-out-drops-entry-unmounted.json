@@ -1,0 +1,154 @@
+{
+  "_source_hash": "111988c7a33ae732",
+  "_source": "[fuzz/branch-repeat] take this manager/gpu_state scenario: «exercise the gpu_state manager by scrolling so the scrollbar fades in and out, then assert it drops its entry when the node is unmounted». Build its fixture and steps as written, but take a snapshot_resources as \"base\" just before its last input, mutation or callback step, then issue that step 200 times in a row instead of once, with no wait_frame in between; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every repetition. Drop the scenario's own assertions (they assume no hostile step); instead assert_memory_growth against \"base\" is at most 64 MiB (67108864 bytes) and assert_resource_counts against \"base\" reports fonts le and images le. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "gpu_state_scrollbar_fade_unmount_repeat_200_scroller_111988c7",
+  "description": "Scroll a box so its scrollbar fades in and out, snapshot resources, then delete the scroller 200 times in a row (may_refuse), and assert memory and resources stay bounded and the window still works.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"tall\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: yellow; }",
+        "#tall { width: 150px; height: 900px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#scroller",
+      "repeat": 200,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "base",
+      "max_bytes": 67108864
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "base",
+      "fonts": "le",
+      "images": "le"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

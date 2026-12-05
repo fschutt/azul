@@ -1,0 +1,91 @@
+{
+  "_source_hash": "f6de1a6b425fcc7d",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a pen_down / pen_move / pen_up sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "pen_sequence_damage_sound_tight_contenteditable_textarea_f6de1a6b",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its height), deliver pen_down/pen_move/pen_up to it, and assert the repaint is sound and tight against the earlier snapshot: changed pixels lie inside damage, damage-driven buffer equals the full-repaint oracle, and the repaint is a bounded patch.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <p>Line 1 of text</p><p>Line 2 of text</p><p>Line 3 of text</p><p>Line 4 of text</p><p>Line 5 of text</p>",
+        "    <p>Line 6 of text</p><p>Line 7 of text</p><p>Line 8 of text</p><p>Line 9 of text</p><p>Line 10 of text</p>",
+        "    <p>Line 11 of text</p><p>Line 12 of text</p><p>Line 13 of text</p><p>Line 14 of text</p><p>Line 15 of text</p>",
+        "    <p>Line 16 of text</p><p>Line 17 of text</p><p>Line 18 of text</p><p>Line 19 of text</p><p>Line 20 of text</p>",
+        "    <p>Line 21 of text</p><p>Line 22 of text</p><p>Line 23 of text</p><p>Line 24 of text</p><p>Line 25 of text</p>",
+        "    <p>Line 26 of text</p><p>Line 27 of text</p><p>Line 28 of text</p><p>Line 29 of text</p><p>Line 30 of text</p>",
+        "    <p>Line 31 of text</p><p>Line 32 of text</p><p>Line 33 of text</p><p>Line 34 of text</p><p>Line 35 of text</p>",
+        "    <p>Line 36 of text</p><p>Line 37 of text</p><p>Line 38 of text</p><p>Line 39 of text</p><p>Line 40 of text</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 12px; color: black; }",
+        "#editor p { margin: 0; height: 5px; line-height: 5px; font-size: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 50,
+      "y": 30,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 80,
+      "y": 50,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_move",
+      "x": 110,
+      "y": 70,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_up",
+      "x": 110,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

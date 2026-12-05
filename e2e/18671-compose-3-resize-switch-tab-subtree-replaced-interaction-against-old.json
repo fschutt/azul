@@ -1,0 +1,156 @@
+{
+  "_source_hash": "acedb79c92ae3fe0",
+  "_source": "[compose/3] in one timeline, resize the window, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_pixel_identity_resize_tab_switch_rehover_acedb79c",
+  "description": "In one timeline, resize the window, replace a tab's whole subtree, then re-run the hover interaction on the replacing subtree, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab on\" id=\"t1\"></div><div class=\"tab\" id=\"t2\"></div></div>",
+        "  <div id=\"panel1\" class=\"panel\">",
+        "    <div class=\"item\" id=\"a1\"></div>",
+        "    <div class=\"item\" id=\"a2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: #eeeeee; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".tab.on { background: navy; }",
+        ".panel { padding: 10px; background: #dddddd; }",
+        ".item { width: 100px; height: 40px; margin-bottom: 10px; background: green; }",
+        ".item:hover { background: orange; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"t1\"></div><div class=\"tab on\" id=\"t2\"></div></div>",
+        "  <div id=\"panel2\" class=\"panel2\">",
+        "    <div class=\"item2\" id=\"b1\"></div>",
+        "    <div class=\"item2\" id=\"b2\"></div>",
+        "    <div class=\"item2\" id=\"b3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: #eeeeee; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".tab.on { background: navy; }",
+        ".panel2 { padding: 10px; background: #ccddff; }",
+        ".item2 { width: 100px; height: 30px; margin-left: 150px; margin-bottom: 10px; background: purple; }",
+        ".item2:hover { background: yellow; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c3"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c3",
+      "pixel_identity": true
+    }
+  ]
+}

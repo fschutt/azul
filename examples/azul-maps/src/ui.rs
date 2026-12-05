@@ -32,6 +32,7 @@ use azul::{
         BottomSheetOnEventCallbackType, ButtonOnClickCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType,
     },
+    dialog::ShareRequest,
     prelude::*,
     str::String as AzString,
     widgets::{
@@ -41,7 +42,7 @@ use azul::{
 };
 use azul_appkit::{
     insets::Insets,
-    l10n::label,
+    l10n::{label, t_args, Arg},
     ui as kit,
 };
 
@@ -351,15 +352,7 @@ extern "C" fn on_chip(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let query = label(chip.query).as_str().to_string();
     let update = crate::with_map(&mut app, |s| {
-        s.flow.clear();
-        s.selected = None;
-        s.travel.to = query.clone();
-        s.travel.to_pick = None;
-        s.suggestions = None;
-        s.suggestions_closed = None;
-        // The search starts at the next tick: the text counts as typed a while ago.
-        s.typed = Some((crate::model::End::To, crate::rested()));
-        s.sheet = SheetDetent::Half;
+        s.search_text(&query);
         println!("AZMAPS_CHIP {index} {query}");
     });
     crate::adopt_field_texts(&mut info);
@@ -640,15 +633,26 @@ extern "C" fn on_place_save(mut data: RefAny, _info: CallbackInfo) -> Update {
     })
 }
 
-/// Share: a link to the place on the clipboard and a notice that says so (what a desktop does; a phone's system sheet is WP-F's).
-// TODO(WP-F): on a phone `info.share(ShareRequest::url(link).with_title(name))`, `can_share()` choosing, the button's rect as its anchor, once ShareRequest is in api.json.
+/// Share: the system's share sheet where the platform has one (a phone, and a tablet's popover), with the link to the place and its name for
+/// the title; where it has none (a desktop) the link goes to the clipboard and a notice says so. A sheet that could not come up says why.
 extern "C" fn on_place_share(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(link) = data
-        .downcast_ref::<MapState>()
-        .and_then(|s| s.flow.place.as_ref().map(|p| flow::share_link(p.at.0, p.at.1)))
-    else {
+    let Some((link, title)) = data.downcast_ref::<MapState>().and_then(|s| {
+        s.flow.place.as_ref().map(|p| {
+            let title = if p.name.is_empty() { crate::model::place_text(p.at.0, p.at.1) } else { p.name.clone() };
+            (flow::share_link(p.at.0, p.at.1), title)
+        })
+    }) else {
         return Update::DoNothing;
     };
+    println!("AZMAPS_SHARE {link}");
+    if info.can_share() {
+        let status = info.share(ShareRequest::url(link.as_str()).with_title(title.as_str()));
+        let Some(why) = crate::share_refusal(&status) else {
+            return Update::DoNothing;
+        };
+        println!("AZMAPS_SHARE_FAILED {why}");
+        return crate::with_map(&mut data, |s| s.toast = (t_args("azmaps-share-failed", &[("why", Arg::from(why))]), crate::TOAST_TICKS));
+    }
     info.set_clipboard_content(azul::dom::ClipboardContent {
         plain_text: AzString::from(link.as_str()),
         styled_runs: azul::vec::StyledTextRunVec::create(),
@@ -658,7 +662,6 @@ extern "C" fn on_place_share(mut data: RefAny, mut info: CallbackInfo) -> Update
         link: azul::option::OptionString::Some(AzString::from(link.as_str())),
         concealed: false,
     });
-    println!("AZMAPS_SHARE {link}");
     crate::with_map(&mut data, |s| s.toast = (label("azmaps-link-copied").as_str().to_string(), crate::TOAST_TICKS))
 }
 

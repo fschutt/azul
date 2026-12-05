@@ -1,0 +1,85 @@
+{
+  "_source_hash": "e02f6b097766ef7e",
+  "_source": "[manager/text_input] exercise the text_input manager by typing into a text input, then assert it keeps exactly one entry per live node, never two",
+  "name": "text_input_one_entry_per_live_node_two_editors_e02f6b09",
+  "description": "Type into a text input (two editable nodes, revisiting the first) and assert the text_input manager keeps exactly one entry per live node, never two.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"a\" class=\"ed\" contenteditable=\"true\">one</div>",
+        "<div id=\"b\" class=\"ed\" contenteditable=\"true\">two</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".ed { width: 200px; height: 30px; background: #eee; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "text_input",
+      "text": "ab"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "cd"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "text_input",
+      "text": "xy"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "text_input",
+      "text": "e"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_input"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

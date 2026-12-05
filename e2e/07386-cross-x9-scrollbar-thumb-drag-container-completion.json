@@ -1,0 +1,105 @@
+{
+  "_source_hash": "445ad257b0f2f2af",
+  "_source": "[cross/X9] run a scrollbar-thumb drag on the node's scroll container to completion and assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll",
+  "name": "scrollbar_thumb_drag_fade_settles_x9_overflow_box_445ad257",
+  "description": "Drag the scrollbar thumb of a scroll container to completion, advance past the fade duration, and assert cross-manager invariant X9 (scrollbar_fade_active is false again).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"box\">",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#box { width: 200px; height: 200px; overflow: scroll; background: white; }",
+        "#tall { width: 150px; height: 1000px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 120
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X9"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": false
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 //! The table of what the agents must do: through the mock (the reference of what a program can know), the
-//! judge that reads a reply against its case, the table of pass rates, and - run by hand, each case
-//! several times because a model does not answer twice alike - the table through the real `claude -p`.
+//! judge that reads a reply against its case, the table of pass rates, and - with the feature `real-claude-tests`
+//! (`AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p AzReview --lib --features real-claude-tests -- real_claude --nocapture`),
+//! each case several times because a model does not answer twice alike - the table through the real `claude -p`.
 
 use std::path::PathBuf;
 
@@ -442,7 +443,7 @@ fn the_real_cut_list_is_read_and_sound_for_the_session_it_was_made_for() {
     assert!(list.segments.len() >= 3 && !list.title.is_empty());
 }
 
-// ==== the real claude, run by hand ====
+// ==== the real claude (the feature `real-claude-tests`) ====
 
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name)
@@ -508,7 +509,7 @@ fn save(dir: &PathBuf, name: &str, text: &str) {
 }
 
 #[test]
-#[ignore = "X-EDGE-C-2: real claude -p evaluation of the table, run by hand: AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 AZREVIEW_EVAL_ONLY=important AZREVIEW_EVAL_LOOSE=1 AZREVIEW_EVAL_OUT=dir cargo test --lib real_claude_table -- --ignored --nocapture"]
+#[cfg_attr(not(feature = "real-claude-tests"), ignore = "needs the real `claude -p` and its account: it calls the program for every case, several times")]
 fn real_claude_table() {
     let model = env_or("AZREVIEW_EVAL_MODEL", "haiku");
     let k: usize = env_or("AZREVIEW_EVAL_K", "5").parse().unwrap_or(5);
@@ -579,7 +580,7 @@ fn real_claude_table() {
 }
 
 #[test]
-#[ignore = "X-EDGE-C-2: real claude -p evaluation of the export task, run by hand: AZREVIEW_EVAL_MODEL=sonnet AZREVIEW_EVAL_K=3 cargo test --lib real_claude_export -- --ignored --nocapture"]
+#[cfg_attr(not(feature = "real-claude-tests"), ignore = "needs the real `claude -p` and its account: it calls the program several times")]
 fn real_claude_export() {
     let model = env_or("AZREVIEW_EVAL_MODEL", "sonnet");
     let k: usize = env_or("AZREVIEW_EVAL_K", "3").parse().unwrap_or(3);

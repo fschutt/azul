@@ -1,0 +1,82 @@
+{
+  "_source_hash": "aacd24ea87271589",
+  "_source": "[leak/fonts-control] snapshot the resource counters on an empty window, then mount a sticky header above a scrolling body and, WITHOUT unmounting it, assert the count of registered fonts is STRICTLY GREATER than that snapshot — the positive control for the whole fonts family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "fonts_count_grows_sticky_header_scroll_body_aacd24ea",
+  "description": "Snapshot resource counters on an empty window, then mount a sticky header above a scrolling body with text and assert the registered font count is strictly greater than the snapshot, without unmounting.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\"><span id=\"title\">Sticky header</span></div>",
+        "  <div id=\"body\">",
+        "    <p class=\"row\">Row one of the scrolling body</p>",
+        "    <p class=\"row\">Row two of the scrolling body</p>",
+        "    <p class=\"row\">Row three of the scrolling body</p>",
+        "    <p class=\"row\">Row four of the scrolling body</p>",
+        "    <p class=\"row\">Row five of the scrolling body</p>",
+        "    <p class=\"row\">Row six of the scrolling body</p>",
+        "    <p class=\"row\">Row seven of the scrolling body</p>",
+        "    <p class=\"row\">Row eight of the scrolling body</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Wide\"; font-size: 18px; }",
+        "#body { height: 260px; overflow: auto; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".row { height: 60px; margin: 0px; background: lightgray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#header"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#body"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "gt",
+      "parsed_fonts": "gt"
+    }
+  ]
+}

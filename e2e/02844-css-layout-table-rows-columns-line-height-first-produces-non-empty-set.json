@@ -1,0 +1,94 @@
+{
+  "_source_hash": "620c82a4e3d99a6d",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "line_height_override_damages_then_settles_table_20x5_620c82a4",
+  "description": "Mount a 20-row, 5-column table, change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change produces non-empty damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr><td>r1c1</td><td>r1c2</td><td>r1c3</td><td>r1c4</td><td>r1c5</td></tr>",
+        "<tr><td>r2c1</td><td>r2c2</td><td>r2c3</td><td>r2c4</td><td>r2c5</td></tr>",
+        "<tr><td>r3c1</td><td>r3c2</td><td>r3c3</td><td>r3c4</td><td>r3c5</td></tr>",
+        "<tr><td>r4c1</td><td>r4c2</td><td>r4c3</td><td>r4c4</td><td>r4c5</td></tr>",
+        "<tr><td>r5c1</td><td>r5c2</td><td>r5c3</td><td>r5c4</td><td>r5c5</td></tr>",
+        "<tr><td>r6c1</td><td>r6c2</td><td>r6c3</td><td>r6c4</td><td>r6c5</td></tr>",
+        "<tr><td>r7c1</td><td>r7c2</td><td>r7c3</td><td>r7c4</td><td>r7c5</td></tr>",
+        "<tr><td>r8c1</td><td>r8c2</td><td>r8c3</td><td>r8c4</td><td>r8c5</td></tr>",
+        "<tr><td>r9c1</td><td>r9c2</td><td>r9c3</td><td>r9c4</td><td>r9c5</td></tr>",
+        "<tr><td>r10c1</td><td>r10c2</td><td>r10c3</td><td>r10c4</td><td>r10c5</td></tr>",
+        "<tr><td>r11c1</td><td>r11c2</td><td>r11c3</td><td>r11c4</td><td>r11c5</td></tr>",
+        "<tr><td>r12c1</td><td>r12c2</td><td>r12c3</td><td>r12c4</td><td>r12c5</td></tr>",
+        "<tr><td>r13c1</td><td>r13c2</td><td>r13c3</td><td>r13c4</td><td>r13c5</td></tr>",
+        "<tr><td>r14c1</td><td>r14c2</td><td>r14c3</td><td>r14c4</td><td>r14c5</td></tr>",
+        "<tr><td>r15c1</td><td>r15c2</td><td>r15c3</td><td>r15c4</td><td>r15c5</td></tr>",
+        "<tr><td>r16c1</td><td>r16c2</td><td>r16c3</td><td>r16c4</td><td>r16c5</td></tr>",
+        "<tr><td>r17c1</td><td>r17c2</td><td>r17c3</td><td>r17c4</td><td>r17c5</td></tr>",
+        "<tr><td>r18c1</td><td>r18c2</td><td>r18c3</td><td>r18c4</td><td>r18c5</td></tr>",
+        "<tr><td>r19c1</td><td>r19c2</td><td>r19c3</td><td>r19c4</td><td>r19c5</td></tr>",
+        "<tr><td>r20c1</td><td>r20c2</td><td>r20c3</td><td>r20c4</td><td>r20c5</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tbl { font-family: \"Azul Mock Mono\"; font-size: 10px; line-height: 1.0; }",
+        "td { width: 60px; background: #3060c0; color: white; border: 1px solid black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

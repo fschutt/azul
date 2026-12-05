@@ -1,0 +1,89 @@
+{
+  "_source_hash": "6622674a1d6208df",
+  "_source": "[input/settle] mount a form with three focusable fields and a submit button and deliver a pen_down / pen_move / pen_up sequence to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "pen_sequence_settles_form_fields_6622674a",
+  "description": "Mount a form with three focusable fields and a submit button, deliver pen_down/pen_move/pen_up, assert the input first produces damage, that paint damage is zero within 5 frames of the change, and that it stays zero 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\"></div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\"></div>",
+        "  <div class=\"submit\" id=\"submit\" tabindex=\"0\"></div>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#form { width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 30px; margin: 10px; background: #dddddd; }",
+        ".field:hover { background: #99ccff; }",
+        ".field:focus { background: #ffcc66; }",
+        ".submit { width: 100px; height: 30px; margin: 10px; background: #3366cc; }",
+        ".submit:hover { background: #cc3333; }",
+        ".submit:focus { background: #33cc66; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 100,
+      "y": 25,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 110,
+      "y": 25,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_up",
+      "x": 110,
+      "y": 25
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

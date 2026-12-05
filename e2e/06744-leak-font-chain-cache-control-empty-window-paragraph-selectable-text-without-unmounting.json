@@ -1,0 +1,60 @@
+{
+  "_source_hash": "b534bce8ea17c023",
+  "_source": "[leak/font_chain_cache-control] snapshot the resource counters on an empty window, then mount a paragraph of selectable text and, WITHOUT unmounting it, assert the count of the font chain cache is STRICTLY GREATER than that snapshot — the positive control for the whole font_chain_cache family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "font_chain_cache_grows_on_text_mount_empty_window_b534bce8",
+  "description": "Snapshot resource counters on an empty window, then mount a paragraph of selectable text without unmounting and assert font_chain_cache is strictly greater than the snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<body>",
+        "  <p id=\"para\" class=\"sel\">Selectable paragraph text for the font chain cache control.</p>",
+        "</body>"
+      ],
+      "css": [
+        ".sel { font-family: \"Azul Mock Mono\"; font-size: 16px; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "font_chain_cache": "gt"
+    }
+  ]
+}

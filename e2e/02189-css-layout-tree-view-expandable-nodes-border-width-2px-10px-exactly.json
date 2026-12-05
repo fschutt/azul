@@ -1,0 +1,75 @@
+{
+  "_source_hash": "943859fb75126dac",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its border-width from 2px to 10px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "border_width_override_one_layout_pass_tree_view_943859fb",
+  "description": "Mount a tree view with expandable nodes, change a node's border-width from 2px to 10px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">",
+        "      <div class=\"label\" id=\"l1\">Root</div>",
+        "      <div class=\"children\" id=\"c1\">",
+        "        <div class=\"node\" id=\"n2\">",
+        "          <div class=\"label\" id=\"l2\">Child A</div>",
+        "          <div class=\"children\" id=\"c2\">",
+        "            <div class=\"leaf\" id=\"n3\">Leaf 1</div>",
+        "            <div class=\"leaf\" id=\"n4\">Leaf 2</div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"n5\">",
+        "          <div class=\"label\" id=\"l5\">Child B</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 300px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#n1 { border-width: 2px; border-style: solid; border-color: black; background: #cce0ff; }",
+        "#n1 .children { padding-left: 16px; }",
+        ".label { height: 20px; background: #99c; }",
+        ".leaf { height: 18px; background: #9c9; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

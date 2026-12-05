@@ -1,0 +1,156 @@
+{
+  "_source_hash": "b43ab053ebd7e3f2",
+  "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its border-radius from 0px to 12px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "border_radius_override_damages_then_idles_nested_scrollers_b43ab053",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change its border-radius from 0px to 12px via set_node_css_override, assert non-empty damage and changed pixels first, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir\">in 1</div>",
+        "<div class=\"ir\">in 2</div>",
+        "<div class=\"ir\">in 3</div>",
+        "<div class=\"ir\">in 4</div>",
+        "<div class=\"ir\">in 5</div>",
+        "<div class=\"ir\">in 6</div>",
+        "<div class=\"ir\">in 7</div>",
+        "<div class=\"ir\">in 8</div>",
+        "<div class=\"ir\">in 9</div>",
+        "<div class=\"ir\">in 10</div>",
+        "<div class=\"ir\">in 11</div>",
+        "<div class=\"ir\">in 12</div>",
+        "<div class=\"ir\">in 13</div>",
+        "<div class=\"ir\">in 14</div>",
+        "<div class=\"ir\">in 15</div>",
+        "<div class=\"ir\">in 16</div>",
+        "<div class=\"ir\">in 17</div>",
+        "<div class=\"ir\">in 18</div>",
+        "<div class=\"ir\">in 19</div>",
+        "<div class=\"ir\">in 20</div>",
+        "<div class=\"ir\">in 21</div>",
+        "<div class=\"ir\">in 22</div>",
+        "<div class=\"ir\">in 23</div>",
+        "<div class=\"ir\">in 24</div>",
+        "<div class=\"ir\">in 25</div>",
+        "<div class=\"ir\">in 26</div>",
+        "<div class=\"ir\">in 27</div>",
+        "<div class=\"ir\">in 28</div>",
+        "<div class=\"ir\">in 29</div>",
+        "<div class=\"ir\">in 30</div>",
+        "<div class=\"ir\">in 31</div>",
+        "<div class=\"ir\">in 32</div>",
+        "<div class=\"ir\">in 33</div>",
+        "<div class=\"ir\">in 34</div>",
+        "<div class=\"ir\">in 35</div>",
+        "<div class=\"ir\">in 36</div>",
+        "<div class=\"ir\">in 37</div>",
+        "<div class=\"ir\">in 38</div>",
+        "<div class=\"ir\">in 39</div>",
+        "<div class=\"ir\">in 40</div>",
+        "</div>",
+        "<div class=\"or\">out 1</div>",
+        "<div class=\"or\">out 2</div>",
+        "<div class=\"or\">out 3</div>",
+        "<div class=\"or\">out 4</div>",
+        "<div class=\"or\">out 5</div>",
+        "<div class=\"or\">out 6</div>",
+        "<div class=\"or\">out 7</div>",
+        "<div class=\"or\">out 8</div>",
+        "<div class=\"or\">out 9</div>",
+        "<div class=\"or\">out 10</div>",
+        "<div class=\"or\">out 11</div>",
+        "<div class=\"or\">out 12</div>",
+        "<div class=\"or\">out 13</div>",
+        "<div class=\"or\">out 14</div>",
+        "<div class=\"or\">out 15</div>",
+        "<div class=\"or\">out 16</div>",
+        "<div class=\"or\">out 17</div>",
+        "<div class=\"or\">out 18</div>",
+        "<div class=\"or\">out 19</div>",
+        "<div class=\"or\">out 20</div>",
+        "<div class=\"or\">out 21</div>",
+        "<div class=\"or\">out 22</div>",
+        "<div class=\"or\">out 23</div>",
+        "<div class=\"or\">out 24</div>",
+        "<div class=\"or\">out 25</div>",
+        "<div class=\"or\">out 26</div>",
+        "<div class=\"or\">out 27</div>",
+        "<div class=\"or\">out 28</div>",
+        "<div class=\"or\">out 29</div>",
+        "<div class=\"or\">out 30</div>",
+        "<div class=\"or\">out 31</div>",
+        "<div class=\"or\">out 32</div>",
+        "<div class=\"or\">out 33</div>",
+        "<div class=\"or\">out 34</div>",
+        "<div class=\"or\">out 35</div>",
+        "<div class=\"or\">out 36</div>",
+        "<div class=\"or\">out 37</div>",
+        "<div class=\"or\">out 38</div>",
+        "<div class=\"or\">out 39</div>",
+        "<div class=\"or\">out 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#inner { width: 200px; height: 120px; margin: 20px; overflow: auto; background: blue; border-radius: 0px; flex-shrink: 0; }",
+        ".ir { height: 20px; color: white; }",
+        ".or { height: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "border-radius",
+      "value": "12px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

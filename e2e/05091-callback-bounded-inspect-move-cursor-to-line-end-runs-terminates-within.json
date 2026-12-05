@@ -1,0 +1,65 @@
+{
+  "_source_hash": "e9a75d1c783f8a2f",
+  "_source": "[callback/bounded] call CallbackInfo::inspect_move_cursor_to_line_end from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "inspect_move_cursor_to_line_end_bounded_relayout_contenteditable_e9a75d1c",
+  "description": "Call CallbackInfo::inspect_move_cursor_to_line_end from a callback on a focused contenteditable and assert the event pass terminates within the relayout budget without tripping the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">hello world line end</div>"
+      ],
+      "css": [
+        "#editor { width: 300px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_end",
+      "target": "#editor"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "inspect_move_cursor_to_line_end"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    }
+  ]
+}

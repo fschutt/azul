@@ -1,0 +1,137 @@
+{
+  "_source_hash": "c3d7f5d535436a88",
+  "_source": "[css/paint-only] mount a container of 40 rows with a custom scrollbar that fades out and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "box_shadow_override_paint_only_no_layout_scroll_list_c3d7f5d5",
+  "description": "Mount a 40-row scroll container with a fading custom scrollbar, override its box-shadow from none to 0 0 8px black, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\">Row 1</div>",
+        "    <div class=\"row\">Row 2</div>",
+        "    <div class=\"row\">Row 3</div>",
+        "    <div class=\"row\">Row 4</div>",
+        "    <div class=\"row\">Row 5</div>",
+        "    <div class=\"row\">Row 6</div>",
+        "    <div class=\"row\">Row 7</div>",
+        "    <div class=\"row\">Row 8</div>",
+        "    <div class=\"row\">Row 9</div>",
+        "    <div class=\"row\">Row 10</div>",
+        "    <div class=\"row\">Row 11</div>",
+        "    <div class=\"row\">Row 12</div>",
+        "    <div class=\"row\">Row 13</div>",
+        "    <div class=\"row\">Row 14</div>",
+        "    <div class=\"row\">Row 15</div>",
+        "    <div class=\"row\">Row 16</div>",
+        "    <div class=\"row\">Row 17</div>",
+        "    <div class=\"row\">Row 18</div>",
+        "    <div class=\"row\">Row 19</div>",
+        "    <div class=\"row\">Row 20</div>",
+        "    <div class=\"row\">Row 21</div>",
+        "    <div class=\"row\">Row 22</div>",
+        "    <div class=\"row\">Row 23</div>",
+        "    <div class=\"row\">Row 24</div>",
+        "    <div class=\"row\">Row 25</div>",
+        "    <div class=\"row\">Row 26</div>",
+        "    <div class=\"row\">Row 27</div>",
+        "    <div class=\"row\">Row 28</div>",
+        "    <div class=\"row\">Row 29</div>",
+        "    <div class=\"row\">Row 30</div>",
+        "    <div class=\"row\">Row 31</div>",
+        "    <div class=\"row\">Row 32</div>",
+        "    <div class=\"row\">Row 33</div>",
+        "    <div class=\"row\">Row 34</div>",
+        "    <div class=\"row\">Row 35</div>",
+        "    <div class=\"row\">Row 36</div>",
+        "    <div class=\"row\">Row 37</div>",
+        "    <div class=\"row\">Row 38</div>",
+        "    <div class=\"row\">Row 39</div>",
+        "    <div class=\"row\">Row 40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; position: relative; }",
+        "#list { position: absolute; left: 60px; top: 50px; width: 200px; height: 150px; overflow: auto; background: #dddddd; box-shadow: none; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

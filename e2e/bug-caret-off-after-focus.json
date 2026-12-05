@@ -18,28 +18,83 @@
         "#ed { width: 300px; height: 60px; background: white; }"
       ]
     },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 120 },
-
-    { "op": "focus_node", "selector": "#ed" },
-    { "op": "wait_frame" },
-    { "op": "wait", "ms": 50 },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"has_cursor\":true" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"blink_timer_active\":true" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"is_visible\":true" },
-
-    { "op": "reset_frame_counters" },
-    { "op": "snapshot_frame", "as": "caret_on" },
-    { "op": "tick_ms", "ms": 300 },
-    { "op": "wait_frame" },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"is_visible\":true" },
-
-    { "op": "tick_ms", "ms": 300 },
-    { "op": "wait_frame" },
-    { "op": "get_cursor_state" },
-    { "op": "assert_response", "type": "cursor_state", "contains": "\"is_visible\":false" },
-    { "op": "assert_changed", "vs": "caret_on", "min_damage_rects": 1 }
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 120
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"has_cursor\":true"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"blink_timer_active\":true"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"is_visible\":true"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "caret_on"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"is_visible\":true"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "cursor_state",
+      "contains": "\"is_visible\":false"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "caret_on",
+      "min_damage_rects": 1
+    }
   ]
 }

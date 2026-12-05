@@ -1,0 +1,101 @@
+{
+  "_source_hash": "b9e3846dec735df5",
+  "_source": "[contract/focus-order] mount a div#outer tabindex=0 containing buttons #x and #y, followed by button #z, wait_frame, call focus_first, wait_frame, then call focus_next 4 times with a wait_frame after each, calling get_focused_node after every step, and assert the focused nodes are, in order, #outer, #x, #y, #z and then #outer again (the sequential focus order the HTML spec defines: positive tabindex ascending, then tabindex 0 / natural order in document order; tabindex=-1, display:none and disabled are skipped; focus_next wraps)",
+  "name": "focus_next_wraps_sequential_order_outer_x_y_z_b9e3846d",
+  "description": "Mount div#outer tabindex=0 containing buttons #x and #y followed by button #z, call focus_first then focus_next 4 times, calling get_focused_node after each, and assert the focus order is #outer, #x, #y, #z, #outer (wrap).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\" tabindex=\"0\">",
+        "  <button id=\"x\">X</button>",
+        "  <button id=\"y\">Y</button>",
+        "</div>",
+        "<button id=\"z\">Z</button>"
+      ],
+      "css": [
+        "#outer { width: 200px; height: 80px; background: #dddddd; }",
+        "button { width: 60px; height: 30px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#outer"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#x"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#y"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#z"
+    },
+    {
+      "op": "focus_next"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#outer"
+    }
+  ]
+}

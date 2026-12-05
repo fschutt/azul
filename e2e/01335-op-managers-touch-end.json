@@ -1,0 +1,72 @@
+{
+  "_source_hash": "d2690592fb095ce6",
+  "_source": "[op/managers] drive the touch_end debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "touch_end_manager_invariants_button_row_d2690592",
+  "description": "Drive touch_start, touch_move and touch_end against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 100px; height: 100px; background: blue; }",
+        "#b { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 150,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 160,
+      "y": 55
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

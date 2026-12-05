@@ -1,0 +1,109 @@
+{
+  "_source_hash": "44b5edf0cd2a650b",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its width from 200px to 320px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "width_override_damages_then_settles_nested_scroll_44b5edf0",
+  "description": "Mount a 40-row scroll container nested inside another 40-row scroll container, change the inner one's width from 200px to 320px via set_node_css_override, assert it first produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"row\">r1</div><div class=\"row\">r2</div><div class=\"row\">r3</div><div class=\"row\">r4</div><div class=\"row\">r5</div>",
+        "<div class=\"row\">r6</div><div class=\"row\">r7</div><div class=\"row\">r8</div><div class=\"row\">r9</div><div class=\"row\">r10</div>",
+        "<div class=\"row\">r11</div><div class=\"row\">r12</div><div class=\"row\">r13</div><div class=\"row\">r14</div><div class=\"row\">r15</div>",
+        "<div class=\"row\">r16</div><div class=\"row\">r17</div><div class=\"row\">r18</div><div class=\"row\">r19</div><div class=\"row\">r20</div>",
+        "<div class=\"row\">r21</div><div class=\"row\">r22</div><div class=\"row\">r23</div><div class=\"row\">r24</div><div class=\"row\">r25</div>",
+        "<div class=\"row\">r26</div><div class=\"row\">r27</div><div class=\"row\">r28</div><div class=\"row\">r29</div><div class=\"row\">r30</div>",
+        "<div class=\"row\">r31</div><div class=\"row\">r32</div><div class=\"row\">r33</div><div class=\"row\">r34</div><div class=\"row\">r35</div>",
+        "<div class=\"row\">r36</div><div class=\"row\">r37</div><div class=\"row\">r38</div><div class=\"row\">r39</div><div class=\"row\">r40</div>",
+        "</div>",
+        "<div class=\"orow\">o1</div><div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div><div class=\"orow\">o5</div>",
+        "<div class=\"orow\">o6</div><div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div><div class=\"orow\">o10</div>",
+        "<div class=\"orow\">o11</div><div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div><div class=\"orow\">o15</div>",
+        "<div class=\"orow\">o16</div><div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div><div class=\"orow\">o20</div>",
+        "<div class=\"orow\">o21</div><div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div><div class=\"orow\">o25</div>",
+        "<div class=\"orow\">o26</div><div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div><div class=\"orow\">o30</div>",
+        "<div class=\"orow\">o31</div><div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div><div class=\"orow\">o35</div>",
+        "<div class=\"orow\">o36</div><div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div><div class=\"orow\">o40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#outer { width: 380px; height: 280px; overflow: auto; background: #dddddd; font-family: \"Azul Mock Mono\"; }",
+        "#inner { width: 200px; height: 120px; overflow: auto; background: red; }",
+        ".row { width: 150px; height: 20px; background: blue; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".orow { width: 100px; height: 20px; background: green; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

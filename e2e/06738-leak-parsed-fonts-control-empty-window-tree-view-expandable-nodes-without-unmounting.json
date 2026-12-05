@@ -1,0 +1,86 @@
+{
+  "_source_hash": "9b623f3465c8d095",
+  "_source": "[leak/parsed_fonts-control] snapshot the resource counters on an empty window, then mount a tree view with expandable nodes and, WITHOUT unmounting it, assert the count of parsed font bytes in the FontManager is STRICTLY GREATER than that snapshot — the positive control for the whole parsed_fonts family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "mount_tree_view_parsed_fonts_grows_control_9b623f34",
+  "description": "Snapshot resource counters on an empty window, then mount a tree view with expandable nodes (text in a mock font) without unmounting, and assert parsed_fonts is strictly greater than the baseline snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <span class=\"toggle\" id=\"t1\">[-]</span>",
+        "    <span class=\"label\" id=\"l1\">Root</span>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\">",
+        "        <span class=\"toggle\" id=\"t2\">[+]</span>",
+        "        <span class=\"label\" id=\"l2\">Child A</span>",
+        "      </div>",
+        "      <div class=\"node\" id=\"n3\">",
+        "        <span class=\"toggle\" id=\"t3\">[-]</span>",
+        "        <span class=\"label\" id=\"l3\">Child B</span>",
+        "        <div class=\"children\" id=\"c3\">",
+        "          <div class=\"node\" id=\"n4\">",
+        "            <span class=\"label\" id=\"l4\">Leaf</span>",
+        "          </div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { font-family: TreeFakeFamilyA, \"Azul Mock Mono\"; font-size: 14px; color: black; background: white; width: 300px; }",
+        ".node { display: flex; flex-direction: column; padding-left: 12px; }",
+        ".toggle { color: blue; }",
+        ".children { padding-left: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#tree"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "gt",
+      "fonts": "gt"
+    }
+  ]
+}

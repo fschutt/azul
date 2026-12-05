@@ -27,7 +27,10 @@ use azul::{
         TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType, TileOnClickCallbackType, ToastOnDismissCallbackType,
     },
-    dom::{AttributeType, DomId, FocusTarget, NodeId, VirtualKeyCode},
+    dom::{
+        AccessibilityInfo, AccessibilityRole, AttributeType, DomId, DomNodeId, FocusTarget, NodeId,
+        VirtualKeyCode,
+    },
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -297,10 +300,6 @@ pub(crate) fn content(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
         background,
         on_background_drop,
     ));
-    // A folder's command bar at the leaf's foot.
-    if let Some(bar) = crate::ui_command_bar::bar(s, app) {
-        area.add_child(bar);
-    }
     Dom::create_div()
         .with_id(ids::CONTENT)
         .with_css(look::PAGE)
@@ -631,12 +630,31 @@ pub(crate) fn interactive(s: &DriveState, app: &RefAny, entry: &Entry, dom: Dom)
             data.clone(),
             on_item_drag,
         );
+    // A phone has no right button: a long press is the context menu's quick actions (a sheet).
+    if s.phone {
+        dom = dom.with_callback(
+            EventFilter::Hover(HoverEventFilter::LongPress),
+            data.clone(),
+            on_item_long_press,
+        );
+    }
     if entry.is_folder {
         dom = dom
             .with_class(ids::FOLDER_CLASS)
             .with_callback(EventFilter::Hover(HoverEventFilter::Drop), data, on_item_drop);
     }
     dom
+}
+
+/// A long press on an item (a phone): the item is the selection and its quick-action sheet opens.
+extern "C" fn on_item_long_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, key, _)) = item_parts(&mut data) else {
+        return Update::DoNothing;
+    };
+    info.stop_propagation();
+    with_state(&mut app, &mut info, |info, app, s| {
+        crate::ui_sheet::open_for_item(info, app, s, &key);
+    })
 }
 
 extern "C" fn on_item_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -1164,8 +1182,11 @@ fn content_row(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
             .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
             .with_child(name_cell(s, app, entry, 32.0))
             .with_child(
-                Dom::create_span_with_text(AzString::from(entry.kind()))
-                    .with_css("font-size: 12px; opacity: 0.7; margin-left: 38px;"),
+                // The kind lines up with the name, past the icon (32 px and a gap): the icon grows with the text.
+                Dom::create_span_with_text(AzString::from(entry.kind())).with_css(format!(
+                    "font-size: 12px; opacity: 0.7; margin-left: {}px;",
+                    model::grown_by(38.0, 32.0, s.text_scale)
+                )),
             ),
     );
     row.add_child(
@@ -1240,8 +1261,11 @@ fn icon_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) ->
             ))
             .with_class(ids::NAME_CLASS)
             .with_css(
-                "font-size: 12px; text-align: center; max-width: 100%; overflow: hidden; \
-                 max-height: 32px; margin-top: 4px;",
+                format!(
+                    "font-size: 12px; text-align: center; max-width: 100%; overflow: hidden; \
+                     max-height: {}px; margin-top: 4px;",
+                    model::grown_by(ICON_NAME_PX, ICON_NAME_PX, s.text_scale)
+                ),
             ),
         );
     }
@@ -1251,9 +1275,11 @@ fn icon_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) ->
 /// A cell of the List and Small icons layouts: a small icon beside the name.
 fn inline_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) -> Dom {
     let width = layout.cell_width() + 8.0;
+    // One px short of the line, as the 24 px of the 25 px line were: the cell's margin is the rest.
+    let height = (line_px(s, layout) - 1.0).max(1.0);
     let mut cell = Dom::create_div().with_css(format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
-         width: {width}px; height: 24px; padding: 0px 4px; margin: 1px; border-radius: 4px; \
+         width: {width}px; height: {height}px; padding: 0px 4px; margin: 1px; border-radius: 4px; \
          flex-shrink: 0; {}",
         item_paint(s, entry)
     ));
@@ -1267,10 +1293,21 @@ fn inline_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) 
 /// The box of a tile of the Tiles layout, its margin outside it.
 const TILE_BOX: (f32, f32) = (250.0, 72.0);
 
+/// The line of the kind under a name in the Content layout (12 px text), px.
+const CONTENT_KIND_LINE_PX: f32 = 16.8;
+
+/// The box of an icon cell's name, px: two lines of 12 px text, its max height.
+const ICON_NAME_PX: f32 = 32.0;
+
+/// Two lines of 12 px text, px: what the IconGrid's cells hold under their icon, as they grow with the text.
+const ICON_NAME_LINES_PX: f32 = 33.6;
+
 /// A tile of the Tiles layout (the Tile widget: icon, name, type and size) in a box of the
 /// layout's fixed size.
 fn tile_cell(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
-    let (width, height) = TILE_BOX;
+    let width = TILE_BOX.0;
+    // The line is the box and the margin under it (8 px): the box grows with the system's text size.
+    let height = line_px(s, ViewLayout::Tiles) - 8.0;
     let selected = s.selection.contains(&entry.key);
     let mut frame = Dom::create_div().with_css(format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
@@ -1321,14 +1358,16 @@ pub(crate) fn line_px(s: &DriveState, layout: ViewLayout) -> f32 {
         return ui_find::row_px(s);
     }
     match layout {
-        ViewLayout::Details | ViewLayout::List | ViewLayout::SmallIcons => {
-            s.settings.density.row_px()
-        }
-        ViewLayout::Content => 56.0,
-        ViewLayout::Tiles => TILE_BOX.1 + 8.0,
+        ViewLayout::Details | ViewLayout::List | ViewLayout::SmallIcons => s.row_px(),
+        // Two lines of text (the name and what there is to say of it) sit in these, so they grow
+        // twice as much with the system's text size.
+        // The icon (32 px) and the kind's line (12 px) are stacked: both grow with the text.
+        ViewLayout::Content => model::grown_by(56.0, 32.0 + CONTENT_KIND_LINE_PX, s.text_scale),
+        ViewLayout::Tiles => model::grown(TILE_BOX.1 + 8.0, 2.0, s.text_scale),
         ViewLayout::ExtraLargeIcons | ViewLayout::LargeIcons | ViewLayout::MediumIcons => {
             let checks = if s.settings.item_checkboxes { 22.0 } else { 0.0 };
-            layout.icon_px() + 62.0 + checks
+            // The icon glyph and the name's box (two lines of 12 px) grow with the text.
+            model::grown_by(layout.icon_px() + 62.0 + checks, layout.icon_px() + ICON_NAME_PX, s.text_scale)
         }
     }
 }
@@ -1355,7 +1394,6 @@ pub(crate) struct FolderModel<'a> {
     pub order: Vec<&'a Entry>,
     /// Grouped: every group's header and how many items it holds.
     pub groups: Vec<(String, usize)>,
-    pub columns: usize,
     pub line_px: f32,
     pub lines: Vec<Line>,
     pub tops: Vec<f32>,
@@ -1399,11 +1437,10 @@ pub(crate) fn folder_model(s: &DriveState, width: f32) -> FolderModel<'_> {
     let columns = columns_in(layout, width);
     let lines = listing::lines_of(&sizes, &open, columns, grouped);
     let line_px = line_px(s, layout);
-    let (tops, total) = listing::line_tops(&lines, line_px);
+    let (tops, total) = listing::line_tops(&lines, line_px, s.header_px());
     FolderModel {
         order,
         groups,
-        columns,
         line_px,
         lines,
         tops,
@@ -1438,7 +1475,7 @@ pub(crate) fn items_in_view(s: &DriveState) -> Range<usize> {
         let (width, height) = s.content_estimate();
         let layout = s.view_layout();
         let columns = ((width / layout.cell_width()).floor().max(1.0)) as usize;
-        let rows = ((height / (layout.icon_px() + 40.0)).ceil() as usize)
+        let rows = ((height / model::grown_by(layout.icon_px() + 40.0, layout.icon_px() + ICON_NAME_LINES_PX, s.text_scale)).ceil() as usize)
             .max(1)
             .saturating_add(1);
         let start = s.grid_view.top_row.saturating_mul(columns);
@@ -1538,7 +1575,7 @@ fn line_dom(s: &DriveState, app: &RefAny, model: &FolderModel<'_>, index: usize)
         Line::Header { group } => {
             let (label, count) = model.groups.get(group).cloned().unwrap_or_default();
             if s.find.is_some() {
-                ui_find::group_header(&label, count)
+                ui_find::group_header(&label, count, s.header_px())
             } else {
                 group_header(s, app, &label, count)
             }
@@ -1593,7 +1630,7 @@ fn group_header(s: &DriveState, app: &RefAny, label: &str, count: usize) -> Dom 
             "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
              height: {}px; padding: 0px 8px; flex-shrink: 0; font-size: 13px; font-weight: 600; \
              cursor: default; {}",
-            listing::HEADER_PX,
+            s.header_px(),
             look::ITEM
         ))
         .with_accessibility_name(azul_appkit::l10n::label(label))
@@ -1661,21 +1698,34 @@ fn view_scrolled(mut data: RefAny, mut info: CallbackInfo, ended: bool) -> Updat
     else {
         return Update::DoNothing;
     };
-    let hit = info.get_hit_node();
-    let Some(raw) = hit.node.into_raw().checked_sub(1) else {
+    // The view's own node, found by its id: the node a report of the scroll names may be a row in the
+    // view's document (the report comes up from where the pointer is), and a row has no scroll offset.
+    let dom = DomId { inner: 0 };
+    let host = info.get_node_id_by_id_attribute(dom, ids::FOLDER_ROWS);
+    let Some(raw) = host.into_raw().checked_sub(1) else {
         return Update::DoNothing;
     };
     let offset = info
-        .get_scroll_offset_for_node(hit.dom, NodeId { inner: raw })
+        .get_scroll_offset_for_node(dom, NodeId { inner: raw })
         .into_option()
         .map_or(0.0, |p| p.y);
-    let height = info.get_node_size(hit).into_option().map_or(0.0, |size| size.height);
+    let height = info
+        .get_node_size(DomNodeId { dom, node: host })
+        .into_option()
+        .map_or(0.0, |size| size.height);
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
     s.view_scroll = (offset, height);
+    // A phone's selection and preview follow the row at the top edge, instantly: only the pane
+    // and the rows draw again.
+    crate::ui_preview::follow_scroll(&mut info, &handle, s, offset, ended);
+    if !ended {
+        // The glide after the last input has no report of its own: a timer reads it.
+        crate::ui_preview::start_watch(&mut info, &handle, s);
+    }
     let now = std::time::Instant::now();
     if ended {
         s.scroll_work_at = None;
@@ -1724,6 +1774,8 @@ pub(crate) fn scroll_view_to(info: &mut CallbackInfo, s: &mut DriveState, y: f32
         return;
     }
     s.view_scroll.0 = y.max(0.0);
+    // The scroll is the app's own: a phone's selection does not follow it.
+    s.follow.app_scrolled(y.max(0.0));
     info.scroll_to(dom, node, LogicalPosition::create(0.0, y.max(0.0)));
 }
 
@@ -1759,6 +1811,8 @@ pub(crate) fn reveal_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str
         return;
     }
     s.view_scroll.0 = y.max(0.0);
+    // A key's reveal is the app's own scroll: a phone's selection does not follow it.
+    s.follow.app_scrolled(y.max(0.0));
     info.scroll_to(dom, node, LogicalPosition::create(0.0, y.max(0.0)));
 }
 
@@ -1851,7 +1905,10 @@ fn rows_view(s: &DriveState, app: &RefAny) -> Dom {
     let rows = RefAny::new(FolderRowsRef { app: app.clone() });
     Dom::create_virtual_view(rows.clone(), folder_lines)
         .with_id(ids::FOLDER_ROWS)
-        .with_accessibility_name(s.place_name().as_str())
+        .with_accessibility_info(AccessibilityInfo::named(
+            AzString::from(s.place_name()),
+            AccessibilityRole::List,
+        ))
         .with_css("flex-grow: 1; min-height: 0px; width: 100%;")
         .with_callback(
             EventFilter::Hover(HoverEventFilter::Scroll),
@@ -1931,7 +1988,11 @@ fn icon_grid(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
             IconGrid::create(count, size.0, size.1)
                 .with_id(ids::ICON_GRID)
                 .with_accessibility_name(s.place_name())
-                .with_cell_size(layout.cell_width(), icon + 40.0, icon)
+                .with_cell_size(
+                    layout.cell_width(),
+                    model::grown_by(icon + 40.0, icon + ICON_NAME_LINES_PX, s.text_scale),
+                    icon,
+                )
                 .with_view(view)
                 .with_data_source(
                     RefAny::new(GridItems {
@@ -1993,11 +2054,10 @@ extern "C" fn on_grid_event(
             // Enter in that field: the file is renamed as Rename in Details renames it.
             IconGridEventKind::Renamed => {
                 let item = index.and_then(|i| keys.get(i)).cloned();
-                if let Some((key, entry)) = item.and_then(|key| s.entry(&key).cloned().map(|e| (key, e))) {
+                if let Some(key) = item.filter(|key| s.entry(key).is_some()) {
                     s.renaming = Some(crate::Renaming {
                         key,
                         text: typed.clone(),
-                        is_folder: entry.is_folder,
                     });
                     actions::commit_rename(info, app, s);
                 }

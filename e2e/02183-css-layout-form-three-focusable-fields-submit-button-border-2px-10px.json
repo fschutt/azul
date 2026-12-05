@@ -1,0 +1,60 @@
+{
+  "_source_hash": "8c65a787c41eb5cf",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its border-width from 2px to 10px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "border_width_override_one_layout_pass_form_8c65a787",
+  "description": "Mount a form with three focusable fields and a submit button, change its border-width from 2px to 10px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"1\" />",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"2\" />",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"3\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#form { display: flex; flex-direction: column; width: 300px; background: lightgray; border: 2px solid black; font-family: \"Azul Mock Mono\"; }",
+        "input { width: 200px; height: 24px; background: white; }",
+        "button { width: 100px; height: 30px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_relayouts": 0,
+      "exact_dom_regens": 0
+    }
+  ]
+}

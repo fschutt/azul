@@ -1,0 +1,98 @@
+{
+  "_source_hash": "332aaa255e6b7646",
+  "_source": "[manager/hover] exercise the hover manager by moving the mouse over a node, then assert it survives a full DOM rebuild without holding a dead key",
+  "name": "hover_survives_dom_rebuild_no_dead_key_flex_row_332aaa25",
+  "description": "Move the mouse over a node to exercise the hover manager, then fully rebuild the DOM (dropping the hovered node) and assert the hover manager holds no dead key.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 100px; height: 50px; background: blue; }",
+        " #a:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active"
+      ]
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root2\">",
+        "  <div class=\"pad\" id=\"p\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root2 { display: flex; flex-direction: column; background: white; }",
+        ".pad { width: 50px; height: 20px; background: green; }",
+        ".box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#c"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "_source_hash": "636559e0798af07e",
+  "_source": "[input/over-invalidation] mount a 10x10 grid of coloured boxes and deliver a double click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "double_click_no_invalidation_grid_10x10_636559e0",
+  "description": "Mount a 10x10 grid of coloured boxes, deliver a double click and assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a box via set_node_css_override as a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "  <div class=\"row\" id=\"r0\"><div class=\"c\" id=\"c0_0\"></div><div class=\"c\" id=\"c0_1\"></div><div class=\"c\" id=\"c0_2\"></div><div class=\"c\" id=\"c0_3\"></div><div class=\"c\" id=\"c0_4\"></div><div class=\"c\" id=\"c0_5\"></div><div class=\"c\" id=\"c0_6\"></div><div class=\"c\" id=\"c0_7\"></div><div class=\"c\" id=\"c0_8\"></div><div class=\"c\" id=\"c0_9\"></div></div>",
+        "  <div class=\"row\" id=\"r1\"><div class=\"c\" id=\"c1_0\"></div><div class=\"c\" id=\"c1_1\"></div><div class=\"c\" id=\"c1_2\"></div><div class=\"c\" id=\"c1_3\"></div><div class=\"c\" id=\"c1_4\"></div><div class=\"c\" id=\"c1_5\"></div><div class=\"c\" id=\"c1_6\"></div><div class=\"c\" id=\"c1_7\"></div><div class=\"c\" id=\"c1_8\"></div><div class=\"c\" id=\"c1_9\"></div></div>",
+        "  <div class=\"row\" id=\"r2\"><div class=\"c\" id=\"c2_0\"></div><div class=\"c\" id=\"c2_1\"></div><div class=\"c\" id=\"c2_2\"></div><div class=\"c\" id=\"c2_3\"></div><div class=\"c\" id=\"c2_4\"></div><div class=\"c\" id=\"c2_5\"></div><div class=\"c\" id=\"c2_6\"></div><div class=\"c\" id=\"c2_7\"></div><div class=\"c\" id=\"c2_8\"></div><div class=\"c\" id=\"c2_9\"></div></div>",
+        "  <div class=\"row\" id=\"r3\"><div class=\"c\" id=\"c3_0\"></div><div class=\"c\" id=\"c3_1\"></div><div class=\"c\" id=\"c3_2\"></div><div class=\"c\" id=\"c3_3\"></div><div class=\"c\" id=\"c3_4\"></div><div class=\"c\" id=\"c3_5\"></div><div class=\"c\" id=\"c3_6\"></div><div class=\"c\" id=\"c3_7\"></div><div class=\"c\" id=\"c3_8\"></div><div class=\"c\" id=\"c3_9\"></div></div>",
+        "  <div class=\"row\" id=\"r4\"><div class=\"c\" id=\"c4_0\"></div><div class=\"c\" id=\"c4_1\"></div><div class=\"c\" id=\"c4_2\"></div><div class=\"c\" id=\"c4_3\"></div><div class=\"c\" id=\"c4_4\"></div><div class=\"c\" id=\"c4_5\"></div><div class=\"c\" id=\"c4_6\"></div><div class=\"c\" id=\"c4_7\"></div><div class=\"c\" id=\"c4_8\"></div><div class=\"c\" id=\"c4_9\"></div></div>",
+        "  <div class=\"row\" id=\"r5\"><div class=\"c\" id=\"c5_0\"></div><div class=\"c\" id=\"c5_1\"></div><div class=\"c\" id=\"c5_2\"></div><div class=\"c\" id=\"c5_3\"></div><div class=\"c\" id=\"c5_4\"></div><div class=\"c\" id=\"c5_5\"></div><div class=\"c\" id=\"c5_6\"></div><div class=\"c\" id=\"c5_7\"></div><div class=\"c\" id=\"c5_8\"></div><div class=\"c\" id=\"c5_9\"></div></div>",
+        "  <div class=\"row\" id=\"r6\"><div class=\"c\" id=\"c6_0\"></div><div class=\"c\" id=\"c6_1\"></div><div class=\"c\" id=\"c6_2\"></div><div class=\"c\" id=\"c6_3\"></div><div class=\"c\" id=\"c6_4\"></div><div class=\"c\" id=\"c6_5\"></div><div class=\"c\" id=\"c6_6\"></div><div class=\"c\" id=\"c6_7\"></div><div class=\"c\" id=\"c6_8\"></div><div class=\"c\" id=\"c6_9\"></div></div>",
+        "  <div class=\"row\" id=\"r7\"><div class=\"c\" id=\"c7_0\"></div><div class=\"c\" id=\"c7_1\"></div><div class=\"c\" id=\"c7_2\"></div><div class=\"c\" id=\"c7_3\"></div><div class=\"c\" id=\"c7_4\"></div><div class=\"c\" id=\"c7_5\"></div><div class=\"c\" id=\"c7_6\"></div><div class=\"c\" id=\"c7_7\"></div><div class=\"c\" id=\"c7_8\"></div><div class=\"c\" id=\"c7_9\"></div></div>",
+        "  <div class=\"row\" id=\"r8\"><div class=\"c\" id=\"c8_0\"></div><div class=\"c\" id=\"c8_1\"></div><div class=\"c\" id=\"c8_2\"></div><div class=\"c\" id=\"c8_3\"></div><div class=\"c\" id=\"c8_4\"></div><div class=\"c\" id=\"c8_5\"></div><div class=\"c\" id=\"c8_6\"></div><div class=\"c\" id=\"c8_7\"></div><div class=\"c\" id=\"c8_8\"></div><div class=\"c\" id=\"c8_9\"></div></div>",
+        "  <div class=\"row\" id=\"r9\"><div class=\"c\" id=\"c9_0\"></div><div class=\"c\" id=\"c9_1\"></div><div class=\"c\" id=\"c9_2\"></div><div class=\"c\" id=\"c9_3\"></div><div class=\"c\" id=\"c9_4\"></div><div class=\"c\" id=\"c9_5\"></div><div class=\"c\" id=\"c9_6\"></div><div class=\"c\" id=\"c9_7\"></div><div class=\"c\" id=\"c9_8\"></div><div class=\"c\" id=\"c9_9\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; }",
+        ".c { width: 40px; height: 30px; background: blue; flex-shrink: 0; }",
+        "#r1 .c { background: green; }",
+        "#r2 .c { background: orange; }",
+        "#r3 .c { background: purple; }",
+        "#r4 .c { background: teal; }",
+        "#r5 .c { background: crimson; }",
+        "#r6 .c { background: navy; }",
+        "#r7 .c { background: olive; }",
+        "#r8 .c { background: maroon; }",
+        "#r9 .c { background: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "double_click",
+      "x": 100,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c0_0",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

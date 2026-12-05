@@ -1,0 +1,126 @@
+{
+  "_source_hash": "6a0d67c231598a54",
+  "_source": "[edge/api] mount a div#root holding a contenteditable p#t with the text \"é漢🙂 hello\" (a 2-byte, a 3-byte and a 4-byte character first) and an empty div#s after it, then call `update_virtual_view` with `materialized` = {x: 0, y: 0, width: 0, height: 0} and every other argument valid; put `may_refuse` on that call: the engine may refuse the value or clamp it, never panic. Then wait_frame, and assert the window still works: get_node_text_content on #t still answers its text, get_node_rect on #t answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "update_virtual_view_zero_materialized_editable_text_6a0d67c2",
+  "description": "Mount a contenteditable p#t with multibyte text and an empty div#s, call update_virtual_view with a zero-size materialized rect (may be refused or clamped, never a panic), then check text, rect finiteness, idle stability and manager invariants.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"t\" contenteditable=\"true\">é漢🙂 hello</p>",
+        "<div id=\"s\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#t { width: 300px; height: 40px; background: #eeeeee; }",
+        "#s { width: 100px; height: 50px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "update_virtual_view",
+      "node_id": "#s",
+      "materialized": {
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0
+      },
+      "virtual_rect": {
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "é漢🙂 hello"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

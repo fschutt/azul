@@ -1,0 +1,79 @@
+{
+  "_source_hash": "9be29518ae8843d4",
+  "_source": "[op/managers] drive the accessibility_action debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "accessibility_action_no_dangling_manager_keys_scroll_list_9be29518",
+  "description": "Drive the accessibility_action debug op (focus, scroll into view, default) against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\" tabindex=\"0\">Press</button>",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 100px; height: 30px; background: lightgray; font-family: \"Azul Mock Mono\"; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: #eee; }",
+        ".row { width: 180px; height: 40px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#btn",
+      "action": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#r9",
+      "action": "scroll_into_view"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#btn",
+      "action": "default"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

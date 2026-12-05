@@ -1,0 +1,74 @@
+{
+  "_source_hash": "1b5134c83345712e",
+  "_source": "[op/managers] drive the blur debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "blur_op_manager_invariants_focused_input_1b5134c8",
+  "description": "Drive the blur debug op against a mounted DOM with a focused node, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\" tabindex=\"0\">A</div>",
+        "  <div class=\"box\" id=\"b\" tabindex=\"0\">B</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "focus"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "blur"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "focused",
+      "expected": false
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}
