@@ -62,20 +62,22 @@ pub(crate) fn shows_todo(on: bool, module: usize, phone: bool, window_width: f32
     on && module == 0 && !phone && window_width >= TODO_MIN_WINDOW
 }
 
-/// Whether the window is a phone's now (what an event handler asks: the answer of the last layout,
-/// which `layout_main` records in the app's state; `azul_appkit::form::phone_of` asks the engine while
-/// a layout is built).
+/// Whether the window is a phone's now, for an event handler.
+///
+/// It is the answer of the last layout, which `layout_main` records in the app's state.
+/// `azul_appkit::form::phone_of` asks the engine while a layout is built.
 #[must_use]
 pub(crate) const fn phone_now(s: &MailApp) -> bool {
     s.phone
 }
 
-/// Settles the sidebar for the layout being built: the kit's `shell::follow_form_factor` decides it at the
-/// first layout and whenever the window crosses between a phone's layout and a desktop's (a drawer left
-/// open on a desktop must not push a phone's list off its screen), and a window that was widened has its
-/// sidebar as it was left: the rail when the person collapsed it or the device is a touch one
-/// (`rail_by_choice`: a wide window of a touch device is a landscape phone or a tablet). Inside one form
-/// the person's own choice stays. Returns whether it decided anew.
+/// Decides the sidebar for the layout being built.
+///
+/// The kit's `shell::follow_form_factor` decides it at the first layout and whenever the form
+/// changes, so a drawer left open on a desktop does not push a phone's list aside. A widened window
+/// gets the rail when the person had collapsed the sidebar or the device is a touch one: a wide
+/// window there is a landscape phone or a tablet. Inside one form the person's own choice stays.
+/// Returns whether it decided anew.
 pub(crate) fn follow_form(
     seen: &mut Option<bool>,
     sidebar: &mut SidebarState,

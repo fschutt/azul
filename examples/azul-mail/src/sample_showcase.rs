@@ -4,11 +4,11 @@
 //! standards keep for examples (`example.org`, `example.com`, `example.net`). Nothing is a real
 //! person or a real mailbox.
 //!
-//! The dates are relative: a message is dated at a clock time of a day counted back from today, in
-//! the local time zone, so the list always starts with its "Today" and "Yesterday" groups, whenever
-//! the sample is made. A clock time later than now is no problem: the list puts a message of today
-//! in "Today" whatever the hour. Some messages are read, some are flagged, three have an
-//! attachment and three quote the message they answer.
+//! The dates are relative. A message is dated at a clock time of a day counted back from today, in
+//! the local time zone, so the list always starts with its "Today" and "Yesterday" groups. A clock
+//! time later than now is no problem: the list puts a message of today in "Today" at any hour.
+//! Some messages are read, two are flagged, three have an attachment and two quote the message they
+//! answer.
 
 use chrono::{Duration, NaiveDate, TimeZone};
 

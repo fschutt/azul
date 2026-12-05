@@ -1,11 +1,13 @@
-//! The "/" commands of the phone's search line: a line that starts with "/" names a command of a
-//! registry instead of searching the folder (`/reply`, `/archive`). No azul types.
+//! The "/" commands of the phone's search line.
 //!
-//! This is the extension point. A command is one row of [`COMMANDS`]: a name (what follows the "/"),
-//! a one-line usage and what it asks the app to do ([`Outcome`]). The line, the completion and the
-//! tests read the table only, so a command (`/move <folder>`, `/label <name>`) is one more row and
-//! one more [`Outcome`] the window carries out. The shape follows AzDrive's micro-actions
-//! (`azul-drive/src/micro_actions.rs`), so the two registries can become one.
+//! A line of the search field that starts with "/" names a command instead of searching the folder
+//! (`/reply`, `/archive`). No azul types here.
+//!
+//! This is the extension point. A command is one row of [`COMMANDS`]. A row has a name (what follows
+//! the "/"), a usage line and an [`Outcome`], what the window does for it. The line, the completion
+//! and the tests read the table only. A new command (`/move <folder>`, `/label <name>`) is one more
+//! row, and one more [`Outcome`] when the ribbon has no such command. The shape follows AzDrive's
+//! micro-actions (`azul-drive/src/micro_actions.rs`), so the two registries can become one.
 
 use crate::ui_main::Action;
 

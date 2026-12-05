@@ -8,13 +8,16 @@
 //! +------------------------------------+[De]--+  the pen writes a new message
 //! ```
 //!
-//! At the right the four commands used most, two over two: Reply, Forward, Archive, Delete. At the
-//! bottom of the band the search of the folder. The sync and the unread mail are the rail's status
-//! slot, so nothing stands under the list that says them again; what the last command had to say
-//! ([`notice`]) is one quiet line over the list while it holds.
+//! At the right are the four commands used most, two over two: Reply, Forward, Archive, Delete.
+//! At the bottom of the band is the search of the folder. A line that starts with "/" is a command
+//! (`mail_commands`), not a search.
 //!
-//! The band is the tab's location block (`RibbonTab::with_location`), so it is as tall as every
-//! tab's band and the chevron folds it away with the others.
+//! The sync and the unread mail are the rail's status slot, so nothing under the list says them
+//! again. What the last command had to say ([`notice`]) is one quiet line over the list while it
+//! holds.
+//!
+//! The band is the tab's location block (`RibbonTab::with_location`). It is as tall as the band of
+//! every tab, and the chevron folds it away with the others.
 
 use azul::{
     callbacks::{TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, ToolbarOnEventCallbackType},
