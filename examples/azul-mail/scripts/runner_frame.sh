@@ -39,7 +39,7 @@ export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 
 # 1. the scenario files: <file>:<form>:<window size>; AZMAIL_SCENARIOS names others (space separated) and skips the harness
-scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860}"
+scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860 e2e_sample/phone_pixel8:auto:412x915 e2e_sample/desktop_showcase:desktop:1280x800}"
 for scenario in $scenarios; do
   IFS=: read -r path form size <<< "$scenario"
   file=$(basename "$path")

@@ -574,7 +574,8 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
         .iter()
         .any(|a| a.id == c.account_id && a.is_azlin());
     let mut column = if azul_appkit::form::phone_of(s.form) {
-        phone::column(c, &app, azlin)
+        // on a phone that draws under its bars the tools stay clear of them and rise with the keyboard
+        azul_appkit::shell::clear_of_bars(phone::column(c, &app, azlin), &info)
     } else {
         desktop_column(c, &app, azlin)
     };
