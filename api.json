@@ -164148,8 +164148,9 @@
                                 "quick_access": {
                                     "type": "SidebarQuickActionVec",
                                     "doc": [
-                                        "The quick-access buttons of the collapsed rail (held to `MAX_QUICK_ACTIONS`), drawn at the",
-                                        "bottom, the last one nearest to the thumb."
+                                        "The tools (held to `MAX_TOOLS`).",
+                                        "The rail draws the first `MAX_QUICK_ACTIONS` pinned ones at the bottom, the last nearest to the thumb.",
+                                        "The expanded sidebar draws all of them as a grid under the list."
                                     ]
                                 },
                                 "label": {
@@ -164250,7 +164251,7 @@
                         "functions": {
                             "add_quick_action": {
                                 "doc": [
-                                    "Appends a quick-access button (the last one added is the nearest to the thumb)."
+                                    "Appends a tool (the last one added is the nearest to the thumb in the rail)."
                                 ],
                                 "fn_args": [
                                     {
@@ -164498,7 +164499,7 @@
                             },
                             "set_quick_access": {
                                 "doc": [
-                                    "Replaces the quick-access buttons of the collapsed rail."
+                                    "Replaces the tools: the buttons of the rail and of the expanded sidebar's tools zone."
                                 ],
                                 "fn_args": [
                                     {
@@ -165012,10 +165013,14 @@
                     },
                     "SidebarQuickAction": {
                         "doc": [
-                            "Quick-access action button shown at the bottom of the collapsed rail above the status slot.",
+                            "A tool of the sidebar: a button of the collapsed rail and of the tools zone of the expanded sidebar.",
                             "",
-                            "Ordered top-to-bottom so the last item sits closest to the thumb on upright phones; omitted",
-                            "when the sidebar is expanded."
+                            "The tools are the bottom-aligned half of the sidebar.",
+                            "They hold the formatting and the actions that stay at hand on every tab.",
+                            "The structure of the document is the list above them.",
+                            "In the rail the tools sit at the bottom, above the status slot.",
+                            "The last tool is the nearest to the thumb of an upright phone.",
+                            "In the expanded sidebar and in the phone's drawer the tools are a grid of buttons under the list, in groups."
                         ],
                         "external": "azul_layout::widgets::sidebar::SidebarQuickAction",
                         "derive": [
@@ -165055,6 +165060,20 @@
                                         "A colour bar under the icon (the current font colour, the highlight colour); none for no",
                                         "bar."
                                     ]
+                                },
+                                "group": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The group of the tool (\"Character\", \"Paragraph\"): the title over the group's buttons in the expanded sidebar.",
+                                        "Tools that follow each other with the same group form one group.",
+                                        "An empty group has no title. The rail shows no titles."
+                                    ]
+                                },
+                                "pinned": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the rail shows the tool. A tool that is not pinned shows only in the expanded sidebar."
+                                    ]
                                 }
                             }
                         ],
@@ -165089,6 +165108,35 @@
                             }
                         },
                         "functions": {
+                            "set_group": {
+                                "doc": [
+                                    "The group of the tool: the title over its buttons in the expanded sidebar."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "group": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_group(group)"
+                            },
+                            "set_pinned": {
+                                "doc": [
+                                    "Whether the rail shows the tool (`true` is the default).",
+                                    "A tool that is not pinned shows only in the expanded sidebar."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "pinned": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_pinned(pinned)"
+                            },
                             "set_state": {
                                 "doc": [
                                     "A toggle's state, `Plain` or `Disabled`."
@@ -165130,6 +165178,40 @@
                                     }
                                 ],
                                 "fn_body": "object.set_tag(tag)"
+                            },
+                            "with_group": {
+                                "doc": [
+                                    "[`Self::set_group`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "group": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarQuickAction"
+                                },
+                                "fn_body": "object.with_group(group)"
+                            },
+                            "with_pinned": {
+                                "doc": [
+                                    "[`Self::set_pinned`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "pinned": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarQuickAction"
+                                },
+                                "fn_body": "object.with_pinned(pinned)"
                             },
                             "with_state": {
                                 "doc": [
@@ -167520,8 +167602,9 @@
                                 },
                                 "QuickAction": {
                                     "doc": [
-                                        "A quick-access button of the rail: `index` is its place in the list the app gave, `tag` its",
-                                        "tag, `expand` says whether a toggle should be on now (a plain button: false)."
+                                        "A tool: a button of the rail or of the tools zone.",
+                                        "`index` is its place in the list the app gave, and `tag` its tag.",
+                                        "`expand` says whether a toggle should be on now (a plain button: false)."
                                     ]
                                 },
                                 "RowMenuRequested": {
