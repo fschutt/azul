@@ -137,7 +137,7 @@ fn has_raw(text: &str) -> bool {
 
 /// A request the drive refused, as the kit's errors say it.
 fn service(status: u16, message: &str, retry_after: Option<f64>) -> CloudError {
-    CloudError::Drive(azul_storage::DriveError::Service(azul_storage::ServiceError {
+    CloudError::Drive(azul_storage::DriveError::service(azul_storage::ServiceError {
         status,
         code: String::from(match status {
             429 => "SlowDown",

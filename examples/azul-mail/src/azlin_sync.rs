@@ -2305,7 +2305,7 @@ mod tests {
 
     #[test]
     fn a_refused_key_is_a_sign_in_problem_and_no_answer_a_connection_one() {
-        let refused = DriveError::Service(azul_storage::ServiceError {
+        let refused = DriveError::service(azul_storage::ServiceError {
             status: 403,
             code: String::from("ExpiredToken"),
             ..azul_storage::ServiceError::default()

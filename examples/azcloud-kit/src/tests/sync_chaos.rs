@@ -72,7 +72,7 @@ fn a_failed_pass_keeps_the_error_tables_code_and_a_good_pass_clears_it() {
     let folder = TempDir::new("azcloud-chaos-problem");
     let state = TempDir::new("azcloud-chaos-problem-state");
     fs::write(folder.path().join("new.txt"), b"new").unwrap();
-    let removed = DriveError::Service(ServiceError {
+    let removed = DriveError::service(ServiceError {
         status: 403,
         code: String::from("InvalidAccessKeyId"),
         message: String::from("this device was removed from the drive"),
