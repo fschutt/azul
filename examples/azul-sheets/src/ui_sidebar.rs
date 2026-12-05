@@ -23,7 +23,7 @@ use azul_appkit::{
 
 use crate::{ids, Action, AppState};
 
-/// The icon of an open workbook's row: azul's Haiku pack draws a table for it under flora.
+/// The icon of an open workbook's row: with `azul-appkit/haiku-icons`, flora draws a table for it.
 const DOC_ICON: &str = "table_chart";
 
 /// What a row of a workbook that has no name says.
@@ -114,8 +114,8 @@ impl Quick {
             Self::Percent => "percent",
             Self::Undo => "undo",
             Self::Chart => "insert_chart",
-            // the fx glyph is not in the font yet: a calculator stands for it
-            Self::Function => "calculate",
+            // the kit's fx glyph
+            Self::Function => "function",
         }
     }
 

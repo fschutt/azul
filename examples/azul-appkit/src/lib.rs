@@ -97,9 +97,9 @@
 //!   Options dialog (the app's own categories, then General, Data, Shortcuts,
 //!   About; a header line, banded sections, OK / Cancel), the
 //!   window's title row, the window options (`NoTitle`, `--size`), the app
-//!   config (`--theme` / `--mode` over the settings file; Haiku's icons, the
-//!   flora theme's, from azul-icons-haiku), the `--shot`
-//!   screenshot timer, and [`files`] jobs on an azul `Thread`.
+//!   config (`--theme` / `--mode` over the settings file; with the `haiku-icons`
+//!   feature also Haiku's icons for the flora theme, from azul-icons-haiku), the
+//!   `--shot` screenshot timer, and [`files`] jobs on an azul `Thread`.
 //!
 //! Everything but `pieces` and `ui` is plain Rust and tested without a window:
 //! `cargo test -p azul-appkit`.
@@ -121,6 +121,7 @@ pub mod find;
 pub mod flow_rules;
 pub mod follow;
 pub mod history;
+pub mod icons;
 pub mod insets;
 pub mod l10n_check;
 pub mod migrate;
@@ -137,6 +138,8 @@ pub mod window_place;
 mod l10n_tests;
 #[cfg(test)]
 mod danger_ink_tests;
+#[cfg(test)]
+mod icon_names_test;
 #[cfg(all(test, feature = "azul"))]
 mod l10n_switch_tests;
 #[cfg(all(test, feature = "azul"))]

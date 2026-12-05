@@ -405,7 +405,7 @@ fn corner(s: &Player, app: &RefAny, place: &Place, stage: Stage) -> Dom {
 }
 
 /// A round glass face `size` across with the icon `icon_px` square in its middle. The face is a
-/// box of its own around the icon: an icon drawn as a picture (flora's Haiku icons) is an img,
+/// box of its own around the icon: an icon drawn as a picture (Haiku's, under flora) is an img,
 /// which centres nothing inside it, so the glyph and the picture are both a child the face
 /// centres.
 fn round_face(icon_name: &str, size: f32, icon_px: f32, stage: Stage) -> Dom {
