@@ -585,3 +585,33 @@ mod video_status_contract {
         assert_eq!(s.message.as_str(), "no network");
     }
 }
+
+#[cfg(test)]
+mod config_builders {
+    use super::*;
+
+    #[test]
+    fn a_file_config_plays_the_file_and_keeps_the_other_defaults() {
+        let cfg = VideoConfig::from_file(AzString::from("clip.mp4"));
+        assert_eq!(cfg.source, VideoSource::File(AzString::from("clip.mp4")));
+        let default = VideoConfig::default();
+        assert_eq!(cfg.timestamp, default.timestamp);
+        assert_eq!(cfg.autoplay, default.autoplay);
+        assert_eq!(cfg.looping, default.looping);
+        assert_eq!(cfg.paused, default.paused);
+        assert_eq!(cfg.output_format, default.output_format);
+    }
+
+    #[test]
+    fn each_builder_sets_its_own_field() {
+        let cfg = VideoConfig::from_file(AzString::from("clip.mp4"))
+            .with_autoplay(false)
+            .with_looping(true)
+            .with_paused(true)
+            .with_timestamp(2.5);
+        assert!(!cfg.autoplay);
+        assert!(cfg.looping);
+        assert!(cfg.paused);
+        assert!((cfg.timestamp - 2.5).abs() < f32::EPSILON);
+    }
+}

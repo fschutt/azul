@@ -115,6 +115,21 @@ impl CameraConfig {
             ..Self::default()
         }
     }
+
+    /// The preferred frame size in px. A `0` leaves that side to the backend.
+    #[must_use]
+    pub const fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    /// The preferred frame rate. A `0` leaves it to the backend.
+    #[must_use]
+    pub const fn with_fps(mut self, fps: u32) -> Self {
+        self.fps = fps;
+        self
+    }
 }
 
 /// Runtime stats for a capture stream - surfaced for HUD / debugging.
