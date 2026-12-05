@@ -23,6 +23,9 @@ for a in "$@"; do
 done
 if [ -z "$name" ] || [ "$name" = "___" ] || [ -z "${CT_LOG:-}" ]; then exec "$rustc" "$@"; fi
 
+# CT_DUMP_ARGS: crate names (comma separated) whose full rustc command line goes to $CT_LOG.args.<crate>
+case ",${CT_DUMP_ARGS:-}," in *",$name,"*) printf '%s\n' "$rustc" "$@" > "$CT_LOG.args.$name" ;; esac
+
 extra=()
 if [ -n "${CT_SELF_PROFILE_DIR:-}" ]; then
   extra+=("-Zself-profile=$CT_SELF_PROFILE_DIR" "-Zself-profile-events=default")

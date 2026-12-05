@@ -63,6 +63,7 @@ cargo="cargo +$tc"
 export CARGO_TARGET_DIR="$work/target"
 export CT_LOG="$out/rustc.tsv"; : > "$CT_LOG"
 export RUSTC_WRAPPER="$root/scripts/compile_time/rustc_wrap.sh"
+export CT_DUMP_ARGS="${CT_DUMP_ARGS:-azul,azul_layout,azul_core,printpdf}"
 if [ -n "${CT_RUSTFLAGS:-}" ]; then export RUSTFLAGS="$CT_RUSTFLAGS"; fi
 if [ "${CT_CI_ENV:-0}" = 1 ]; then unset CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG; fi
 # CT_ENV: VAR=value lines, set after the CT_CI_ENV reset (a variable on the command line would be reset with it)
