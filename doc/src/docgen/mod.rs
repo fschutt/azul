@@ -12,6 +12,7 @@ pub mod product_page;
 mod search;
 pub mod site_map;
 pub mod site_nav;
+pub mod site_screens;
 pub mod site_urls;
 pub use site_urls::{absolute_url, site_relative};
 use std::{collections::BTreeMap, path::Path};
