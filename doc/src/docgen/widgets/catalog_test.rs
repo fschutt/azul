@@ -22,11 +22,46 @@ fn load(api: &ApiData) -> Catalog {
     catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn dom_of(catalog: &Catalog, w: &catalog::Widget, full: bool) -> Dom {
+/// The Dom of a widget as text: what a node is, its style, flags, accessibility and the events
+/// its callbacks listen to, down the tree. Two Doms built separately are equal when this is.
+/// `Dom` itself is not comparable that way: every callback carries its own `RefAny`, and two
+/// of those are never equal.
+fn shape(dom: &Dom) -> String {
+    fn walk(dom: &Dom, out: &mut String) {
+        let events: Vec<String> = dom
+            .root
+            .callbacks
+            .as_ref()
+            .iter()
+            .map(|c| format!("{:?}", c.event))
+            .collect();
+        out.push_str(&format!(
+            "[{:?} {:?} {:?} {:?} {events:?} {:?}",
+            dom.root.node_type, dom.root.style, dom.root.flags, dom.root.accessibility, dom.css
+        ));
+        for child in dom.children.as_ref() {
+            walk(child, out);
+        }
+        out.push(']');
+    }
+    let mut out = String::new();
+    walk(dom, &mut out);
+    // The addresses a `Debug` prints (an image, a function) differ from build to build.
+    let mut masked = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(at) = rest.find("0x") {
+        masked.push_str(&rest[..at + 2]);
+        rest = rest[at + 2..].trim_start_matches(|c: char| c.is_ascii_hexdigit());
+    }
+    masked.push_str(rest);
+    masked
+}
+
+fn dom_of(catalog: &Catalog, w: &catalog::Widget, full: bool) -> String {
     let module = catalog
         .module(w, full)
         .unwrap_or_else(|e| panic!("{}: {e}", w.class));
-    eval::eval_dom(&module).unwrap_or_else(|e| panic!("{}: {e}", w.class))
+    shape(&eval::eval_dom(&module).unwrap_or_else(|e| panic!("{}: {e}", w.class)))
 }
 
 #[test]
