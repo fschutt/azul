@@ -51,6 +51,17 @@ pub(crate) const FORM_VAR: &str = "AZMAIL_FORM";
 /// The width of a To-Do bar beside the list on a desktop, px.
 pub(crate) const TODO_WIDTH: f32 = 252.0;
 
+/// The narrowest window that has room for the To-Do bar beside the list and the Preview, px: a
+/// phone held sideways (915 pt) has not, and the list is what it is for.
+pub(crate) const TODO_MIN_WINDOW: f32 = 1_000.0;
+
+/// Whether the To-Do bar stands beside the list: it is switched on (View > To-Do Bar), the mail is
+/// shown, the window is no phone's and is wide enough for it.
+#[must_use]
+pub(crate) fn shows_todo(on: bool, module: usize, phone: bool, window_width: f32) -> bool {
+    on && module == 0 && !phone && window_width >= TODO_MIN_WINDOW
+}
+
 /// The form `AZMAIL_FORM` asks for: `phone`, `desktop` (any case), else the window decides.
 #[must_use]
 pub(crate) fn form_of(value: Option<&str>) -> FormFactor {
@@ -193,7 +204,7 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
                 .with_accessibility_name(label("azmail-message-list"))
                 .with_child(ui_main::message_list(s, app)),
         );
-    if s.show_todo && !phone && s.module == 0 {
+    if shows_todo(s.show_todo, s.module, phone, info.get_window_width()) {
         list.add_child(
             Dom::create_div()
                 .with_css(format!(
