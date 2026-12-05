@@ -19,6 +19,7 @@
 //! - [`mutf7`]: IMAP's modified UTF-7 mailbox names.
 //! - [`pending_code`]: the marker of a new drive whose recovery code may not have been shown (the
 //!   order of "Create a new drive": record first, publish after).
+//! - [`search`]: searching the files of an account (the senders, the subjects and the text of the messages).
 //! - [`send`]: sending: the outbox, the route, DKIM, the per-domain policy, the Sent folder.
 //! - [`store`]: the mail store's files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`).
 //! - [`submit`]: signed-in submission to an account's own outgoing server.
@@ -37,6 +38,7 @@ pub mod message;
 pub mod mutf7;
 pub mod oauth;
 pub mod pending_code;
+pub mod search;
 pub mod send;
 pub mod store;
 pub mod submit;

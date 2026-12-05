@@ -466,6 +466,18 @@ impl MailSource for ImapSource {
         Ok(())
     }
 
+    fn search_text(&mut self, words: &[&str]) -> Result<Option<Vec<u32>>, SyncError> {
+        if words.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let terms: Vec<String> = words.iter().map(|word| format!("TEXT {}", quoted(word))).collect();
+        let found = self
+            .session
+            .uid_search(format!("CHARSET UTF-8 {}", terms.join(" ")))
+            .map_err(protocol("UID SEARCH"))?;
+        Ok(Some(found.into_iter().collect()))
+    }
+
     fn create_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
         self.session.create(server_name).map_err(protocol("CREATE"))
     }

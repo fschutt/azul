@@ -374,6 +374,45 @@ pub fn drop_twins(store: &MailStore, folder: &str) -> Result<u64, SyncError> {
     Ok(twins.len() as u64)
 }
 
+/// The messages of the folder `folder` that match `query` on the server and are not downloaded (below the
+/// folder's floor, `FolderState::floor_uid`): what the search here cannot see ([`crate::search::needs_the_server`]).
+/// Every word of the query must be in the message's header or text (`UID SEARCH TEXT`); a word with a control
+/// character is left out, and at most 8 words are asked. Empty for a folder that is whole here.
+///
+/// # Errors
+///
+/// The server refused the search or the connection broke.
+pub fn server_search(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    folder: &str,
+    query: &str,
+) -> Result<Vec<u32>, SyncError> {
+    let state = match store.get(&store::state_key(folder)) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| FolderState::from_json(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(SyncError::Storage(e.to_string())),
+    };
+    let Some(state) = state.filter(|state| state.floor_uid > 0 && !state.server_name.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|word| !word.chars().any(char::is_control))
+        .take(8)
+        .collect();
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    source.select(&state.server_name)?;
+    let found = source.search_text(&words)?.unwrap_or_default();
+    let mut left_out: Vec<u32> = found.into_iter().filter(|uid| *uid < state.floor_uid).collect();
+    left_out.sort_unstable();
+    Ok(left_out)
+}
+
 /// The hierarchy delimiter of the server's folders (`/` or `.`), from its listing; `/` for a flat server.
 fn hierarchy_delimiter(listed: &[folders::ServerMailbox]) -> String {
     listed

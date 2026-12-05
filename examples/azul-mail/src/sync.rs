@@ -124,6 +124,12 @@ pub trait MailSource {
         Err(read_only())
     }
 
+    /// The UIDs of the selected folder's messages that have every one of `words` in their header or text
+    /// (`UID SEARCH TEXT`, UTF-8). `None`: this source cannot search.
+    fn search_text(&mut self, _words: &[&str]) -> Result<Option<Vec<u32>>, SyncError> {
+        Ok(None)
+    }
+
     /// Makes the folder `server_name` (modified UTF-7) on the server.
     fn create_folder(&mut self, _server_name: &str) -> Result<(), SyncError> {
         Err(read_only())

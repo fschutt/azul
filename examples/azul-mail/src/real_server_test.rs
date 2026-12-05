@@ -657,6 +657,37 @@ fn the_first_sync_downloads_the_newest_and_load_older_brings_the_rest() {
     source.logout();
 }
 
+/// The server's own search over header and text, with a word that needs UTF-8.
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn the_server_searches_header_and_text_and_a_folder_with_older_mail_asks_it() {
+    let mut source = connect("t12");
+    source.select("INBOX").unwrap();
+    let in_text = source.search_text(&["greenhouse"]).unwrap().expect("SEARCH TEXT");
+    assert_eq!(in_text.len(), 2, "the text of two messages: {in_text:?}");
+    let both = source.search_text(&["greenhouse", "saturday"]).unwrap().unwrap();
+    assert_eq!(both.len(), 2, "every word, any place: the subject says Saturday");
+    assert!(source.search_text(&["greenhouse", "elephant"]).unwrap().unwrap().is_empty());
+    let umlaut = source.search_text(&["Tübingen"]).unwrap().expect("a UTF-8 word");
+    assert_eq!(umlaut.len(), 1, "{umlaut:?}");
+    assert_eq!(source.search_text(&["he said \"hi\""]).unwrap().unwrap().len(), 0, "a quote is quoted, not a command");
+    // A folder with older mail left on the server: its server search names what the files here lack.
+    let dir = TempDir::new("real-search");
+    let store = MailStore::new(dir.folder());
+    let windowed = SyncOptions {
+        window: Some(sync::Window {
+            months: 0,
+            max_messages: 4,
+        }),
+        ..options()
+    };
+    sync::sync_account(&mut source, &store, &windowed, &mut |_| true).expect("sync");
+    let left_out = imap_actions::server_search(&mut source, &store, "inbox", "greenhouse").unwrap();
+    let here: Vec<u32> = index(&store, "inbox").iter().map(|e| e.uid).collect();
+    assert!(left_out.iter().all(|uid| !here.contains(uid)), "{left_out:?} not in {here:?}");
+    source.logout();
+}
+
 #[test]
 #[cfg_attr(
     not(feature = "real-server"),

@@ -173,6 +173,21 @@ impl MailSource for Server {
         Ok(())
     }
 
+    fn search_text(&mut self, words: &[&str]) -> Result<Option<Vec<u32>>, SyncError> {
+        let folder = &self.folders[&self.open];
+        Ok(Some(
+            folder
+                .messages
+                .iter()
+                .filter(|(_, bytes)| {
+                    let text = String::from_utf8_lossy(bytes).to_lowercase();
+                    words.iter().all(|word| text.contains(&word.to_lowercase()))
+                })
+                .map(|(uid, _)| *uid)
+                .collect(),
+        ))
+    }
+
     fn create_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
         self.changeable(format!("create {server_name}"))?;
         self.folders.insert(
@@ -607,4 +622,23 @@ fn a_copy_stays_where_it_was_and_shows_in_the_target() {
     assert_eq!(server.uids("Work"), vec![1]);
     assert_eq!(uids_here(&store, "inbox"), vec![1, 2]);
     assert_eq!(uids_here(&store, "Work"), vec![1]);
+}
+
+/// The part of a search the files here cannot answer: the older mail the first Send/Receive left on the server.
+#[test]
+fn a_search_asks_the_server_for_the_mail_below_the_floor_only() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2, 3, 4]);
+    let (_dir, store) = synced("imap-search-server", &mut server);
+    // A whole folder is searched here, not on the server.
+    assert!(server_search(&mut server, &store, "inbox", "message").unwrap().is_empty());
+    // A folder with older mail on the server: UIDs 1 and 2 are not downloaded.
+    let mut state = FolderState::from_json(&String::from_utf8(store.get(&store::state_key("inbox")).unwrap()).unwrap()).unwrap();
+    state.floor_uid = 3;
+    state.not_downloaded = 2;
+    store.put(&store::state_key("inbox"), state.to_json().as_bytes()).unwrap();
+    assert_eq!(server_search(&mut server, &store, "inbox", "message").unwrap(), vec![1, 2]);
+    assert_eq!(server_search(&mut server, &store, "inbox", "message 2").unwrap(), vec![2]);
+    assert!(server_search(&mut server, &store, "inbox", "elephant").unwrap().is_empty());
+    assert!(server_search(&mut server, &store, "inbox", "   ").unwrap().is_empty());
+    assert!(server_search(&mut server, &store, "nothing", "message").unwrap().is_empty());
 }
