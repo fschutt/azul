@@ -1,0 +1,121 @@
+# scripts/site_screens.toml: the scenes of the app screenshots on the website.
+#
+# A scene is one picture of one app: a name, a platform (the window size), the sample content and the steps
+# that bring the app to the state worth showing. scripts/site_screens.py reads this file. It writes one
+# scenario per scene, the CI job (scripts/ci/site_screens_job.sh) runs each scenario on the real app over
+# the headless backend, and the script packs the pictures as <slug>/<platform>-<n>.webp with one
+# <slug>/screens.json per app. The site generator reads those files and nothing else.
+#
+# To give another app screenshots, add an [[app]] block here. Its package must be in scripts/demo_apps.toml
+# with e2e = true. `python3 scripts/site_screens.py check-data` tells what is missing.
+#
+# Texts: `name` and `alt` are the only words this file adds to the site. Keep them plain and short.
+# The content of the pictures is the sample content of the apps (`--sample`). It is fake: no real names,
+# addresses, keys or prices.
+
+schema = 1
+
+# The window of a platform, in logical points. `scale` is the device pixels per point (1 or 2).
+# `quality` is the lossy WebP quality; `max_bytes` is the budget of one picture.
+[platform.mobile]
+width = 390
+height = 844
+scale = 2
+quality = 80
+max_bytes = 90000
+
+[platform.desktop]
+width = 1280
+height = 800
+scale = 1
+quality = 82
+max_bytes = 90000
+
+# The bytes of all pictures of one app. The three first apps stay under 1.5 MB together.
+[budget]
+app_bytes = 500000
+
+# The look of every scene unless it says otherwise.
+[look]
+theme = "flora"
+mode = "light"
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzWriter"
+slug = "docs"
+name = "Azlin Docs"
+
+[[app.scene]]
+platform = "mobile"
+name = "Document"
+alt = "A document on a phone: a heading, a bulleted list and a table under the format bar."
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar of the document on a phone, with the outline and the styles."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Document"
+alt = "A document with its outline and styles in the sidebar and the ribbon above the page."
+
+[[app.scene]]
+platform = "desktop"
+name = "Insert"
+alt = "The Insert tab of the ribbon above the document."
+steps = [
+  { op = "click", text = "INSERT" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzSheets"
+slug = "sheets"
+name = "Azlin Sheets"
+
+[[app.scene]]
+platform = "mobile"
+name = "Workbook"
+alt = "A budget workbook on a phone: a table of numbers with totals."
+
+[[app.scene]]
+platform = "desktop"
+name = "Workbook"
+alt = "A budget workbook with the sheet list in the sidebar and the formula band above the grid."
+
+[[app.scene]]
+platform = "desktop"
+name = "Formulas"
+alt = "The Formulas tab of the ribbon above the budget workbook."
+steps = [
+  { op = "click", text = "FORMULAS" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzShow"
+slug = "present"
+name = "Azlin Present"
+
+[[app.scene]]
+platform = "mobile"
+name = "Deck"
+alt = "A slide deck on a phone: the title slide."
+
+[[app.scene]]
+platform = "desktop"
+name = "Slides"
+alt = "A slide deck with the slide list beside the title slide."
+
+[[app.scene]]
+platform = "desktop"
+name = "Notes"
+alt = "The title slide with the speaker notes open beside it."
+steps = [
+  { op = "click", text = "NOTES (HIDDEN)" },
+]
