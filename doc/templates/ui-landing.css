@@ -335,15 +335,7 @@ body.ui-landing {
 .example-code > .copy-btn:hover { opacity: 1; background: rgba(232, 222, 198, 0.2); }
 
 /* ---- AzBuilder: the visual builder, right under the hero ----
-   A link in the hero points here; the section is the first thing below
-   the band, before the code examples. */
-.ui-hero-builder {
-    margin-top: 22px;
-    font-family: var(--font-serif);
-    font-size: 16px;
-    line-height: 1.5;
-    max-width: 540px;
-}
+   The section is the first thing below the band, before the code examples. */
 .ui-builder {
     padding: 80px 0;
     border-bottom: 1px solid var(--color-border);

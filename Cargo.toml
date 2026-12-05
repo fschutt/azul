@@ -310,7 +310,12 @@ panic = "unwind"
 [profile.prod-release]
 inherits = "release"
 opt-level = 3
-lto = "thin"      # Thin LTO: good size/perf wins without full-LTO build cost.
+# Cargo and rustc run no LTO for azul-dll: its crate types list the rlib, and a crate that is also an
+# rlib gets none (2026-12-05: no -C lto flag in its rustc call, no LTO pass in the compiler's profile).
+# The line still does something. Cargo keeps the bitcode of every crate, and `lto = false` makes
+# .text 69 KB (0.13 percent) bigger. A build without the rlib runs real thin LTO: libazul.so was
+# about 11 percent bigger.
+lto = "thin"
 codegen-units = 1 # Single codegen unit for best optimization.
 strip = "symbols" # Strip symbols for smallest binary.
 # Distribution profile carries NO debuginfo. `release` sets debug=1 for local
@@ -429,6 +434,8 @@ noq-udp = { opt-level = "s" }
 # generated binding for 137 minutes on the 3-core macOS runner (run 47245789631);
 # this keeps the optimisation and abort-on-panic but compiles in parallel units
 # without LTO. The PyPI wheels are built by cibuildwheel and do not use this.
+# `lto = false` is thin LTO inside the crate, across its 16 units. `lto = "off"` made the layout bench
+# 13.6 percent slower, so it stays.
 [profile.pyext]
 inherits = "prod-release"
 lto = false
