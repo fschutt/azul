@@ -5,7 +5,13 @@ use super::*;
 
 /// A keyring answer, by name (never with the secret): a word the window says.
 pub(crate) fn keyring_outcome(result: &KeyringResult) -> Arg {
-    let (key, english) = match result {
+    let (key, english) = outcome_words(result);
+    Arg::word(key, english)
+}
+
+/// The message key and the English word of a keyring answer.
+fn outcome_words(result: &KeyringResult) -> (&'static str, &'static str) {
+    match result {
         KeyringResult::Stored => ("azmeet-keyring-stored", "stored"),
         KeyringResult::Retrieved(_) => ("azmeet-keyring-retrieved", "retrieved"),
         KeyringResult::Deleted => ("azmeet-keyring-deleted", "deleted"),
@@ -22,8 +28,7 @@ pub(crate) fn keyring_outcome(result: &KeyringResult) -> Arg {
         // A protected secret whose enrolment changed is gone for good.
         KeyringResult::Invalidated => ("azmeet-keyring-not-found", "not found"),
         KeyringResult::Error => ("azmeet-keyring-error", "error"),
-    };
-    Arg::word(key, english)
+    }
 }
 
 /// This device's identity: from the identity file (`--identity-file`) at once, else the keyring
@@ -45,6 +50,7 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
             }
         },
         None => {
+            eprintln!("[azmeet] {}: asking the keyring for this device's key", s.name);
             info.keyring_get(identity::KEYRING_KEY);
             s.keyring = Some(KeyringStep::Get);
         }
@@ -154,6 +160,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             return Update::DoNothing;
         };
         let s = &mut *guard;
+        eprintln!("[azmeet] {}: the keyring answered: {}", s.name, outcome_words(&result).1);
         match (s.keyring.take(), result) {
             (Some(KeyringStep::Get), KeyringResult::Retrieved(secret)) => {
                 match crypto::Identity::from_secret_json(secret.as_str()) {
