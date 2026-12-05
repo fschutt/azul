@@ -1,0 +1,27 @@
+<widget class="ThumbnailStrip">
+  <field name="items">
+    <widgets:thumbnail-item label="1" name="Slide 1: Quarterly review" selected="true">
+      <div style="padding:10px">
+        <h3 style="font-size:13px">Quarterly review</h3>
+        <p style="font-size:10px">Results and roadmap</p>
+      </div>
+    </widgets:thumbnail-item>
+    <widgets:thumbnail-item label="2" name="Slide 2: Revenue">
+      <div style="padding:10px">
+        <h3 style="font-size:13px">Revenue</h3>
+        <p style="font-size:10px">Up 12 percent over Q2</p>
+      </div>
+    </widgets:thumbnail-item>
+    <widgets:thumbnail-item label="3" name="Slide 3: Roadmap">
+      <div style="padding:10px">
+        <h3 style="font-size:13px">Roadmap</h3>
+        <p style="font-size:10px">Three releases planned</p>
+      </div>
+    </widgets:thumbnail-item>
+  </field>
+  <field name="active"/>
+  <field name="layout"/>
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="item"/>
+</widget>

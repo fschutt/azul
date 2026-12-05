@@ -1,0 +1,20 @@
+<widget class="BottomSheet" stage="360x260">
+  <field name="content">
+    <div style="padding:0px 16px">
+      <h3>Botanical Garden</h3>
+      <p>Open until 6 PM, 1.2 km away.</p>
+    </div>
+  </field>
+  <field name="bottom_inset"/>
+  <field name="collapsed_height"/>
+  <field name="container_height" value="260"/>
+  <field name="detent" value="Half"/>
+  <field name="grab_height"/>
+  <field name="grip_label"/>
+  <field name="highest"/>
+  <field name="label" value="Place"/>
+  <field name="lowest"/>
+  <field name="peek_height"/>
+  <field name="safe_bottom"/>
+  <field name="top_margin"/>
+</widget>

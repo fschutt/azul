@@ -1,0 +1,5 @@
+<widget class="Segmented">
+  <field name="labels" value="Day|Week|Month"/>
+  <field name="selected_index" value="1"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

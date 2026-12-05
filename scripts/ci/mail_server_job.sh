@@ -61,13 +61,13 @@ echo "##### core: unit tests, then submission against aiosmtpd"
 cargo test -p azul-mail-core --lib --no-run 2>&1 | tail -3
 timeout 600 cargo test -p azul-mail-core --lib 2>&1 | grep -E "^test result|FAILED|panicked|^error|failed" | head -30
 core=${PIPESTATUS[0]}
-timeout 600 cargo test -p azul-mail-core --lib real_smtp_test -- --ignored --test-threads 1 --nocapture 2>&1 | tail -60
+timeout 600 cargo test -p azul-mail-core --features real-server --lib real_smtp_test -- --test-threads 1 --nocapture 2>&1 | tail -60
 smtp=${PIPESTATUS[0]}
 
 export MAIL_WORK="$work"
 echo "##### AzMail over the stub: unit tests of the sync, the actions, the clock; then IMAP against Dovecot"
 bash scripts/ci/api_stub_check.sh AzMail --no-clippy AzMail \
-  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server --skip azlin_sync > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; timeout 900 cargo test -p AzMail --lib real_server_test -- --ignored --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
+  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server --skip azlin_sync > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; timeout 900 cargo test -p AzMail --features real-server --lib real_server_test -- --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
 unit=$(cat "$work/unit.exit" 2>/dev/null || echo 1)
 imap=$(cat "$work/imap.exit" 2>/dev/null || echo 1)
 

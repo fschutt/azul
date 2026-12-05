@@ -2095,9 +2095,20 @@ fn main() -> anyhow::Result<()> {
                 "https://azul.rs"
             };
             println!("Generating documentation (inline_css={})...", inline_css);
-            for (path, html) in
-                docgen::generate_docs(&api_data, &image_path, &image_url, inline_css, hostname)?
-            {
+            let mut generated =
+                docgen::generate_docs(&api_data, &image_path, &image_url, inline_css, hostname)?;
+            // The widgets page: its code files and pictures, built with the real widgets.
+            let widgets_site = docgen::widgets::build(&api_data, &settings)
+                .map_err(|e| anyhow::anyhow!("widgets page: {e}"))?;
+            generated.extend(widgets_site.docs);
+            for (path, bytes) in &widgets_site.images {
+                let target = output_dir.join(path);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&target, bytes)?;
+            }
+            for (path, html) in generated {
                 let path_real = output_dir.join(&path);
                 if let Some(parent) = path_real.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -2425,9 +2436,9 @@ fn main() -> anyhow::Result<()> {
             }
             // The pictures of the apps. CI takes them from the real apps and unpacks them
             // into doc/target/site-screens. They are copied to /apps/<slug>/. A local build
-            // has none and the pages show the placeholders. CI sets AZ_REQUIRE_SITE_SCREENS,
-            // and then a missing or unfit folder fails the build.
-            docgen::site_screens::publish(&project_root, &root_dir)?;
+            // has none and the pages show the placeholders. CI sets the switch of the tool's
+            // settings (`require_site_screens`), and then a missing or unfit folder fails the build.
+            docgen::site_screens::publish(&project_root, &root_dir, settings.require_site_screens)?;
             // The placeholders of the pictures of the apps, until the screenshot job has run.
             for (path, svg) in docgen::apps::placeholder_files() {
                 fs::write(root_dir.join(path), svg)?;

@@ -306,7 +306,7 @@ fn publishing_copies_the_images_to_the_apps_folder() {
         .unwrap();
     }
     let site = tempfile::tempdir().unwrap();
-    let copied = publish(project.path(), site.path()).expect("publishes");
+    let copied = publish(project.path(), site.path(), false).expect("publishes");
     let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
     assert_eq!(copied, total);
     for app in &d.apps {
@@ -330,15 +330,13 @@ fn a_folder_of_a_listed_app_that_is_missing_fails_the_load() {
 fn without_an_input_folder_nothing_is_published_unless_it_is_required() {
     let project = tempfile::tempdir().unwrap();
     let site = tempfile::tempdir().unwrap();
-    assert!(!required_value(None));
-    assert!(!required_value(Some("")));
-    assert!(!required_value(Some("0")));
-    assert!(required_value(Some("1")));
-    assert_eq!(load_input_with(project.path(), false).unwrap(), None);
-    let err = load_input_with(project.path(), true).expect_err("required");
-    assert!(err[0].contains("AZ_REQUIRE_SITE_SCREENS"), "{err:?}");
-    assert_eq!(publish_with(project.path(), site.path(), false).unwrap(), 0);
+    assert_eq!(load_input(project.path(), false).unwrap(), None);
+    let err = load_input(project.path(), true).expect_err("required");
+    assert!(err[0].contains("the build requires the screenshots"), "{err:?}");
+    assert_eq!(publish(project.path(), site.path(), false).unwrap(), 0);
     assert!(!site.path().join("apps").exists());
+    let err = publish(project.path(), site.path(), true).expect_err("required");
+    assert!(err.to_string().contains("the build requires the screenshots"), "{err}");
 }
 
 fn site_with(files: &[(&str, &str)]) -> tempfile::TempDir {

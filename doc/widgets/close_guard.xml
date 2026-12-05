@@ -1,0 +1,11 @@
+<widget class="CloseGuard">
+  <field name="content">
+    <h3>Quarterly report</h3>
+    <p>Revenue grew 12 percent over the last quarter.</p>
+  </field>
+  <field name="document" value="Quarterly report"/>
+  <field name="dirty"/>
+  <field name="asking"/>
+  <field name="title"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>
