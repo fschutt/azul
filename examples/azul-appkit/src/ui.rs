@@ -1772,7 +1772,7 @@ extern "C" fn on_page_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let routed = {
         let mut kit = kit_ref.clone();
-        kit.downcast_ref::<Kit>().map_or(true, |k| k.keys_routed || !k.settings_open)
+        kit.downcast_ref::<Kit>().is_none_or(|k| k.keys_routed || !k.settings_open)
     };
     let escape_key = info
         .get_current_keyboard_state()

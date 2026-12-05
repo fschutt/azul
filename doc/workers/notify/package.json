@@ -1,0 +1,9 @@
+{
+  "name": "azul-notify-worker",
+  "private": true,
+  "type": "module",
+  "description": "Collects the email addresses of the Get notified form of azul.rs.",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
