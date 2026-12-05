@@ -96,8 +96,8 @@ pub enum SidebarState {
     /// Full sidebar showing section titles, row labels and counts, and status rows (rendered as
     /// a drawer on phone form factors).
     Expanded,
-    /// Default collapsed 18 px icon rail showing top navigation icons, bottom quick-access
-    /// buttons with tooltips, the status slot, and the toggle.
+    /// Default collapsed icon rail (18 px on a desktop, 29 pt on a phone) showing top navigation
+    /// icons, bottom quick-access buttons with tooltips, the status slot, and the toggle.
     #[default]
     Rail,
     /// A strip of 16 px at the window's edge with a grab handle in it. Supported by the code and

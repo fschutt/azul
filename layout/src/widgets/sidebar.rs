@@ -1419,7 +1419,7 @@ impl Sidebar {
         super::sidebar_layout::header_left_pad(self.controls_left, self.column().px)
     }
 
-    /// Left content inset in logical pixels below the tab row on phone form factors (`18.0` for
+    /// Left content inset in logical pixels below the tab row on phone form factors (`29.0` for
     /// rail, `16.0` for handle).
     ///
     /// Returns `0.0` when the drawer is expanded or on desktop form factors where the sidebar
