@@ -145,7 +145,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Offer for Q4"
+        "text": "Your statement for November is ready"
       },
       {
         "op": "assert_response",
@@ -186,7 +186,7 @@
       },
       {
         "op": "click",
-        "text": "Offer for Q4"
+        "text": "Your statement for November is ready"
       },
       {
         "op": "wait_frame"
@@ -295,7 +295,7 @@
       },
       {
         "op": "click",
-        "text": "Offer for Q4"
+        "text": "Your statement for November is ready"
       },
       {
         "op": "wait_frame"

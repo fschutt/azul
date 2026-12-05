@@ -712,8 +712,8 @@
     ]
   },
   {
-    "name": "azmail_phone_pixel8_a_tap_shows_the_message_in_the_bottom_pane",
-    "description": "A tap on a row opens the message in the pane; a tap on the grip raises it.",
+    "name": "azmail_phone_pixel8_the_pane_shows_the_message_at_the_top_edge_and_a_tap_changes_it",
+    "description": "The pane starts with the first message, a tap on another row shows that one, a tap on the grip raises the pane.",
     "only_on": [
       "linux",
       "macos",
@@ -748,20 +748,6 @@
         "timeout_ms": 8000
       },
       {
-        "op": "click",
-        "text": "Offer for Q4"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 8000
-      },
-      {
         "op": "assert_exists",
         "selector": ".__azul-native-preview-bottom"
       },
@@ -779,7 +765,46 @@
       },
       {
         "op": "print",
-        "text": "SHOT a message tapped: the message itself in the bottom pane, its details behind (?)"
+        "text": "SHOT a phone starts with the message at the top edge in the pane: never an empty hint"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Your statement for November is ready"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "never send the statement itself by e-mail"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a tap on another row: that message is in the bottom pane, its details behind (?)"
       },
       {
         "op": "wait_frame"
@@ -982,20 +1007,6 @@
         "timeout_ms": 8000
       },
       {
-        "op": "click",
-        "text": "Offer for Q4"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 8000
-      },
-      {
         "op": "wheel",
         "x": 200,
         "y": 400,
@@ -1150,7 +1161,7 @@
       },
       {
         "op": "click",
-        "text": "Offer for Q4"
+        "text": "Your statement for November is ready"
       },
       {
         "op": "wait_frame"
@@ -1296,7 +1307,7 @@
       },
       {
         "op": "click",
-        "text": "Offer for Q4"
+        "text": "Your statement for November is ready"
       },
       {
         "op": "wait_frame"

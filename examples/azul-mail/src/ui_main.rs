@@ -32,7 +32,8 @@ use azul::{
         ModalOnCloseCallbackType, SummaryListOnEventCallbackType,
         ResumeCallbackType, RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType,
         SliderOnValueChangeCallbackType,
-        StandardDialogOnEventCallbackType, ToDoBarOnEventCallbackType, WriteBackCallbackType,
+        StandardDialogOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn, ToDoBarOnEventCallbackType,
+        WriteBackCallbackType,
     },
     dom::VirtualKeyCode,
     error::ResultRawImageDecodeImageError,
@@ -43,6 +44,8 @@ use azul::{
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
+    task::{Timer, TimerId},
+    time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
     widgets::{
         AboutDialog, CheckBoxState, ComboBox, ComboBoxState, SummaryList,
@@ -288,9 +291,50 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
             }
             _ => azul_appkit::ui::on_window_created(&s.kit, &mut info),
         }
+        // a phone shows the message at the top of the list from the start (`on_start_peek`)
+        let get_time = info.get_system_time_fn();
+        info.add_timer(
+            TimerId::unique(),
+            Timer::create(app, on_start_peek, get_time)
+                .with_interval(Duration::System(SystemTimeDiff::from_millis(START_PEEK_MS))),
+        );
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
+}
+
+/// How often the first message waits for the first layout, ms.
+const START_PEEK_MS: u64 = 50;
+/// How many times it waits before it gives up (the window never had a layout).
+const START_PEEK_TRIES: usize = 40;
+
+/// A phone starts with the message at the top edge of the list in the Preview, as the wireframe has
+/// it: the pane is never an empty hint. The message is shown without being marked read.
+///
+/// The first layout says whether the window is a phone's, so the timer waits for it. A tap or a
+/// scroll before the tick has opened a message already, and then nothing happens.
+extern "C" fn on_start_peek(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let tries = info.call_count;
+    let mut callback_info = info.callback_info;
+    let outcome = with_app(&mut data, |s, app| {
+        if s.form_seen.is_none() {
+            return None;
+        }
+        let first = crate::nav::first_message(&s.rows).filter(|_| s.phone && s.open.is_none() && s.module == 0);
+        if let Some((row, uid)) = first {
+            s.selection = azul::widgets::ListSelection::create().apply(row as u64, false, false);
+            follow_top(s, &mut callback_info, &app, uid);
+            return Some(true);
+        }
+        Some(false)
+    })
+    .flatten();
+    match outcome {
+        Some(true) => TimerCallbackReturn::terminate_and_refresh_dom(),
+        Some(false) => TimerCallbackReturn::terminate_unchanged(),
+        None if tries > START_PEEK_TRIES => TimerCallbackReturn::terminate_unchanged(),
+        None => TimerCallbackReturn::continue_unchanged(),
+    }
 }
 
 /// Window keys: Ctrl/Cmd+N new mail, Ctrl/Cmd+R reply, Ctrl/Cmd+Shift+R reply all, Ctrl/Cmd+F

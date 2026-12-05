@@ -519,3 +519,18 @@ fn back_closes_the_nearest_layer_first() {
     assert_eq!(back_target(false, true), BackLayer::Backstage);
     assert_eq!(back_target(false, false), BackLayer::Nothing, "nothing of AzMail's is open");
 }
+
+#[test]
+fn the_first_message_is_the_one_under_the_first_strip() {
+    let rows = [
+        ListRow::Group(DateGroup::Today),
+        ListRow::Message(7),
+        ListRow::Message(5),
+        ListRow::Group(DateGroup::Older),
+        ListRow::Message(2),
+    ];
+    assert_eq!(first_message(&rows), Some((1, 7)));
+    assert_eq!(first_message(&rows[3..]), Some((1, 2)));
+    assert_eq!(first_message(&rows[..1]), None, "a strip alone holds no message");
+    assert_eq!(first_message(&[]), None);
+}
