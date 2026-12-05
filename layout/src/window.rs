@@ -5818,6 +5818,50 @@ impl LayoutWindow {
         out
     }
 
+    /// The selected ranges that lie in `node`: the ranges of the editing session when its block
+    /// is in `node`, and of a selection across blocks the range of every block inside `node`, in
+    /// document order. Each range indexes its own block.
+    #[must_use]
+    pub fn node_selection_ranges(&self, node: DomNodeId) -> Vec<SelectionRange> {
+        let Some(root) = node.node.into_crate_internal() else {
+            return Vec::new();
+        };
+        let lies_in_node = |block: &TextBlock| {
+            block.dom() == node.dom
+                && block
+                    .element()
+                    .is_some_and(|element| self.node_is_self_or_descendant(node.dom, element, root))
+        };
+        if let Some(cross) = self.text_edit_manager.get_cross_block_selection() {
+            return cross
+                .affected_blocks
+                .iter()
+                .filter(|(block, _)| lies_in_node(block))
+                .flat_map(|(_, ranges)| ranges.iter().copied())
+                .collect();
+        }
+        let session_in_node = self
+            .text_edit_manager
+            .get_editing_block()
+            .is_some_and(|block| lies_in_node(&block));
+        if !session_in_node && !self.names_session_block(node) {
+            return Vec::new();
+        }
+        self.text_edit_manager
+            .multi_cursor
+            .as_ref()
+            .map(|mc| {
+                mc.selections
+                    .iter()
+                    .filter_map(|s| match &s.selection {
+                        Selection::Range(r) => Some(*r),
+                        Selection::Cursor(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The primary caret as an app-facing position, if an editing session
     /// is active (see `CallbackInfo::get_document_caret`). `None` in an
     /// anonymous block, which has no element whose text a byte could index.
