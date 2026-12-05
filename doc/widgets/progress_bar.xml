@@ -1,0 +1,5 @@
+<widget class="ProgressBar" stage="320x0">
+  <field name="percent_done" value="60"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="accessibility_name" value="Upload progress"/>
+</widget>

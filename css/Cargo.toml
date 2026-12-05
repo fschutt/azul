@@ -75,3 +75,8 @@ name = "codegen_structure"
 path = "tests/codegen_structure.rs"
 required-features = ["codegen", "parser"]
 
+# A vec of numbers in the C and C++ printers (`float`, not `Azf32`).
+[[test]]
+name = "a_vec_of_numbers_is_typed_with_the_c_numbers"
+path = "tests/a_vec_of_numbers_is_typed_with_the_c_numbers.rs"
+required-features = ["codegen"]

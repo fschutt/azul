@@ -1,0 +1,9 @@
+<widget class="DateRepeatPicker">
+  <gap reason="Its constructor takes a DateRepeatRule, which needs a DatePickerState that has no constructor in the API."/>
+  <field name="accessibility_name"/>
+  <field name="completion_option"/>
+  <field name="end_option"/>
+  <field name="month_weekday_option"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="week_start"/>
+</widget>

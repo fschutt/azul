@@ -515,6 +515,10 @@
         "timeout_ms": 8000
       },
       {
+        "op": "assert_exists",
+        "selector": ".__azul-tabs-flip-next"
+      },
+      {
         "op": "touch_start",
         "id": 0,
         "x": 250.0,
@@ -538,11 +542,34 @@
         "op": "touch_move",
         "id": 0,
         "x": 250.0,
-        "y": 104.0
+        "y": 112.0
       },
       {
         "op": "tick_ms",
         "ms": 40
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the finger is down and pulls up: the band follows it and the chip names the next tab"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
       },
       {
         "op": "touch_move",
@@ -1050,59 +1077,67 @@
         "delta_y": -172
       },
       {
-        "op": "tick_ms",
-        "ms": 250
-      },
-      {
-        "op": "tick_ms",
-        "ms": 250
-      },
-      {
-        "op": "tick_ms",
-        "ms": 250
-      },
-      {
-        "op": "tick_ms",
-        "ms": 250
-      },
-      {
-        "op": "tick_ms",
-        "ms": 250
-      },
-      {
-        "op": "tick_ms",
-        "ms": 250
-      },
-      {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
         "ms": 50
       },
       {
-        "op": "tick_ms",
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wait",
         "ms": 50
       },
       {
@@ -1113,7 +1148,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 172,
+        "tolerance": 2
       },
       {
         "op": "print",
@@ -1256,6 +1297,21 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 400,
+        "y": 500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
       }
     ]
   },

@@ -6,20 +6,19 @@
 use azul_core::{
     codegen::{
         backend,
-        dom::{
-            lower_component_library, lower_components_fragment, ComponentMarkup, Components,
-        },
+        dom::{lower_component_library, lower_components_fragment, ComponentMarkup, Components},
     },
     window::{AzStringPair, StringPairVec},
     xml::{
         register_builtin_components, user_defined_render_fn, ComponentCallCodegen,
         ComponentCodegen, ComponentDataField, ComponentDataModel, ComponentDef,
-        ComponentDefaultValue, ComponentFieldType, ComponentId, ComponentLibrary, ComponentMap,
-        ComponentSource, OptionComponentDefaultValue, XmlAttributeMap, XmlNode, XmlNodeChild,
+        ComponentDefaultValue, ComponentFieldType, ComponentFieldTypeBox, ComponentId,
+        ComponentLibrary, ComponentMap, ComponentSource, OptionComponentDefaultValue,
+        XmlAttributeMap, XmlNode, XmlNodeChild,
     },
 };
 use azul_css::{
-    codegen::ir::{Expr, Ident, Item, ItemParam, Module},
+    codegen::ir::{EnumShape, Expr, Ident, Item, ItemParam, Module},
     AzString, StringVec,
 };
 
@@ -146,7 +145,13 @@ fn map() -> ComponentMap {
                         vec![string_field("text", "New")],
                         ComponentCodegen::RenderFunction,
                     ),
-                    def("user", "loop", "Loop", vec![], ComponentCodegen::RenderFunction),
+                    def(
+                        "user",
+                        "loop",
+                        "Loop",
+                        vec![],
+                        ComponentCodegen::RenderFunction,
+                    ),
                 ],
             ),
             library("widgets", vec![button]),
@@ -200,8 +205,12 @@ fn lowered_page() -> Module {
 }
 
 fn item<'a>(m: &'a Module, name: &str) -> &'a Item {
-    m.item(&Ident::from_text(name))
-        .unwrap_or_else(|| panic!("no item {name} in {:?}", m.items.iter().map(|i| &i.name).collect::<Vec<_>>()))
+    m.item(&Ident::from_text(name)).unwrap_or_else(|| {
+        panic!(
+            "no item {name} in {:?}",
+            m.items.iter().map(|i| &i.name).collect::<Vec<_>>()
+        )
+    })
 }
 
 // IR assertions
@@ -228,7 +237,10 @@ fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_componen
     let card = item(&m, "render_card");
     assert_eq!(
         card.params,
-        vec![ItemParam::string("title", "Hello"), ItemParam::string("tag", "New")]
+        vec![
+            ItemParam::string("title", "Hello"),
+            ItemParam::string("tag", "New")
+        ]
     );
     // The nested component is a call inside the call, its argument the
     // card's own parameter.
@@ -236,12 +248,19 @@ fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_componen
         card.value,
         with(
             with(
-                with(dom("create_div", vec![]), "with_class", vec![Expr::str("card")]),
+                with(
+                    dom("create_div", vec![]),
+                    "with_class",
+                    vec![Expr::str("card")]
+                ),
                 "with_child",
                 vec![dom("create_h2_with_text", vec![Expr::param("title")])]
             ),
             "with_child",
-            vec![Expr::item_call("render_badge", vec![("text", Expr::param("tag"))])]
+            vec![Expr::item_call(
+                "render_badge",
+                vec![("text", Expr::param("tag"))]
+            )]
         )
     );
 
@@ -274,9 +293,21 @@ fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_componen
 fn nothing_of_a_component_is_inlined_into_its_caller() {
     let m = lowered_page();
     let flat = |name: &str| format!("{:?}", item(&m, name).value);
-    assert!(!flat("render_ui").contains("create_span_with_text"), "{}", flat("render_ui"));
-    assert!(!flat("render_ui").contains("create_h2_with_text"), "{}", flat("render_ui"));
-    assert!(!flat("render_card").contains("create_span_with_text"), "{}", flat("render_card"));
+    assert!(
+        !flat("render_ui").contains("create_span_with_text"),
+        "{}",
+        flat("render_ui")
+    );
+    assert!(
+        !flat("render_ui").contains("create_h2_with_text"),
+        "{}",
+        flat("render_ui")
+    );
+    assert!(
+        !flat("render_card").contains("create_span_with_text"),
+        "{}",
+        flat("render_card")
+    );
 }
 
 #[test]
@@ -326,7 +357,10 @@ fn a_missing_field_is_passed_as_its_default_and_the_text_field_takes_the_instanc
     assert!(
         flat.contains(&format!(
             "{:?}",
-            Expr::item_call("render_card", vec![("title", Expr::str("Hello")), ("tag", Expr::str("New"))])
+            Expr::item_call(
+                "render_card",
+                vec![("title", Expr::str("Hello")), ("tag", Expr::str("New"))]
+            )
         )),
         "{flat}"
     );
@@ -356,10 +390,16 @@ fn a_component_that_uses_itself_is_cut_with_a_note_instead_of_recursing_forever(
     let lp = item(&m, "render_loop");
     assert_eq!(
         lp.value,
-        with(dom("create_div", vec![]), "with_child", vec![dom("create_div", vec![])])
+        with(
+            dom("create_div", vec![]),
+            "with_child",
+            vec![dom("create_div", vec![])]
+        )
     );
     assert!(
-        lp.doc.iter().any(|d| d.contains("user:loop") && d.contains("recursive")),
+        lp.doc
+            .iter()
+            .any(|d| d.contains("user:loop") && d.contains("recursive")),
         "{:?}",
         lp.doc
     );
@@ -488,14 +528,21 @@ fn rust_prints_one_function_per_component_and_calls() {
 fn c_prints_one_function_per_component_before_its_callers_and_calls() {
     let c = print("c");
     has(&c, "static AzDom render_badge(const char* text) {");
-    has(&c, "static AzDom render_card(const char* title, const char* tag) {");
+    has(
+        &c,
+        "static AzDom render_card(const char* title, const char* tag) {",
+    );
     has(&c, "render_badge(tag)");
     has(&c, "render_card(\"Hi\", \"Beta\")");
     has(
         &c,
         "AzButton_dom(AzButton_create(AzString_copyFromBytes((const uint8_t*)\"OK\", 0, 2)))",
     );
-    before(&c, "static AzDom render_badge(", "static AzDom render_card(");
+    before(
+        &c,
+        "static AzDom render_badge(",
+        "static AzDom render_card(",
+    );
     before(&c, "static AzDom render_card(", "static AzDom render_ui(");
     assert_eq!(c.matches("AzDom_createSpanWithText").count(), 1, "{c}");
 }
@@ -509,4 +556,522 @@ fn python_prints_one_function_per_component_and_calls() {
     has(&py, ".with_child(render_card(\"Hi\", \"Beta\"))");
     has(&py, ".with_child(Button.create(\"OK\").dom())");
     assert_eq!(py.matches("create_span_with_text").count(), 1, "{py}");
+}
+
+// Widget fields that are not text, bool or numbers
+
+/// `widgets:segmented(labels: text list, theme: enum)`, a widget made of
+/// `Segmented::create(labels).with_theme(theme).dom()`.
+fn segmented_map() -> ComponentMap {
+    let labels = ComponentDataField {
+        name: AzString::from("labels"),
+        field_type: ComponentFieldType::VecType(ComponentFieldTypeBox::new(
+            ComponentFieldType::String,
+        )),
+        default_value: OptionComponentDefaultValue::Some(ComponentDefaultValue::String(
+            AzString::from("A|B"),
+        )),
+        required: false,
+        description: AzString::from(""),
+    };
+    let theme = ComponentDataField {
+        name: AzString::from("theme"),
+        field_type: ComponentFieldType::EnumRef(AzString::from("UiTheme")),
+        default_value: OptionComponentDefaultValue::Some(ComponentDefaultValue::String(
+            AzString::from("Flat"),
+        )),
+        required: false,
+        description: AzString::from(""),
+    };
+    let segmented = def(
+        "widgets",
+        "segmented",
+        "Segmented",
+        vec![labels, theme],
+        ComponentCodegen::Call(ComponentCallCodegen {
+            class: AzString::from("Segmented"),
+            constructor: AzString::from("create"),
+            args: StringVec::from_vec(vec![AzString::from("labels")]),
+            setters: StringPairVec::from_vec(vec![AzStringPair {
+                key: AzString::from("theme"),
+                value: AzString::from("with_theme"),
+            }]),
+            finish: AzString::from("dom"),
+        }),
+    );
+    ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![segmented]),
+        ]
+        .into(),
+    }
+}
+
+fn lowered_segmented(attrs: &[(&str, &str)]) -> Expr {
+    let map = segmented_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el("widgets:segmented", attrs, vec![])];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    item(&m, "render_x").value.clone()
+}
+
+#[test]
+fn a_text_list_field_is_the_trimmed_items_of_its_attribute_and_an_enum_field_is_a_variant() {
+    assert_eq!(
+        lowered_segmented(&[("labels", "Red | Green|Blue"), ("theme", "Flora")]),
+        Expr::method(
+            Expr::method(
+                Expr::call(
+                    "Segmented",
+                    "create",
+                    vec![Expr::vec(
+                        "StringVec",
+                        "String",
+                        vec![Expr::str("Red"), Expr::str("Green"), Expr::str("Blue")]
+                    )]
+                ),
+                "Segmented",
+                "with_theme",
+                vec![Expr::unit("UiTheme", EnumShape::CLike, "Flora")]
+            ),
+            "Segmented",
+            "dom",
+            vec![]
+        )
+    );
+}
+
+#[test]
+fn a_missing_text_list_argument_is_its_default_list() {
+    assert_eq!(
+        lowered_segmented(&[]),
+        Expr::method(
+            Expr::call(
+                "Segmented",
+                "create",
+                vec![Expr::vec(
+                    "StringVec",
+                    "String",
+                    vec![Expr::str("A"), Expr::str("B")]
+                )]
+            ),
+            "Segmented",
+            "dom",
+            vec![]
+        )
+    );
+}
+
+#[test]
+fn rust_prints_a_text_list_and_an_enum_variant_of_a_widget() {
+    let map = segmented_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:segmented",
+        &[("labels", "Red|Green"), ("theme", "Flora")],
+        vec![],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let rust = backend("rust").expect("rust").emit_module(&m);
+    has(&rust, "Segmented::create(");
+    has(&rust, "UiTheme::Flora");
+    has(&rust, "\"Green\"");
+}
+
+// Children that fill the fields of a widget: slots, the items of a list
+
+fn plain_field(name: &str, field_type: ComponentFieldType) -> ComponentDataField {
+    ComponentDataField {
+        name: AzString::from(name),
+        field_type,
+        default_value: OptionComponentDefaultValue::None,
+        required: true,
+        description: AzString::from(""),
+    }
+}
+
+fn call_of(class: &str, args: &[&str], finish: &str) -> ComponentCodegen {
+    ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from(class),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(args.iter().map(|a| AzString::from(*a)).collect()),
+        setters: StringPairVec::from_vec(Vec::new()),
+        finish: AzString::from(finish),
+    })
+}
+
+/// `widgets:card(content: Dom)`, `widgets:popover(anchor: Dom, content: Dom)`,
+/// `widgets:ribbon(tabs: list of RibbonTab)` and `widgets:ribbon-tab(label)`, which builds a
+/// value and no `Dom`.
+fn slot_map() -> ComponentMap {
+    let card = def(
+        "widgets",
+        "card",
+        "Card",
+        vec![plain_field("content", ComponentFieldType::StyledDom)],
+        call_of("Card", &["content"], "dom"),
+    );
+    let popover = def(
+        "widgets",
+        "popover",
+        "Popover",
+        vec![
+            plain_field("anchor", ComponentFieldType::StyledDom),
+            plain_field("content", ComponentFieldType::StyledDom),
+        ],
+        call_of("Popover", &["anchor", "content"], "dom"),
+    );
+    let ribbon = def(
+        "widgets",
+        "ribbon",
+        "Ribbon",
+        vec![plain_field(
+            "tabs",
+            ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::StructRef(
+                AzString::from("RibbonTab"),
+            ))),
+        )],
+        call_of("Ribbon", &["tabs"], "dom"),
+    );
+    let tab = def(
+        "widgets",
+        "ribbon-tab",
+        "RibbonTab",
+        vec![string_field("label", "Tab")],
+        call_of("RibbonTab", &["label"], ""),
+    );
+    ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![card, popover, ribbon, tab]),
+        ]
+        .into(),
+    }
+}
+
+fn lowered_slots(nodes: Vec<XmlNodeChild>) -> Expr {
+    let map = slot_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    item(&m, "render_x").value.clone()
+}
+
+fn created(class: &str, args: Vec<Expr>, finish: &str) -> Expr {
+    Expr::method(Expr::call(class, "create", args), class, finish, vec![])
+}
+
+#[test]
+fn the_only_dom_field_of_a_widget_takes_its_children() {
+    let one = lowered_slots(vec![el(
+        "widgets:card",
+        &[],
+        vec![el("p", &[], vec![txt("Hi")])],
+    )]);
+    assert_eq!(
+        one,
+        created(
+            "Card",
+            vec![dom("create_p_with_text", vec![Expr::str("Hi")])],
+            "dom"
+        )
+    );
+    let none = lowered_slots(vec![el("widgets:card", &[], vec![])]);
+    assert_eq!(
+        none,
+        created("Card", vec![dom("create_div", vec![])], "dom")
+    );
+    let two = lowered_slots(vec![el(
+        "widgets:card",
+        &[],
+        vec![el("p", &[], vec![txt("a")]), el("p", &[], vec![txt("b")])],
+    )]);
+    assert_eq!(
+        two,
+        created(
+            "Card",
+            vec![with(
+                with(
+                    dom("create_div", vec![]),
+                    "with_child",
+                    vec![dom("create_p_with_text", vec![Expr::str("a")])]
+                ),
+                "with_child",
+                vec![dom("create_p_with_text", vec![Expr::str("b")])]
+            )],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn a_slot_element_names_the_dom_field_it_fills() {
+    let popover = lowered_slots(vec![el(
+        "widgets:popover",
+        &[],
+        vec![
+            el(
+                "slot",
+                &[("name", "content")],
+                vec![el("p", &[], vec![txt("body")])],
+            ),
+            el(
+                "slot",
+                &[("name", "anchor")],
+                vec![el("p", &[], vec![txt("hint")])],
+            ),
+        ],
+    )]);
+    // The arguments follow the constructor, not the order of the children.
+    assert_eq!(
+        popover,
+        created(
+            "Popover",
+            vec![
+                dom("create_p_with_text", vec![Expr::str("hint")]),
+                dom("create_p_with_text", vec![Expr::str("body")]),
+            ],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn the_instances_of_an_item_widget_are_the_items_of_a_list_field() {
+    let ribbon = lowered_slots(vec![el(
+        "widgets:ribbon",
+        &[],
+        vec![
+            el("widgets:ribbon-tab", &[("label", "Home")], vec![]),
+            el("widgets:ribbon-tab", &[("label", "View")], vec![]),
+        ],
+    )]);
+    // No `with_child`: the items are the argument, they are not appended to the Dom.
+    assert_eq!(
+        ribbon,
+        created(
+            "Ribbon",
+            vec![Expr::vec(
+                "RibbonTabVec",
+                "RibbonTab",
+                vec![
+                    Expr::call("RibbonTab", "create", vec![Expr::str("Home")]),
+                    Expr::call("RibbonTab", "create", vec![Expr::str("View")]),
+                ]
+            )],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn a_list_field_without_items_is_an_empty_list() {
+    assert_eq!(
+        lowered_slots(vec![el("widgets:ribbon", &[], vec![])]),
+        created(
+            "Ribbon",
+            vec![Expr::vec("RibbonTabVec", "RibbonTab", vec![])],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn rust_prints_the_items_of_a_list_and_the_slot_of_a_widget() {
+    let map = slot_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:ribbon",
+        &[],
+        vec![el("widgets:ribbon-tab", &[("label", "Home")], vec![])],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let rust = backend("rust").expect("rust").emit_module(&m);
+    has(&rust, "RibbonTab::create(");
+    has(&rust, "\"Home\"");
+}
+
+#[test]
+fn a_struct_field_set_by_several_instances_calls_its_setter_once_for_each() {
+    // `widgets:tree` takes its root as a constructor argument and every child through
+    // `with_child`, one call for each instance.
+    let node = |name: &str| {
+        def(
+            "widgets",
+            name,
+            "Node",
+            vec![string_field("label", "n")],
+            call_of("Node", &["label"], ""),
+        )
+    };
+    let mut tree = def(
+        "widgets",
+        "tree",
+        "Tree",
+        vec![
+            plain_field(
+                "root",
+                ComponentFieldType::StructRef(AzString::from("Node")),
+            ),
+            plain_field(
+                "child",
+                ComponentFieldType::StructRef(AzString::from("Node")),
+            ),
+        ],
+        call_of("Tree", &["root"], "dom"),
+    );
+    tree.codegen = ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from("Tree"),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(vec![AzString::from("root")]),
+        setters: StringPairVec::from_vec(vec![AzStringPair {
+            key: AzString::from("child"),
+            value: AzString::from("with_child"),
+        }]),
+        finish: AzString::from("dom"),
+    });
+    let map = ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![tree, node("node")]),
+        ]
+        .into(),
+    };
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:tree",
+        &[],
+        vec![
+            el("widgets:node", &[("label", "a")], vec![]),
+            el("widgets:node", &[("label", "b")], vec![]),
+            el("widgets:node", &[("label", "c")], vec![]),
+        ],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let n = |s: &str| Expr::call("Node", "create", vec![Expr::str(s)]);
+    // The first instance is the root. The others are children, one `with_child` call each.
+    assert_eq!(
+        item(&m, "render_x").value,
+        Expr::method(
+            Expr::method(
+                Expr::method(
+                    Expr::call("Tree", "create", vec![n("a")]),
+                    "Tree",
+                    "with_child",
+                    vec![n("b")]
+                ),
+                "Tree",
+                "with_child",
+                vec![n("c")]
+            ),
+            "Tree",
+            "dom",
+            vec![]
+        )
+    );
+}
+
+#[test]
+fn two_list_fields_of_the_same_item_take_their_items_from_their_own_slots() {
+    let list = |name: &str| {
+        plain_field(
+            name,
+            ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::StructRef(
+                AzString::from("Action"),
+            ))),
+        )
+    };
+    let mut bar = def(
+        "widgets",
+        "bar",
+        "Bar",
+        vec![list("actions"), list("trailing")],
+        call_of("Bar", &["actions"], "dom"),
+    );
+    bar.codegen = ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from("Bar"),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(vec![AzString::from("actions")]),
+        setters: StringPairVec::from_vec(vec![AzStringPair {
+            key: AzString::from("trailing"),
+            value: AzString::from("with_trailing"),
+        }]),
+        finish: AzString::from("dom"),
+    });
+    let action = def(
+        "widgets",
+        "action",
+        "Action",
+        vec![string_field("label", "x")],
+        call_of("Action", &["label"], ""),
+    );
+    let map = ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![bar, action]),
+        ]
+        .into(),
+    };
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:bar",
+        &[],
+        vec![
+            el(
+                "slot",
+                &[("name", "trailing")],
+                vec![el("widgets:action", &[("label", "b")], vec![])],
+            ),
+            el(
+                "slot",
+                &[("name", "actions")],
+                vec![
+                    el("widgets:action", &[("label", "a")], vec![]),
+                    el("widgets:action", &[("label", "c")], vec![]),
+                ],
+            ),
+        ],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let action = |s: &str| Expr::call("Action", "create", vec![Expr::str(s)]);
+    assert_eq!(
+        item(&m, "render_x").value,
+        Expr::method(
+            Expr::method(
+                Expr::call(
+                    "Bar",
+                    "create",
+                    vec![Expr::vec(
+                        "ActionVec",
+                        "Action",
+                        vec![action("a"), action("c")]
+                    )]
+                ),
+                "Bar",
+                "with_trailing",
+                vec![Expr::vec("ActionVec", "Action", vec![action("b")])]
+            ),
+            "Bar",
+            "dom",
+            vec![]
+        )
+    );
 }
