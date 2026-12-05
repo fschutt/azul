@@ -1210,6 +1210,16 @@ fn flex_shrink_of(dom: &Dom) -> Option<f32> {
 }
 
 #[test]
+fn the_rails_quick_strip_gives_way_before_the_foot_does() {
+    let dom = writer().with_state(SidebarState::Rail).dom();
+    let quick = first(&dom, SIDEBAR_QUICK_CLASS).expect("the strip");
+    assert_eq!(flex_shrink_of(quick), Some(1.0), "in a short window the strip is the one that shrinks");
+    assert_eq!(root_overflow_y(quick), Some(LayoutOverflow::Auto), "and scrolls inside itself");
+    let foot = first(&dom, SIDEBAR_FOOT_CLASS).expect("the foot");
+    assert_eq!(flex_shrink_of(foot), Some(0.0), "the toggle stays in the window");
+}
+
+#[test]
 fn an_expanded_status_row_sits_in_blocks_as_wide_as_the_column_and_a_rail_keeps_the_dialogs_own_shape() {
     use azul_css::props::layout::LayoutDisplay;
     let status = SidebarStatus::badge(AzString::from("Unread"), AzString::from("3"), PieTone::Accent);

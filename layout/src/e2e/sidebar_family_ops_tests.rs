@@ -20,7 +20,8 @@ use crate::{
         location_bar::{LocationBar, LocationEvent, LocationEventKind, LocationOnEventCallbackType},
         preview::{Preview, PreviewEvent, PreviewEventKind, PreviewOnEventCallbackType},
         sidebar::{
-            Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarRow, SidebarSection,
+            Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarQuickAction, SidebarRow,
+            SidebarSection,
         },
         sidebar_layout::{FormFactor, SidebarState},
         text_input::TextInput,
@@ -70,8 +71,20 @@ fn page_of(
     told: &RefAny,
     form: FormFactor,
     state: SidebarState,
-    (width, height): (f32, f32),
+    size: (f32, f32),
     extra_rows: usize,
+    header: Option<Dom>,
+) -> StyledDom {
+    page_full(told, form, state, size, (extra_rows, 0), header)
+}
+
+/// [`page_of`] with `tools` quick-access buttons in the sidebar (`rows` is the number of extra rows).
+fn page_full(
+    told: &RefAny,
+    form: FormFactor,
+    state: SidebarState,
+    (width, height): (f32, f32),
+    (extra_rows, tools): (usize, usize),
     header: Option<Dom>,
 ) -> StyledDom {
     let mut drives = SidebarSection::create(AzString::from("Drives"))
@@ -80,12 +93,17 @@ fn page_of(
     for i in 0..extra_rows {
         drives = drives.with_row(SidebarRow::create(AzString::from(format!("Row {i}"))).with_icon(AzString::from("folder")).with_tag(10 + i));
     }
-    let sidebar = Sidebar::create()
+    let mut sidebar = Sidebar::create()
         .with_section(drives)
         .with_label(AzString::from("Places"))
         .with_state(state)
         .with_form(form)
         .with_on_event(told.clone(), sidebar_record as SidebarOnEventCallbackType);
+    for i in 0..tools {
+        sidebar = sidebar.with_quick_action(
+            SidebarQuickAction::create(AzString::from(format!("Tool {i}")), AzString::from("star")).with_tag(100 + i),
+        );
+    }
     let sidebar = if form == FormFactor::Phone { sidebar.with_frame_width(width) } else { sidebar };
     let sidebar = match header {
         Some(header) => sidebar.with_header(header),
@@ -809,4 +827,25 @@ fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_
     assert!(toggle_y >= 140.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
     assert!(list_y + list_h <= toggle_y + 0.5, "the navigation group ends where the foot begins: {list_y} + {list_h} against {toggle_y}");
     assert!(list_h > 40.0, "the group keeps room for buttons: {list_h}");
+}
+
+#[test]
+fn a_rail_with_more_tools_than_the_window_holds_keeps_its_foot_in_view() {
+    // twelve tools of 40 pt in a phone turned on its side (411 pt of height): the strip takes what the foot leaves and scrolls
+    // inside itself, so the toggle at the foot stays in the window and the strip ends where the foot begins
+    let steps = [
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-quick" }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
+    ];
+    let (result, told) = run_page("crowded_tools", (915, 411), &steps, |t| {
+        page_full(t, FormFactor::Phone, SidebarState::Rail, (915.0, 411.0), (0, 12), None)
+    });
+    assert_passes(&result, &told);
+    let (_, quick_y, _, quick_h) = laid_out_rect(&result, 1);
+    let (_, toggle_y, _, toggle_h) = laid_out_rect(&result, 2);
+    assert!(toggle_y + toggle_h <= 411.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
+    assert!(toggle_y >= 411.0 - 80.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
+    assert!(quick_y + quick_h <= toggle_y + 0.5, "the strip ends where the foot begins: {quick_y} + {quick_h} against {toggle_y}");
+    assert!(quick_h > 40.0, "the strip keeps room for buttons: {quick_h}");
 }

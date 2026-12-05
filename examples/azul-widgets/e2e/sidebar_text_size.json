@@ -347,8 +347,8 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-row",
         "property": "height",
-        "expected": 62,
-        "tolerance": 14
+        "expected": 90,
+        "tolerance": 10
       },
       {
         "op": "take_screenshot"

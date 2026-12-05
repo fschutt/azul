@@ -2830,9 +2830,11 @@ fn build(sb: Sidebar) -> Dom {
             kids.push(
                 styled(
                     Dom::create_div().with_children(DomVec::from_vec(buttons)),
+                    // the strip gives way before the foot does: in a window too short for it, it scrolls inside
+                    // itself and the toggle stays in the window
                     &format!(
-                        "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; \
-                         width: {group_w}px;",
+                        "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: 0px; \
+                         width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none;",
                         edge.align_start()
                     ),
                 )
