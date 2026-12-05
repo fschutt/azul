@@ -114,14 +114,10 @@ fn card_html(card: &Card, version: &str) -> String {
         String::new()
     } else {
         format!(
-            r#"      <p class="wg-more">{n} more builder {methods} take callbacks, styles, or nested values. Call {them} from code. See the <a href="{UI_PATH}/api/{version}#st.{class}">API reference</a>.</p>
+            r#"      <p class="wg-more">{n} more builder {methods} need code: XML cannot set {them}. See the <a href="{UI_PATH}/api/{version}#st.{class}">API reference</a>.</p>
 "#,
             n = card.code_only,
-            methods = if card.code_only == 1 {
-                "method"
-            } else {
-                "methods"
-            },
+            methods = if card.code_only == 1 { "method" } else { "methods" },
             them = if card.code_only == 1 { "it" } else { "them" },
         )
     };
