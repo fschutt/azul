@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use super::{render::Look, snippets::Language};
 use crate::docgen::{
-    azlin_page, get_language_picker_script, get_prism_script, AzlinPage, HTML_ROOT,
+    azlin_page, get_language_picker_script, get_prism_script, AzlinPage, UI_PATH,
 };
 
 /// A picture of a card.
@@ -84,7 +84,7 @@ fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
         r##"    <article class="wg-card wg-gap" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
         <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
-        <a class="wg-api" href="{HTML_ROOT}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
+        <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
         <p class="wg-sum">{summary}</p>
       </header>
       <p class="wg-note">No picture and no code yet. {reason}</p>
@@ -104,7 +104,7 @@ fn card_html(card: &Card, version: &str) -> String {
     for s in &card.shots {
         let _ = writeln!(
             shots,
-            r#"        <img class="wg-shot" data-look="{look}" src="{HTML_ROOT}/{IMAGE_DIR}/{file}" width="{w}" height="{h}" loading="lazy" decoding="async" alt="{class} widget, {words}">"#,
+            r#"        <img class="wg-shot" data-look="{look}" src="{UI_PATH}/{IMAGE_DIR}/{file}" width="{w}" height="{h}" loading="lazy" decoding="async" alt="{class} widget, {words}">"#,
             look = s.look.name(),
             file = esc(&s.file),
             w = s.width,
@@ -116,7 +116,7 @@ fn card_html(card: &Card, version: &str) -> String {
         String::new()
     } else {
         format!(
-            r#"      <p class="wg-more">{n} more builder {methods} take callbacks, styles, or nested values. Call {them} from code. See the <a href="{HTML_ROOT}/api/{version}#st.{class}">API reference</a>.</p>
+            r#"      <p class="wg-more">{n} more builder {methods} take callbacks, styles, or nested values. Call {them} from code. See the <a href="{UI_PATH}/api/{version}#st.{class}">API reference</a>.</p>
 "#,
             n = card.code_only,
             methods = if card.code_only == 1 {
@@ -131,7 +131,7 @@ fn card_html(card: &Card, version: &str) -> String {
         r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
         <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
-        <a class="wg-api" href="{HTML_ROOT}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
+        <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
         <p class="wg-sum">{summary}</p>
       </header>
       <div class="wg-stage">
@@ -239,7 +239,7 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
           <ul>
 {index}          </ul>
         </details>
-        <div class="wg-grid" id="wg" data-style="flora" data-snippets="{HTML_ROOT}/{SNIPPET_DIR}">
+        <div class="wg-grid" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}        </div>
         <p class="wg-foot">The pictures come from the CPU renderer of the engine. The code comes from the XML definition of each widget, printed by the code generators of the framework. Neither is written by hand.</p>
       </div>
