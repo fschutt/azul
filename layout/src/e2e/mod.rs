@@ -374,7 +374,7 @@ pub mod hooks {
     }
 
     fn get() -> E2eHostHooks {
-        HOST_HOOKS.read().map(|h| *h).unwrap_or(E2eHostHooks::NONE)
+        HOST_HOOKS.read().map_or(E2eHostHooks::NONE, |h| *h)
     }
 
     /// Screenshot seam (`screenshot` op). Errors headlessly.

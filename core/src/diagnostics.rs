@@ -141,7 +141,7 @@ impl Diagnostics {
             Some(test) => format!("[test={test}] {message}"),
             None => message,
         };
-        let f = self.sink.lock().map(|s| *s).unwrap_or(default_sink);
+        let f = self.sink.lock().map_or(default_sink, |s| *s);
         f(&tagged);
         self.record(tagged);
     }

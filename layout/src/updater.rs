@@ -154,8 +154,7 @@ impl InstallKind {
         // Writable check on the binary itself: metadata + a permissions
         // heuristic beats attempting an open-for-write on our own image.
         let writable = std::fs::metadata(exe)
-            .map(|m| !m.permissions().readonly())
-            .unwrap_or(false);
+            .is_ok_and(|m| !m.permissions().readonly());
         if writable {
             Self::UserWritable
         } else {

@@ -2944,11 +2944,10 @@ fn build(mut chart: Chart) -> Dom {
         CROSSHAIR_CLASS,
         look.on_base(&crosshair, |s| fill_of(s.crosshair)),
     ));
-    for k in 0..state.markers {
+    for (k, s) in state.series.iter().enumerate().take(state.markers) {
         let mut base = placed(0.0, 0.0, MARKER_PX, MARKER_PX);
         base.extend(decl::radius((MARKER_PX / 2.0) as isize + RING_WIDTH));
         base.push(hidden());
-        let s = &state.series[k];
         let style = look.on_base(&base, |sk| {
             let mut v = fill_of(series_color(s, k, sk));
             v.extend(stroke_of(sk.surface, RING_WIDTH));

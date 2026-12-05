@@ -942,7 +942,7 @@ mod tests {
     }
 
     fn differing(a: &AzulPixmap, b: &AzulPixmap) -> usize {
-        a.data().chunks_exact(4).zip(b.data().chunks_exact(4)).filter(|(p, q)| p != q).count()
+        a.data().as_chunks::<4>().0.iter().zip(b.data().as_chunks::<4>().0.iter()).filter(|(p, q)| p != q).count()
     }
 
     /// The frame of `scene` at `zoom` painted afresh with the promoted frame COMPOSITED by the

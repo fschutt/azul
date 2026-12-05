@@ -4270,7 +4270,7 @@ pub fn apply_layer_filters(
             // semantics). On its own it paints the layer's whole box; a tint
             // follows it with `composite(in)`.
             StyleFilter::Flood(c) => {
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     chunk[0] = c.r;
                     chunk[1] = c.g;
                     chunk[2] = c.b;
@@ -4304,13 +4304,13 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Opacity(pct) => {
                 let op = (pct.normalized() * 255.0).clamp(0.0, 255.0) as u32;
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     chunk[3] = ((u32::from(chunk[3]) * op) / 255) as u8;
                 }
             }
             StyleFilter::Grayscale(pct) => {
                 let amount = pct.normalized().clamp(0.0, 1.0);
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4322,7 +4322,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Brightness(pct) => {
                 let factor = pct.normalized().max(0.0);
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     chunk[0] = (f32::from(chunk[0]) * factor).clamp(0.0, 255.0) as u8;
                     chunk[1] = (f32::from(chunk[1]) * factor).clamp(0.0, 255.0) as u8;
                     chunk[2] = (f32::from(chunk[2]) * factor).clamp(0.0, 255.0) as u8;
@@ -4330,7 +4330,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Contrast(pct) => {
                 let factor = pct.normalized().max(0.0);
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     chunk[0] = ((((f32::from(chunk[0]) / 255.0) - 0.5) * factor + 0.5) * 255.0)
                         .clamp(0.0, 255.0) as u8;
                     chunk[1] = ((((f32::from(chunk[1]) / 255.0) - 0.5) * factor + 0.5) * 255.0)
@@ -4341,7 +4341,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Invert(pct) => {
                 let amount = pct.normalized().clamp(0.0, 1.0);
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     chunk[0] = (f32::from(chunk[0]) + (255.0 - 2.0 * f32::from(chunk[0])) * amount)
                         .clamp(0.0, 255.0) as u8;
                     chunk[1] = (f32::from(chunk[1]) + (255.0 - 2.0 * f32::from(chunk[1])) * amount)
@@ -4352,7 +4352,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Sepia(pct) => {
                 let amount = pct.normalized().clamp(0.0, 1.0);
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4366,7 +4366,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Saturate(pct) => {
                 let s = pct.normalized().max(0.0);
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4380,7 +4380,7 @@ pub fn apply_layer_filters(
                 let rad = angle.to_degrees().to_radians();
                 let cos_a = rad.cos();
                 let sin_a = rad.sin();
-                for chunk in pixmap.data.chunks_exact_mut(4) {
+                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4424,8 +4424,8 @@ fn composite_with_source(
 
     for (a_px, b_px) in pixmap
         .data
-        .chunks_exact_mut(4)
-        .zip(source.chunks_exact(4))
+        .as_chunks_mut::<4>().0.iter_mut()
+        .zip(source.as_chunks::<4>().0.iter())
     {
         let unit = |v: u8| f32::from(v) / 255.0;
         let (aa, ba) = (unit(a_px[3]), unit(b_px[3]));
@@ -5488,11 +5488,10 @@ fn windowed_structural_damage(
                     let (sx, sy) = offsets.get(scroll_id).copied().unwrap_or((0.0, 0.0));
                     stack.push((ax + sx, ay + sy));
                 }
-                DisplayListItem::PopScrollFrame => {
-                    if stack.len() > 1 {
+                DisplayListItem::PopScrollFrame
+                    if stack.len() > 1 => {
                         stack.pop();
                     }
-                }
                 _ => {}
             }
             // Items that never RASTERIZE never produce paint damage — the
@@ -5857,11 +5856,10 @@ fn compute_display_list_damage_impl(
                     (acc_new.0 + n.0, acc_new.1 + n.1),
                 ));
             }
-            DisplayListItem::PopScrollFrame => {
-                if offset_stack.len() > 1 {
+            DisplayListItem::PopScrollFrame
+                if offset_stack.len() > 1 => {
                     offset_stack.pop();
                 }
-            }
             _ => {}
         }
 
@@ -12446,8 +12444,8 @@ mod lane_az_1_a_group_inside_a_turned_frame {
     /// Pixels where the two frames differ by more than a rounding.
     fn differing(a: &AzulPixmap, b: &AzulPixmap) -> usize {
         a.data()
-            .chunks_exact(4)
-            .zip(b.data().chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(b.data().as_chunks::<4>().0.iter())
             .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 48))
             .count()
     }

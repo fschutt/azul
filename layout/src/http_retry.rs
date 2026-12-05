@@ -42,7 +42,7 @@ pub(crate) fn restarting<T>(
                         return Err(Error::Timeout(timeout.reason));
                     }
                     now = NextTimeout {
-                        after: Duration::Exact(total - spent),
+                        after: Duration::Exact(total.checked_sub(spent).unwrap()),
                         reason: timeout.reason,
                     };
                 }

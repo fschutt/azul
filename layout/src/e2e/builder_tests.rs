@@ -406,7 +406,7 @@ fn thumbnail_pixels(result: &E2eTestResult, i: usize, rgb: [u8; 3]) -> usize {
     let pixmap = crate::cpurender::AzulPixmap::decode_png(&png).expect("the picture is a PNG");
     pixmap
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|p| p[..3] == rgb && p[3] == 255)
         .count()
 }

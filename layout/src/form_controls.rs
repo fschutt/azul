@@ -980,13 +980,12 @@ impl Spec {
             alt: attr_value(node, "alt"),
             pattern: attr_value(node, "pattern").filter(|p| !p.is_empty()),
             accept: attr_value(node, "accept")
-                .map(|a| {
+                .map_or_default(|a| {
                     a.split(',')
                         .map(|t| t.trim().to_string())
                         .filter(|t| !t.is_empty())
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
             multiple: flag(node, "multiple"),
             choices,
             groups,
@@ -1051,8 +1050,7 @@ fn is_checked(node: &NodeData) -> bool {
 
 fn input_type(node: &NodeData) -> String {
     attr_value(node, "type")
-        .map(|t| t.trim().to_ascii_lowercase())
-        .unwrap_or_default()
+        .map_or_default(|t| t.trim().to_ascii_lowercase())
 }
 
 fn opted_out(node: &NodeData) -> bool {
@@ -1811,13 +1809,12 @@ fn build(kind: FormWidget, spec: &Spec, raw: &Dom, ctx: &Ctx<'_>, path: &[u32]) 
         FormWidget::ComboBox => {
             let items: Vec<AzString> = attr_value(node, "list")
                 .and_then(|id| ctx.pre.datalists.get(&id))
-                .map(|choices| {
+                .map_or_default(|choices| {
                     choices
                         .iter()
                         .map(|c| AzString::from(c.value.clone()))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             let text = text_of(value.as_ref());
             let selected = items.iter().position(|i| i.as_str() == text);
             // A pick AND typing: what the user typed is the value too.

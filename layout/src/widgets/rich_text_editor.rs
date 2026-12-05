@@ -910,8 +910,7 @@ impl RichTextEditor {
         let host = host_dom(&self, data.as_ref(), None);
         let toolbar = if chrome.toolbar {
             data.as_ref()
-                .map(|data| toolbar_buttons(&self, data))
-                .unwrap_or_default()
+                .map_or_default(|data| toolbar_buttons(&self, data))
         } else {
             Vec::new()
         };
@@ -1566,8 +1565,7 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
     let kind = state
         .doc
         .block(state.caret_block)
-        .map(|b| b.kind.clone())
-        .unwrap_or_default();
+        .map_or_default(|b| b.kind.clone());
     let quoted = state
         .doc
         .block(state.caret_block)
@@ -1769,8 +1767,7 @@ impl RichTextEditorState {
     pub fn current_kind(&self) -> RichBlockKind {
         self.doc
             .block(self.caret_block)
-            .map(|b| b.kind.clone())
-            .unwrap_or_default()
+            .map_or_default(|b| b.kind.clone())
     }
 
     /// Whether the caret's block is of `kind`'s family (a toolbar's or a
@@ -3103,8 +3100,7 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 .state
                 .doc
                 .block(block)
-                .map(RichBlock::flat)
-                .unwrap_or_default();
+                .map_or_default(RichBlock::flat);
             let Some((new_text, caret)) = delete_char_at(&text, byte, forward) else {
                 return Update::DoNothing;
             };
@@ -3134,8 +3130,7 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
                     .state
                     .doc
                     .block(block)
-                    .map(RichBlock::flat)
-                    .unwrap_or_default();
+                    .map_or_default(RichBlock::flat);
                 if byte >= text.len() && text.ends_with('\n') {
                     let trimmed = text.trim_end_matches('\n').to_string();
                     let before = editor.state.doc.clone();

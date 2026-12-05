@@ -2022,7 +2022,7 @@ pub fn rgba_to_nv12(
     let mut out = vec![0u8; layout.checked_total_len()?];
     let (y_plane, uv_plane) = out.split_at_mut(layout.y_len());
     let rgb = |px: &[u8]| (i32::from(px[r_at]), i32::from(px[1]), i32::from(px[b_at]));
-    for (y, px) in y_plane.iter_mut().zip(bytes.chunks_exact(4)) {
+    for (y, px) in y_plane.iter_mut().zip(bytes.as_chunks::<4>().0.iter()) {
         let (r, g, b) = rgb(px);
         *y = coeffs.luma(r, g, b);
     }
@@ -3653,10 +3653,7 @@ fn stamp_dab<M: BrushMeter>(buf: &mut [u8], w: i32, h: i32, cx: f32, cy: f32, s:
             continue;
         }
         meter.row();
-        for (i, chunk) in row[first * 4..last * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let Ok(px) = <&mut [u8; 4]>::try_from(chunk) else {
-                continue;
-            };
+        for (i, px) in row[first * 4..last * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
             meter.pixel();
             let dx = f64::from((first + i) as f32 + 0.5 - cx);
             let d2 = dx * dx + dy2;
@@ -3850,7 +3847,7 @@ fn premultiply_alpha(array: &mut [u8]) {
 #[allow(clippy::cast_possible_truncation)] // image/graphics: bounded pixel/colour/dimension/unit casts
 #[allow(clippy::cast_sign_loss)] // image/graphics: bounded pixel/colour casts
 fn normalize_u16(i: u16) -> u8 {
-    ((f32::from(i) / f32::from(core::u16::MAX)) * f32::from(core::u8::MAX)) as u8
+    ((f32::from(i) / f32::from(u16::MAX)) * f32::from(u8::MAX)) as u8
 }
 
 const FOUR_BPP: usize = 4;
@@ -5016,7 +5013,6 @@ impl Epoch {
     // We don't want the epoch to increase to u32::MAX, since
     // u32::MAX represents an invalid epoch, which could confuse webrender
     pub const fn increment(&mut self) {
-        use core::u32;
         const MAX_ID: u32 = u32::MAX - 1;
         *self = match self.inner {
             MAX_ID => Self { inner: 0 },

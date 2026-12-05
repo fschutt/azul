@@ -3980,7 +3980,7 @@ impl StyledDom {
 
             if let Some(close_tag_vec) = should_print_close_tag_after_node.get(&node_id) {
                 let mut close_tag_vec = close_tag_vec.clone();
-                close_tag_vec.sort_by(|a, b| b.1.cmp(&a.1)); // sort by depth descending
+                close_tag_vec.sort_by_key(|a| std::cmp::Reverse(a.1)); // sort by depth descending
                 for (close_tag_parent_id, close_tag_depth) in close_tag_vec {
                     let node_data = &self.node_data.as_container()[close_tag_parent_id];
                     let tabs = String::from("    ").repeat(close_tag_depth);

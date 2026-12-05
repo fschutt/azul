@@ -331,14 +331,14 @@ define_dimension_property!(LayoutMinHeight, || Self {
 /// The layout solver must handle the unconstrained sentinel without overflowing
 /// when adding padding or margin.
 define_dimension_property!(LayoutMaxWidth, || Self {
-    inner: PixelValue::px(core::f32::MAX)
+    inner: PixelValue::px(f32::MAX)
 });
 /// CSS `max-height` property (unconstrained by default via `core::f32::MAX`).
 ///
 /// The layout solver must handle the unconstrained sentinel without overflowing
 /// when adding padding or margin.
 define_dimension_property!(LayoutMaxHeight, || Self {
-    inner: PixelValue::px(core::f32::MAX)
+    inner: PixelValue::px(f32::MAX)
 });
 
 /// Represents a `box-sizing` attribute

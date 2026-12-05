@@ -1004,7 +1004,7 @@ mod autotest_generated {
             "the tone must stay finite and inside +/-0.2"
         );
         assert_eq!(samples[0], 0.0, "the tone starts at phase 0");
-        for pair in samples.chunks_exact(2) {
+        for pair in samples.as_chunks::<2>().0 {
             assert_eq!(pair[0], pair[1], "both channels carry the same mono tone");
         }
     }

@@ -187,7 +187,7 @@ pub(crate) fn resolve_chain_on_miss(
 /// anything, so asking a fallback font for them would pull in a face for
 /// nothing — and for the ZWJ inside an emoji family it would pull in the
 /// wrong one.
-pub(crate) fn needs_own_glyph(ch: char) -> bool {
+pub(crate) const fn needs_own_glyph(ch: char) -> bool {
     let cp = ch as u32;
     !(ch.is_whitespace()
         || ch.is_control()

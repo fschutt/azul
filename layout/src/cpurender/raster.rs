@@ -943,8 +943,8 @@ fn render_box_shadow(
             }
             for (px, m) in tmp
                 .data_mut()
-                .chunks_exact_mut(4)
-                .zip(mask.data().chunks_exact(4))
+                .as_chunks_mut::<4>().0.iter_mut()
+                .zip(mask.data().as_chunks::<4>().0.iter())
             {
                 let coverage = u32::from(m[3]);
                 for channel in px.iter_mut() {
@@ -1243,8 +1243,8 @@ fn render_box_shadow(
         // Premultiplied: every channel scales with what the box leaves.
         let mut outside_the_box = shadow_data.as_slice().to_vec();
         for (px, m) in outside_the_box
-            .chunks_exact_mut(4)
-            .zip(mask.data().chunks_exact(4))
+            .as_chunks_mut::<4>().0.iter_mut()
+            .zip(mask.data().as_chunks::<4>().0.iter())
         {
             let left = 255 - u32::from(m[3]);
             for channel in px.iter_mut() {
@@ -2154,7 +2154,7 @@ impl FilterGroup {
 
         // straight-alpha source-over: the filtered group over the backdrop
         let mut out = self.backdrop.clone();
-        for (dst, src) in out.chunks_exact_mut(4).zip(group.data.chunks_exact(4)) {
+        for (dst, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(group.data.as_chunks::<4>().0.iter()) {
             let sa = f32::from(src[3]) / 255.0;
             let da = f32::from(dst[3]) / 255.0;
             let oa = sa + da * (1.0 - sa);
@@ -2287,7 +2287,7 @@ fn extract_mask_window(
                 azul_core::resources::RawImageFormat::BGRA8 => {
                     // Use alpha channel as mask
                     let mut r8 = Vec::with_capacity((w * h) as usize);
-                    for chunk in bytes.chunks_exact(4) {
+                    for chunk in bytes.as_chunks::<4>().0 {
                         r8.push(chunk[3]); // alpha
                     }
                     (r8, w, h)
@@ -4155,7 +4155,7 @@ fn paint_turned_text_frame(
         moved: (f64::from(m[3][0]) * dpi, f64::from(m[3][1]) * dpi),
     };
     let det = map.a * map.d - map.b * map.c;
-    if !det.is_finite() || det.abs() < 1e-9 || ![map.moved.0, map.moved.1].iter().all(|v| v.is_finite()) {
+    if !det.is_finite() || det.abs() < 1e-9 || !(map.moved.0.is_finite() && map.moved.1.is_finite()) {
         return false;
     }
     let grow = det.abs().sqrt();
@@ -4539,7 +4539,7 @@ fn turned_run_picture(
         width: w as u32,
         height: h as u32,
         offset: (bx0, by0),
-        coverage: buffer.data().chunks_exact(4).map(|p| p[3]).collect(),
+        coverage: buffer.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
     });
     if cpu_halos_are_kept(&glyph_cache.scratch) && (i64::from(w) * i64::from(h)) as u64 <= MAX_CPU_HALO_PIXELS {
         keep_cpu_halo(&mut glyph_cache.scratch, key, Some(std::sync::Arc::clone(&picture)));
@@ -7205,7 +7205,7 @@ fn backdrop_is_colour(pixmap: &AzulPixmap, rect: AzRect, bg: ColorU) -> bool {
     let want = [bg.r, bg.g, bg.b, 255];
     (y0..y1).all(|y| {
         data.get((y * w + x0) * 4..(y * w + x1) * 4)
-            .is_none_or(|row| row.chunks_exact(4).all(|p| p == want))
+            .is_none_or(|row| row.as_chunks::<4>().0.iter().all(|p| p == want))
     })
 }
 
@@ -7219,7 +7219,7 @@ fn backdrop_is_opaque(pixmap: &AzulPixmap, rect: AzRect) -> bool {
     let data = pixmap.data();
     (y0..y1).all(|y| {
         data.get((y * w + x0) * 4..(y * w + x1) * 4)
-            .is_none_or(|row| row.chunks_exact(4).all(|p| p[3] == 255))
+            .is_none_or(|row| row.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
     })
 }
 
@@ -8652,7 +8652,7 @@ fn dilate_disk_channels(data: &mut [u8], w: usize, h: usize, r: f32, first: usiz
             }
         }
     }
-    for (i, px) in data.chunks_exact_mut(4).take(w * h).enumerate() {
+    for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().take(w * h).enumerate() {
         for c in 0..channels {
             px[first + c] = ((u32::from(best[i * channels + c]) + 128) >> 8).min(255) as u8;
         }
@@ -8888,10 +8888,10 @@ mod audit_a8_dilate_tests {
     /// Mutation: `px[first + c]` -> `px[c]` in the write-back fails it.
     #[test]
     fn growing_the_alpha_alone_grows_the_alpha_the_whole_pixels_grow() {
-        let alpha = |p: &AzulPixmap| p.data().chunks_exact(4).map(|px| px[3]).collect::<Vec<u8>>();
+        let alpha = |p: &AzulPixmap| p.data().as_chunks::<4>().0.iter().map(|px| px[3]).collect::<Vec<u8>>();
         let colour = |p: &AzulPixmap| {
             p.data()
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .flat_map(|px| [px[0], px[1], px[2]])
                 .collect::<Vec<u8>>()
         };
@@ -9104,7 +9104,7 @@ pub(super) fn blurred_glyph_coverage(
                 width: pixmap.width,
                 height: pixmap.height,
             },
-            pixmap.data().chunks_exact(4).map(|p| p[3]).collect(),
+            pixmap.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
         ),
     })
 }
@@ -9195,10 +9195,10 @@ fn halo_work_box(drawn: &AzulPixmap, spread: f32, radius: u32) -> Option<(u32, u
     let (w, h) = (drawn.width as usize, drawn.height as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for (y, row) in drawn.data().chunks_exact(w * 4).enumerate().take(h) {
-        let Some(first) = row.chunks_exact(4).position(|p| p[3] != 0) else {
+        let Some(first) = row.as_chunks::<4>().0.iter().position(|p| p[3] != 0) else {
             continue;
         };
-        let last = row.chunks_exact(4).rposition(|p| p[3] != 0).unwrap_or(first);
+        let last = row.as_chunks::<4>().0.iter().rposition(|p| p[3] != 0).unwrap_or(first);
         x0 = x0.min(first);
         x1 = x1.max(last + 1);
         y0 = y0.min(y);
@@ -9350,7 +9350,7 @@ mod audit_a8_halo_tests {
                 (0.0, 0.0),
             )
             .expect("a buffer");
-            let alpha: Vec<u8> = whole.data().chunks_exact(4).map(|p| p[3]).collect();
+            let alpha: Vec<u8> = whole.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect();
             assert!(alpha.iter().any(|a| *a > 0), "the glyphs paint");
             // the kept part (A8-29) put back into the whole box
             let (part, coverage) = coverage;
@@ -10218,7 +10218,7 @@ fn source_row_to_rgba(src: &crate::image_scale::SrcImage<'_>, y: u32, out: &mut 
     match src.format {
         RawImageFormat::RGBA8 => out.copy_from_slice(row),
         RawImageFormat::BGRA8 => {
-            for (o, p) in out.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+            for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<4>().0.iter()) {
                 o[0] = p[2];
                 o[1] = p[1];
                 o[2] = p[0];
@@ -10226,7 +10226,7 @@ fn source_row_to_rgba(src: &crate::image_scale::SrcImage<'_>, y: u32, out: &mut 
             }
         }
         RawImageFormat::RGB8 => {
-            for (o, p) in out.chunks_exact_mut(4).zip(row.chunks_exact(3)) {
+            for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<3>().0.iter()) {
                 o[0] = p[0];
                 o[1] = p[1];
                 o[2] = p[2];
@@ -10234,7 +10234,7 @@ fn source_row_to_rgba(src: &crate::image_scale::SrcImage<'_>, y: u32, out: &mut 
             }
         }
         RawImageFormat::BGR8 => {
-            for (o, p) in out.chunks_exact_mut(4).zip(row.chunks_exact(3)) {
+            for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<3>().0.iter()) {
                 o[0] = p[2];
                 o[1] = p[1];
                 o[2] = p[0];
@@ -10243,7 +10243,7 @@ fn source_row_to_rgba(src: &crate::image_scale::SrcImage<'_>, y: u32, out: &mut 
         }
         // A coverage/luma plane replicated to RGB with an OPAQUE alpha.
         RawImageFormat::R8 => {
-            for (o, p) in out.chunks_exact_mut(4).zip(row.iter()) {
+            for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(row.iter()) {
                 o[0] = *p;
                 o[1] = *p;
                 o[2] = *p;
@@ -10272,21 +10272,20 @@ fn composite_rgba_row(pixmap: &mut AzulPixmap, di_base: usize, stage: &[u8]) {
     let n = (room / 4).min(stage.len() / 4);
     let dst = &mut data[di_base..di_base + n * 4];
     let src = &stage[..n * 4];
-    let mut dst_chunks = dst.chunks_exact_mut(32);
-    let mut src_chunks = src.chunks_exact(32);
-    for (d, q) in (&mut dst_chunks).zip(&mut src_chunks) {
+    let (dst_chunks, dst_rest) = dst.as_chunks_mut::<32>();
+    let (src_chunks, src_rest) = src.as_chunks::<32>();
+    for (d, q) in dst_chunks.iter_mut().zip(src_chunks.iter()) {
         if q.iter().skip(3).step_by(4).all(|alpha| *alpha == 255) {
             d.copy_from_slice(q);
         } else {
-            for (d, q) in d.chunks_exact_mut(4).zip(q.chunks_exact(4)) {
+            for (d, q) in d.as_chunks_mut::<4>().0.iter_mut().zip(q.as_chunks::<4>().0.iter()) {
                 composite_rgba_pixel(d, q);
             }
         }
     }
-    for (d, q) in dst_chunks
-        .into_remainder()
-        .chunks_exact_mut(4)
-        .zip(src_chunks.remainder().chunks_exact(4))
+    for (d, q) in dst_rest
+        .as_chunks_mut::<4>().0.iter_mut()
+        .zip(src_rest.as_chunks::<4>().0.iter())
     {
         composite_rgba_pixel(d, q);
     }
@@ -10566,7 +10565,7 @@ fn blit_sampled_image(
 /// per channel, kept in f32 so the vertical pass reproduces `image_scale`'s
 /// arithmetic exactly.
 fn horizontal_lerp_row(rgba: &[u8], cols: &[(u32, u32, f32)], out: &mut [f32]) {
-    for (o, &(x0, x1, tx)) in out.chunks_exact_mut(4).zip(cols.iter()) {
+    for (o, &(x0, x1, tx)) in out.as_chunks_mut::<4>().0.iter_mut().zip(cols.iter()) {
         let (i0, i1) = (x0 as usize, x1 as usize);
         let (a, b) = (&rgba[i0..i0 + 4], &rgba[i1..i1 + 4]);
         let w = 1.0 - tx;
@@ -10694,7 +10693,7 @@ fn mask_row_to_rounded_rect(
     if y >= rect.y + top && y <= rect.y + rect.height - bottom {
         return;
     }
-    for (i, px) in stage.chunks_exact_mut(4).enumerate() {
+    for (i, px) in stage.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let cov = rounded_rect_coverage(row_x0 + i as f32 + 0.5, y, rect, radii);
         if cov < 1.0 {
             px[3] = (f32::from(px[3]) * cov) as u8;
@@ -10853,7 +10852,7 @@ fn build_rounded_rect_path_xy(
             x
         } else {
             let longer = x.max(y);
-            longer * longer / ((x + y) * 0.5)
+            longer * longer / f64::midpoint(x, y)
         }
     };
     let largest = stepped_as(tl, tl_y)
@@ -11144,21 +11143,13 @@ pub fn render_component_preview(
     .map_err(|e| format!("Layout failed: {e:?}"))?;
 
     // --- Determine actual render size ---
-    let (render_width, render_height) = if opts.width.is_some() && opts.height.is_some() {
-        (opts.width.unwrap(), opts.height.unwrap())
+    let (render_width, render_height) = if let (Some(width), Some(height)) = (opts.width, opts.height) {
+        (width, height)
     } else {
         match compute_content_bounds(&display_list) {
             Some((_min_x, _min_y, max_x, max_y)) => {
-                let w = if opts.width.is_some() {
-                    opts.width.unwrap()
-                } else {
-                    max_x.max(1.0).ceil()
-                };
-                let h = if opts.height.is_some() {
-                    opts.height.unwrap()
-                } else {
-                    max_y.max(1.0).ceil()
-                };
+                let w = opts.width.unwrap_or_else(|| max_x.max(1.0).ceil());
+                let h = opts.height.unwrap_or_else(|| max_y.max(1.0).ceil());
                 (w, h)
             }
             None => {
@@ -11915,7 +11906,7 @@ mod text_shadow_tests {
     fn count_red(pixmap: &AzulPixmap) -> usize {
         pixmap
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|p| p[0] > 150 && p[1] < 100 && p[2] < 100)
             .count()
     }
@@ -12022,7 +12013,7 @@ mod text_shadow_tests {
         // render (i.e. to the right of where the glyphs themselves sit).
         let right_red = with_shadow
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .enumerate()
             .filter(|(i, p)| {
                 #[allow(clippy::cast_possible_truncation)] // bounded pixel index
@@ -12093,7 +12084,7 @@ mod text_shadow_tests {
             };
             render_display_list(&dl, &mut p, 1.0, &rr, &fm, &mut GlyphCache::new()).unwrap();
             p.data()
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|c| 1.0 - f32::from(c[1]) / 255.0)
                 .collect()
         };
@@ -12213,7 +12204,7 @@ mod text_shadow_tests {
             render_display_list(&dl, &mut pm, 1.0, &rr, &fm, &mut gc).unwrap();
             // count any non-white pixel (shadow coverage)
             pm.data()
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .filter(|p| p[0] != 255 || p[1] != 255 || p[2] != 255)
                 .count()
         };
@@ -12399,7 +12390,7 @@ mod text_shadow_tests {
         let green = [0u8, 200, 0, 255];
         let mut touched = Vec::new();
         let mut shadowed = 0usize;
-        for (i, p) in pm.data().chunks_exact(4).enumerate() {
+        for (i, p) in pm.data().as_chunks::<4>().0.iter().enumerate() {
             let x = i % wide;
             if x >= 60 && p != green {
                 touched.push((x, i / wide));
@@ -12510,7 +12501,7 @@ mod text_shadow_tests {
         render_display_list_damaged(&dl, &mut pm, 1.0, &rr, &fm, &mut gc, &state, &strip).unwrap();
         let wide = w as usize;
         let mut shadowed = 0usize;
-        for (i, p) in pm.data().chunks_exact(4).enumerate() {
+        for (i, p) in pm.data().as_chunks::<4>().0.iter().enumerate() {
             let y = i / wide;
             if (50..70).contains(&y) && p[0] > 150 && p[1] < 100 && p[2] < 100 {
                 shadowed += 1;
@@ -12655,8 +12646,8 @@ mod text_shadow_tests {
         );
         let differing = frame
             .data()
-            .chunks_exact(4)
-            .zip(full.data().chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(full.data().as_chunks::<4>().0.iter())
             .filter(|(p, q)| p[..3] != q[..3])
             .count();
         assert_eq!(
@@ -12865,7 +12856,7 @@ mod text_shadow_tests {
     /// coverage over a gray page leaves it 0.
     fn colour_fringe(pm: &AzulPixmap) -> i32 {
         pm.data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|p| (i32::from(p[0]) - i32::from(p[2])).abs())
             .max()
             .unwrap_or(0)
@@ -13027,7 +13018,7 @@ mod text_shadow_tests {
             let (culled, painted) = painted_culling(dl, &state, strips, true, dpi);
             let (whole, painted_whole) = painted_culling(dl, &state, strips, false, dpi);
             assert_eq!(channel_difference(&culled, &whole), (0, 0), "{name}: the picture is the unculled one");
-            let coloured = culled.data().chunks_exact(4).filter(|p| p[..3] != [255, 255, 255]).count();
+            let coloured = culled.data().as_chunks::<4>().0.iter().filter(|p| p[..3] != [255, 255, 255]).count();
             assert!(coloured > 400, "{name}: the picture shows the page ({coloured} px), the equality is not vacuous");
             // The shrunk page (0.4) lands almost whole in the frame: nothing to cull but the margin.
             let at_most = match name {
@@ -13695,7 +13686,7 @@ mod autotest_generated {
         assert_eq!(px_at(&p, 0, 0), [255, 255, 255, 255], "outside stays white");
         let red = p
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|c| c[0] > 200 && c[1] < 60)
             .count();
         assert_eq!(red, 16, "a 4x4 rect covers exactly 16 pixels");
@@ -13747,7 +13738,7 @@ mod autotest_generated {
         );
         let red = p
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|c| c[0] > 200 && c[1] < 60)
             .count();
         assert!(red > 0, "a sub-pixel rect must not vanish");
@@ -13768,7 +13759,7 @@ mod autotest_generated {
         );
         let red = p
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|c| c[0] > 200 && c[1] < 60)
             .count();
         assert_eq!(red, 16, "still exactly 4x4");
@@ -13870,7 +13861,7 @@ mod autotest_generated {
             None,
             1.0,
         );
-        assert!(p.data().chunks_exact(4).all(|c| c[0] > 200 && c[1] < 60));
+        assert!(p.data().as_chunks::<4>().0.iter().all(|c| c[0] > 200 && c[1] < 60));
     }
 
     #[test]
@@ -13918,7 +13909,7 @@ mod autotest_generated {
         );
         let red = p
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|c| c[0] > 200 && c[1] < 60)
             .count();
         assert_eq!(red, 4, "only the 2x2 clip region may be painted");
@@ -14353,7 +14344,7 @@ mod autotest_generated {
             &mut PaintScratch::default(),
         );
         assert!(res.is_ok());
-        let dark = p.data().chunks_exact(4).filter(|c| c[0] < 50).count();
+        let dark = p.data().as_chunks::<4>().0.iter().filter(|c| c[0] < 50).count();
         assert!(
             dark <= 90,
             "a zero-offset outset shadow must not paint under the border box              (only \
@@ -14371,7 +14362,7 @@ mod autotest_generated {
             &mut PaintScratch::default(),
         )
         .unwrap();
-        let dark2 = p2.data().chunks_exact(4).filter(|c| c[0] < 50).count();
+        let dark2 = p2.data().as_chunks::<4>().0.iter().filter(|c| c[0] < 50).count();
         assert!(
             dark2 > 100,
             "an offset shadow must paint outside the box, got {dark2}"
@@ -14577,7 +14568,7 @@ mod autotest_generated {
             &image_mask_entry(snapshot, vec![0; 16], (0, 0), (4, 4)),
         );
         assert!(
-            p.data().chunks_exact(4).all(|c| c[0] == 255 && c[1] == 255),
+            p.data().as_chunks::<4>().0.iter().all(|c| c[0] == 255 && c[1] == 255),
             "mask=0 means fully clipped -> the pre-mask snapshot is restored"
         );
     }
@@ -14592,7 +14583,7 @@ mod autotest_generated {
             &image_mask_entry(snapshot, vec![255; 16], (0, 0), (4, 4)),
         );
         assert!(
-            p.data().chunks_exact(4).all(|c| c[0] == 0),
+            p.data().as_chunks::<4>().0.iter().all(|c| c[0] == 0),
             "mask=255 means fully visible -> the drawing survives"
         );
     }
@@ -14740,7 +14731,7 @@ mod autotest_generated {
         assert_eq!((p.width, p.height), (4, 4));
         assert!(p
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .all(|c| c[0] == 255 && c[1] == 255 && c[2] == 255 && c[3] == 255));
     }
 
@@ -16819,7 +16810,7 @@ mod autotest_generated {
         p.fill(0, 0, 255, 255);
         damaged(&full_red_dl(), &mut p, &[lrect(-1e9, -1e9, 3e9, 3e9)]).expect("must succeed");
         assert!(
-            p.data().chunks_exact(4).all(|c| c[0] > 200 && c[1] < 60),
+            p.data().as_chunks::<4>().0.iter().all(|c| c[0] > 200 && c[1] < 60),
             "an oversized damage rect clamps to the buffer and repaints all of it"
         );
     }
@@ -16999,7 +16990,7 @@ mod autotest_generated {
             return;
         };
         assert!(p.width >= 1 && p.height >= 1);
-        let dark = p.data().chunks_exact(4).filter(|c| c[0] < 128).count();
+        let dark = p.data().as_chunks::<4>().0.iter().filter(|c| c[0] < 128).count();
         assert!(dark > 0, "the glyph run must actually rasterize");
 
         // Empty text still produces a valid, background-only pixmap (it is a
@@ -17010,7 +17001,7 @@ mod autotest_generated {
         assert!(
             empty
                 .data()
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .all(|c| c[0] == 255 && c[1] == 255),
             "empty text must paint no glyphs"
         );
@@ -17704,7 +17695,7 @@ mod layer_path_text_tests {
     fn assert_ink_gamut(pix: &AzulPixmap, fg: ColorU, bg: ColorU, what: &str) {
         let lo = [fg.r.min(bg.r), fg.g.min(bg.g), fg.b.min(bg.b)];
         let hi = [fg.r.max(bg.r), fg.g.max(bg.g), fg.b.max(bg.b)];
-        for (i, px) in pix.data().chunks_exact(4).enumerate() {
+        for (i, px) in pix.data().as_chunks::<4>().0.iter().enumerate() {
             for c in 0..3 {
                 assert!(
                     px[c] >= lo[c].saturating_sub(1) && px[c] <= hi[c].saturating_add(1),
@@ -17986,7 +17977,7 @@ mod unplaceable_glyph_geometry_tests {
     /// How many pixels are not pure white.
     fn inked(pm: &AzulPixmap) -> usize {
         pm.data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|p| p[0] != 255 || p[1] != 255 || p[2] != 255)
             .count()
     }
@@ -18202,7 +18193,7 @@ mod unplaceable_glyph_geometry_tests {
     fn inked_right_of(pm: &AzulPixmap, x0: u32) -> usize {
         let w = pm.width() as usize;
         pm.data()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .enumerate()
             .filter(|(i, p)| (i % w) as u32 >= x0 && (p[0] != 255 || p[1] != 255 || p[2] != 255))
             .count()
@@ -19099,7 +19090,7 @@ mod audit_a1_tests {
     }
 
     fn differing_pixels(a: &AzulPixmap, b: &AzulPixmap) -> usize {
-        a.data().chunks_exact(4).zip(b.data().chunks_exact(4)).filter(|(p, q)| p != q).count()
+        a.data().as_chunks::<4>().0.iter().zip(b.data().as_chunks::<4>().0.iter()).filter(|(p, q)| p != q).count()
     }
 
     /// A1-06 (a): a repaint in bands on four threads is the repaint of one pass, pixel for
@@ -19138,7 +19129,7 @@ mod audit_a1_tests {
                 counted_single.items_walked
             );
             assert_eq!(counted.px_cleared, counted_single.px_cleared, "dpi {dpi}: every pixel is cleared once");
-            let coloured = single.data().chunks_exact(4).filter(|p| p[..3] != [236, 233, 225]).count();
+            let coloured = single.data().as_chunks::<4>().0.iter().filter(|p| p[..3] != [236, 233, 225]).count();
             assert!(coloured > 20_000, "dpi {dpi}: the page shows its content ({coloured} px), the comparison is not vacuous");
             assert_eq!(differing_pixels(&banded, &single), 0, "dpi {dpi}: the bands are the pass");
         }
@@ -19575,7 +19566,7 @@ mod audit_a1_tests {
                 }
                 let fresh = fresh_frame(&scene, zoom, 15.0, (&rr, &fm));
                 assert_eq!(differing_pixels(&pm, &fresh), 0, "{what}: the frame is the one painted afresh");
-                let coloured = pm.data().chunks_exact(4).filter(|p| p[..3] != [255, 255, 255]).count();
+                let coloured = pm.data().as_chunks::<4>().0.iter().filter(|p| p[..3] != [255, 255, 255]).count();
                 assert!(coloured > 300_000, "{what}: the view shows the picture ({coloured} px)");
             }
             assert_eq!(retained.len(), 1, "one surface for the one frame");
@@ -19823,7 +19814,7 @@ mod audit_a1_tests {
         for (name, direct_edge, grouped_edge) in [("left", a.0, b.0), ("top", a.1, b.1), ("right", a.2, b.2), ("bottom", a.3, b.3)] {
             assert!(direct_edge.abs_diff(grouped_edge) <= 2, "{name}: {direct_edge} drawn directly, {grouped_edge} through a group");
         }
-        let painted = direct.data().chunks_exact(4).filter(|p| p[..3] != [236, 233, 225]).count();
+        let painted = direct.data().as_chunks::<4>().0.iter().filter(|p| p[..3] != [236, 233, 225]).count();
         assert!(painted > 9000, "three labels of 150 x 30 px are there ({painted} px)");
 
         // A damage rect across the first label and a corner of the second, on the full frame.
@@ -20494,7 +20485,7 @@ mod audit_a1_tests {
     #[test]
     fn a_row_composited_in_runs_is_the_row_composited_pixel_by_pixel() {
         fn reference(data: &mut [u8], di_base: usize, stage: &[u8]) {
-            for (i, q) in stage.chunks_exact(4).enumerate() {
+            for (i, q) in stage.as_chunks::<4>().0.iter().enumerate() {
                 let di = di_base + i * 4;
                 if di + 3 >= data.len() {
                     break;
@@ -20564,7 +20555,7 @@ mod audit_a1_tests {
             let premultiplied = |v: u32| (v % 256 * u32::from(a) / 255) as u8;
             rgba.extend_from_slice(&[premultiplied(i * 7), premultiplied(i * 13), premultiplied(i * 29), a]);
         }
-        let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
         let paint = |bytes: &[u8], format: F| {
             let src = crate::image_scale::SrcImage { bytes, format, width: w, height: h };
             let mut pm = AzulPixmap::new(w + 6, h + 4).unwrap();
@@ -20682,7 +20673,7 @@ mod audit_a1_tests {
         for (shadow, buffers) in [(&outer, 2_usize), (&inner, 1)] {
             clear();
             let first = draw(shadow, 20.0, 20.0);
-            assert!(first.data().chunks_exact(4).any(|p| p != [255, 255, 255, 255]), "premise: a shadow is painted");
+            assert!(first.data().as_chunks::<4>().0.iter().any(|p| p != [255, 255, 255, 255]), "premise: a shadow is painted");
             assert_eq!(kept(), buffers);
             let moved = draw(shadow, 33.0, 27.0);
             assert_eq!(kept(), buffers, "moved by whole pixels: nothing new is made");
@@ -21629,7 +21620,7 @@ mod audit_a1_tests {
         assert_eq!(differing_pixels(&banded, &single), 0, "bands with grids against one pass without");
         assert_eq!(differing_pixels(&banded_scan, &single), 0, "premise: the bands are the pass");
         assert!(counted.items_walked < counted_banded_scan.items_walked, "a band visits what its rows can show: {counted:?}");
-        let coloured = single.data().chunks_exact(4).filter(|p| p[..3] != [236, 233, 225]).count();
+        let coloured = single.data().as_chunks::<4>().0.iter().filter(|p| p[..3] != [236, 233, 225]).count();
         assert!(coloured > 100_000, "the frame shows the list ({coloured} px)");
     }
 
@@ -21659,7 +21650,7 @@ mod audit_a1_tests {
             pm
         };
         let whole = paint(None);
-        let filled = whole.data().chunks_exact(4).filter(|p| p[..3] != [255, 255, 255]).count();
+        let filled = whole.data().as_chunks::<4>().0.iter().filter(|p| p[..3] != [255, 255, 255]).count();
         assert!(filled > 3500, "the quad of about 150 x 30 px is there ({filled} px)");
         for (x, y, w, h) in [(100u32, 60u32, 130u32, 90u32), (70, 50, 20, 100), (150, 100, 3, 3), (0, 0, 120, 100), (130, 0, 270, 300), (95, 75, 40, 12)] {
             let clipped = paint(AzRect::from_xywh(x as f32, y as f32, w as f32, h as f32));

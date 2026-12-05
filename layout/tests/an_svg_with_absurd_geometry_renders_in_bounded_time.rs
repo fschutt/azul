@@ -48,7 +48,7 @@ fn render(markup: &str) -> ComponentPreviewResult {
 
 /// How many pixels of the frame are painted at all.
 fn painted(r: &ComponentPreviewResult) -> usize {
-    r.rgba.chunks_exact(4).filter(|p| p[3] > 0).count()
+    r.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count()
 }
 
 // The fuzzer's input: a box a billion pixels wide. Its clip mask asked for

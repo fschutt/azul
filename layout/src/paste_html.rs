@@ -97,8 +97,8 @@ pub enum PastedBlockKind {
 pub enum PastedNode {
     Text(String, PastedFormats),
     Break,
-    Link(String, Vec<PastedNode>),
-    Block(PastedBlockKind, Vec<PastedNode>),
+    Link(String, Vec<Self>),
+    Block(PastedBlockKind, Vec<Self>),
 }
 
 /// A paste, sanitized: its top-level nodes in order.
