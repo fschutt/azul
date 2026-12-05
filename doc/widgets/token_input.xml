@@ -7,4 +7,5 @@
   <field name="suggestions" value="Maria Keller|Jonas Weber|Ines Costa|Paul Novak|Sara Lindqvist"/>
   <field name="text"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="state"/>
 </widget>

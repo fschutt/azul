@@ -1,5 +1,7 @@
 <widget class="SelectionAdorner">
-  <!-- TODO: constructor argument content: Dom -->
+  <field name="content">
+    <p>Content</p>
+  </field>
   <field name="width" value="0.5"/>
   <field name="height" value="0.5"/>
   <field name="scale"/>
@@ -9,4 +11,8 @@
   <field name="nudge"/>
   <field name="accessibility_name"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="items"/>
+  <field name="item"/>
+  <field name="guides"/>
+  <field name="marquee"/>
 </widget>

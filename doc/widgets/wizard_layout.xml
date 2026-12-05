@@ -10,4 +10,5 @@
   <field name="icon"/>
   <field name="style" value="Banner"/>
   <field name="size" value="Compact"/>
+  <field name="page"/>
 </widget>

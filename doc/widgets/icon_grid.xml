@@ -5,4 +5,6 @@
   <field name="accessibility_name" value="Pictures"/>
   <field name="id"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="view"/>
+  <field name="groups"/>
 </widget>

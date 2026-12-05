@@ -1,6 +1,10 @@
 <widget class="Preview">
-  <!-- TODO: constructor argument body: Dom -->
-  <!-- TODO: constructor argument pane: Dom -->
+  <field name="body">
+    <p>Body</p>
+  </field>
+  <field name="pane">
+    <p>Pane</p>
+  </field>
   <field name="dock"/>
   <field name="dom_id"/>
   <field name="form"/>
@@ -9,4 +13,8 @@
   <field name="surface"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="title"/>
+  <field name="banner"/>
+  <field name="detail"/>
+  <field name="details"/>
+  <field name="header_end"/>
 </widget>

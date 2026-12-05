@@ -7,7 +7,9 @@ use super::{
 use crate::api::{ApiData, VersionData};
 
 fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("api.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("api.json");
     let text = std::fs::read_to_string(&path).expect("api.json");
     ApiData::from_str(&text).expect("api.json parses")
 }
@@ -21,7 +23,9 @@ fn load(api: &ApiData) -> Catalog {
 }
 
 fn dom_of(catalog: &Catalog, w: &catalog::Widget, full: bool) -> Dom {
-    let module = catalog.module(w, full).unwrap_or_else(|e| panic!("{}: {e}", w.class));
+    let module = catalog
+        .module(w, full)
+        .unwrap_or_else(|e| panic!("{}: {e}", w.class));
     eval::eval_dom(&module).unwrap_or_else(|e| panic!("{}: {e}", w.class))
 }
 
@@ -30,7 +34,10 @@ fn a_class_name_becomes_its_tag() {
     assert_eq!(catalog::kebab("Button"), "button");
     assert_eq!(catalog::kebab("ProgressBar"), "progress-bar");
     assert_eq!(catalog::kebab("ToDoBar"), "to-do-bar");
-    assert_eq!(catalog::kebab("DateTimeLocalPicker"), "date-time-local-picker");
+    assert_eq!(
+        catalog::kebab("DateTimeLocalPicker"),
+        "date-time-local-picker"
+    );
     assert_eq!(catalog::file_stem("DropDown"), "drop_down");
 }
 
@@ -45,7 +52,10 @@ fn a_note_is_the_first_sentence_of_the_docs() {
         catalog::first_sentence(&lines(&["Text of the", "label, e.g. `\"a. b\"`. Second."])),
         "Text of the label, e.g. `\"a. b\"`."
     );
-    assert_eq!(catalog::first_sentence(&lines(&["No full stop"])), "No full stop");
+    assert_eq!(
+        catalog::first_sentence(&lines(&["No full stop"])),
+        "No full stop"
+    );
     assert_eq!(catalog::first_sentence(&lines(&[])), "");
 }
 
@@ -74,7 +84,10 @@ fn a_broken_definition_file_says_what_is_wrong() {
     let err = |text: &str| def::parse_def("x.xml", text).expect_err("fails");
     assert!(err("<widget><field name=\"a\"/></widget>").contains("no class"));
     assert!(err("<widget class=\"A\"><field/></widget>").contains("no name"));
-    assert!(err("<widget class=\"A\"><field name=\"a\"/><field name=\"a\"/></widget>").contains("twice"));
+    assert!(
+        err("<widget class=\"A\"><field name=\"a\"/><field name=\"a\"/></widget>")
+            .contains("twice")
+    );
     assert!(err("<widget class=\"A\"><omit name=\"a\"/></widget>").contains("no reason"));
     assert!(err("<widget class=\"A\"><what/></widget>").contains("unknown element"));
     assert!(err("<widget class=\"A\" stage=\"big\"/>").contains("stage"));
@@ -116,7 +129,10 @@ fn the_defaults_the_xml_shows_are_the_defaults_of_the_widget() {
             wrong.push(w.class.clone());
         }
     }
-    assert!(wrong.is_empty(), "the shown defaults differ from the widget's for: {wrong:?}");
+    assert!(
+        wrong.is_empty(),
+        "the shown defaults differ from the widget's for: {wrong:?}"
+    );
 }
 
 #[test]

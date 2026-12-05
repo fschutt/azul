@@ -1,5 +1,9 @@
 <widget class="WizardOptionsPage">
-  <!-- TODO: constructor argument options: WizardOptionVec -->
+  <field name="options">
+    <widgets:wizard-option label="Home" checked="false"/>
+    <widgets:wizard-option label="Label 2" checked="false"/>
+    <widgets:wizard-option label="Label 3" checked="false"/>
+  </field>
   <field name="intro"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

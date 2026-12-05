@@ -1,5 +1,9 @@
 <widget class="TabOverview">
-  <!-- TODO: constructor argument items: TabOverviewItemVec -->
+  <field name="items">
+    <widgets:tab-overview-item icon="home" name="Name" path="documents/report.txt" key="key"/>
+    <widgets:tab-overview-item icon="Icon 2" name="Name 2" path="Path 2" key="Key 2"/>
+    <widgets:tab-overview-item icon="Icon 3" name="Name 3" path="Path 3" key="Key 3"/>
+  </field>
   <field name="current" value="0"/>
   <field name="highlighted"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>

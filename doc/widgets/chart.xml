@@ -9,4 +9,8 @@
   <field name="show_table"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="title" value="Monthly revenue"/>
+  <field name="accent"/>
+  <field name="added_series"/>
+  <field name="selected"/>
+  <field name="series"/>
 </widget>

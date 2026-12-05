@@ -41,6 +41,8 @@ enum Kind {
     /// An enum without payload, by api.json name.
     Enum(String),
     TextList,
+    /// A list of `f32`.
+    FloatList,
     Dom,
     /// A struct of the widgets module (or `ColorU`) that has a constructor.
     Item(String),
@@ -299,6 +301,7 @@ fn kind_of(ty: &str, ctx: &Ctx<'_>) -> Option<Kind> {
         }
         "f32" | "f64" => Kind::Float(ty.to_string()),
         "StringVec" => Kind::TextList,
+        "F32Vec" => Kind::FloatList,
         "Dom" => Kind::Dom,
         other => {
             let c = ctx.types.get(other)?;
@@ -410,6 +413,7 @@ fn arm(
             Kind::Int(t) => format!("__a.int::<{t}>()?"),
             Kind::Float(t) => format!("__a.float::<{t}>()?"),
             Kind::TextList => "__a.text_list()?".to_string(),
+            Kind::FloatList => "__a.float_list()?".to_string(),
             Kind::Dom => "__a.dom()?".to_string(),
             Kind::Item(c) => {
                 refs.push(c.clone());

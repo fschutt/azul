@@ -1,6 +1,8 @@
 <widget class="MoneyInput">
+  <field name="currency">
+    <widgets:money-currency code="Code 1" symbol="Symbol 1"/>
+  </field>
   <field name="amount" value="0"/>
-  <!-- TODO: constructor argument currency: MoneyCurrency -->
   <field name="accessibility_name"/>
   <field name="allow_negative"/>
   <field name="max"/>
@@ -8,4 +10,5 @@
   <field name="placeholder"/>
   <field name="show_currency"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="locale"/>
 </widget>

@@ -1,4 +1,6 @@
 <widget class="TreeView">
-  <!-- TODO: constructor argument root: TreeViewNode -->
+  <field name="root">
+    <widgets:tree-view-node label="Home"/>
+  </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

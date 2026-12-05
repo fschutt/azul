@@ -1,5 +1,9 @@
 <widget class="DataTable">
-  <!-- TODO: constructor argument columns: DataTableColumnVec -->
+  <field name="columns">
+    <widgets:data-table-column title="Title" width="120" sort_kind="Text"/>
+    <widgets:data-table-column title="Title 2" width="120" sort_kind="Text"/>
+    <widgets:data-table-column title="Title 3" width="120" sort_kind="Text"/>
+  </field>
   <field name="row_count" value="0"/>
   <field name="accessibility_name"/>
   <field name="font_size"/>
@@ -11,4 +15,5 @@
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="rows_draggable"/>
   <field name="text_scale"/>
+  <field name="view"/>
 </widget>

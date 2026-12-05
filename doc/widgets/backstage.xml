@@ -1,5 +1,11 @@
 <widget class="Backstage">
-  <!-- TODO: constructor argument nav_items: BackstageNavItemVec -->
+  <field name="nav_items">
+    <widgets:backstage-nav-item label="Home"/>
+    <widgets:backstage-nav-item label="Label 2"/>
+    <widgets:backstage-nav-item label="Label 3"/>
+  </field>
   <field name="active_item"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="content"/>
+  <field name="title_strip"/>
 </widget>

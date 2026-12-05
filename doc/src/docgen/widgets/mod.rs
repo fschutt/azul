@@ -64,10 +64,12 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
             Ok(done) => {
                 picture_bytes += done.images.iter().map(|(_, b)| b.len()).sum::<usize>();
                 snippet_bytes += done.snippets.len();
-                site.docs.insert(
-                    format!("{}/{}.json", page::SNIPPET_DIR, widget.class),
-                    done.snippets,
-                );
+                if widget.gap.is_none() {
+                    site.docs.insert(
+                        format!("{}/{}.json", page::SNIPPET_DIR, widget.class),
+                        done.snippets,
+                    );
+                }
                 site.images.extend(done.images);
                 cards.push(done.card);
             }
@@ -102,6 +104,21 @@ fn build_widget(
     widget: &catalog::Widget,
     renderer: &render::Renderer,
 ) -> Result<Built, String> {
+    if let Some(reason) = &widget.gap {
+        return Ok(Built {
+            card: page::Card {
+                class: widget.class.clone(),
+                summary: widget.summary.clone(),
+                xml: String::new(),
+                fields: 0,
+                code_only: 0,
+                shots: Vec::new(),
+                gap: Some(reason.clone()),
+            },
+            snippets: String::new(),
+            images: Vec::new(),
+        });
+    }
     let module = catalog.module(widget, false)?;
 
     let mut code = serde_json::Map::new();
@@ -138,8 +155,13 @@ fn build_widget(
             fields: widget.fields.len(),
             code_only: widget.code_only,
             shots,
+            gap: None,
         },
         snippets,
         images,
     })
 }
+
+#[cfg(test)]
+#[path = "render_test.rs"]
+mod render_test;

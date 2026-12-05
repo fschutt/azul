@@ -17,7 +17,9 @@ use azul_core::{
 use azul_css::{codegen::ir::Module, AzString};
 use azul_layout::{
     callbacks::ExternalSystemCallbacks,
-    cpurender::{render_with_font_manager_and_scroll, CpuRenderState, RenderOptions, ScrollOffsetMap},
+    cpurender::{
+        render_with_font_manager_and_scroll, CpuRenderState, RenderOptions, ScrollOffsetMap,
+    },
     window_state::FullWindowState,
     LayoutWindow,
 };
@@ -216,7 +218,8 @@ impl Renderer {
 
         let mut cache = azul_layout::glyph_cache::GlyphCache::new();
         cache.set_text_aa(self.settings.text_aa.into());
-        let state = CpuRenderState::new(ScrollOffsetMap::new()).with_virtual_view_display_lists(views);
+        let state =
+            CpuRenderState::new(ScrollOffsetMap::new()).with_virtual_view_display_lists(views);
         let pixmap = render_with_font_manager_and_scroll(
             &root.display_list,
             &rr,

@@ -1,5 +1,9 @@
 <widget class="Timeline">
-  <!-- TODO: constructor argument tracks: TimelineTrackVec -->
+  <field name="tracks">
+    <widgets:timeline-track id="1" name="Name" kind="Video"/>
+    <widgets:timeline-track id="2" name="Name 2" kind="Video"/>
+    <widgets:timeline-track id="3" name="Name 3" kind="Video"/>
+  </field>
   <field name="duration" value="0.5"/>
   <field name="playhead"/>
   <field name="view_width"/>

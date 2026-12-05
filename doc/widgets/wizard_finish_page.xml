@@ -3,4 +3,5 @@
   <field name="text" value="AzOffice is now installed. Click Finish to close the wizard."/>
   <field name="logo" value="install_desktop"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="options"/>
 </widget>

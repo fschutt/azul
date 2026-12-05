@@ -1,4 +1,9 @@
 <widget class="RibbonFileMenu">
-  <!-- TODO: constructor argument commands: RibbonFileMenuCommandVec -->
+  <field name="commands">
+    <widgets:ribbon-file-menu-command icon="home" label="Home"/>
+    <widgets:ribbon-file-menu-command icon="Icon 2" label="Label 2"/>
+    <widgets:ribbon-file-menu-command icon="Icon 3" label="Label 3"/>
+  </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="command"/>
 </widget>

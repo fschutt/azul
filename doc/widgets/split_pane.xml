@@ -1,7 +1,11 @@
 <widget class="SplitPane">
+  <field name="first">
+    <p>First</p>
+  </field>
+  <field name="second">
+    <p>Second</p>
+  </field>
   <field name="direction" value="Horizontal"/>
-  <!-- TODO: constructor argument first: Dom -->
-  <!-- TODO: constructor argument second: Dom -->
   <field name="ratio"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="fixed_first"/>

@@ -50,6 +50,8 @@ pub enum FieldType {
     },
     /// Texts separated by `|`.
     TextList,
+    /// Numbers separated by `|`.
+    FloatList,
     /// A color as text: `#336699`.
     Color,
     /// A `Dom`: the children of the instance.
@@ -75,6 +77,7 @@ impl FieldType {
             "u32" | "u64" | "usize" | "i32" | "i64" => Self::Int(ty.to_string()),
             "f32" | "f64" => Self::Float(ty.to_string()),
             "StringVec" => Self::TextList,
+            "F32Vec" => Self::FloatList,
             "ColorU" => Self::Color,
             "Dom" => Self::Slot,
             "DomVec" => Self::DomList,
@@ -120,6 +123,7 @@ impl FieldType {
             Self::Float(_) => "number".to_string(),
             Self::Enum { name, .. } => name.clone(),
             Self::TextList => "list of texts".to_string(),
+            Self::FloatList => "list of numbers".to_string(),
             Self::Color => "color, #rrggbb".to_string(),
             Self::Slot => "content".to_string(),
             Self::DomList => "list of content".to_string(),
@@ -144,6 +148,9 @@ impl FieldType {
             Self::Enum { name, .. } => ComponentFieldType::EnumRef(AzString::from(name.as_str())),
             Self::TextList => {
                 ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::String))
+            }
+            Self::FloatList => {
+                ComponentFieldType::VecType(ComponentFieldTypeBox::new(ComponentFieldType::F32))
             }
             Self::Color => ComponentFieldType::ColorU,
             Self::Slot => ComponentFieldType::StyledDom,
@@ -185,7 +192,7 @@ impl FieldType {
             Self::Float(_) => number
                 .parse()
                 .map_or(ComponentDefaultValue::None, ComponentDefaultValue::F32),
-            Self::Text | Self::Enum { .. } | Self::TextList | Self::Color => {
+            Self::Text | Self::Enum { .. } | Self::TextList | Self::FloatList | Self::Color => {
                 ComponentDefaultValue::String(AzString::from(text))
             }
             Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
@@ -199,6 +206,11 @@ impl FieldType {
         let t = text.trim();
         match self {
             Self::Text | Self::TextList => Ok(()),
+            Self::FloatList => t
+                .split('|')
+                .filter(|p| !p.trim().is_empty())
+                .try_for_each(|p| p.trim().parse::<f32>().map(drop))
+                .map_err(|e| format!("`{text}` is not a list of numbers: {e}")),
             Self::Color if t.starts_with('#') && matches!(t.len(), 7 | 9) => Ok(()),
             Self::Color => Err(format!("`{text}` is not a color like #336699")),
             Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
@@ -239,6 +251,13 @@ impl FieldType {
             Self::Float(_) => Value::Float(t.parse::<f64>().map_err(|e| e.to_string())?),
             Self::Enum { .. } => Value::Variant(t.to_string()),
             Self::TextList => Value::List(split_list(text).into_iter().map(Value::Text).collect()),
+            Self::FloatList => Value::List(
+                split_list(text)
+                    .iter()
+                    .filter_map(|p| p.parse::<f64>().ok())
+                    .map(Value::Float)
+                    .collect(),
+            ),
             Self::Color => eval::construct("ColorU", "from_str", vec![Value::Text(t.to_string())])?,
             Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
                 return Err("a child field has no text value".to_string())
@@ -327,6 +346,8 @@ pub struct Widget {
     pub summary: String,
     pub fields: Vec<Field>,
     pub omits: Vec<Omit>,
+    /// `Some(reason)`: no binding can construct the widget; there is no code and no picture.
+    pub gap: Option<String>,
     pub stage: (u32, u32),
     /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
@@ -491,6 +512,7 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         description: AzString::from("The widgets of azul-layout."),
         components: widgets
             .iter()
+            .filter(|w| w.gap.is_none())
             .chain(items.iter())
             .map(Widget::component)
             .collect::<Vec<_>>()
@@ -504,7 +526,7 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         libraries: vec![register_builtin_components(), library].into(),
     };
     // What a widget holds after its constructor: read from the widget the sample builds.
-    for w in &mut widgets {
+    for w in widgets.iter_mut().filter(|w| w.gap.is_none()) {
         if let Err(e) = w.read_defaults(&map) {
             errors.push(e);
         }
@@ -614,6 +636,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
         summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
         fields,
         omits: Vec::new(),
+        gap: None,
         stage: (0, 0),
         code_only,
     })
@@ -627,6 +650,32 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
     };
     let ctors = class.constructors.as_ref();
     let functions = class.functions.as_ref();
+    if let Some(reason) = &def.gap {
+        // A gap must be real: the evaluator builds no constructor of the class.
+        let buildable = ctors
+            .iter()
+            .copied()
+            .flatten()
+            .any(|(name, _)| eval::SUPPORTED.contains(&(def.class.as_str(), name.as_str())));
+        if buildable {
+            return Err(vec![format!(
+                "{src}: {} has a constructor the page can call; remove its <gap>",
+                def.class
+            )]);
+        }
+        return Ok(Widget {
+            class: def.class.clone(),
+            tag: kebab(&def.class),
+            constructor: String::new(),
+            finish: "dom".to_string(),
+            summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
+            fields: Vec::new(),
+            omits: Vec::new(),
+            gap: Some(reason.clone()),
+            stage: (0, 0),
+            code_only: 0,
+        });
+    }
     let Some(ctor) = ctors.and_then(|c| c.get(&def.constructor)) else {
         return Err(vec![format!(
             "{src}: {} has no constructor `{}`",
@@ -801,6 +850,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
         fields,
         omits: def.omits.clone(),
+        gap: None,
         stage: def.stage,
         code_only,
     })
@@ -992,6 +1042,7 @@ impl Widget {
                     note.push_str(&format!(" One of: {}.", variants.join(", ")));
                 }
                 FieldType::TextList => note.push_str(" Separate the texts with |."),
+                FieldType::FloatList => note.push_str(" Separate the numbers with |."),
                 _ => {}
             }
             let head = format!("{} ({}, {default})", f.name, f.ty.word());
@@ -1172,6 +1223,7 @@ fn decode_debug(ty: &FieldType, raw: &str) -> Option<String> {
             .any(|v| v == inner)
             .then(|| inner.to_string()),
         FieldType::TextList
+        | FieldType::FloatList
         | FieldType::Color
         | FieldType::Slot
         | FieldType::DomList

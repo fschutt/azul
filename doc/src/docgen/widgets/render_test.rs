@@ -1,0 +1,196 @@
+use super::{
+    catalog::{self, Catalog},
+    def, eval,
+    images::encode_png,
+    render::{Look, Renderer, Shot, SCALE},
+};
+use crate::{api::ApiData, settings::ToolSettings};
+
+fn api() -> ApiData {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("api.json");
+    ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
+}
+
+fn load(api: &ApiData) -> Catalog {
+    let version = api
+        .get_version(api.get_latest_version_str().expect("a version"))
+        .expect("version");
+    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
+    catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn distinct_colors(shot: &Shot) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for px in shot.rgba.chunks_exact(4) {
+        seen.insert([px[0], px[1], px[2], px[3]]);
+    }
+    seen.len()
+}
+
+#[test]
+fn a_widget_is_drawn_in_each_look_and_the_looks_differ() {
+    let api = api();
+    let catalog = load(&api);
+    let renderer = Renderer::new(&ToolSettings::default()).expect("renderer");
+    let button = catalog
+        .widgets
+        .iter()
+        .find(|w| w.class == "Button")
+        .expect("Button");
+    let module = catalog.module(button, false).expect("lowers");
+    let mut shots = Vec::new();
+    for look in Look::ALL {
+        let shot = renderer
+            .render(&module, button.stage, look)
+            .expect("renders");
+        assert!(
+            shot.width >= 2 * SCALE && shot.height >= 2 * SCALE,
+            "{look:?}: {}x{}",
+            shot.width,
+            shot.height
+        );
+        assert_eq!(shot.rgba.len() as u32, shot.width * shot.height * 4);
+        assert!(distinct_colors(&shot) > 4, "{look:?} is blank");
+        shots.push((look, shot));
+    }
+    for (i, (a, sa)) in shots.iter().enumerate() {
+        for (b, sb) in &shots[i + 1..] {
+            assert!(
+                sa.width != sb.width || sa.height != sb.height || sa.rgba != sb.rgba,
+                "{a:?} and {b:?} look the same"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dark_picture_is_darker_than_a_light_one() {
+    let api = api();
+    let catalog = load(&api);
+    let renderer = Renderer::new(&ToolSettings::default()).expect("renderer");
+    let w = catalog
+        .widgets
+        .iter()
+        .find(|w| w.class == "CheckBox")
+        .expect("CheckBox");
+    let module = catalog.module(w, false).expect("lowers");
+    let mean = |look| {
+        let s = renderer.render(&module, w.stage, look).expect("renders");
+        let sum: u64 = s
+            .rgba
+            .chunks_exact(4)
+            .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+            .sum();
+        sum / (s.rgba.len() as u64 / 4)
+    };
+    for flora in [false, true] {
+        let light = mean(Look { flora, dark: false });
+        let dark = mean(Look { flora, dark: true });
+        assert!(
+            dark + 60 < light,
+            "flora={flora}: dark {dark}, light {light}"
+        );
+    }
+}
+
+#[test]
+fn a_picture_survives_the_palette_encoder() {
+    // A gradient and a few text-like strokes: more colors than the palette holds.
+    let (w, h) = (96u32, 40u32);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let g = (x * 255 / (w - 1)) as u8;
+            let ink = if y % 9 == 4 && x % 3 != 0 { 20 } else { 0 };
+            rgba.extend_from_slice(&[
+                g.saturating_sub(ink),
+                (y * 6) as u8,
+                200u8.saturating_sub(ink),
+                255,
+            ]);
+        }
+    }
+    let shot = Shot {
+        width: w,
+        height: h,
+        rgba,
+    };
+    let bytes = encode_png(&shot, 64).expect("encodes");
+    assert!(
+        bytes.len() < (w * h * 4) as usize / 3,
+        "{} bytes",
+        bytes.len()
+    );
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().expect("a png");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("a size")];
+    let info = reader.next_frame(&mut buf).expect("a frame");
+    assert_eq!((info.width, info.height), (w, h));
+    let channels = info.color_type.samples();
+    let mut worst = 0i32;
+    for (i, px) in shot.rgba.chunks_exact(4).enumerate() {
+        for c in 0..3 {
+            worst = worst.max((i32::from(px[c]) - i32::from(buf[i * channels + c])).abs());
+        }
+    }
+    assert!(worst < 40, "the worst channel error is {worst}");
+    // A picture with few colors keeps them exactly.
+    let flat = Shot {
+        width: 4,
+        height: 2,
+        rgba: [[10, 20, 30, 255], [200, 100, 50, 255]].concat().repeat(4),
+    };
+    let bytes = encode_png(&flat, 64).expect("encodes");
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().expect("a png");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("a size")];
+    let info = reader.next_frame(&mut buf).expect("a frame");
+    let channels = info.color_type.samples();
+    assert_eq!(&buf[..3], &[10, 20, 30]);
+    assert_eq!(&buf[channels..channels + 3], &[200, 100, 50]);
+}
+
+#[test]
+fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
+    let api = api();
+    let catalog = load(&api);
+    let site = super::build(&api, &ToolSettings::default()).unwrap_or_else(|e| panic!("{e}"));
+    let shown: Vec<_> = catalog.widgets.iter().filter(|w| w.gap.is_none()).collect();
+    assert_eq!(site.images.len(), shown.len() * Look::ALL.len());
+    for w in &shown {
+        for look in Look::ALL {
+            let name = format!(
+                "widgets/img/{}.{}.png",
+                catalog::file_stem(&w.class),
+                look.name()
+            );
+            assert!(
+                site.images.iter().any(|(p, b)| p == &name && b.len() > 100),
+                "no picture {name}"
+            );
+        }
+        let json = site
+            .docs
+            .get(&format!("widgets/snippets/{}.json", w.class))
+            .unwrap_or_else(|| panic!("no code file of {}", w.class));
+        let code: serde_json::Value = serde_json::from_str(json).expect("json");
+        assert!(
+            code["rust"].as_str().is_some_and(|c| c.contains(&w.class)),
+            "{}",
+            w.class
+        );
+    }
+    let html = &site.docs["widgets.html"];
+    for w in &catalog.widgets {
+        assert!(
+            html.contains(&format!("id=\"w-{}\"", w.class)),
+            "no card {}",
+            w.class
+        );
+    }
+    let _ = eval::CLASSES.len();
+}

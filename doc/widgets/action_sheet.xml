@@ -3,4 +3,5 @@
   <field name="open" value="true"/>
   <field name="surface" value="Vellum"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="item"/>
 </widget>

@@ -152,11 +152,18 @@ pub fn encode_png(shot: &Shot, max_colors: usize) -> Result<Vec<u8>, String> {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::High);
         encoder.set_filter(png::Filter::NoFilter);
-        encoder.set_palette(palette.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<u8>>());
+        encoder.set_palette(
+            palette
+                .iter()
+                .flat_map(|c| [c[0], c[1], c[2]])
+                .collect::<Vec<u8>>(),
+        );
         if palette.iter().any(|c| c[3] != 255) {
             encoder.set_trns(palette.iter().map(|c| c[3]).collect::<Vec<u8>>());
         }
-        let mut writer = encoder.write_header().map_err(|e| format!("png header: {e}"))?;
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("png header: {e}"))?;
         writer
             .write_image_data(&indices)
             .map_err(|e| format!("png data: {e}"))?;

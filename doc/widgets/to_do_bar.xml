@@ -7,4 +7,5 @@
   <field name="accessibility_name" value="Agenda"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="week_start" value="Monday"/>
+  <field name="tasks"/>
 </widget>

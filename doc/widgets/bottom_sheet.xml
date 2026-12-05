@@ -1,5 +1,7 @@
 <widget class="BottomSheet">
-  <!-- TODO: constructor argument content: Dom -->
+  <field name="content">
+    <p>Content</p>
+  </field>
   <field name="bottom_inset"/>
   <field name="collapsed_height"/>
   <field name="container_height"/>

@@ -1,5 +1,7 @@
 <widget class="CloseGuard">
-  <!-- TODO: constructor argument content: Dom -->
+  <field name="content">
+    <p>Content</p>
+  </field>
   <field name="document" value="Document"/>
   <field name="dirty"/>
   <field name="asking"/>

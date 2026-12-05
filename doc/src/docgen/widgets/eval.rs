@@ -146,6 +146,23 @@ impl Args {
         }
     }
 
+    pub fn float_list(&mut self) -> Result<azul_css::corety::F32Vec, String> {
+        match self.next()? {
+            Value::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        Value::Float(f) => out.push(f32::from_float(f)),
+                        Value::Int(i) => out.push(f32::from_float(i as f64)),
+                        other => return Err(self.mismatch("a number in the list", &other)),
+                    }
+                }
+                Ok(azul_css::corety::F32Vec::from_vec(out))
+            }
+            other => Err(self.mismatch("a list of numbers", &other)),
+        }
+    }
+
     pub fn dom(&mut self) -> Result<Dom, String> {
         match self.next()? {
             Value::Obj(object) => take::<Dom>(object, "Dom"),

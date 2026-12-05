@@ -1,6 +1,3 @@
 <widget class="MapWidget">
-  <!-- TODO: constructor argument layer: MapTileLayer -->
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="pitch"/>
-  <field name="bearing"/>
+  <gap reason="Its constructor takes a MapTileLayer, a type without a constructor in the API."/>
 </widget>

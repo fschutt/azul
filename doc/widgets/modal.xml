@@ -1,5 +1,7 @@
 <widget class="Modal">
-  <!-- TODO: constructor argument content: Dom -->
+  <field name="content">
+    <p>Content</p>
+  </field>
   <field name="title"/>
   <field name="open"/>
   <field name="close_button"/>

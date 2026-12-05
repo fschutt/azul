@@ -1,5 +1,9 @@
 <widget class="Form">
-  <!-- TODO: constructor argument children: DomVec -->
+  <field name="children">
+    <p>First</p>
+    <p>Second</p>
+  </field>
   <field name="accessibility_name"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="child"/>
 </widget>

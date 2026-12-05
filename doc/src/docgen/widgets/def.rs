@@ -62,6 +62,9 @@ pub struct WidgetDef {
     /// The fields in file order.
     pub fields: Vec<FieldUse>,
     pub omits: Vec<Omit>,
+    /// `Some(reason)`: the widget has no constructor a binding can call, so the page has no
+    /// code and no picture for it (the test checks that the reason is true).
+    pub gap: Option<String>,
     /// The size the preview is laid out in, in CSS pixels: `(width, height)`; 0 means the
     /// widget's own size.
     pub stage: (u32, u32),
@@ -106,6 +109,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
 
     let mut fields = Vec::new();
     let mut omits = Vec::new();
+    let mut gap = None;
     for child in root.children.as_ref() {
         let XmlNodeChild::Element(e) = child else {
             continue;
@@ -134,6 +138,12 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                         .collect(),
                 });
             }
+            "gap" => {
+                let reason = attr(e, "reason")
+                    .filter(|r| !r.trim().is_empty())
+                    .ok_or_else(|| format!("{source}: <gap> has no reason"))?;
+                gap = Some(reason.to_string());
+            }
             "omit" => {
                 let name = attr(e, "name")
                     .filter(|n| !n.is_empty())
@@ -154,6 +164,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         constructor,
         fields,
         omits,
+        gap,
         stage,
         source: source.to_string(),
     })

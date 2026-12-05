@@ -7,4 +7,5 @@
   <field name="content_toggle"/>
   <field name="icons"/>
   <field name="labels"/>
+  <field name="reveal"/>
 </widget>

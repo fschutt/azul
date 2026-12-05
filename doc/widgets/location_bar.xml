@@ -8,4 +8,6 @@
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="name_as_placeholder"/>
   <field name="dom_id"/>
+  <field name="parent"/>
+  <field name="parents"/>
 </widget>

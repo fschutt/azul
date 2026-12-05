@@ -1,6 +1,10 @@
 <widget class="Popover">
-  <!-- TODO: constructor argument anchor: Dom -->
-  <!-- TODO: constructor argument content: Dom -->
+  <field name="anchor">
+    <p>Anchor</p>
+  </field>
+  <field name="content">
+    <p>Content</p>
+  </field>
   <field name="open"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

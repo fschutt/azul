@@ -6,4 +6,5 @@
   <field name="show_times"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <omit name="chapter_titles" reason="Titles need chapter starts, which cannot be set here."/>
+  <field name="chapters"/>
 </widget>

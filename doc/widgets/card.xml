@@ -1,5 +1,7 @@
 <widget class="Card">
-  <!-- TODO: constructor argument content: Dom -->
+  <field name="content">
+    <p>Content</p>
+  </field>
   <field name="flex_grow"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

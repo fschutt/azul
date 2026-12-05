@@ -1,4 +1,10 @@
 <widget class="StatusBar">
-  <!-- TODO: constructor argument segments: StatusBarSegmentVec -->
+  <field name="segments">
+    <widgets:status-bar-segment label="Home"/>
+    <widgets:status-bar-segment label="Label 2"/>
+    <widgets:status-bar-segment label="Label 3"/>
+  </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="zoom"/>
+  <field name="sync"/>
 </widget>

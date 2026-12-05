@@ -1,5 +1,9 @@
 <widget class="Ribbon">
-  <!-- TODO: constructor argument tabs: RibbonTabVec -->
+  <field name="tabs">
+    <widgets:ribbon-tab label="Home"/>
+    <widgets:ribbon-tab label="Label 2"/>
+    <widgets:ribbon-tab label="Label 3"/>
+  </field>
   <field name="active_tab"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="available_width"/>
@@ -9,4 +13,8 @@
   <field name="content_toggle"/>
   <field name="button_face"/>
   <field name="labels"/>
+  <field name="app_button"/>
+  <field name="tabs_in_titlebar"/>
+  <field name="reveal"/>
+  <field name="strip_end"/>
 </widget>

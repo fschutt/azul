@@ -715,6 +715,9 @@ fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr
         ComponentFieldType::VecType(item) if matches!(item.as_ref(), ComponentFieldType::String) => {
             text_list(raw)
         }
+        ComponentFieldType::VecType(item) if matches!(item.as_ref(), ComponentFieldType::F32) => {
+            number_list(raw)
+        }
         other => Expr::unsupported(&format!(
             "a {other} value for `{}` (only text, bool, number, enum and text list fields are \
              passed)",
@@ -739,6 +742,16 @@ fn text_list(raw: &str) -> Expr {
     Expr::vec("StringVec", "String", items)
 }
 
+/// The items of a number list field: `0.1|0.5|0.3`; an item that is no number is dropped.
+fn number_list(raw: &str) -> Expr {
+    let items = raw
+        .split('|')
+        .filter_map(|s| s.trim().parse::<f32>().ok())
+        .map(Expr::f32)
+        .collect();
+    Expr::vec("F32Vec", "f32", items)
+}
+
 /// A field's default as a typed value.
 fn default_value(f: &ComponentDataField) -> Expr {
     if let OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s)) = &f.default_value {
@@ -748,6 +761,11 @@ fn default_value(f: &ComponentDataField) -> Expr {
                 if matches!(item.as_ref(), ComponentFieldType::String) =>
             {
                 return text_list(s.as_str());
+            }
+            ComponentFieldType::VecType(item)
+                if matches!(item.as_ref(), ComponentFieldType::F32) =>
+            {
+                return number_list(s.as_str());
             }
             _ => {}
         }

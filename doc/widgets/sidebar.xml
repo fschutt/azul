@@ -9,4 +9,10 @@
   <field name="state" value="Expanded"/>
   <field name="surface"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="header"/>
+  <field name="quick_access"/>
+  <field name="quick_action"/>
+  <field name="section"/>
+  <field name="sections"/>
+  <field name="status"/>
 </widget>

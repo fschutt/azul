@@ -1,5 +1,5 @@
 <widget class="DateRepeatPicker">
-  <!-- TODO: constructor argument rule: DateRepeatRule -->
+  <gap reason="Its constructor takes a DateRepeatRule, which needs a DatePickerState that has no constructor in the API."/>
   <field name="accessibility_name"/>
   <field name="completion_option"/>
   <field name="end_option"/>

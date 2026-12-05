@@ -1,5 +1,7 @@
 <widget class="Tooltip">
-  <!-- TODO: constructor argument anchor: Dom -->
+  <field name="anchor">
+    <p>Anchor</p>
+  </field>
   <field name="text" value="Text"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

@@ -1,7 +1,18 @@
 <widget class="ThumbnailStrip">
-  <!-- TODO: constructor argument items: ThumbnailItemVec -->
+  <field name="items">
+    <widgets:thumbnail-item label="Home" name="Name">
+      <p>Content 1</p>
+    </widgets:thumbnail-item>
+    <widgets:thumbnail-item label="Label 2" name="Name 2">
+      <p>Content 2</p>
+    </widgets:thumbnail-item>
+    <widgets:thumbnail-item label="Label 3" name="Name 3">
+      <p>Content 3</p>
+    </widgets:thumbnail-item>
+  </field>
   <field name="active"/>
   <field name="layout"/>
   <field name="accessibility_name"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="item"/>
 </widget>

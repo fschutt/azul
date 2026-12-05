@@ -11,4 +11,8 @@
   <field name="fill_handle"/>
   <field name="read_only"/>
   <field name="grid_dots"/>
+  <field name="view"/>
+  <field name="column_widths"/>
+  <field name="row_heights"/>
+  <field name="merges"/>
 </widget>

@@ -4,4 +4,5 @@
   <field name="date" value="Tue, Dec 8, 9:41 AM"/>
   <field name="attachments" value="agenda.pdf|budget.xlsx"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="body"/>
 </widget>

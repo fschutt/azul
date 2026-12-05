@@ -7,7 +7,9 @@
 use std::fmt::Write as _;
 
 use super::{render::Look, snippets::Language};
-use crate::docgen::{azlin_page, get_language_picker_script, get_prism_script, AzlinPage, HTML_ROOT};
+use crate::docgen::{
+    azlin_page, get_language_picker_script, get_prism_script, AzlinPage, HTML_ROOT,
+};
 
 /// A picture of a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +34,8 @@ pub struct Card {
     /// How many builder methods only code can call.
     pub code_only: usize,
     pub shots: Vec<ShotRef>,
+    /// `Some(reason)` for a widget no binding can build: the card says so and has no picture.
+    pub gap: Option<String>,
 }
 
 /// The directory of the pictures below the site root of the docs.
@@ -74,7 +78,27 @@ fn look_words(look: Look) -> String {
     )
 }
 
+fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
+    let class = &card.class;
+    format!(
+        r##"    <article class="wg-card wg-gap" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
+      <header class="wg-head">
+        <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
+        <a class="wg-api" href="{HTML_ROOT}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
+        <p class="wg-sum">{summary}</p>
+      </header>
+      <p class="wg-note">No picture and no code yet. {reason}</p>
+    </article>
+"##,
+        summary = inline(&card.summary),
+        reason = inline(reason),
+    )
+}
+
 fn card_html(card: &Card, version: &str) -> String {
+    if let Some(reason) = &card.gap {
+        return gap_card_html(card, reason, version);
+    }
     let class = &card.class;
     let mut shots = String::new();
     for s in &card.shots {
@@ -95,7 +119,11 @@ fn card_html(card: &Card, version: &str) -> String {
             r#"      <p class="wg-more">{n} more builder {methods} take callbacks, styles, or nested values. Call {them} from code. See the <a href="{HTML_ROOT}/api/{version}#st.{class}">API reference</a>.</p>
 "#,
             n = card.code_only,
-            methods = if card.code_only == 1 { "method" } else { "methods" },
+            methods = if card.code_only == 1 {
+                "method"
+            } else {
+                "methods"
+            },
             them = if card.code_only == 1 { "it" } else { "them" },
         )
     };
@@ -170,12 +198,22 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
     let mut index = String::new();
     let mut body = String::new();
     for c in cards {
-        let _ = writeln!(index, r##"          <li><a href="#w-{0}">{0}</a></li>"##, c.class);
+        let _ = writeln!(
+            index,
+            r##"          <li><a href="#w-{0}">{0}</a></li>"##,
+            c.class
+        );
         body.push_str(&card_html(c, version));
     }
     let n = cards.len();
-    let css = crate::live_templates::get("docs-widgets.css", include_str!("../../../templates/docs-widgets.css"));
-    let js = crate::live_templates::get("docs-widgets.js", include_str!("../../../templates/docs-widgets.js"));
+    let css = crate::live_templates::get(
+        "docs-widgets.css",
+        include_str!("../../../templates/docs-widgets.css"),
+    );
+    let js = crate::live_templates::get(
+        "docs-widgets.js",
+        include_str!("../../../templates/docs-widgets.js"),
+    );
     let main_html = format!(
         r##"    <section class="docs-hero">
       <div class="container">

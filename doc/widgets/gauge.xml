@@ -11,4 +11,7 @@
   <field name="thickness"/>
   <field name="unit" value="%"/>
   <field name="value_text"/>
+  <field name="accent"/>
+  <field name="band"/>
+  <field name="bands"/>
 </widget>

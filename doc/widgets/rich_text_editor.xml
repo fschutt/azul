@@ -1,5 +1,9 @@
 <widget class="RichTextEditor">
-  <!-- TODO: constructor argument state: RichTextEditorState -->
+  <field name="state">
+    <widgets:rich-text-editor-state>
+      <widgets:rich-text-doc/>
+    </widgets:rich-text-editor-state>
+  </field>
   <field name="id"/>
   <field name="accessibility_name"/>
   <field name="font_size"/>

@@ -1,7 +1,13 @@
 <widget class="AppFrame">
-  <!-- TODO: constructor argument header: Dom -->
-  <!-- TODO: constructor argument body: Dom -->
+  <field name="header">
+    <p>Header</p>
+  </field>
+  <field name="body">
+    <p>Body</p>
+  </field>
   <field name="dom_id"/>
   <field name="form"/>
   <field name="rail_top"/>
+  <field name="footer"/>
+  <field name="sheet"/>
 </widget>

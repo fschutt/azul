@@ -1,5 +1,9 @@
 <widget class="ReferencePicker">
-  <!-- TODO: constructor argument items: ReferencePickerItemVec -->
+  <field name="items">
+    <widgets:reference-picker-item id="1" label="Home"/>
+    <widgets:reference-picker-item id="2" label="Label 2"/>
+    <widgets:reference-picker-item id="3" label="Label 3"/>
+  </field>
   <field name="accessibility_name"/>
   <field name="create_label"/>
   <field name="debounce_ms"/>

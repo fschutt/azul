@@ -1,5 +1,3 @@
 <widget class="WizardSummaryPage">
-  <!-- TODO: constructor argument rows: StringPairVec -->
-  <field name="intro"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <gap reason="Its constructor takes a StringPairVec, which the XML cannot give yet."/>
 </widget>
