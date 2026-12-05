@@ -5,7 +5,7 @@
 #   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/compile_time/pyext_pair.sh <base-ref>' \
 #       --artifacts 'pair-out/**'
 #
-# <base-ref> is a commit or branch of origin. For each tree the script
+# <base-ref> is a commit or branch of origin. PAIR_SKIP_BASE=1 builds the tree under test only. For each tree the script
 #   1. generates the bindings (cargo run -r -p azul-doc codegen all),
 #   2. counts what the generator wrote (scripts/compile_time/pyapi_stats.py),
 #   3. builds the extension cold with scripts/compile_time/measure.sh (time, peak memory, size of the .so),
@@ -59,6 +59,7 @@ if [ -f "$out/new/azul.so" ] && [ -d "$here/tests/python" ]; then
   tail -n 40 "$out/new/python-tests.txt"
 fi
 
+if [ -n "${PAIR_SKIP_BASE:-}" ]; then rm -f "$out"/*/azul.so "$out"/py/azul.so; echo "=== done (base skipped)"; exit 0; fi
 git -C "$here" fetch --depth=1 origin "$base_ref" >/dev/null 2>&1 || git -C "$here" fetch origin "$base_ref" >/dev/null 2>&1
 base_dir="$HOME/base-tree"
 git -C "$here" worktree add --detach "$base_dir" FETCH_HEAD >/dev/null 2>&1 || { echo "cannot check out $base_ref"; exit 0; }
