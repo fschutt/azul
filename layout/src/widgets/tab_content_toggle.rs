@@ -64,13 +64,13 @@ pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
     }));
     // A phone's chevron is a box of its own (rounded, with the window's ground and a hairline) in the target; a desktop's is the glyph.
     let face = if crate::widgets::tabs::phone_build() {
-        Dom::create_div()
-            .with_css(&format!(
-                "display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: {}px; height: {}px; \
-                 border: 1px solid system:separator; border-radius: 8px; background: system:window-background; font-size: 24px;",
-                PHONE_BOX.0, PHONE_BOX.1
-            ))
-            .with_child(glyph)
+        let mut face = Dom::create_div().with_child(glyph);
+        face.root.set_css(&format!(
+            "display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: {}px; height: {}px; \
+             border: 1px solid system:separator; border-radius: 8px; background: system:window-background; font-size: 24px;",
+            PHONE_BOX.0, PHONE_BOX.1
+        ));
+        face
     } else {
         glyph
     };
