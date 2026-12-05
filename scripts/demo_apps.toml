@@ -584,8 +584,9 @@ weight = 3
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scenario files of examples/azul-sheets/e2e run in the host e2e (the desktop build) and on the phones
 
-# What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file, saves the workbook
-# into its own folder (sheets/<id>.xlsx) and never writes back into the origin, so it does not claim to edit the file.
+# What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file and saves the workbook
+# into its own folder (sheets/<id>.xlsx). A file the system hands over is never written back, so the app does not claim to edit it; only a file the
+# person picks in the Open dialog of a desktop (or names on the command line) is also written back by Save.
 [[app.documents]]
 name = "Excel workbook"
 role = "viewer"
@@ -621,10 +622,10 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scenario files of examples/azul-show/e2e run in the host e2e (the desktop build) and on the phones
 
-# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside). A viewer type: the app
-# reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin. The type is the app's own, so
-# its identifier is declared to the system (conforming to public.json: a deck is JSON). PowerPoint files are not read or written by the app, so they are
-# not declared. The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
+# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside), and a PowerPoint file. A viewer
+# type: the app reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin; a deck leaves as a
+# `.show` copy or a `.pptx` (File > Export). The `.show` type is the app's own, so its identifier is declared to the system (conforming to
+# public.json: a deck is JSON). The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
 # sheet puts on the file, and a receiver's filter that names another type is not offered the file (scripts/test_documents_manifest.py
 # checks every declaration against the table).
 [[app.documents]]
@@ -634,6 +635,13 @@ extensions = ["show"]
 mime = ["application/vnd.azul.show"]
 uti = "com.azul.azshow.deck"
 uti_conforms_to = ["public.json"]
+
+[[app.documents]]
+name = "PowerPoint presentation"
+role = "viewer"
+extensions = ["pptx"]
+mime = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
+uti = "org.openxmlformats.presentationml.presentation"
 
 [[app]]
 package = "AzTasks"
