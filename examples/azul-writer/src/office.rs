@@ -81,7 +81,7 @@ fn run_in(run: &w::Run) -> RichRun {
         color: color_in(run.color),
         highlight: color_in(run.highlight),
     };
-    let mut out = RichRun::plain(&run.text).with_formats(formats).with_font(font);
+    let mut out = RichRun::plain(run.text.as_str()).with_formats(formats).with_font(font);
     if let Some(link) = run.link.as_deref().filter(|l| !l.is_empty()) {
         out = out.with_link(AzString::from(link));
     }

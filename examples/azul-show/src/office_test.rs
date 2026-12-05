@@ -87,7 +87,7 @@ fn the_themes_inks_and_fonts_are_written_into_every_run() {
     let run = &title.paragraphs[0].runs[0];
     assert_eq!(run.color, Some([0x1f, 0x1f, 0x1f]), "the title ink of the Office theme");
     assert_eq!(run.font.as_deref(), Some("Helvetica Neue"));
-    assert_eq!(run.size, 3000, "60 units are 30 points");
+    assert_eq!(run.size, 4400, "the title of a title slide is 88 units, 44 points");
     assert_eq!(word.slides[1].background, Some([250, 250, 240]));
 }
 
