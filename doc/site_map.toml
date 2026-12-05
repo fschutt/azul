@@ -1,0 +1,233 @@
+# The site map. One list that the navigation, the footer, sitemap.xml and the site search all read.
+#
+# All text in this file is public. Keep each sentence short and keep it to one fact.
+# Do not add prices, dates, hardware numbers or internal names.
+#
+# A product is one tab of the navigation. Its groups and pages fill the flyover under the tab.
+# A page with `planned = true` is listed here but stays out of the navigation, the sitemap and
+# the search until its file exists. Remove the flag in the commit that adds the page: the site
+# build fails when a planned page exists or when a public page is missing.
+#
+# `accent` names a color set in flora.css (`--site-accent-<accent>`).
+# `beta = true` shows the beta banner on every page of the product.
+# `step` is the place of the product on the roadmap page.
+
+[roadmap]
+id = "roadmap"
+title = "Roadmap"
+href = "/roadmap"
+blurb = "The order the products ship in."
+planned = true
+lede = "Azlin is a family of five products. They ship one after the other, in the order below."
+note = "Each product has its own page. The page says what the product is and where it stands."
+news = "We announce a product when it ships. News appears on the blog and in the release notes."
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "workspace"
+name = "Workspace"
+accent = "green"
+status = "beta"
+beta = true
+step = 2
+tagline = "Native apps for everyday work, built on the UI Framework."
+summary = "Office, Video, Calendar, Drive and Mail as native apps. They ship once the apps are stable."
+
+[[product.group]]
+title = "The suite"
+
+[[product.group.page]]
+id = "workspace"
+title = "Overview"
+href = "/"
+blurb = "Azlin Workspace at a glance."
+
+[[product.group.page]]
+id = "workspace-apps"
+title = "Apps"
+href = "/#apps"
+blurb = "Office, Video, Calendar, Drive and Mail."
+
+[[product.group.page]]
+id = "workspace-faq"
+title = "Questions"
+href = "/#faq"
+blurb = "Answers about the suite and the toolkit."
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "ui"
+name = "UI Framework"
+accent = "blue"
+status = "available"
+beta = false
+step = 1
+tagline = "The native GUI toolkit for every language."
+summary = "A native GUI toolkit for many programming languages. It is the base of every other product."
+
+[[product.group]]
+title = "Start"
+
+[[product.group.page]]
+id = "overview"
+title = "Overview"
+href = "/ui/"
+blurb = "What Azul is and how to begin."
+
+[[product.group.page]]
+id = "guide"
+title = "Guide"
+href = "/ui/guide"
+blurb = "Learn Azul chapter by chapter."
+
+[[product.group.page]]
+id = "widgets"
+title = "Widgets"
+href = "/ui/widgets"
+blurb = "Every widget, with code to copy."
+planned = true
+
+[[product.group]]
+title = "Reference"
+
+[[product.group.page]]
+id = "api"
+title = "API"
+href = "/ui/api"
+blurb = "The full reference for every version."
+
+[[product.group.page]]
+id = "reftests"
+title = "Reftests"
+href = "/ui/reftest"
+blurb = "How the engine renders, tested."
+
+[[product.group]]
+title = "Project"
+
+[[product.group.page]]
+id = "releases"
+title = "Releases"
+href = "/ui/releases"
+blurb = "Downloads and release notes."
+
+[[product.group.page]]
+id = "blog"
+title = "Blog"
+href = "/ui/blog"
+blurb = "News and technical posts."
+
+[[product.group.page]]
+id = "donate"
+title = "Donate"
+href = "/ui/donate"
+blurb = "Support the development."
+
+[[product.group.page]]
+id = "code"
+title = "Code"
+href = "https://github.com/fschutt/azul"
+blurb = "The source on GitHub."
+external = true
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "storage-server"
+name = "Storage Server"
+accent = "pink"
+status = "planned"
+beta = true
+step = 3
+tagline = "The server side of Azlin storage, on machines you own."
+summary = "A ready-to-boot image for storage machines, and AzCtl, the app that operates them."
+
+[product.page]
+lede = "The server side of Azlin storage, on machines you own."
+what = [
+    "Storage Server is the backend that holds your data. It comes as a ready-to-boot image for machines you own.",
+    "AzCtl is the operator app. It sets up the machines and shows how they are doing.",
+]
+who = [
+    "Teams that want their files on hardware they control.",
+    "Operators who run storage for a team or a company.",
+    "Developers who build on the Storage SDK.",
+]
+status = "Planned. No part of it is released yet."
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "storage-server"
+title = "Overview"
+href = "/storage-server"
+blurb = "What it is and where it stands."
+planned = true
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "storage-sdk"
+name = "Storage SDK"
+accent = "red"
+status = "planned"
+beta = true
+step = 4
+tagline = "Encrypted backup and sync, as a library."
+summary = "A small library that backs up and syncs files with end-to-end encryption, from many languages."
+
+[product.page]
+lede = "Encrypted backup and sync, as a library."
+what = [
+    "Storage SDK is a small library for syncing and backing up files. It works from many programming languages.",
+    "Your app keeps a folder in step across devices. The data is encrypted before it leaves the device.",
+]
+who = [
+    "App developers who need sync or backup without building it.",
+    "Teams that ship logs, database dumps or caches to a safe place.",
+    "Anyone who runs the Storage Server.",
+]
+status = "Planned. No part of it is released yet."
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "storage-sdk"
+title = "Overview"
+href = "/storage-sdk"
+blurb = "What it is and where it stands."
+planned = true
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "wasm-ci"
+name = "WASM CI"
+accent = "violet"
+status = "planned"
+beta = true
+step = 5
+tagline = "Run your CI on your own devices first."
+summary = "Continuous integration that runs build steps as WebAssembly, on your own devices first."
+
+[product.page]
+lede = "Run your CI on your own devices first."
+what = [
+    "WASM CI runs the steps of a build as WebAssembly. It starts on the machines of your own team.",
+    "Cloud runners are planned as overflow, for the times when your own machines are busy.",
+]
+who = [
+    "Developers who want to keep their code on their own network.",
+    "Teams with desktops and servers that sit idle.",
+    "Anyone who wants the same pipeline to run on any machine.",
+]
+status = "Planned. No part of it is released yet."
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "wasm-ci"
+title = "Overview"
+href = "/wasm-ci"
+blurb = "What it is and where it stands."
+planned = true

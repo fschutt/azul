@@ -2364,6 +2364,29 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
 
+            // The pages of the site map: the sitemap, robots.txt and the search
+            // index are written from it, and the finished tree is held against
+            // it. A public page with no file, or a planned page that already
+            // has one, fails the build here instead of shipping a dead link.
+            let site_map = docgen::site_map::SiteMap::embedded();
+            fs::write(
+                root_dir.join("sitemap.xml"),
+                site_map.sitemap_xml(&docgen::site_map::ui_pages_in(&output_dir)),
+            )?;
+            fs::write(
+                root_dir.join("robots.txt"),
+                docgen::site_map::SiteMap::robots_txt(),
+            )?;
+            fs::write(root_dir.join("site.search.json"), site_map.search_json())?;
+            let problems = site_map.verify_tree(&root_dir);
+            if !problems.is_empty() {
+                anyhow::bail!(
+                    "the site map and the generated site disagree:\n  {}",
+                    problems.join("\n  ")
+                );
+            }
+            println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
+
             println!(
                 "\nWebsite generated successfully in: {}",
                 root_dir.display()
