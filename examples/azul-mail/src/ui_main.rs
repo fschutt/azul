@@ -1060,252 +1060,254 @@ const fn nav_state(collapsed: bool) -> azul::widgets::SidebarState {
 
 /// Runs `action` on the app.
 pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Action) -> Update {
-    with_app(data, |s, app| {
-        match action {
-            Action::NewMail => ui_compose::open_compose(s, info, app, ComposeKind::New),
-            Action::Reply | Action::ReplyAll | Action::Forward => {
-                let kind = match action {
-                    Action::Reply => ComposeKind::Reply,
-                    Action::ReplyAll => ComposeKind::ReplyAll,
-                    _ => ComposeKind::Forward,
-                };
-                if s.open.as_ref().is_some_and(|o| o.view.is_some()) {
-                    ui_compose::open_compose(s, info, app, kind);
-                } else {
-                    s.notice = t("azmail-notice-select-first");
-                }
-            }
-            Action::Delete => delete_messages(s, info, app),
-            Action::Archive => move_to_role(s, info, app, Role::Archive),
-            Action::ShareMessage => ui_share::share_message(s, info),
-            Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
-            Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
-            Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
-            Action::Junk => move_to_role(s, info, app, Role::Spam),
-            Action::Move if can_change_folders(s) => {
-                open_menu_below(info, move_menu(s, &app));
-                return Update::DoNothing;
-            }
-            Action::Move => s.notice = t(READ_ONLY),
-            Action::Done => {
-                let uids = selected_uids(s);
-                mark_read(s, info, app, &uids, true);
-            }
-            // No account shown (none at all, or Local Folders): their Outbox goes out.
-            Action::SendReceive if s.current_account().is_none() => {
-                crate::send_local_outbox(s, info, app);
-            }
-            Action::SendReceive => crate::start_sync(s, info, app),
-            Action::CancelSendReceive => crate::stop_sync(s, info),
-            Action::ToggleRead => {
-                let uids = selected_uids(s);
-                let all_read = uids.iter().all(|uid| {
-                    s.entries
-                        .iter()
-                        .find(|e| e.uid == *uid)
-                        .is_some_and(|e| s.flags.is_read(e))
-                });
-                mark_read(s, info, app, &uids, !all_read);
-            }
-            Action::ToggleFlag => {
-                let uids = selected_uids(s);
-                for uid in &uids {
-                    let flagged = s
-                        .entries
-                        .iter()
-                        .find(|e| e.uid == *uid)
-                        .is_some_and(|e| s.flags.is_flagged(e));
-                    s.flags.flagged.insert(*uid, !flagged);
-                }
-                if !uids.is_empty() {
-                    let flags = s.flags.clone();
-                    crate::save_flags(s, info, app, flags);
-                }
-            }
-            Action::MarkAllRead => {
-                let uids: Vec<u32> = s.entries.iter().map(|e| e.uid).collect();
-                mark_read(s, info, app, &uids, true);
-            }
-            Action::ReverseSort => {
-                s.newest_first = !s.newest_first;
-                s.first_row = 0;
-                s.rebuild_view();
-                remember(s, info, SET_NEWEST_FIRST, s.newest_first);
-            }
-            Action::ToggleNavigation => {
-                s.nav_collapsed = !s.nav_collapsed;
-                s.sidebar = nav_state(s.nav_collapsed);
-                remember_nav(s, info);
-            }
-            Action::ToggleReading => {
-                s.show_reading = !s.show_reading;
-                remember(s, info, SET_READING_PANE, s.show_reading);
-            }
-            Action::ToggleTodo => {
-                s.show_todo = !s.show_todo;
-                remember(s, info, SET_TODO_BAR, s.show_todo);
-            }
-            Action::PlainText => {
-                s.plain_text = !s.plain_text;
-                remember(s, info, SET_PLAIN_TEXT, s.plain_text);
-            }
-            Action::ZoomOut | Action::ZoomIn => {
-                let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
-                let zoom = zoom_by(s.zoom, steps);
-                set_zoom(s, info, zoom);
-            }
-            // File is the ribbon's first tab: clicked while open, it leaves (Outlook 2010).
-            Action::OpenFile if s.backstage.is_some() => leave_backstage(s),
-            Action::OpenFile => s.backstage = Some(ui_backstage::PAGE_INFO),
-            Action::LoadPictures => load_pictures(s, info, &app),
-            Action::AddAccount => ui_account::open_wizard(s, None),
-            Action::AccountSettings => ui_account::open_settings(s),
-            Action::Back => back(s),
-            Action::Print => ui_backstage::print_now(s, info, app),
-            Action::Shortcuts | Action::Options => {
-                // A window of its own, as Outlook 2010's Options dialog; File (or whatever
-                // this window shows) stays behind it. Open already: it shows the category.
-                let category = if action == Action::Shortcuts {
-                    "Shortcuts"
-                } else {
-                    crate::args::APP_CATEGORIES[0]
-                };
-                ui_options::open(s, info, category);
-                return Update::RefreshDomAllWindows;
-            }
-            Action::About => s.about_open = true,
-            Action::Notice(text) => s.notice = t_label(text),
-            Action::NewItemsMenu => {
-                open_menu_below(
-                    info,
-                    vec![
-                        menu_item(&app, "azmail-menu-mail-message", Action::NewMail),
-                        MenuItem::Separator,
-                        greyed_item("azmail-menu-appointment"),
-                        greyed_item("azmail-menu-meeting"),
-                        greyed_item("azmail-menu-contact"),
-                        greyed_item("azmail-menu-task"),
-                    ],
-                );
-                return Update::DoNothing;
-            }
-            Action::MoreRespondMenu => {
-                open_menu_below(
-                    info,
-                    vec![
-                        menu_item(&app, "azmail-cmd-forward", Action::Forward),
-                        greyed_item("azmail-menu-forward-attachment"),
-                        greyed_item("azmail-menu-reply-meeting"),
-                    ],
-                );
-                return Update::DoNothing;
-            }
-            Action::FollowUpMenu => {
-                open_menu_below(info, vec![menu_item(&app, "azmail-menu-flag", Action::ToggleFlag)]);
-                return Update::DoNothing;
-            }
-            Action::FilterMenu => {
-                open_menu_below(
-                    info,
-                    vec![
-                        check_item(&app, "azmail-menu-all-mail", Action::FilterUnread(false), s.scope == 0),
-                        check_item(&app, "azmail-menu-unread", Action::FilterUnread(true), s.scope == 1),
-                    ],
-                );
-                return Update::DoNothing;
-            }
-            Action::SendReceiveGroupsMenu => {
-                open_menu_below(
-                    info,
-                    vec![menu_item(&app, "azmail-menu-all-accounts", Action::SendReceive)],
-                );
-                return Update::DoNothing;
-            }
-            Action::NavigationPaneMenu => {
-                open_menu_below(
-                    info,
-                    vec![
-                        check_item(&app, "azmail-menu-normal", Action::ShowNavigation(true), !s.nav_collapsed),
-                        check_item(&app, "azmail-menu-minimized", Action::ShowNavigation(false), s.nav_collapsed),
-                    ],
-                );
-                return Update::DoNothing;
-            }
-            Action::ReadingPaneMenu => {
-                open_menu_below(
-                    info,
-                    vec![
-                        check_item(&app, "azmail-menu-right", Action::ShowReading(true), s.show_reading),
-                        check_item(&app, "azmail-menu-off", Action::ShowReading(false), !s.show_reading),
-                    ],
-                );
-                return Update::DoNothing;
-            }
-            Action::TodoBarMenu => {
-                open_menu_below(
-                    info,
-                    vec![
-                        check_item(&app, "azmail-menu-normal", Action::ShowTodo(true), s.show_todo),
-                        check_item(&app, "azmail-menu-off", Action::ShowTodo(false), !s.show_todo),
-                    ],
-                );
-                return Update::DoNothing;
-            }
-            Action::FilterUnread(unread) => {
-                s.scope = usize::from(unread);
-                s.first_row = 0;
-                s.rebuild_view();
-            }
-            Action::AddressBook => s.module = 2,
-            Action::ShowProgress => {
-                s.notice = match &s.sync {
-                    SyncState::Running {
-                        status, percent, ..
-                    } => t_args(
-                        "azmail-progress",
-                        &[
-                            ("status", Arg::from(t_label(status))),
-                            ("percent", Arg::from(format!("{percent:.0}"))),
-                        ],
-                    ),
-                    SyncState::Done(text)
-                    | SyncState::Waiting(text)
-                    | SyncState::Stopped(text)
-                    | SyncState::Failed(text) => {
-                        t_args("azmail-progress-last", &[("text", Arg::from(t_label(text)))])
-                    }
-                    SyncState::Idle => t("azmail-nothing-running"),
-                };
-            }
-            Action::FolderProperties => {
-                let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
-                let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-no-folder"));
-                s.notice = t_args(
-                    "azmail-folder-facts",
-                    &[
-                        ("folder", Arg::from(folder)),
-                        ("items", Arg::from(s.entries.len())),
-                        ("unread", Arg::from(unread)),
-                    ],
-                );
-            }
-            Action::ShowNavigation(on) => {
-                s.nav_collapsed = !on;
-                s.sidebar = nav_state(s.nav_collapsed);
-                remember_nav(s, info);
-            }
-            Action::ShowReading(on) => {
-                s.show_reading = on;
-                remember(s, info, SET_READING_PANE, s.show_reading);
-            }
-            Action::ShowTodo(on) => {
-                s.show_todo = on;
-                remember(s, info, SET_TODO_BAR, s.show_todo);
+    with_app(data, |s, app| run_action_in(s, info, app, action)).unwrap_or(Update::DoNothing)
+}
+
+/// Runs `action` on the state of an app, for a caller that holds the state already: the command bar.
+pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, action: Action) -> Update {
+    match action {
+        Action::NewMail => ui_compose::open_compose(s, info, app, ComposeKind::New),
+        Action::Reply | Action::ReplyAll | Action::Forward => {
+            let kind = match action {
+                Action::Reply => ComposeKind::Reply,
+                Action::ReplyAll => ComposeKind::ReplyAll,
+                _ => ComposeKind::Forward,
+            };
+            if s.open.as_ref().is_some_and(|o| o.view.is_some()) {
+                ui_compose::open_compose(s, info, app, kind);
+            } else {
+                s.notice = t("azmail-notice-select-first");
             }
         }
-        Update::RefreshDom
-    })
-    .unwrap_or(Update::DoNothing)
+        Action::Delete => delete_messages(s, info, app),
+        Action::Archive => move_to_role(s, info, app, Role::Archive),
+        Action::ShareMessage => ui_share::share_message(s, info),
+        Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
+        Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
+        Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
+        Action::Junk => move_to_role(s, info, app, Role::Spam),
+        Action::Move if can_change_folders(s) => {
+            open_menu_below(info, move_menu(s, &app));
+            return Update::DoNothing;
+        }
+        Action::Move => s.notice = t(READ_ONLY),
+        Action::Done => {
+            let uids = selected_uids(s);
+            mark_read(s, info, app, &uids, true);
+        }
+        // No account shown (none at all, or Local Folders): their Outbox goes out.
+        Action::SendReceive if s.current_account().is_none() => {
+            crate::send_local_outbox(s, info, app);
+        }
+        Action::SendReceive => crate::start_sync(s, info, app),
+        Action::CancelSendReceive => crate::stop_sync(s, info),
+        Action::ToggleRead => {
+            let uids = selected_uids(s);
+            let all_read = uids.iter().all(|uid| {
+                s.entries
+                    .iter()
+                    .find(|e| e.uid == *uid)
+                    .is_some_and(|e| s.flags.is_read(e))
+            });
+            mark_read(s, info, app, &uids, !all_read);
+        }
+        Action::ToggleFlag => {
+            let uids = selected_uids(s);
+            for uid in &uids {
+                let flagged = s
+                    .entries
+                    .iter()
+                    .find(|e| e.uid == *uid)
+                    .is_some_and(|e| s.flags.is_flagged(e));
+                s.flags.flagged.insert(*uid, !flagged);
+            }
+            if !uids.is_empty() {
+                let flags = s.flags.clone();
+                crate::save_flags(s, info, app, flags);
+            }
+        }
+        Action::MarkAllRead => {
+            let uids: Vec<u32> = s.entries.iter().map(|e| e.uid).collect();
+            mark_read(s, info, app, &uids, true);
+        }
+        Action::ReverseSort => {
+            s.newest_first = !s.newest_first;
+            s.first_row = 0;
+            s.rebuild_view();
+            remember(s, info, SET_NEWEST_FIRST, s.newest_first);
+        }
+        Action::ToggleNavigation => {
+            s.nav_collapsed = !s.nav_collapsed;
+            s.sidebar = nav_state(s.nav_collapsed);
+            remember_nav(s, info);
+        }
+        Action::ToggleReading => {
+            s.show_reading = !s.show_reading;
+            remember(s, info, SET_READING_PANE, s.show_reading);
+        }
+        Action::ToggleTodo => {
+            s.show_todo = !s.show_todo;
+            remember(s, info, SET_TODO_BAR, s.show_todo);
+        }
+        Action::PlainText => {
+            s.plain_text = !s.plain_text;
+            remember(s, info, SET_PLAIN_TEXT, s.plain_text);
+        }
+        Action::ZoomOut | Action::ZoomIn => {
+            let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
+            let zoom = zoom_by(s.zoom, steps);
+            set_zoom(s, info, zoom);
+        }
+        // File is the ribbon's first tab: clicked while open, it leaves (Outlook 2010).
+        Action::OpenFile if s.backstage.is_some() => leave_backstage(s),
+        Action::OpenFile => s.backstage = Some(ui_backstage::PAGE_INFO),
+        Action::LoadPictures => load_pictures(s, info, &app),
+        Action::AddAccount => ui_account::open_wizard(s, None),
+        Action::AccountSettings => ui_account::open_settings(s),
+        Action::Back => back(s),
+        Action::Print => ui_backstage::print_now(s, info, app),
+        Action::Shortcuts | Action::Options => {
+            // A window of its own, as Outlook 2010's Options dialog; File (or whatever
+            // this window shows) stays behind it. Open already: it shows the category.
+            let category = if action == Action::Shortcuts {
+                "Shortcuts"
+            } else {
+                crate::args::APP_CATEGORIES[0]
+            };
+            ui_options::open(s, info, category);
+            return Update::RefreshDomAllWindows;
+        }
+        Action::About => s.about_open = true,
+        Action::Notice(text) => s.notice = t_label(text),
+        Action::NewItemsMenu => {
+            open_menu_below(
+                info,
+                vec![
+                    menu_item(&app, "azmail-menu-mail-message", Action::NewMail),
+                    MenuItem::Separator,
+                    greyed_item("azmail-menu-appointment"),
+                    greyed_item("azmail-menu-meeting"),
+                    greyed_item("azmail-menu-contact"),
+                    greyed_item("azmail-menu-task"),
+                ],
+            );
+            return Update::DoNothing;
+        }
+        Action::MoreRespondMenu => {
+            open_menu_below(
+                info,
+                vec![
+                    menu_item(&app, "azmail-cmd-forward", Action::Forward),
+                    greyed_item("azmail-menu-forward-attachment"),
+                    greyed_item("azmail-menu-reply-meeting"),
+                ],
+            );
+            return Update::DoNothing;
+        }
+        Action::FollowUpMenu => {
+            open_menu_below(info, vec![menu_item(&app, "azmail-menu-flag", Action::ToggleFlag)]);
+            return Update::DoNothing;
+        }
+        Action::FilterMenu => {
+            open_menu_below(
+                info,
+                vec![
+                    check_item(&app, "azmail-menu-all-mail", Action::FilterUnread(false), s.scope == 0),
+                    check_item(&app, "azmail-menu-unread", Action::FilterUnread(true), s.scope == 1),
+                ],
+            );
+            return Update::DoNothing;
+        }
+        Action::SendReceiveGroupsMenu => {
+            open_menu_below(
+                info,
+                vec![menu_item(&app, "azmail-menu-all-accounts", Action::SendReceive)],
+            );
+            return Update::DoNothing;
+        }
+        Action::NavigationPaneMenu => {
+            open_menu_below(
+                info,
+                vec![
+                    check_item(&app, "azmail-menu-normal", Action::ShowNavigation(true), !s.nav_collapsed),
+                    check_item(&app, "azmail-menu-minimized", Action::ShowNavigation(false), s.nav_collapsed),
+                ],
+            );
+            return Update::DoNothing;
+        }
+        Action::ReadingPaneMenu => {
+            open_menu_below(
+                info,
+                vec![
+                    check_item(&app, "azmail-menu-right", Action::ShowReading(true), s.show_reading),
+                    check_item(&app, "azmail-menu-off", Action::ShowReading(false), !s.show_reading),
+                ],
+            );
+            return Update::DoNothing;
+        }
+        Action::TodoBarMenu => {
+            open_menu_below(
+                info,
+                vec![
+                    check_item(&app, "azmail-menu-normal", Action::ShowTodo(true), s.show_todo),
+                    check_item(&app, "azmail-menu-off", Action::ShowTodo(false), !s.show_todo),
+                ],
+            );
+            return Update::DoNothing;
+        }
+        Action::FilterUnread(unread) => {
+            s.scope = usize::from(unread);
+            s.first_row = 0;
+            s.rebuild_view();
+        }
+        Action::AddressBook => s.module = 2,
+        Action::ShowProgress => {
+            s.notice = match &s.sync {
+                SyncState::Running {
+                    status, percent, ..
+                } => t_args(
+                    "azmail-progress",
+                    &[
+                        ("status", Arg::from(t_label(status))),
+                        ("percent", Arg::from(format!("{percent:.0}"))),
+                    ],
+                ),
+                SyncState::Done(text)
+                | SyncState::Waiting(text)
+                | SyncState::Stopped(text)
+                | SyncState::Failed(text) => {
+                    t_args("azmail-progress-last", &[("text", Arg::from(t_label(text)))])
+                }
+                SyncState::Idle => t("azmail-nothing-running"),
+            };
+        }
+        Action::FolderProperties => {
+            let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
+            let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-no-folder"));
+            s.notice = t_args(
+                "azmail-folder-facts",
+                &[
+                    ("folder", Arg::from(folder)),
+                    ("items", Arg::from(s.entries.len())),
+                    ("unread", Arg::from(unread)),
+                ],
+            );
+        }
+        Action::ShowNavigation(on) => {
+            s.nav_collapsed = !on;
+            s.sidebar = nav_state(s.nav_collapsed);
+            remember_nav(s, info);
+        }
+        Action::ShowReading(on) => {
+            s.show_reading = on;
+            remember(s, info, SET_READING_PANE, s.show_reading);
+        }
+        Action::ShowTodo(on) => {
+            s.show_todo = on;
+            remember(s, info, SET_TODO_BAR, s.show_todo);
+        }
+    }
+    Update::RefreshDom
 }
 
 // ==== Menus (a ribbon button's ▾) ====
