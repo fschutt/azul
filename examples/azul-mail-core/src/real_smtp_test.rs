@@ -1,6 +1,7 @@
 //! Signed-in submission against a real SMTP server: aiosmtpd, started by
 //! `scripts/ci/mail_server_job.sh` (the variables it writes are `AZMAIL_REAL_*`). Every test is
-//! ignored on its own: nothing listens on a developer's computer; the job runs them with `--ignored`.
+//! ignored unless the cargo feature `real-server` is on: nothing listens on a developer's computer; the job runs
+//! them with `--features real-server`.
 //! The server keeps each mail it takes as `<n>.eml` with its envelope in `<n>.json`.
 
 use std::path::PathBuf;
@@ -79,13 +80,19 @@ fn taken(port_var: &str, security: SubmitSecurity, starttls: bool) {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_mail_goes_through_starttls_and_a_sign_in() {
     taken("AZMAIL_REAL_SMTP_STARTTLS_PORT", SubmitSecurity::StartTls, true);
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_mail_goes_through_tls_from_the_first_byte_and_a_sign_in() {
     taken("AZMAIL_REAL_SMTP_TLS_PORT", SubmitSecurity::ImplicitTls, false);
     // The port speaks TLS and nothing else: a connection in the clear gets nothing.
@@ -104,7 +111,10 @@ fn a_mail_goes_through_tls_from_the_first_byte_and_a_sign_in() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_wrong_password_waits_for_the_user_and_hands_nothing_over() {
     let before = kept().len();
     for (port, security) in [
@@ -123,7 +133,10 @@ fn a_wrong_password_waits_for_the_user_and_hands_nothing_over() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_certificate_nobody_trusts_is_no_connection() {
     for (port, security) in [
         ("AZMAIL_REAL_SMTP_STARTTLS_PORT", SubmitSecurity::StartTls),
@@ -140,7 +153,10 @@ fn a_certificate_nobody_trusts_is_no_connection() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_refused_recipient_is_rejected_and_the_others_are_taken() {
     let outcomes = submit(
         &target(
