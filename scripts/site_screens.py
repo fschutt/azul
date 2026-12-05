@@ -9,6 +9,9 @@
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
     site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
 
+A scene may have a `key` (a stable word for a feature section of a page: unique on its platform, kept in screens.json) and
+`strip = false` (the picture is for a feature section only: the front strip of the app leaves it out).
+
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
                        for example docs,sheets/desktop,present/mobile-2. SITE_SCREENS_ONLY is the same.
@@ -68,7 +71,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "steps", "args", "open", "theme", "mode"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "theme", "mode"}
 APP_KEYS = {"package", "slug", "name", "sample", "prelude_mobile", "prelude_desktop", "scene"}
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
@@ -149,6 +152,7 @@ def load(path=SCENES):
                 elif step["op"] in FORBIDDEN_OPS:
                     errors.append("%s: %s has the step %s, the scenario takes the picture" % (where, key, step["op"]))
         counts = {p: 0 for p in PLATFORMS}
+        seen_keys = set()
         for scene in app.get("scene", []):
             platform = scene.get("platform")
             if platform not in PLATFORMS:
@@ -163,6 +167,14 @@ def load(path=SCENES):
             for key in ("name", "alt"):
                 if not scene.get(key):
                     errors.append("%s needs a %s" % (at, key))
+            if "key" in scene:
+                if not isinstance(scene["key"], str) or not SLUG.match(scene["key"]):
+                    errors.append("%s: the key %r is not lowercase words joined by dashes" % (at, scene["key"]))
+                elif (platform, scene["key"]) in seen_keys:
+                    errors.append("%s: the key %s is used twice on %s" % (at, scene["key"], platform))
+                seen_keys.add((platform, scene.get("key")))
+            if not isinstance(scene.get("strip", True), bool):
+                errors.append("%s: strip is true or false" % at)
             for step in scene.get("steps", []):
                 if not isinstance(step, dict) or "op" not in step:
                     errors.append("%s: a step is a table with an op" % at)
@@ -177,6 +189,7 @@ def load(path=SCENES):
             spec = platforms.get(platform, {})
             scene["id"] = sid
             scene["file"] = sid + ".webp"
+            scene["strip"] = scene.get("strip", True)
             # The window, and the picture: the window without the bands of its preset (the status bar and the gesture bar
             # are the system's, the engine leaves them empty). The page shows the picture at its size in points.
             scene["scale"] = spec.get("scale", 1)
@@ -537,11 +550,12 @@ def shots_of(shots, app, scene):
 
 def manifest_entry(scene, size):
     """The line of screens.json for one scene and the bytes of its picture."""
-    return {
+    entry = {
         "id": scene["id"],
         "platform": scene["platform"],
         "name": scene["name"],
         "alt": scene["alt"],
+        "strip": scene["strip"],
         "file": scene["file"],
         "width": scene["width"],
         "height": scene["height"],
@@ -550,6 +564,9 @@ def manifest_entry(scene, size):
         "pixel_height": scene["pixel_height"],
         "bytes": size,
     }
+    if "key" in scene:
+        entry["key"] = scene["key"]
+    return entry
 
 
 def write_manifest(app, folder):
@@ -672,6 +689,8 @@ def cmd_check(m, out, only=None):
             size = path.stat().st_size
             app_bytes += size
             if entry is not None:
+                if "key" in entry and "key" not in scene:
+                    errors.append("%s: screens.json has the key %r, the data has none" % (who, entry["key"]))
                 for key, want in manifest_entry(scene, size).items():
                     if key == "bytes":
                         if entry.get(key) != size:

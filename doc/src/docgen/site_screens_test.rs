@@ -47,6 +47,8 @@ alt = "A document with its sidebar."
 platform = "desktop"
 name = "Insert"
 alt = "The Insert tab."
+key = "insert-tab"
+strip = false
 "#;
 
 /// A lossy WebP of 16 x 8 pixels, made by cwebp.
@@ -76,7 +78,7 @@ fn manifest() -> String {
    "width": 412, "height": 843, "scale": 2, "pixel_width": 824, "pixel_height": 1686, "bytes": 800},
   {"id": "desktop-1", "platform": "desktop", "name": "Document", "alt": "A document with its sidebar.", "file": "desktop-1.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 900},
-  {"id": "desktop-2", "platform": "desktop", "name": "Insert", "alt": "The Insert tab.", "file": "desktop-2.webp",
+  {"id": "desktop-2", "platform": "desktop", "name": "Insert", "alt": "The Insert tab.", "key": "insert-tab", "strip": false, "file": "desktop-2.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 700}
  ]
 }"#
@@ -174,6 +176,30 @@ fn a_fit_folder_loads_in_the_order_of_the_manifest() {
 
 fn problems_of(dir: &Path) -> String {
     check_against(SMALL, dir).expect_err("not fit").join("\n")
+}
+
+#[test]
+fn the_strip_leaves_out_a_picture_made_for_a_feature_section() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(root.path());
+    let app = check_against(SMALL, &dir).expect("fit");
+    let strip: Vec<&str> = app.strip_screens().map(|s| s.id.as_str()).collect();
+    assert_eq!(strip, ["mobile-1", "desktop-1"]);
+    assert_eq!(app.by_key(Platform::Desktop, "insert-tab").map(|s| s.id.as_str()), Some("desktop-2"));
+    assert_eq!(app.by_key(Platform::Mobile, "insert-tab"), None, "a key belongs to its platform");
+    assert_eq!(app.by_key(Platform::Desktop, "nothing"), None);
+}
+
+#[test]
+fn a_key_or_a_strip_flag_that_differs_from_the_data_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(root.path());
+    fs::write(dir.join("screens.json"), manifest().replace("\"key\": \"insert-tab\", ", "")).unwrap();
+    let p = problems_of(&dir);
+    assert!(p.contains("docs desktop-2 (Insert): the key or the strip flag differs from the data"), "{p}");
+    fs::write(dir.join("screens.json"), manifest().replace("\"strip\": false", "\"strip\": true")).unwrap();
+    let p = problems_of(&dir);
+    assert!(p.contains("docs desktop-2 (Insert): the key or the strip flag differs from the data"), "{p}");
 }
 
 #[test]

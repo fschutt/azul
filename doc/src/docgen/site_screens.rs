@@ -7,6 +7,7 @@
 //!
 //! The pages read the same files. A page never names an image by hand. It asks for the screens of
 //! an app and gets them in order: the phone screens first, then the desktop screens.
+//! A feature section asks for a screen by its key. A screen with `strip` false is not in the strip.
 //! [`Screen::width`] and [`Screen::height`] are the CSS size of a picture. The file has
 //! [`Screen::scale`] times as many pixels, so the picture stays sharp on a dense display.
 //!
@@ -64,6 +65,13 @@ pub struct Screen {
     pub name: String,
     /// The alt text of the image.
     pub alt: String,
+    /// A stable word for a feature section of a page, such as `chart`. It is unique on its platform.
+    /// A screen has none unless a page asks for it by name.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Whether the strip of the app shows the picture. A picture made only for a feature section says `false`.
+    #[serde(default = "yes")]
+    pub strip: bool,
     /// The file in the folder of the app.
     pub file: String,
     /// The CSS width of the picture, in px.
@@ -75,6 +83,10 @@ pub struct Screen {
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub bytes: u64,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The screens of one app.
@@ -100,6 +112,18 @@ impl AppScreens {
     /// The desktop screens, in order.
     pub fn desktop(&self) -> impl Iterator<Item = &Screen> {
         self.screens.iter().filter(|s| s.platform == Platform::Desktop)
+    }
+
+    /// The screens of the strip, in order: the phone screens, then the desktop screens.
+    pub fn strip_screens(&self) -> impl Iterator<Item = &Screen> {
+        self.screens.iter().filter(|s| s.strip)
+    }
+
+    /// The screen of a platform with a key, for a feature section.
+    pub fn by_key(&self, platform: Platform, key: &str) -> Option<&Screen> {
+        self.screens
+            .iter()
+            .find(|s| s.platform == platform && s.key.as_deref() == Some(key))
     }
 
     /// The URL of a screen's image on the site, root-relative: `/apps/docs/mobile-1.webp`.
@@ -161,6 +185,10 @@ struct SceneData {
     platform: Platform,
     name: String,
     alt: String,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default = "yes")]
+    strip: bool,
 }
 
 fn data(text: &str) -> Result<Data, String> {
@@ -269,6 +297,9 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
         }
         if screen.name != scene.name || screen.alt != scene.alt || screen.alt.trim().is_empty() {
             problems.push(format!("{who}: the name or the alt text differs from the data"));
+        }
+        if screen.key != scene.key || screen.strip != scene.strip {
+            problems.push(format!("{who}: the key or the strip flag differs from the data"));
         }
         if screen.file != format!("{}.webp", screen.id) {
             problems.push(format!("{who}: the file is {}, not {}.webp", screen.file, screen.id));
