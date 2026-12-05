@@ -397,23 +397,27 @@ impl ClusterFlags {
         Self(bits)
     }
 
-    /// [`Self::classify`] for the cluster that starts at byte `start` of `item_text`. A cluster that
-    /// does not begin a grapheme of the whole text (UAX #29) is a continuation, though its own text
-    /// begins one: the emoji after a zero-width joiner, the second regional indicator of a flag and
-    /// the vowel of a Hangul syllable. The text of the cluster alone cannot say, the text before it can.
+    /// These flags for the cluster that starts at byte `start` of `item_text`, with the continuation
+    /// bit set when the cluster does not begin a grapheme of the whole text (UAX #29), though its
+    /// own text begins one: the emoji after a zero-width joiner, the second regional indicator of a
+    /// flag and the vowel of a Hangul syllable. The text of the cluster alone cannot say, the text
+    /// before it can.
     #[must_use]
-    pub fn classify_in(item_text: &str, start: usize, cluster_text: &str) -> Self {
-        let flags = Self::classify(cluster_text);
-        if flags.has(Self::GRAPHEME_CONTINUATION) || start == 0 || cluster_text.is_ascii() {
-            return flags;
+    pub fn with_grapheme_context(self, item_text: &str, start: usize, cluster_text: &str) -> Self {
+        if self.has(Self::GRAPHEME_CONTINUATION)
+            || start == 0
+            || start >= item_text.len()
+            || cluster_text.is_ascii()
+        {
+            return self;
         }
         let begins_a_grapheme = unicode_segmentation::GraphemeCursor::new(start, item_text.len(), true)
             .is_boundary(item_text, 0)
             .unwrap_or(true);
         if begins_a_grapheme {
-            flags
+            self
         } else {
-            Self(flags.0 | Self::GRAPHEME_CONTINUATION)
+            Self(self.0 | Self::GRAPHEME_CONTINUATION)
         }
     }
 
@@ -485,6 +489,16 @@ pub struct ShapedCluster {
 }
 
 impl ShapedCluster {
+    /// Sets the text of the item the cluster slices, once its offset is the item's, and settles
+    /// whether the cluster continues the grapheme before it in that text.
+    pub fn stamp_source_text(&mut self, item_text: Arc<str>) {
+        let start = self.source_cluster_id.start_byte_in_run as usize;
+        let flags = self.flags;
+        self.source_text = item_text;
+        let cluster_text = self.text();
+        self.flags = flags.with_grapheme_context(&self.source_text, start, cluster_text);
+    }
+
     /// The cluster's source text: the `source_byte_len`-long slice of the
     /// shared item text at `start_byte_in_run`. Replaces the deleted
     /// per-cluster `String` (§3.2 step 3c); T1 pins slice==shaped-text.
