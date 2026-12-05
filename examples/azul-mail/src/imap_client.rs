@@ -389,7 +389,11 @@ impl MailSource for ImapSource {
             .collect())
     }
 
-    fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
+    fn all_flags(&mut self, exists: u32) -> Result<Option<UidFlags>, SyncError> {
+        // An empty folder has no message to ask about (and a server may not like the question).
+        if exists == 0 {
+            return Ok(Some(Vec::new()));
+        }
         let fetches = self
             .session
             .uid_fetch("1:*", "(UID FLAGS)")

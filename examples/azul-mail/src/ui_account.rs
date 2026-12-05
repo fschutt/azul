@@ -256,7 +256,7 @@ pub(crate) fn open_wizard(s: &mut MailApp, prefill: Option<AccountForm>) {
     let mut form = prefill.unwrap_or_default();
     // An Azlin account's empty token server field stands for the one this run was told.
     form.token_default = s.endpoints.token_url.clone().unwrap_or_default();
-    let mut editor = AccountEditor::create(form, false, SendSettings::default());
+    let mut editor = AccountEditor::create(form, false, crate::sending::start_settings());
     editor.return_to = s.backstage.map(|_| ui_backstage::PAGE_INFO);
     s.editor = Some(editor);
     s.backstage = Some(ui_backstage::PAGE_ADD_ACCOUNT);
@@ -426,6 +426,7 @@ fn save(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
             editor.error = error;
         }
         Ok((account, settings, editing)) => {
+            let settings = crate::sending::settings_for(account.is_azlin(), settings);
             editor.error.clear();
             editor.saving = true;
             crate::spawn_io(

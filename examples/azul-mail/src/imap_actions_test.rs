@@ -143,7 +143,7 @@ impl MailSource for Server {
             .collect())
     }
 
-    fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
+    fn all_flags(&mut self, _exists: u32) -> Result<Option<UidFlags>, SyncError> {
         let folder = &self.folders[&self.open];
         Ok(Some(
             folder

@@ -19,6 +19,32 @@ use crate::{
 /// The port the form proposes for an SMTP server (submission with STARTTLS).
 pub const SUBMISSION_PORT: u16 = 587;
 
+/// The sending settings a new account starts with. An IMAP account sends through its own outgoing
+/// server, signed in with the credentials it reads mail with: that is what every mail client does,
+/// and what works from a home connection (direct delivery needs an open port 25 and a DKIM key in
+/// the sender's DNS; Account Settings, Sending, switches to it). An Azlin account's mail does not
+/// go through an outgoing server.
+#[must_use]
+pub fn start_settings() -> SendSettings {
+    SendSettings {
+        route: SendRoute::Submission,
+        ..SendSettings::default()
+    }
+}
+
+/// `settings` for the account saved: an Azlin account has no outgoing server to sign in to, so a
+/// new one keeps the direct route whatever the starting settings said.
+#[must_use]
+pub fn settings_for(azlin: bool, settings: SendSettings) -> SendSettings {
+    if azlin && settings.route == SendRoute::Submission {
+        return SendSettings {
+            route: SendRoute::Direct,
+            ..settings
+        };
+    }
+    settings
+}
+
 /// The page's route choices, in the order it shows them ([`SendingForm::route_index`]).
 /// Keys of the resources: the page says them in the window's language.
 pub const ROUTE_CHOICES: [&str; 3] = [
@@ -244,6 +270,24 @@ mod tests {
         assert!(form.starttls);
         assert_eq!(form.apply(&SendSettings::default()), Ok(SendSettings::default()));
         assert_eq!(describe(&SendSettings::default()), "Direct delivery");
+    }
+
+    /// RED before: a new account sent by direct delivery to the recipients' servers: from a home
+    /// connection that goes nowhere (port 25 is closed, and the sender's DNS has no DKIM key).
+    #[test]
+    fn a_new_imap_account_sends_through_its_own_server_and_an_azlin_one_does_not() {
+        assert_eq!(start_settings().route, SendRoute::Submission);
+        assert_eq!(settings_for(false, start_settings()).route, SendRoute::Submission);
+        assert_eq!(settings_for(true, start_settings()).route, SendRoute::Direct);
+        let relay = SendSettings {
+            route: SendRoute::Smtp {
+                host: String::from("localhost"),
+                port: 2525,
+            },
+            ..SendSettings::default()
+        };
+        assert_eq!(settings_for(true, relay.clone()), relay, "a route chosen stays");
+        assert!(SendingForm::from_settings(&start_settings()).submission, "the form shows it");
     }
 
     #[test]

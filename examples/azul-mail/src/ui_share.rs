@@ -226,6 +226,26 @@ pub(crate) fn share_message(s: &mut MailApp, info: &mut CallbackInfo) {
     };
 }
 
+/// A desktop's Save as: the `index`-th attachment of the open message in a file the user names
+/// (a phone has the share sheet's "Save to Files": `FileDialog::save_bytes` answers false there).
+pub(crate) fn save_attachment(s: &mut MailApp, index: usize) {
+    let Some((_, _, bytes)) = open_message_bytes(s) else {
+        s.notice = t("azmail-notice-select-first");
+        return;
+    };
+    s.notice = match attachment_offer(&bytes, index) {
+        Ok(offer) => {
+            let name = offer.name.clone();
+            if azul::dialog::FileDialog::save_bytes(offer.name.as_str(), offer.mime.as_str(), offer.bytes) {
+                t_args("azmail-notice-attachment-saved", &[("name", Arg::from(name))])
+            } else {
+                t("azmail-notice-attachment-not-saved")
+            }
+        }
+        Err(refusal) => refusal_notice(&refusal),
+    };
+}
+
 /// Share (or, with `open_with`, open in another app) the `index`-th attachment of the open message.
 pub(crate) fn share_attachment(s: &mut MailApp, info: &mut CallbackInfo, index: usize, open_with: bool) {
     let Some((uid, _, bytes)) = open_message_bytes(s) else {

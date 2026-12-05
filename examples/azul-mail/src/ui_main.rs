@@ -431,6 +431,8 @@ pub(crate) enum Action {
     ShareAttachment(usize),
     /// The open message's n-th attachment offered only to the apps that can open it.
     OpenAttachment(usize),
+    /// The open message's n-th attachment in a file the user names (a desktop's Save as).
+    SaveAttachment(usize),
     /// Into Junk E-mail, the spam folder (Azlin accounts).
     Junk,
     /// The menu of the folders to move into (Azlin accounts).
@@ -985,6 +987,7 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::ShareMessage => ui_share::share_message(s, info),
             Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
             Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
+            Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
             Action::Junk => move_to_role(s, info, app, Role::Spam),
             Action::Move if can_change_folders(s) => {
                 open_menu_below(info, move_menu(s, &app));

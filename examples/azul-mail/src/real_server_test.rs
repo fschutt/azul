@@ -116,8 +116,8 @@ fn entry(store: &MailStore, folder: &str, subject: &str) -> IndexEntry {
 /// The server's flags of `uid` in the folder `server_name`, asked on a session of its own.
 fn server_flags(user: &str, server_name: &str, uid: u32) -> Vec<String> {
     let mut source = connect(user);
-    source.select(server_name).unwrap();
-    let all = source.all_flags().unwrap().expect("the server lists flags");
+    let exists = source.select(server_name).unwrap().exists;
+    let all = source.all_flags(exists).unwrap().expect("the server lists flags");
     source.logout();
     all.into_iter()
         .find(|(u, _)| *u == uid)

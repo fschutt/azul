@@ -92,9 +92,10 @@ pub trait MailSource {
         self.select(server_name)
     }
 
-    /// The UID and the flags of every message of the selected folder. `None`: this source cannot
-    /// tell, and the sync does not look for changes of flags or for messages that are gone.
-    fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
+    /// The UID and the flags of every message of the selected folder, which holds `exists`
+    /// messages. `None`: this source cannot tell, and the sync does not look for changes of flags
+    /// or for messages that are gone.
+    fn all_flags(&mut self, _exists: u32) -> Result<Option<UidFlags>, SyncError> {
         Ok(None)
     }
 
@@ -729,14 +730,9 @@ fn reconcile_folder(
     report: &mut FolderReport,
 ) -> Result<bool, SyncError> {
     let floor = crate::send::LOCAL_UID_FLOOR;
-    let mut server: HashMap<u32, Vec<String>> = if selected.exists == 0 {
-        // Nothing to ask: every message the index has is gone.
-        HashMap::new()
-    } else {
-        match source.all_flags()? {
-            Some(listed) => listed.into_iter().collect(),
-            None => return Ok(false),
-        }
+    let mut server: HashMap<u32, Vec<String>> = match source.all_flags(selected.exists)? {
+        Some(listed) => listed.into_iter().collect(),
+        None => return Ok(false),
     };
     let mut changed = false;
 
@@ -1060,7 +1056,7 @@ mod tests {
             self.select(name)
         }
 
-        fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
+        fn all_flags(&mut self, _exists: u32) -> Result<Option<UidFlags>, SyncError> {
             let Some(state) = &self.flags else {
                 return Ok(None);
             };

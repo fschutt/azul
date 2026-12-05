@@ -136,6 +136,21 @@ namespace inbox {{
     return conf
 
 
+def wait_login(user, seconds=30):
+    """Waits until `user` can sign in (the auth service starts a moment after the listeners)."""
+    end = time.time() + seconds
+    while True:
+        try:
+            imap = imaplib.IMAP4('127.0.0.1', IMAP_PLAIN)
+            imap.login(user, PASSWORD)
+            imap.logout()
+            return
+        except (imaplib.IMAP4.error, OSError) as e:
+            if time.time() > end:
+                raise SystemExit('%s cannot sign in: %s' % (user, e))
+            time.sleep(1)
+
+
 def file_mail(user, folders, items):
     """Creates `folders` and files `items` (folder, flags, date, bytes) in the user's mailbox."""
     imap = imaplib.IMAP4('127.0.0.1', IMAP_PLAIN)
@@ -158,12 +173,22 @@ def main():
     args = ap.parse_args()
     work = os.path.abspath(args.dir)
     os.makedirs(work, exist_ok=True)
+    # mktemp makes a folder only its owner can enter; Dovecot's login and auth processes run as
+    # users of their own and must read the users file and the certificate in it.
+    os.chmod(work, 0o755)
     cert, key, dh = certificate(work)
     conf = dovecot_conf(work, cert, key, dh)
-    # Dovecot's master must start as root; its processes run as this user (mail_uid).
-    run(['sudo', 'dovecot', '-c', conf])
+    # Dovecot's master must start as root; its processes run as this user (mail_uid). Its output goes to
+    # a file: a daemon that held the pipe of this script's output open would keep the CI step from ending.
+    started = os.path.join(work, 'dovecot-start.log')
+    with open(started, 'w') as log:
+        code = subprocess.call(['sudo', 'dovecot', '-c', conf], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    print(open(started).read(), end='')
+    if code != 0:
+        raise SystemExit('dovecot did not start (exit %d)' % code)
     wait_port(IMAP_PLAIN)
     wait_port(IMAP_TLS)
+    wait_login('t01')
 
     small = mail_fixture.messages()
     for user in FULL:
@@ -177,7 +202,8 @@ def main():
     smtp = subprocess.Popen(
         [sys.executable, os.path.join(HERE, 'smtp_test_server.py'), '--out', out, '--cert', cert, '--key', key,
          '--user', 't01', '--password', PASSWORD, '--starttls-port', str(SMTP_STARTTLS), '--tls-port', str(SMTP_TLS)],
-        stdout=open(os.path.join(work, 'smtp.log'), 'w'), stderr=subprocess.STDOUT)
+        stdin=subprocess.DEVNULL, stdout=open(os.path.join(work, 'smtp.log'), 'w'), stderr=subprocess.STDOUT,
+        start_new_session=True)
     wait_port(SMTP_STARTTLS)
     wait_port(SMTP_TLS)
     with open(os.path.join(work, 'smtp.pid'), 'w') as f:

@@ -590,3 +590,6 @@ azmail-imap-hold-refused = { $count ->
    *[other] Der Server hat { $count } Nachrichten, die Sie haben, nicht mehr; sie blieben in ihren Ordnern, weil { $why }: ein späteres Senden/Empfangen, das sie datieren kann, nimmt sie aus den Ordnern.
  }
 azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenommen: { $why }
+azmail-cmd-save-attachment = Speichern unter...
+azmail-notice-attachment-saved = „{ $name }“ gespeichert.
+azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.

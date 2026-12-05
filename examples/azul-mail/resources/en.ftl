@@ -590,3 +590,6 @@ azmail-imap-hold-refused = { $count ->
    *[other] The server no longer has { $count } messages you have, and they were left in their folders because { $why }: a later Send/Receive that can date them takes them out of the folders.
  }
 azmail-imap-problem = The server did not take a change in { $folder }: { $why }
+azmail-cmd-save-attachment = Save as...
+azmail-notice-attachment-saved = Saved { $name }.
+azmail-notice-attachment-not-saved = The attachment was not saved.

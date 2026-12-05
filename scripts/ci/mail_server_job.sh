@@ -13,6 +13,12 @@
 # "=== steps" line says which. The mail in the fixture is made up (example.org, example.net).
 set +e
 work="$(mktemp -d)"
+# The servers are daemons: stopped when the job ends, whatever way it ends.
+stop_servers() {
+  sudo dovecot stop -c "$work/dovecot.conf" >/dev/null 2>&1
+  [ -f "$work/smtp.pid" ] && kill "$(cat "$work/smtp.pid")" 2>/dev/null
+}
+trap stop_servers EXIT
 core=1 smtp=1 unit=1 imap=1 setup=1
 
 echo "##### servers"
@@ -23,7 +29,7 @@ python3 -m pip install --quiet --user aiosmtpd
 python3 scripts/ci/mail_server_setup.py --dir "$work"
 setup=$?
 if [ "$setup" -ne 0 ]; then
-  echo "=== the servers did not start"; tail -40 "$work/dovecot.log" 2>/dev/null; tail -20 "$work/smtp.log" 2>/dev/null
+  echo "=== the servers did not start"; sudo tail -60 "$work/dovecot.log" 2>/dev/null; tail -20 "$work/smtp.log" 2>/dev/null
   echo "=== steps: servers $setup, the rest skipped"
   exit 1
 fi
@@ -31,20 +37,21 @@ fi
 . "$work/env.sh"
 
 echo "##### core: unit tests, then submission against aiosmtpd"
-cargo test -p azul-mail-core --lib 2>&1 | grep -E "^test result|FAILED|panicked|^error|failed" | head -30
+cargo test -p azul-mail-core --lib --no-run 2>&1 | tail -3
+timeout 600 cargo test -p azul-mail-core --lib 2>&1 | grep -E "^test result|FAILED|panicked|^error|failed" | head -30
 core=${PIPESTATUS[0]}
-cargo test -p azul-mail-core --lib real_smtp_test -- --ignored --test-threads 1 --nocapture 2>&1 | tail -60
+timeout 600 cargo test -p azul-mail-core --lib real_smtp_test -- --ignored --test-threads 1 --nocapture 2>&1 | tail -60
 smtp=${PIPESTATUS[0]}
 
 export MAIL_WORK="$work"
 echo "##### AzMail over the stub: unit tests of the sync, the actions, the clock; then IMAP against Dovecot"
 bash scripts/ci/api_stub_check.sh AzMail --no-clippy AzMail \
-  --then 'cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: listing:: mailto l10n_tests > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; cargo test -p AzMail --lib real_server_test -- --ignored --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
+  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: listing:: mailto l10n_tests > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; timeout 900 cargo test -p AzMail --lib real_server_test -- --ignored --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
 unit=$(cat "$work/unit.exit" 2>/dev/null || echo 1)
 imap=$(cat "$work/imap.exit" 2>/dev/null || echo 1)
 
 echo "##### server logs (the end)"
-tail -30 "$work/dovecot.log" 2>/dev/null
+sudo tail -30 "$work/dovecot.log" 2>/dev/null
 tail -10 "$work/smtp.log" 2>/dev/null
 echo "=== steps: servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap"
 [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ]
