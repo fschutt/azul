@@ -294,6 +294,19 @@ kit-update-failed = The update could not be started: { $reason }
 kit-update-no-manager = AzInstallManager was not found. Close the app and open AzInstallManager to finish the update.
 
 ## A file that arrives (azul_appkit::arrive): why it was refused
+kit-bar-field = Search or command
+kit-bar-placeholder = { $scope }, or type / for commands
+kit-bar-commands = Commands
+kit-bar-no-command = No command /{ $name }
+kit-bar-no-matches = No matches
+kit-bar-previous = Previous match
+kit-bar-next = Next match
+kit-bar-announce-commands = { $count ->
+    [one] 1 command
+   *[other] { $count } commands
+ }
+kit-bar-help-title = List the commands
+kit-bar-shortcuts-title = Show the keyboard shortcuts
 kit-arrive-too-large = { $name } is too large ({ $size } MiB; the limit is { $limit } MiB)
 kit-arrive-not-text = { $name } is not a text file
 kit-arrive-missing = { $name } does not exist any more

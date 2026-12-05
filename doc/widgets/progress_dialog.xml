@@ -1,0 +1,8 @@
+<widget class="ProgressDialog">
+  <field name="title" value="Copying 12 files"/>
+  <field name="percent" value="42"/>
+  <field name="text" value="Copying files to the backup drive."/>
+  <field name="detail" value="report.docx"/>
+  <field name="indeterminate"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

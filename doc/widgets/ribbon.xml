@@ -1,0 +1,36 @@
+<widget class="Ribbon" stage="520x0">
+  <field name="tabs">
+    <widgets:ribbon-tab label="Home">
+      <widgets:ribbon-group label="Clipboard"/>
+      <widgets:ribbon-group label="Font"/>
+      <widgets:ribbon-group label="Paragraph"/>
+    </widgets:ribbon-tab>
+    <widgets:ribbon-tab label="Insert">
+      <widgets:ribbon-group label="Tables"/>
+      <widgets:ribbon-group label="Illustrations"/>
+    </widgets:ribbon-tab>
+    <widgets:ribbon-tab label="View">
+      <widgets:ribbon-group label="Zoom"/>
+      <widgets:ribbon-group label="Window"/>
+    </widgets:ribbon-tab>
+  </field>
+  <field name="active_tab"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="available_width"/>
+  <field name="tab_style"/>
+  <field name="flip"/>
+  <field name="content_inset"/>
+  <field name="content_toggle"/>
+  <field name="button_face"/>
+  <field name="labels"/>
+  <field name="app_button">
+    <widgets:ribbon-app-button label="File"/>
+  </field>
+  <field name="tabs_in_titlebar"/>
+  <field name="reveal"/>
+  <field name="strip_end">
+    <p>Share</p>
+  </field>
+  <field name="style"/>
+  <field name="behavior"/>
+</widget>

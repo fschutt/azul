@@ -1,0 +1,5 @@
+<widget class="ToastStack" stage="420x140">
+  <field name="bottom_inset" value="16"/>
+  <field name="max_visible" value="2"/>
+  <blank reason="It shows the toasts that app code adds, so with none it draws nothing."/>
+</widget>

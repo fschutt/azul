@@ -48,6 +48,9 @@ rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
 webpki-roots = "1.0"
 
 [features]
+# The tests against a real mail server (Dovecot, aiosmtpd: scripts/ci/mail_server_job.sh), which a person with those
+# servers switches on: `cargo test --features real-server`. Without it they are ignored, and say why.
+real-server = []
 # "We always encrypt and compress" (AzMail and the bridge turn it on through their own
 # `encryption`; they depend on this crate without its defaults).
 default = ["encryption"]

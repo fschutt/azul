@@ -1,0 +1,6 @@
+<widget class="LevelMeter" stage="320x0">
+  <field name="level" value="82"/>
+  <field name="accessibility_name" value="Microphone level"/>
+  <field name="orientation"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

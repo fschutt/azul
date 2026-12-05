@@ -647,6 +647,46 @@ fn component_tag(raw: &str) -> Option<(&str, &str)> {
     Some((library, name))
 }
 
+/// What the children of a widget instance fill: the expression of each field, and the indices
+/// of the children used.
+#[derive(Default)]
+struct ChildValues {
+    exprs: BTreeMap<String, Expr>,
+    /// More instances for a struct field: the setter is called once more for each.
+    extras: BTreeMap<String, Vec<Expr>>,
+    consumed: Vec<usize>,
+}
+
+/// The api.json class of the instance `el` when it is a widget that builds a value, not a
+/// `Dom` (a constructor call without a finishing method).
+fn value_class(reg: &Registry<'_>, el: &XmlNode) -> Option<String> {
+    let (library, name) = component_tag(el.node_type.as_str())?;
+    let def = reg.components.map.get(library, name)?;
+    match &def.codegen {
+        ComponentCodegen::Call(call) if call.finish.as_str().is_empty() => {
+            Some(call.class.as_str().to_string())
+        }
+        _ => None,
+    }
+}
+
+/// What a field the children left empty takes: no `Dom` is an empty div, no items an empty list.
+fn empty_child_value(f: &ComponentDataField) -> Option<Expr> {
+    match &f.field_type {
+        ComponentFieldType::StyledDom => Some(dom_call("create_div", Vec::new())),
+        ComponentFieldType::VecType(item) => match item.as_ref() {
+            ComponentFieldType::StyledDom => Some(Expr::vec("DomVec", "Dom", Vec::new())),
+            ComponentFieldType::StructRef(elem) => Some(Expr::vec(
+                &format!("{}Vec", elem.as_str()),
+                elem.as_str(),
+                Vec::new(),
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The value of a data-model field `f` as the instance's text `raw` says,
 /// typed by the field (a `Call` codegen passes typed arguments).
 fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr {
@@ -672,15 +712,66 @@ fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr
         ),
         ComponentFieldType::F32 => r.parse::<f32>().map_or_else(|_| default_value(f), Expr::f32),
         ComponentFieldType::F64 => r.parse::<f64>().map_or_else(|_| default_value(f), Expr::f64),
+        ComponentFieldType::ColorU => Expr::call("ColorU", "from_str", vec![Expr::str(r)]),
+        ComponentFieldType::EnumRef(name) => enum_value(name.as_str(), r),
+        ComponentFieldType::VecType(item) if matches!(item.as_ref(), ComponentFieldType::String) => {
+            text_list(raw)
+        }
+        ComponentFieldType::VecType(item) if matches!(item.as_ref(), ComponentFieldType::F32) => {
+            number_list(raw)
+        }
         other => Expr::unsupported(&format!(
-            "a {other} value for `{}` (only text, bool and number fields are passed)",
+            "a {other} value for `{}` (only text, bool, number, enum and text list fields are \
+             passed)",
             f.name.as_str()
         )),
     }
 }
 
+/// A variant of an enum without payload, by its api.json type name.
+fn enum_value(ty: &str, variant: &str) -> Expr {
+    Expr::unit(ty, EnumShape::CLike, variant)
+}
+
+/// The items of a text list field: `a|b|c`, each item trimmed, empty items dropped.
+fn text_list(raw: &str) -> Expr {
+    let items = raw
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Expr::str)
+        .collect();
+    Expr::vec("StringVec", "String", items)
+}
+
+/// The items of a number list field: `0.1|0.5|0.3`; an item that is no number is dropped.
+fn number_list(raw: &str) -> Expr {
+    let items = raw
+        .split('|')
+        .filter_map(|s| s.trim().parse::<f32>().ok())
+        .map(Expr::f32)
+        .collect();
+    Expr::vec("F32Vec", "f32", items)
+}
+
 /// A field's default as a typed value.
 fn default_value(f: &ComponentDataField) -> Expr {
+    if let OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s)) = &f.default_value {
+        match &f.field_type {
+            ComponentFieldType::EnumRef(name) => return enum_value(name.as_str(), s.as_str().trim()),
+            ComponentFieldType::VecType(item)
+                if matches!(item.as_ref(), ComponentFieldType::String) =>
+            {
+                return text_list(s.as_str());
+            }
+            ComponentFieldType::VecType(item)
+                if matches!(item.as_ref(), ComponentFieldType::F32) =>
+            {
+                return number_list(s.as_str());
+            }
+            _ => {}
+        }
+    }
     match &f.default_value {
         OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s)) => Expr::str(s.as_str()),
         OptionComponentDefaultValue::Some(ComponentDefaultValue::Bool(b)) => Expr::Bool(*b),
@@ -873,6 +964,24 @@ fn child_matcher(parent: &CssMatcher, idx: usize, len: usize) -> CssMatcher {
 fn split_words(v: Option<&AzString>) -> Vec<String> {
     v.map(|s| s.as_str().split_whitespace().map(ToString::to_string).collect())
         .unwrap_or_default()
+}
+
+/// The children of `node` the fields of its component did not take: the text is left out when
+/// the component used it.
+fn children_left<'a>(
+    node: &'a XmlNode,
+    consumed: &[usize],
+    text_used: bool,
+) -> Vec<&'a XmlNodeChild> {
+    node.children
+        .as_ref()
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| {
+            !consumed.contains(i) && (!text_used || !matches!(c, XmlNodeChild::Text(_)))
+        })
+        .map(|(_, c)| c)
+        .collect()
 }
 
 impl Lower<'_, '_> {
@@ -1072,13 +1181,21 @@ impl Lower<'_, '_> {
             return dom_call("create_div", Vec::new());
         };
         let text = node_direct_text(node);
+        // The children of the instance a widget takes into its fields (a slot, the items of a
+        // list): they are not appended to the Dom as children.
+        let mut consumed: Vec<usize> = Vec::new();
         let (mut e, text_used) = match &def.codegen {
             ComponentCodegen::Element => {
                 return self
                     .html_element(node, name, &normalize_casing(name), matcher, depth, in_pre)
                     .unwrap_or_else(|| dom_call("create_div", Vec::new()));
             }
-            ComponentCodegen::Call(call) => self.widget(call, def, node, &text),
+            ComponentCodegen::Call(call) => {
+                let (e, text_used, taken) =
+                    self.widget(reg, call, def, node, &text, &matcher, depth, in_pre);
+                consumed = taken;
+                (e, text_used)
+            }
             ComponentCodegen::RenderFunction => {
                 let Some(d) = reg.define(def) else {
                     self.note(format!(
@@ -1152,12 +1269,7 @@ impl Lower<'_, '_> {
 
         // The instance's children are appended to what the component builds.
         if depth < MAX_XML_NESTING_DEPTH {
-            let kids: Vec<&XmlNodeChild> = node
-                .children
-                .as_ref()
-                .iter()
-                .filter(|c| !(text_used && matches!(c, XmlNodeChild::Text(_))))
-                .collect();
+            let kids = children_left(node, &consumed, text_used);
             for c in self.children(&kids, &matcher, depth + 1, in_pre) {
                 e = with(e, "with_child", vec![c]);
             }
@@ -1167,16 +1279,31 @@ impl Lower<'_, '_> {
 
     /// Emits a widget constructor call (`ComponentCodegen::Call`) with typed arguments,
     /// field setters, and the finishing method.
+    ///
+    /// Besides the attributes, the children of the instance fill the fields that are not text:
+    /// a `Dom` field takes `<slot name="field">..</slot>` (or all the other children when it is
+    /// the only one), a list field takes the instances of its item widget, a struct field takes
+    /// the instance of that struct. Returns the expression, whether the text of the instance was
+    /// used, and the indices of the children the fields took.
+    #[allow(clippy::too_many_arguments)]
     fn widget(
         &self,
+        reg: &Registry<'_>,
         call: &ComponentCallCodegen,
         def: &ComponentDef,
         node: &XmlNode,
         text: &str,
-    ) -> (Expr, bool) {
+        matcher: &CssMatcher,
+        depth: usize,
+        in_pre: bool,
+    ) -> (Expr, bool, Vec<usize>) {
         let class = call.class.as_str();
         let mut text_used = false;
+        let taken = self.child_values(reg, def, node, matcher, depth, in_pre);
         let mut value = |field: &str| -> Expr {
+            if let Some(e) = taken.exprs.get(field) {
+                return e.clone();
+            }
             let raw = match node.attributes.get_key(field) {
                 Some(v) => Some(v.as_str().to_string()),
                 None if field == "text" && !text.is_empty() => {
@@ -1187,7 +1314,7 @@ impl Lower<'_, '_> {
             };
             match (def.data_model.get_field(field), raw) {
                 (Some(f), Some(r)) => typed_value(self, f, &r),
-                (Some(f), None) => default_value(f),
+                (Some(f), None) => empty_child_value(f).unwrap_or_else(|| default_value(f)),
                 (None, Some(r)) => self.text(&r),
                 (None, None) => Expr::str(""),
             }
@@ -1196,14 +1323,237 @@ impl Lower<'_, '_> {
         let mut e = Expr::call(class, call.constructor.as_str(), args);
         for setter in call.setters.as_ref() {
             let field = setter.key.as_str();
-            if node.attributes.get_key(field).is_some() {
+            if node.attributes.get_key(field).is_some() || taken.exprs.contains_key(field) {
                 e = Expr::method(e, class, setter.value.as_str(), vec![value(field)]);
+                for more in taken.extras.get(field).into_iter().flatten() {
+                    e = Expr::method(e, class, setter.value.as_str(), vec![more.clone()]);
+                }
             }
         }
         if !call.finish.as_str().is_empty() {
             e = Expr::method(e, class, call.finish.as_str(), Vec::new());
         }
-        (e, text_used)
+        (e, text_used, taken.consumed)
+    }
+
+    /// The fields of `def` that take instances of other widgets: the items of a list field, the
+    /// value of a struct field. A `<slot name="field">` holds them when two fields take the same
+    /// kind of instance; otherwise they are direct children.
+    #[allow(clippy::too_many_arguments)]
+    fn instance_fields(
+        &self,
+        reg: &Registry<'_>,
+        def: &ComponentDef,
+        children: &[XmlNodeChild],
+        matcher: &CssMatcher,
+        depth: usize,
+        in_pre: bool,
+        out: &mut ChildValues,
+    ) {
+        let fields = def.data_model.fields.as_ref();
+        for (field_index, f) in fields.iter().enumerate() {
+            let (class, many) = match &f.field_type {
+                ComponentFieldType::VecType(item) => match item.as_ref() {
+                    ComponentFieldType::StructRef(elem) => (elem.as_str(), true),
+                    _ => continue,
+                },
+                ComponentFieldType::StructRef(class) => (class.as_str(), false),
+                _ => continue,
+            };
+            // A later field of the same kind (a root, then its children) leaves the instances
+            // after the first one to that field.
+            let leaves_rest = !many
+                && fields[field_index + 1..].iter().any(|g| {
+                    matches!(&g.field_type, ComponentFieldType::StructRef(c) if c.as_str() == class)
+                });
+            let slot = children.iter().enumerate().find_map(|(i, c)| match c {
+                XmlNodeChild::Element(el)
+                    if el.node_type.as_str() == "slot"
+                        && el.attributes.get_key("name").map(AzString::as_str)
+                            == Some(f.name.as_str())
+                        && !out.consumed.contains(&i) =>
+                {
+                    Some((i, el))
+                }
+                _ => None,
+            });
+            let (scope, base): (&[XmlNodeChild], Option<usize>) = match slot {
+                Some((i, el)) => (el.children.as_ref(), Some(i)),
+                None => (children, None),
+            };
+            let mut items = Vec::new();
+            let mut used = Vec::new();
+            for (i, c) in scope.iter().enumerate() {
+                let XmlNodeChild::Element(el) = c else {
+                    continue;
+                };
+                // A direct child may already belong to another field.
+                if base.is_none() && out.consumed.contains(&i) {
+                    continue;
+                }
+                if value_class(reg, el).as_deref() == Some(class) {
+                    items.push(self.value_instance(reg, el, matcher, depth + 1, in_pre));
+                    used.push(i);
+                }
+            }
+            if items.is_empty() {
+                continue;
+            }
+            if leaves_rest && base.is_none() {
+                items.truncate(1);
+                used.truncate(1);
+            }
+            match base {
+                Some(slot_index) => out.consumed.push(slot_index),
+                None => out.consumed.extend(used),
+            }
+            let expr = if many {
+                Expr::vec(&format!("{class}Vec"), class, items)
+            } else {
+                let first = items.remove(0);
+                if !items.is_empty() {
+                    out.extras.insert(f.name.as_str().to_string(), items);
+                }
+                first
+            };
+            out.exprs.insert(f.name.as_str().to_string(), expr);
+        }
+    }
+
+    /// The fields of widget `def` the children of `node` fill: see [`Self::widget`].
+    fn child_values(
+        &self,
+        reg: &Registry<'_>,
+        def: &ComponentDef,
+        node: &XmlNode,
+        matcher: &CssMatcher,
+        depth: usize,
+        in_pre: bool,
+    ) -> ChildValues {
+        let mut out = ChildValues::default();
+        if depth >= MAX_XML_NESTING_DEPTH {
+            return out;
+        }
+        let children = node.children.as_ref();
+        let fields = def.data_model.fields.as_ref();
+        // Instances of other widgets: the items of a list field, the value of a struct field.
+        self.instance_fields(reg, def, children, matcher, depth, in_pre, &mut out);
+        // The `Dom` fields (slots).
+        let slots: Vec<&ComponentDataField> = fields
+            .iter()
+            .filter(|f| matches!(f.field_type, ComponentFieldType::StyledDom))
+            .collect();
+        for f in &slots {
+            for (i, c) in children.iter().enumerate() {
+                let XmlNodeChild::Element(el) = c else {
+                    continue;
+                };
+                if el.node_type.as_str() == "slot"
+                    && el.attributes.get_key("name").map(AzString::as_str) == Some(f.name.as_str())
+                    && !out.consumed.contains(&i)
+                {
+                    let content: Vec<&XmlNodeChild> = el.children.as_ref().iter().collect();
+                    out.exprs.insert(
+                        f.name.as_str().to_string(),
+                        self.slot_dom(&content, matcher, depth, in_pre),
+                    );
+                    out.consumed.push(i);
+                    break;
+                }
+            }
+        }
+        // A list of `Dom`: one item per child that is left, the only such field.
+        let dom_lists: Vec<&ComponentDataField> = fields
+            .iter()
+            .filter(|f| match &f.field_type {
+                ComponentFieldType::VecType(item) => {
+                    matches!(item.as_ref(), ComponentFieldType::StyledDom)
+                }
+                _ => false,
+            })
+            .collect();
+        if let [list] = dom_lists.as_slice() {
+            let rest: Vec<(usize, &XmlNodeChild)> = children
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| {
+                    !out.consumed.contains(i) && matches!(c, XmlNodeChild::Element(_))
+                })
+                .collect();
+            let items: Vec<Expr> = rest
+                .iter()
+                .filter_map(|(_, c)| self.children(&[*c], matcher, depth + 1, in_pre).pop())
+                .collect();
+            if !items.is_empty() {
+                out.exprs.insert(
+                    list.name.as_str().to_string(),
+                    Expr::vec("DomVec", "Dom", items),
+                );
+                out.consumed.extend(rest.iter().map(|(i, _)| *i));
+            }
+        }
+        // The only `Dom` field takes what the others left.
+        if let [only] = slots.as_slice() {
+            if !out.exprs.contains_key(only.name.as_str()) {
+                let rest: Vec<(usize, &XmlNodeChild)> = children
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !out.consumed.contains(i))
+                    .collect();
+                if rest.iter().any(|(_, c)| matches!(c, XmlNodeChild::Element(_))) {
+                    let content: Vec<&XmlNodeChild> = rest.iter().map(|(_, c)| *c).collect();
+                    out.exprs.insert(
+                        only.name.as_str().to_string(),
+                        self.slot_dom(&content, matcher, depth, in_pre),
+                    );
+                    out.consumed.extend(rest.iter().map(|(i, _)| *i));
+                }
+            }
+        }
+        out
+    }
+
+    /// The `Dom` of the children of a slot: nothing is an empty div, one child is itself, more
+    /// are the children of a div.
+    fn slot_dom(
+        &self,
+        content: &[&XmlNodeChild],
+        matcher: &CssMatcher,
+        depth: usize,
+        in_pre: bool,
+    ) -> Expr {
+        let mut kids = self.children(content, matcher, depth + 1, in_pre);
+        match kids.len() {
+            0 => dom_call("create_div", Vec::new()),
+            1 => kids.remove(0),
+            _ => kids
+                .into_iter()
+                .fold(dom_call("create_div", Vec::new()), |acc, c| {
+                    with(acc, "with_child", vec![c])
+                }),
+        }
+    }
+
+    /// The value an instance of a widget without a `Dom` (an item of a list) builds.
+    fn value_instance(
+        &self,
+        reg: &Registry<'_>,
+        el: &XmlNode,
+        matcher: &CssMatcher,
+        depth: usize,
+        in_pre: bool,
+    ) -> Expr {
+        let Some((library, name)) = component_tag(el.node_type.as_str()) else {
+            return Expr::unsupported("an item that is no component instance");
+        };
+        let Some(def) = reg.components.map.get(library, name) else {
+            return Expr::unsupported(&format!("the missing component `{library}:{name}`"));
+        };
+        let ComponentCodegen::Call(call) = &def.codegen else {
+            return Expr::unsupported(&format!("`{library}:{name}` is no widget"));
+        };
+        let text = node_direct_text(el);
+        self.widget(reg, call, def, el, &text, matcher, depth, in_pre).0
     }
 
     /// `kids`: the children to emit. Structural selectors (`:first-child`,
