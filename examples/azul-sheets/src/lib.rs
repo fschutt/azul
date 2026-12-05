@@ -52,6 +52,7 @@ pub mod refs;
 pub mod sample;
 pub mod storage;
 mod ui_chart;
+mod ui_commands;
 mod ui_frame;
 mod ui_pane;
 mod ui_sheet;
@@ -3409,15 +3410,27 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
             }
         }
         (Field::Rename, _) => s.renaming = None,
-        // Enter finds the next match of what was typed; the other keys are the line's own
-        (Field::Search, Some(VirtualKeyCode::Return)) => {
-            let needle = s.find.clone();
-            if !needle.is_empty() {
+        // Enter runs a command (`/bold`) or finds the next match of what was typed; the other keys are the line's own
+        (Field::Search, Some(VirtualKeyCode::Return)) => match azul_appkit::command_line_rules::parse(&s.find) {
+            azul_appkit::command_line_rules::Line::Empty => {}
+            azul_appkit::command_line_rules::Line::Command { name, .. } => {
+                let found = azul_appkit::command_line_rules::resolve(name, &ui_commands::COMMANDS);
+                match found.and_then(|(spec, _)| ui_commands::action_of(spec.tag)) {
+                    Some(action) => {
+                        // the command is done: the line is empty again
+                        s.find.clear();
+                        act(info, app, s, action);
+                    }
+                    None => s.message = t_args("azsheets-unknown-command", &[("name", Arg::from(name))]),
+                }
+            }
+            azul_appkit::command_line_rules::Line::Search(needle) => {
+                let needle = needle.to_string();
                 let from = s.active();
                 let opts = s.find_opts;
                 send(info, app, s, Command::Find { from, needle, opts }, Pending::Find, Post::None);
             }
-        }
+        },
         (Field::Search, _) => {}
     });
     text_return(update)

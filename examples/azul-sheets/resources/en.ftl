@@ -344,3 +344,4 @@ azsheets-not-editing = Nothing is being edited
 azsheets-search-placeholder = Search the sheet
 azsheets-search-name = Search the sheet
 azsheets-quick-function = Insert function
+azsheets-unknown-command = There is no command "/{ $name }".
