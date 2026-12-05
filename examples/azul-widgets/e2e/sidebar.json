@@ -1425,7 +1425,7 @@
       },
       {
         "op": "click",
-        "text": "Paragraph"
+        "selector": ".__azul-native-sidebar-tools-title:nth-child(3)"
       },
       {
         "op": "wait_settled",
@@ -1452,7 +1452,7 @@
       },
       {
         "op": "click",
-        "text": "Paragraph"
+        "selector": ".__azul-native-sidebar-tools-title:nth-child(3)"
       },
       {
         "op": "wait_settled",
