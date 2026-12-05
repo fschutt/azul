@@ -63,8 +63,8 @@ export async function storeSignup(env, signup, cap, now = new Date()) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
-    // Workers do not know redirect "error". "manual" hands a redirect back as a 3xx answer, which fails
-    // the check below, and the token is never sent to another address.
+    // Workers do not know the redirect mode "error". "manual" returns a redirect as a 3xx answer.
+    // That answer fails the check below, so the token never reaches another address.
     redirect: "manual",
     signal: AbortSignal.timeout(Number.parseInt(env.DB_TIMEOUT_MS, 10) || DEFAULT_TIMEOUT_MS),
   });

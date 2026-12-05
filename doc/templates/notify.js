@@ -178,8 +178,8 @@
     });
   }
 
-  // Tab past the last field, or back from the first, leaves the popover. The popover can sit far from
-  // the button in the page, so focus goes back to the button and the next Tab continues from there.
+  // Tab past the last field, or back from the first, leaves the popover. The popover may sit far
+  // from the button in the page. Focus returns to the button, and the next Tab goes on from there.
   function leavesPopover(event) {
     var fields = pop.querySelectorAll('input:not([tabindex="-1"]):not([type="hidden"]), select, button:not([disabled])');
     var edge = event.shiftKey ? fields[0] : fields[fields.length - 1];

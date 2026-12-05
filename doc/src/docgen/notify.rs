@@ -1,11 +1,11 @@
 //! The "Get notified" form: the markup, the texts and the files it needs.
 //!
-//! One function renders the form for its three places: the popover of the beta banner, the end of a
-//! blog post and the form page `/notify.html`. The behavior is in `templates/notify.js`. The script
-//! carries no text. Every text is below, so the form has one list of words.
+//! One function renders the form for its three places. These are the popover of the beta banner,
+//! the end of a blog post and the form page `/notify.html`. The behavior is in `templates/notify.js`.
+//! The script carries no text. Every text is below, so the form has one list of words.
 //!
-//! `doc/notify.toml` holds the settings: the address of the Worker, the version of the consent text
-//! and the page that explains what happens to an address.
+//! `doc/notify.toml` holds the settings. These are the address of the Worker, the version of the
+//! consent text and the page that explains what happens to an address.
 
 use std::path::Path;
 
