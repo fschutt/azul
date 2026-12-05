@@ -2,15 +2,15 @@
 //!
 //! ```text
 //! +------------------------------------+------+
-//! | ada@example.org / Inbox            |[Re]  |  a small line for the context
-//! | Offer for Q4                  [pen]|  [Fw]|  one big line: the open message's subject
-//! | [ Search Inbox ........... ]       |[Ar]  |  (the folder's name while none is open),
+//! | ada@example.org / Inbox - 1 of 16  |[Re]  |  row 1: a small line for the place
+//! | Offer for Q4                  [pen]|  [Fw]|  row 2: one big line, the open message's subject
+//! | [/ search ................. ]      |[Ar]  |  (the folder's name while none is open),
 //! +------------------------------------+[De]--+  the pen writes a new message
 //! ```
 //!
 //! At the right are the four commands used most, two over two: Reply, Forward, Archive, Delete.
-//! At the bottom of the band is the search of the folder. A line that starts with "/" is a command
-//! (`mail_commands`), not a search.
+//! Row 3 is the shared search and command bar (`ui_bar`): text searches the folder, a line that
+//! starts with "/" is a command (`mail_commands`).
 //!
 //! The sync and the unread mail are the rail's status slot, so nothing under the list says them
 //! again. What the last command had to say ([`notice`]) is one quiet line over the list while it
@@ -20,20 +20,17 @@
 //! every tab, and the chevron folds it away with the others.
 
 use azul::{
-    callbacks::{TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, ToolbarOnEventCallbackType},
-    dom::VirtualKeyCode,
+    callbacks::ToolbarOnEventCallbackType,
     prelude::*,
     str::String as AzString,
-    widgets::{OnTextInputReturn, TextInput, TextInputState, TextInputValid, Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
+    widgets::{Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
 };
-use azul_appkit::l10n::{label, t_args, Arg};
-
-use crate::mail_commands::{self, Line, Outcome};
+use azul_appkit::{command_bar, l10n::label};
 
 use crate::{
-    ids, ui_location,
+    ui_location,
     ui_main::{self, Action},
-    with_app, MailApp,
+    MailApp,
 };
 
 /// The ids of the tools, what a `ToolbarEvent` carries back.
@@ -75,8 +72,9 @@ pub(crate) fn with_position(context: &str, position: Option<(usize, usize)>) -> 
     }
 }
 
-/// The band: the context line, the big line with its pen, the search and the four commands.
-pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
+/// The band: the context line, the big line with its pen, the bar and the four commands. `width` is
+/// the width the ribbon is laid out in, px: the bar's popup is as wide as it.
+pub(crate) fn band(s: &MailApp, app: &RefAny, width: f32) -> Dom {
     let position = s
         .open
         .as_ref()
@@ -107,13 +105,10 @@ pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: row; align-items: center; min-width: 0px;")
         .with_child(line)
         .with_child(pen);
-    let search = TextInput::create_search()
-        .with_text(s.line.as_str())
-        .with_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
-        .with_on_text_input(app.clone(), on_search as TextInputOnTextInputCallbackType)
-        .with_on_virtual_key_down(app.clone(), on_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom()
-        .with_id(ids::SEARCH);
+    // the bar's root grows; in a row of its own it grows along the band, not down it
+    let search = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-shrink: 0; min-width: 0px;")
+        .with_child(command_bar::command_bar::<MailApp>(app, s, width));
     let left = Dom::create_div()
         .with_css("display: flex; flex-direction: column; justify-content: space-between; flex-grow: 1; min-width: 0px;")
         .with_child(context)
@@ -169,72 +164,6 @@ extern "C" fn on_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEv
     match action_of(event.id.as_str()) {
         Some(action) => ui_main::run_action(&mut data, &mut info, action),
         None => Update::DoNothing,
-    }
-}
-
-/// The part of what the line holds that searches the folder: the text of a search, nothing for a
-/// command or an empty line.
-#[must_use]
-pub(crate) fn search_of(line: &str) -> String {
-    match mail_commands::parse(line) {
-        Line::Search(text) => text.to_string(),
-        Line::Empty | Line::Command { .. } => String::new(),
-    }
-}
-
-/// The line changed: the folder is searched with the part that is a search, from its top, and a
-/// "/" command waits for Enter.
-extern "C" fn on_search(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let line = state.get_text().as_str().to_string();
-    let update = with_app(&mut data, |s, _| {
-        let search = search_of(&line);
-        s.line = line;
-        if s.search != search {
-            s.search = search;
-            s.first_row = 0;
-            s.selection = azul::widgets::ListSelection::create();
-            s.rebuild_view();
-        }
-        Update::RefreshDom
-    })
-    .unwrap_or(Update::DoNothing);
-    OnTextInputReturn {
-        update,
-        valid: TextInputValid::Yes,
-    }
-}
-
-/// Enter in the line runs the "/" command it holds, on the open message; an unknown name says so.
-extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    let enter = matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter));
-    let line = state.get_text().as_str().to_string();
-    let Line::Command { name, .. } = mail_commands::parse(&line) else {
-        return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
-    };
-    if !enter || name.is_empty() {
-        return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
-    }
-    info.stop_propagation();
-    let Some((command, _arguments)) = mail_commands::resolve(name) else {
-        let update = with_app(&mut data, |s, _| {
-            s.notice = t_args("azmail-command-unknown", &[("name", Arg::from(name))]);
-            Update::RefreshDom
-        })
-        .unwrap_or(Update::DoNothing);
-        return OnTextInputReturn { update, valid: TextInputValid::Yes };
-    };
-    // the line is spent: the command runs on the open message
-    let _ = with_app(&mut data, |s, _| {
-        s.line.clear();
-        s.search.clear();
-    });
-    let update = match command.outcome {
-        Outcome::Do(action) => ui_main::run_action(&mut data, &mut info, action),
-    };
-    OnTextInputReturn {
-        update: if matches!(update, Update::DoNothing) { Update::RefreshDom } else { update },
-        valid: TextInputValid::Yes,
     }
 }
 

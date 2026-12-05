@@ -80,6 +80,7 @@ pub mod imap_actions;
 pub mod imap_client;
 pub mod listing;
 mod mail_commands;
+mod ui_bar;
 pub mod pictures;
 pub mod sample;
 pub(crate) mod sample_showcase;
@@ -299,9 +300,9 @@ pub(crate) struct MailApp {
     pub(crate) sync: SyncState,
     /// A line for the user in the status bar (a saved setting, a refused action).
     pub(crate) notice: String,
-    /// What the phone's search line holds as typed: a search of the folder, or a "/" command
-    /// (`mail_commands`); `search` is the part of it that filters the list.
-    pub(crate) line: String,
+    /// The shared search and command bar of the Home band (`ui_bar`): what it holds as typed, its
+    /// popup and its history. `search` is the part of the text that filters the list.
+    pub(crate) bar: azul_appkit::command_bar::BarState,
     /// The Azlin accounts on a banned drive (ban contract v1), by account id: the banner over
     /// the account, and no sending from it.
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
@@ -542,7 +543,7 @@ impl MailApp {
             editor: None,
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
-            line: String::new(),
+            bar: azul_appkit::command_bar::BarState::default(),
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
             composes: Vec::new(),

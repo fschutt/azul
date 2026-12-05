@@ -57,7 +57,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#__azmail_search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "assert_not_exists",

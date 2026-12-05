@@ -1576,7 +1576,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
     let home = if strip.phone {
         RibbonTab::create(label("azmail-tab-home"))
             .with_icon("home")
-            .with_location(crate::ui_phone_home::band(s, app))
+            .with_location(crate::ui_phone_home::band(s, app, strip.width))
     } else {
         home
     };
@@ -2120,7 +2120,7 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
 
 /// Shows message `uid` in the Preview WITHOUT marking it read (the phone's list was scrolled and the
 /// message is at its top edge): its pictures and its download, as a tap has them.
-fn follow_top(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
+pub(crate) fn follow_top(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
     stop_pictures(s, info);
     s.peek_message(uid);
     show_own_pictures(s, info, app);

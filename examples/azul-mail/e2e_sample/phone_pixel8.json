@@ -62,7 +62,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azmail_search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "assert_exists",
@@ -1399,7 +1399,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azmail_search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "click",
@@ -1476,6 +1476,274 @@
       {
         "op": "wait_settled",
         "timeout_ms": 8000
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_a_slash_in_the_bar_is_a_command",
+    "description": "A leading slash switches the bar to commands: the popup lists them, Enter runs the one named and closes the popup.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "selector": "#__azbar_input"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "text_input",
+        "text": "/"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azbar_list"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "reply all"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "archive"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a slash switches the bar to commands: the popup lists them with their icons"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "text_input",
+        "text": "flag"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT the name is typed: the popup lists the one command"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azbar_list"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Enter ran the command and closed the popup"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_the_bar_searches_the_folder",
+    "description": "Text typed in the bar is a search: the list narrows to the messages that match.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "selector": "#__azbar_input"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "text_input",
+        "text": "invoice"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT the bar searches the folder: the list shows the matches only, the count and the step buttons beside the field"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Invoice 2026-11"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Lunch on Thursday"
       }
     ]
   }

@@ -28,15 +28,6 @@ fn the_big_line_is_the_subject_of_the_open_message_else_the_folder() {
 }
 
 #[test]
-fn only_a_search_filters_the_list_a_command_or_nothing_does_not() {
-    assert_eq!(search_of("garden"), "garden");
-    assert_eq!(search_of("/reply"), "");
-    assert_eq!(search_of("  /archive now"), "");
-    assert_eq!(search_of(""), "");
-    assert_eq!(search_of("   "), "");
-}
-
-#[test]
 fn the_context_line_names_the_place_of_the_open_message() {
     assert_eq!(with_position("ada@example.org / Inbox", Some((3, 16))), "ada@example.org / Inbox - 3 of 16");
     assert_eq!(with_position("ada@example.org / Inbox", None), "ada@example.org / Inbox");

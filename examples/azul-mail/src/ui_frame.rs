@@ -37,6 +37,7 @@ use azul::{
 };
 
 use azul_appkit::{
+    command_bar,
     l10n::label,
     shell::{self, Shell, Strip},
 };
@@ -152,14 +153,20 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     }
     body.add_child(list);
 
-    shell.frame(
+    let framed = shell.frame(
         header,
         body,
         ui_main::status_bar(s, app, phone),
         ui_preview::preview(s, app),
         ui_sheet::sheet(s, app, phone),
         ids::FRAME,
-    )
+    );
+    // Ctrl/Cmd+F brings the bar of the Home band forward (a desktop has no bar there yet)
+    if phone {
+        command_bar::attach_shortcut::<MailApp>(framed, app)
+    } else {
+        framed
+    }
 }
 
 /// File's backstage: the tab strip stays on top (File lit, its band hidden), the page under it
