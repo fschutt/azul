@@ -31,6 +31,10 @@ static CONTENT_TOGGLE_CLASSES: &[IdOrClass] = &[IdOrClass::Class(AzString::from_
 /// The chevron's width, px: the room a tab row keeps at its left end for it.
 pub const CONTENT_TOGGLE_PX: f32 = 32.0;
 
+/// The box a phone's chevron is drawn as, px: the wireframe's 18 x 24 box at the phone's scale (29 x 39). The target stays the
+/// whole of [`CONTENT_TOGGLE_PX`] by the row.
+pub(crate) const PHONE_BOX: (f32, f32) = (29.0, 39.0);
+
 /// The keys of the chevron's name, words of the engine's table (`crate::engine_words`): what a press does.
 pub(crate) const KEY_SHOW: &str = "azul-tabs-content-show";
 /// See [`KEY_SHOW`].
@@ -53,13 +57,26 @@ pub(crate) fn chevron_for_row(row: f32) -> Option<Dom> {
 pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
     // The name is a KEY of the engine's words (`engine_words`): the accessibility tree says it in the window's language.
     let name = if hidden { KEY_SHOW } else { KEY_HIDE };
+    let glyph = Dom::create_icon(AzString::from_const_str(if hidden {
+        "expand_more"
+    } else {
+        "expand_less"
+    }));
+    // A phone's chevron is a box of its own (rounded, with the window's ground and a hairline) in the target; a desktop's is the glyph.
+    let face = if crate::widgets::tabs::phone_build() {
+        Dom::create_div()
+            .with_css(&format!(
+                "display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: {}px; height: {}px; \
+                 border: 1px solid system:separator; border-radius: 8px; background: system:window-background; font-size: 24px;",
+                PHONE_BOX.0, PHONE_BOX.1
+            ))
+            .with_child(glyph)
+    } else {
+        glyph
+    };
     let mut node = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CONTENT_TOGGLE_CLASSES))
-        .with_child(Dom::create_icon(AzString::from_const_str(if hidden {
-            "expand_more"
-        } else {
-            "expand_less"
-        })))
+        .with_child(face)
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::PushButton,
