@@ -247,3 +247,13 @@ fn the_page_the_worker_redirects_to_is_the_form_page() {
     assert!(worker.contains("/notify.html#${fragment}"));
     assert!(worker.contains("\"sent\"") && worker.contains("\"failed\""));
 }
+
+#[test]
+fn the_product_list_in_the_worker_config_is_the_site_map() {
+    let config = include_str!("../../workers/notify/wrangler.toml");
+    let line = config.lines().find(|l| l.starts_with("PRODUCTS")).expect("PRODUCTS in wrangler.toml");
+    let listed: std::collections::BTreeSet<&str> = line.split('"').nth(1).expect("a quoted list").split(',').collect();
+    let site = map();
+    let expected: std::collections::BTreeSet<&str> = site.products.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(listed, expected, "update PRODUCTS in doc/workers/notify/wrangler.toml to the product ids of doc/site_map.toml");
+}
