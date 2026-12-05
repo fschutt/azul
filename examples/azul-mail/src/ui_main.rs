@@ -193,7 +193,8 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
     if let Some(mut s) = data.downcast_mut::<MailApp>() {
         let s = &mut *s;
         s.phone = ui_frame::phone_of(s.form);
-        if ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, s.nav_collapsed) {
+        let rail = s.nav_collapsed || ui_frame::touch_platform();
+        if ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, rail) {
             s.ribbon_tab = ui_frame::start_tab(s.phone);
         }
     }

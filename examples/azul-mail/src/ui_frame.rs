@@ -119,19 +119,21 @@ pub(crate) const fn after_choice(state: SidebarState, phone: bool) -> SidebarSta
 /// Settles the sidebar for the layout being built: decided anew at the first layout and whenever the
 /// window crosses between a phone's layout and a desktop's, so a drawer left open on a desktop does
 /// not push a phone's list off its screen, and a window that was widened has its sidebar as it was
-/// left (`nav_collapsed`). Inside one form the person's own choice stays. Returns whether it decided
-/// anew. `seen` is the form it last decided for, `None` before the first layout.
+/// left (`rail_by_choice`: the person collapsed it, or the device is a touch one, whose wide window
+/// is a landscape phone or a tablet: the rail until it is opened). Inside one form the person's own
+/// choice stays. Returns whether it decided anew. `seen` is the form it last decided for, `None`
+/// before the first layout.
 pub(crate) fn follow_form(
     seen: &mut Option<bool>,
     sidebar: &mut SidebarState,
     phone: bool,
-    nav_collapsed: bool,
+    rail_by_choice: bool,
 ) -> bool {
     if *seen == Some(phone) {
         return false;
     }
     *seen = Some(phone);
-    *sidebar = if phone || nav_collapsed {
+    *sidebar = if phone || rail_by_choice {
         SidebarState::Rail
     } else {
         SidebarState::Expanded
