@@ -751,6 +751,19 @@ main {
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
+/* On the pages of a product the ring and the glow of the socket take the color of the
+   product (data-accent on .nav-right). Elsewhere they stay gold. */
+.nav-right[data-accent] .fl-orb-collar {
+    background: conic-gradient(from 208deg,
+        var(--tab-acc) 0%, var(--tab-glow) 15%, var(--tab-acc) 31%, var(--tab-deep) 49%,
+        var(--tab-acc) 68%, var(--tab-glow) 80%, var(--tab-deep) 92%, var(--tab-acc) 100%);
+}
+.nav-right[data-accent] .fl-orb-well {
+    box-shadow: 0 5px 12px rgba(48, 45, 38, 0.32),
+                0 0 14px color-mix(in srgb, var(--tab-glow) 55%, transparent);
+}
+.nav-right[data-accent] .fl-orb { --fl-glow: var(--tab-glow); }
+
 
 /* 5. the mark, domed: dark falloff along the lower right, seated shadow */
 .fl-orb-stone {
@@ -3778,11 +3791,11 @@ pre[class*="language-"] code {
     --fl-glow: var(--site-accent-violet-glow); --fl-soft: var(--site-accent-violet-soft);
     --fl-band: linear-gradient(180deg, var(--site-accent-violet-band));
 }
-[data-accent="blue"] { --tab-acc: var(--site-accent-blue); --tab-deep: var(--site-accent-blue-deep); }
-[data-accent="green"] { --tab-acc: var(--site-accent-green); --tab-deep: var(--site-accent-green-deep); }
-[data-accent="pink"] { --tab-acc: var(--site-accent-pink); --tab-deep: var(--site-accent-pink-deep); }
-[data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); }
-[data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); }
+[data-accent="blue"] { --tab-acc: var(--site-accent-blue); --tab-deep: var(--site-accent-blue-deep); --tab-glow: var(--site-accent-blue-glow); }
+[data-accent="green"] { --tab-acc: var(--site-accent-green); --tab-deep: var(--site-accent-green-deep); --tab-glow: var(--site-accent-green-glow); }
+[data-accent="pink"] { --tab-acc: var(--site-accent-pink); --tab-deep: var(--site-accent-pink-deep); --tab-glow: var(--site-accent-pink-glow); }
+[data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); --tab-glow: var(--site-accent-red-glow); }
+[data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); --tab-glow: var(--site-accent-violet-glow); }
 
 /* ==========================================================================
    THE BETA BANNER
