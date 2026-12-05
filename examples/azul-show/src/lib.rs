@@ -495,6 +495,26 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             }
         }
         Outcome::Imported(Err(e)) => st.message = t_args("azshow-import-failed", &[("why", Arg::from(e))]),
+        Outcome::ImportedOffice(Ok(import)) => {
+            let (deck, media) = import.loaded;
+            let id = deck.id.clone();
+            let name = deck.title.clone();
+            if commands::open_deck(st, *deck, decode_pictures(media), true) {
+                st.message = t_args("azshow-imported", &[("name", Arg::from(name))]);
+                // "Imported X." and what the file has that the deck does not keep, and the slides over the limit
+                if let Some(lost) = azul_appkit::office::lost(&import.lost) {
+                    st.message = format!("{} {lost}", st.message);
+                }
+                if import.slides_cut > 0 {
+                    let cut = t_args("azshow-slides-cut", &[("count", Arg::from(import.slides_cut)), ("max", Arg::from(limits::MAX_SLIDES))]);
+                    st.message = format!("{} {cut}", st.message);
+                }
+                println!("AZSHOW_IMPORTED {id}");
+            }
+        }
+        Outcome::ImportedOffice(Err(text)) => {
+            st.message = t_args("azshow-import-failed", &[("why", Arg::from(azul_appkit::l10n::t_text(&text)))]);
+        }
     }
     Update::RefreshDom
 }

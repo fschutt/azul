@@ -186,19 +186,24 @@ fn import_filter() -> OptionFileTypeList {
 
 /// A Markdown or Word file's bytes as a document (`.docx` by name, else
 /// UTF-8 Markdown).
-pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<azul::widgets::RichTextDoc, String> {
+///
+/// # Errors
+/// The sentence the person reads (a Word file that is damaged, too big or no Word file).
+pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, String> {
     if name.to_ascii_lowercase().ends_with(".docx") {
         crate::docx::from_docx_bytes(bytes)
     } else {
-        Ok(azul::widgets::RichTextDoc::create_from_markdown(
-            String::from_utf8_lossy(bytes).into_owned(),
-        ))
+        Ok(crate::docx::Imported {
+            doc: azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(bytes).into_owned()),
+            pictures: Vec::new(),
+            lost: None,
+        })
     }
 }
 
 /// What the read of a file to import answered (`name`: the file's name,
 /// Word by its `.docx`): the document, or the sentence the user reads.
-pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<azul::widgets::RichTextDoc, String> {
+pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<crate::docx::Imported, String> {
     match result {
         Ok(Some(bytes)) => {
             import_bytes(name, &bytes).map_err(|e| {
@@ -230,11 +235,16 @@ pub fn finish_import(
     result: Result<Option<Vec<u8>>, String>,
 ) {
     match imported(name, result) {
-        Ok(doc) => {
+        Ok(imported) => {
             save_if_dirty(st, info, app);
+            let doc = imported.doc;
             if show_document(st, DocumentModel::from_doc(model::new_document_id(), doc, String::new())) {
                 save(st, info, app, storage::tag::SAVE);
                 st.notice = azul_appkit::l10n::t_args("azwriter-imported", &[("name", azul_appkit::l10n::Arg::from(name))]);
+                // "Imported X." and, when the file has more than the editor keeps, what it is
+                if let Some(lost) = imported.lost {
+                    st.notice = format!("{} {lost}", st.notice);
+                }
                 println!("AZWRITER_IMPORTED {name}");
             }
         }
