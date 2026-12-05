@@ -3,25 +3,12 @@ use super::*;
 /// A small map with one public product, one product whose only page is planned, and a planned
 /// page in the public product.
 const SMALL: &str = r#"
-[roadmap]
-id = "roadmap"
-title = "Roadmap"
-href = "/roadmap"
-blurb = "The order the products ship in."
-planned = true
-lede = "A lede."
-note = "A note."
-news = "News."
-
 [[product]]
 id = "alpha"
 name = "Alpha"
 accent = "blue"
 status = "available"
 beta = false
-step = 1
-tagline = "The first product."
-summary = "The first product, in one sentence."
 
 [[product.group]]
 title = "Start"
@@ -30,20 +17,17 @@ title = "Start"
 id = "alpha-home"
 title = "Overview"
 href = "/alpha/"
-blurb = "The overview."
 
 [[product.group.page]]
 id = "alpha-later"
 title = "Later"
 href = "/alpha/later"
-blurb = "A page that is not built yet."
 planned = true
 
 [[product.group.page]]
 id = "alpha-code"
 title = "Code"
 href = "https://example.org/alpha"
-blurb = "The code."
 external = true
 
 [[product]]
@@ -52,9 +36,6 @@ name = "Beta"
 accent = "green"
 status = "planned"
 beta = true
-step = 2
-tagline = "The second product."
-summary = "The second product, in one sentence."
 
 [[product.group]]
 title = "About"
@@ -63,7 +44,6 @@ title = "About"
 id = "beta-home"
 title = "Overview"
 href = "/beta"
-blurb = "The overview."
 planned = true
 "#;
 
@@ -113,22 +93,6 @@ fn the_products_have_the_names_and_the_order_of_the_navigation() {
             "Storage Server",
             "Storage SDK",
             "WASM CI"
-        ]
-    );
-}
-
-#[test]
-fn the_roadmap_ships_the_ui_framework_first_and_wasm_ci_last() {
-    let map = SiteMap::embedded();
-    let order: Vec<&str> = map.roadmap_order().iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(
-        order,
-        [
-            "ui",
-            "workspace",
-            "storage-server",
-            "storage-sdk",
-            "wasm-ci"
         ]
     );
 }
@@ -189,89 +153,6 @@ fn the_beta_banner_is_off_for_the_ui_framework_only() {
     }
 }
 
-#[test]
-fn every_sentence_of_the_text_is_short() {
-    let map = SiteMap::embedded();
-    let mut texts: Vec<String> = vec![
-        map.roadmap.blurb.clone(),
-        map.roadmap.lede.clone(),
-        map.roadmap.note.clone(),
-        map.roadmap.news.clone(),
-    ];
-    for product in &map.products {
-        texts.push(product.tagline.clone());
-        texts.push(product.summary.clone());
-        if let Some(page) = &product.page {
-            texts.push(page.lede.clone());
-            texts.push(page.status.clone());
-            texts.extend(page.what.iter().cloned());
-            texts.extend(page.who.iter().cloned());
-        }
-        texts.extend(product.pages().map(|p| p.blurb.clone()));
-    }
-    for text in texts {
-        for sentence in text.split(". ") {
-            let words = sentence.split_whitespace().count();
-            assert!(words <= 20, "{words} words in one sentence: {sentence}");
-        }
-    }
-}
-
-/// The wording is public. These are the kinds of words that belong to private planning notes.
-#[test]
-fn the_public_text_names_no_price_no_security_design_and_no_internal_name() {
-    let map = SiteMap::embedded();
-    let mut text = String::new();
-    for product in &map.products {
-        text.push_str(&format!("{} {} ", product.tagline, product.summary));
-        if let Some(page) = &product.page {
-            text.push_str(&format!("{} {} ", page.lede, page.status));
-            text.push_str(&page.what.join(" "));
-            text.push_str(&page.who.join(" "));
-        }
-        for page in product.pages() {
-            text.push_str(&format!("{} {} ", page.title, page.blurb));
-        }
-    }
-    text.push_str(&format!(
-        "{} {} {}",
-        map.roadmap.lede, map.roadmap.note, map.roadmap.news
-    ));
-    let text = text.to_lowercase();
-    let words: BTreeSet<&str> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '/')
-        .filter(|w| !w.is_empty())
-        .collect();
-    for word in [
-        "price",
-        "prices",
-        "pricing",
-        "euro",
-        "eur",
-        "raft",
-        "quic",
-        "wireguard",
-        "azlin/1",
-        "azlinfs",
-        "libazlinfs",
-        "sharedot",
-        "azmeet",
-        "sev",
-        "snp",
-        "gbit",
-        "terabyte",
-        "tb",
-    ] {
-        assert!(!words.contains(word), "the public text contains `{word}`");
-    }
-    for phrase in ["$", "€", "per month", "zero-knowledge"] {
-        assert!(
-            !text.contains(phrase),
-            "the public text contains `{phrase}`"
-        );
-    }
-}
-
 // ---- what is public --------------------------------------------------------------------------
 
 #[test]
@@ -313,7 +194,6 @@ fn a_planned_page_is_not_in_the_sitemap() {
     assert!(xml.contains("<loc>https://azul.rs/alpha/</loc>"), "{xml}");
     assert!(!xml.contains("/alpha/later"), "{xml}");
     assert!(!xml.contains("/beta"), "{xml}");
-    assert!(!xml.contains("/roadmap"), "{xml}");
 }
 
 #[test]
@@ -379,7 +259,10 @@ fn the_search_index_has_the_shape_the_guide_index_has() {
     assert_eq!(home["n"], "Alpha overview");
     assert_eq!(home["p"], "Alpha");
     assert_eq!(home["a"], "/alpha/");
-    assert!(home["d"].as_str().unwrap().contains("The first product."));
+    assert_eq!(
+        home["d"], "",
+        "an entry holds a name and an address, no sentence"
+    );
 }
 
 #[test]
@@ -387,7 +270,6 @@ fn a_planned_page_is_not_in_the_search_index() {
     let json = small().search_json();
     assert!(!json.contains("Later"), "{json}");
     assert!(!json.contains("/beta"), "{json}");
-    assert!(!json.contains("Roadmap"), "{json}");
 }
 
 #[test]
@@ -411,11 +293,22 @@ fn a_page_that_is_public_shows_in_the_navigation_the_sitemap_and_the_search_alik
 
 #[test]
 fn an_unknown_key_is_refused() {
-    let problems = broken(
-        "tagline = \"The first product.\"",
-        "tagline = \"The first product.\"\nflavour = \"y\"",
-    );
+    let problems = broken("accent = \"blue\"", "accent = \"blue\"\nflavour = \"y\"");
     assert!(mentions(&problems, "not readable"), "{problems:?}");
+}
+
+/// The map holds names, not sentences. A field for visible text exists when the owner asks for it.
+#[test]
+fn a_field_for_a_sentence_is_refused() {
+    for field in ["tagline", "summary", "blurb"] {
+        let at = if field == "blurb" {
+            "title = \"Overview\""
+        } else {
+            "accent = \"blue\""
+        };
+        let problems = broken(at, &format!("{at}\n{field} = \"A sentence.\""));
+        assert!(mentions(&problems, "not readable"), "{field}: {problems:?}");
+    }
 }
 
 #[test]
@@ -461,14 +354,6 @@ fn a_product_that_is_not_available_must_carry_the_beta_banner() {
         mentions(&problems, "must carry the beta banner"),
         "{problems:?}"
     );
-}
-
-#[test]
-fn the_roadmap_steps_must_be_one_to_n_once_each() {
-    let problems = broken("step = 2", "step = 1");
-    assert!(mentions(&problems, "roadmap step 1"), "{problems:?}");
-    let problems = broken("step = 2", "step = 3");
-    assert!(mentions(&problems, "steps must be 1 to 2"), "{problems:?}");
 }
 
 #[test]

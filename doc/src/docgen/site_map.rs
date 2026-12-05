@@ -30,29 +30,9 @@ pub static STATUSES: &[&str] = &["available", "beta", "planned"];
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteMap {
-    /// The roadmap overview page. It belongs to no product.
-    pub roadmap: Roadmap,
     /// The products, in the order of the navigation.
     #[serde(default, rename = "product")]
     pub products: Vec<Product>,
-}
-
-/// The roadmap overview page.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Roadmap {
-    pub id: String,
-    pub title: String,
-    pub href: String,
-    pub blurb: String,
-    /// The opening sentence of the page.
-    pub lede: String,
-    /// One sentence under the list of products.
-    pub note: String,
-    /// How readers learn about news.
-    pub news: String,
-    #[serde(default)]
-    pub planned: bool,
 }
 
 /// One product: a tab of the navigation.
@@ -67,30 +47,8 @@ pub struct Product {
     pub status: String,
     /// Shows the beta banner on every page of the product.
     pub beta: bool,
-    /// The place of the product on the roadmap page, counted from 1.
-    pub step: u32,
-    /// The line under the product name in the flyover.
-    pub tagline: String,
-    /// One sentence for the roadmap page and the search.
-    pub summary: String,
-    /// The text of the generated product page. Products with a hand-written page have none.
-    #[serde(default)]
-    pub page: Option<ProductPage>,
     #[serde(default, rename = "group")]
     pub groups: Vec<Group>,
-}
-
-/// The text of a generated product page.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProductPage {
-    pub lede: String,
-    /// What the product is: one paragraph per entry.
-    pub what: Vec<String>,
-    /// Who the product is for: one bullet per entry.
-    pub who: Vec<String>,
-    /// The sentence on where the product stands.
-    pub status: String,
 }
 
 /// A group of pages in the flyover.
@@ -111,8 +69,6 @@ pub struct Page {
     pub title: String,
     /// A site path such as `/ui/guide`, or an `https://` address when `external` is set.
     pub href: String,
-    /// The line under the title in the flyover.
-    pub blurb: String,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -165,15 +121,6 @@ impl Product {
     pub fn pages(&self) -> impl Iterator<Item = &Page> {
         self.groups.iter().flat_map(|g| g.pages.iter())
     }
-
-    /// The label of the status, as the roadmap page shows it.
-    pub fn status_label(&self) -> &'static str {
-        match self.status.as_str() {
-            "available" => "Available",
-            "beta" => "In beta",
-            _ => "Planned",
-        }
-    }
 }
 
 impl SiteMap {
@@ -203,31 +150,13 @@ impl SiteMap {
         let mut problems = Vec::new();
         let mut ids: BTreeSet<&str> = BTreeSet::new();
         let mut product_ids: BTreeSet<&str> = BTreeSet::new();
-        let mut steps: BTreeSet<u32> = BTreeSet::new();
-        if !ids.insert(&self.roadmap.id) {
-            problems.push(format!("page id `{}` is used twice", self.roadmap.id));
-        }
-        check_page(
-            &mut problems,
-            "roadmap",
-            PageText {
-                id: &self.roadmap.id,
-                title: &self.roadmap.title,
-                href: &self.roadmap.href,
-                blurb: &self.roadmap.blurb,
-                external: false,
-            },
-        );
         for product in &self.products {
             let what = format!("product `{}`", product.id);
             if !product_ids.insert(&product.id) {
                 problems.push(format!("{what} is listed twice"));
             }
-            if product.name.trim().is_empty()
-                || product.tagline.trim().is_empty()
-                || product.summary.trim().is_empty()
-            {
-                problems.push(format!("{what} needs a name, a tagline and a summary"));
+            if product.name.trim().is_empty() {
+                problems.push(format!("{what} needs a name"));
             }
             if !ACCENTS.contains(&product.accent.as_str()) {
                 problems.push(format!(
@@ -251,12 +180,6 @@ impl SiteMap {
                     "{what} is not available yet, so it must carry the beta banner"
                 ));
             }
-            if !steps.insert(product.step) {
-                problems.push(format!(
-                    "{what} shares the roadmap step {} with another product",
-                    product.step
-                ));
-            }
             if product.pages().next().is_none() {
                 problems.push(format!("{what} has no pages"));
             }
@@ -271,17 +194,10 @@ impl SiteMap {
                         id: &page.id,
                         title: &page.title,
                         href: &page.href,
-                        blurb: &page.blurb,
                         external: page.external,
                     },
                 );
             }
-        }
-        let count = self.products.len() as u32;
-        if steps != (1..=count).collect::<BTreeSet<u32>>() {
-            problems.push(format!(
-                "the roadmap steps must be 1 to {count}, once each; found {steps:?}"
-            ));
         }
         problems
     }
@@ -289,13 +205,6 @@ impl SiteMap {
     /// The products that have a public page, in the order of the navigation.
     pub fn public_products(&self) -> Vec<&Product> {
         self.products.iter().filter(|p| p.is_public()).collect()
-    }
-
-    /// Every product, by roadmap step.
-    pub fn roadmap_order(&self) -> Vec<&Product> {
-        let mut products: Vec<&Product> = self.products.iter().collect();
-        products.sort_by_key(|p| p.step);
-        products
     }
 
     /// The product that owns the page `page_id`.
@@ -317,9 +226,6 @@ impl SiteMap {
             for page in product.pages().filter(|p| p.is_public() && !p.external) {
                 paths.insert(page.path().to_string());
             }
-        }
-        if !self.roadmap.planned {
-            paths.insert(self.roadmap.href.clone());
         }
         paths
     }
@@ -350,7 +256,7 @@ impl SiteMap {
     }
 
     /// The search index of the pages, in the shape of the guide index (see `search.rs`), so the
-    /// existing `api-index` adapter reads it unchanged.
+    /// existing `api-index` adapter reads it unchanged. An entry holds a name and an address.
     pub fn search_json(&self) -> String {
         #[derive(serde_derive::Serialize)]
         struct Entry {
@@ -358,7 +264,7 @@ impl SiteMap {
             n: String,
             p: String,
             a: String,
-            d: String,
+            d: &'static str,
         }
         #[derive(serde_derive::Serialize)]
         struct Index {
@@ -370,14 +276,6 @@ impl SiteMap {
             let home = product.home().map(|h| h.id.as_str());
             for page in product.pages().filter(|p| p.is_public()) {
                 let is_home = Some(page.id.as_str()) == home;
-                let mut d = page.blurb.clone();
-                if is_home {
-                    d = format!("{} {} {}", product.tagline, product.summary, d);
-                    if let Some(text) = &product.page {
-                        d.push(' ');
-                        d.push_str(&text.what.join(" "));
-                    }
-                }
                 entries.push(Entry {
                     k: "g",
                     n: if is_home {
@@ -387,18 +285,9 @@ impl SiteMap {
                     },
                     p: product.name.clone(),
                     a: page.href.clone(),
-                    d,
+                    d: "",
                 });
             }
-        }
-        if !self.roadmap.planned {
-            entries.push(Entry {
-                k: "g",
-                n: self.roadmap.title.clone(),
-                p: "Azlin".to_string(),
-                a: self.roadmap.href.clone(),
-                d: format!("{} {}", self.roadmap.blurb, self.roadmap.lede),
-            });
         }
         serde_json::to_string(&Index {
             v: "site",
@@ -424,12 +313,6 @@ impl SiteMap {
                 });
             }
         }
-        entries.push(TreeEntry {
-            id: &self.roadmap.id,
-            path: &self.roadmap.href,
-            fragment: None,
-            planned: self.roadmap.planned,
-        });
         for TreeEntry {
             id,
             path,
@@ -473,7 +356,6 @@ struct PageText<'a> {
     id: &'a str,
     title: &'a str,
     href: &'a str,
-    blurb: &'a str,
     external: bool,
 }
 
@@ -483,7 +365,6 @@ fn check_page(problems: &mut Vec<String>, what: &str, page: PageText<'_>) {
         id,
         title,
         href,
-        blurb,
         external,
     } = page;
     if id.is_empty()
@@ -495,8 +376,8 @@ fn check_page(problems: &mut Vec<String>, what: &str, page: PageText<'_>) {
             "{what}: the id `{id}` must be lowercase letters, digits and `-`"
         ));
     }
-    if title.trim().is_empty() || blurb.trim().is_empty() {
-        problems.push(format!("{what}: `{id}` needs a title and a blurb"));
+    if title.trim().is_empty() {
+        problems.push(format!("{what}: `{id}` needs a title"));
     }
     if external {
         if !href.starts_with("https://") || href.starts_with(SITE_ROOT) {
