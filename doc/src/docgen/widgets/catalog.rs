@@ -274,6 +274,31 @@ fn vec_element(class: &ClassData) -> Option<String> {
     Some(field.r#type.clone())
 }
 
+/// The items of a text list value: `a|b|c`, trimmed, empty ones dropped.
+#[must_use]
+pub fn split_list(text: &str) -> Vec<String> {
+    text.split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The variants of an enum whose variants carry no payload.
+fn unit_variants(class: &ClassData) -> Option<Vec<String>> {
+    let entries = class.enum_fields.as_ref()?;
+    let mut out = Vec::new();
+    for entry in entries {
+        for (name, variant) in entry {
+            if variant.r#type.is_some() {
+                return None;
+            }
+            out.push(name.clone());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The constructor of struct `class` the page uses: `create` if the evaluator and the page can
 /// call it, else the first one they can (`MoneyCurrency::from_code`).
 fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
