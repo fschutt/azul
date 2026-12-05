@@ -1,0 +1,56 @@
+//! The rules of the edit line that need no engine (plain Rust, tested without libazul): the sizes of its three
+//! forms and the CSS of its two parts. `crate::edit_line` (feature `azul`) builds the widget from them.
+
+/// How big the line reads. Small is a caption (an address, a path), medium a name, big the thing the band is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditLineSize {
+    Small,
+    Medium,
+    Big,
+}
+
+/// The pixel sizes of one form of the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Metrics {
+    /// The font size of the text.
+    pub font_px: u32,
+    /// The least height of the line, so that a finger can take it.
+    pub min_height_px: u32,
+    /// The size of the pencil beside the text.
+    pub pencil_px: u32,
+}
+
+/// The sizes of a line on a phone or elsewhere. A phone's are larger, as the rest of its chrome is.
+#[must_use]
+pub const fn metrics(size: EditLineSize, phone: bool) -> Metrics {
+    let (font_px, min_height_px, pencil_px) = match (size, phone) {
+        (EditLineSize::Small, true) => (20, 24, 18),
+        (EditLineSize::Medium, true) => (28, 34, 22),
+        (EditLineSize::Big, true) => (36, 40, 28),
+        (EditLineSize::Small, false) => (13, 20, 14),
+        (EditLineSize::Medium, false) => (20, 28, 18),
+        (EditLineSize::Big, false) => (26, 34, 22),
+    };
+    Metrics { font_px, min_height_px, pencil_px }
+}
+
+/// The CSS of the line's container. It replaces the widget's own container style, so it keeps what a field needs (the position the
+/// caret is painted in, the text cursor, the box sizing, the growth) and leaves out its face: no box, no border, no background.
+#[must_use]
+pub fn container_css(m: Metrics, monospace: bool, accent: bool, weight: u32) -> String {
+    let family = if monospace { " font-family: monospace;" } else { "" };
+    let color = if accent { "system:accent" } else { "system:text" };
+    format!(
+        "position: relative; cursor: text; box-sizing: border-box; min-height: {}px; min-width: 0px; flex-grow: 1; \
+         background: transparent; border: none; padding: 0px 2px; font-size: {}px; font-weight: {weight}; color: {color};{family}",
+        m.min_height_px, m.font_px
+    )
+}
+
+/// The CSS of the line's text. It replaces the widget's own, so it keeps what lets a long text scroll sideways on one line.
+pub const LABEL_CSS: &str = "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; \
+                             scrollbar-width: none; white-space: pre;";
+
+#[cfg(test)]
+#[path = "edit_line_rules_test.rs"]
+mod edit_line_rules_test;

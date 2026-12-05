@@ -33,6 +33,9 @@ const UNTITLED: &str = "Book";
 /// Manager).
 pub(crate) const MAX_ROWS: usize = 200;
 
+/// The sidebar tag of the row that adds a sheet (a phone has no sheet tab strip with a plus).
+pub(crate) const NEW_SHEET_TAG: usize = docs::APP_TAG_BASE + 2_000;
+
 /// The sidebar tag of the sheet at `index`: the app's own rows start at [`docs::APP_TAG_BASE`].
 #[must_use]
 pub(crate) const fn sheet_tag(index: usize) -> usize {
@@ -73,12 +76,14 @@ pub(crate) enum Quick {
     /// The percent number format.
     Percent,
     Undo,
+    /// The function catalogue (Insert Function), moved here from the formula band.
+    Function,
     /// The chart pane: options and a live preview, then insert.
     Chart,
 }
 
 /// The quick access in the rail's order.
-pub(crate) static QUICK: [Quick; 5] = [Quick::Fill, Quick::Sum, Quick::Percent, Quick::Undo, Quick::Chart];
+pub(crate) static QUICK: [Quick; 6] = [Quick::Fill, Quick::Sum, Quick::Percent, Quick::Undo, Quick::Function, Quick::Chart];
 
 impl Quick {
     /// The tag a tap reports (below 1000, one per action).
@@ -90,6 +95,7 @@ impl Quick {
             Self::Percent => 3,
             Self::Undo => 4,
             Self::Chart => 5,
+            Self::Function => 6,
         }
     }
 
@@ -108,6 +114,8 @@ impl Quick {
             Self::Percent => "percent",
             Self::Undo => "undo",
             Self::Chart => "insert_chart",
+            // the fx glyph is not in the font yet: a calculator stands for it
+            Self::Function => "calculate",
         }
     }
 
@@ -129,6 +137,7 @@ impl Quick {
             Self::Percent => "azsheets-quick-percent",
             Self::Undo => "azsheets-quick-undo",
             Self::Chart => "azsheets-quick-chart",
+            Self::Function => "azsheets-quick-function",
         }
     }
 
@@ -141,6 +150,7 @@ impl Quick {
             Self::Percent => Action::FormatPercent,
             Self::Undo => Action::Undo,
             Self::Chart => Action::Chart,
+            Self::Function => Action::InsertFunction,
         }
     }
 }
@@ -195,6 +205,7 @@ pub(crate) fn sidebar(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> 
 
 /// The SHEETS section: the visible sheets of the shown workbook, the shown one selected. `None` before the first snapshot.
 fn sheets_section(s: &AppState) -> Option<SidebarSection> {
+    let phone = s.phone;
     let rows: Vec<SidebarRow> = s
         .cache
         .snapshot
@@ -209,6 +220,11 @@ fn sheets_section(s: &AppState) -> Option<SidebarSection> {
                 .with_selected(u32::try_from(i).is_ok_and(|i| i == s.sheet))
         })
         .collect();
+    // A phone has no sheet tab strip, so the plus that adds a sheet is a row of the list.
+    let mut rows = rows;
+    if phone && !rows.is_empty() {
+        rows.push(SidebarRow::create(label("azsheets-new-sheet")).with_tag(NEW_SHEET_TAG));
+    }
     (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-sheets-title")).with_rows(rows))
 }
 
@@ -264,6 +280,11 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
 
 /// A row of the app's own was chosen: a sheet is shown, a name is gone to.
 fn on_own_row(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, tag: usize) {
+    if tag == NEW_SHEET_TAG {
+        crate::act(info, app, s, Action::InsertSheet);
+        after_choice(s);
+        return;
+    }
     if let Some(index) = sheet_of_tag(tag) {
         if let Ok(sheet) = u32::try_from(index) {
             crate::switch_sheet(info, app, s, sheet);

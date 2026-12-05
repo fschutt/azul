@@ -76,7 +76,7 @@ use azul::{
         StandardDialogOnEventCallbackType,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
-    css::{Css, CssDeclaration, CssPropertyWithConditions, FocusEventFilter, HoverEventFilter},
+    css::{FocusEventFilter, HoverEventFilter},
     dialog::{FileDialog, FileOpenResult},
     dom::{AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId, LifecycleEvent, TabIndex, VirtualKeyCode},
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
@@ -85,7 +85,7 @@ use azul::{
     shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
-    vec::{AccessibilityStateVec, BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, CssPropertyWithConditionsVec, StringVec},
+    vec::{AccessibilityStateVec, BackstageNavItemVec, CellGridRangeVec, CellGridSizeVec, StringVec},
     widgets::{
         AboutDialog, Backstage, BackstageNavItem, Button, CellGrid, CellGridCell,
         CloseGuardEvent, CloseGuardEventKind,
@@ -99,6 +99,7 @@ use azul::{
     },
 };
 use azul_appkit::{
+    edit_line::{EditLine, EditLineSize},
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
     ribbon::{column, group, icon_button, large, row, small, toggle, RibbonCommand},
     shell,
@@ -980,7 +981,13 @@ fn apply_reply(
                 go_to(s, at.sheet, CellGridRange { first: cell, last: cell });
                 s.find_status = t_args("azsheets-found-in", &[("cell", Arg::from(a1(at)))]);
             }
-            None => s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]),
+            None => {
+                s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]);
+                // the search line has no dialog to say it in
+                if s.panel != Panel::Find {
+                    s.message = s.find_status.clone();
+                }
+            }
         },
         Pending::Replaced => {
             if let Some(n) = reply.count {
@@ -1507,7 +1514,8 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     // no lines: a dot where the corners of the cells would be (the workbook's gridlines setting turns the dots on or off)
     .with_show_grid_lines(false)
     .with_grid_dots(snap.grid_lines)
-    .with_show_headers(s.show_headers)
+    // A phone shows no column letters and no row numbers: the address of the selection stands in the band.
+    .with_show_headers(s.show_headers && !s.phone)
     .with_data_source(source.clone(), cell_data as CellGridDataSourceCallbackType)
     .with_style_source(source, cell_look as CellGridStyleSourceCallbackType)
     .with_on_event(app.clone(), on_grid_event as CellGridOnEventCallbackType)
@@ -1917,6 +1925,8 @@ enum Field {
     NameBox,
     Formula,
     Rename,
+    /// The band's search line.
+    Search,
 }
 
 struct FieldRef {
@@ -1945,29 +1955,40 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-/// A part style of a text field (its box or its text) from inline CSS. It is the same in light and dark.
-/// Each declaration is added again as its own dark twin, so the theme adds no face of its own.
-fn part_style(css: &str) -> CssPropertyWithConditionsVec {
-    let parsed = Css::parse_inline(css);
-    let mut out = Vec::new();
-    for rule in parsed.rules.as_ref() {
-        for declaration in rule.declarations.as_ref() {
-            if let CssDeclaration::Static(property) = declaration {
-                out.push(CssPropertyWithConditions::simple(property.clone()));
-                out.push(CssPropertyWithConditions::dark_mode(property.clone()));
-            }
-        }
+/// The width and the height of one button of the File band's grid, in pixels: all four are the same size.
+const fn band_button(phone: bool) -> (u32, u32) {
+    if phone {
+        (44, 30)
+    } else {
+        (36, 28)
     }
-    out.into()
 }
 
-/// The File tab's band (tab 0). The selected range stands small over the formula, which is big, as in the wireframe.
+/// One button of the band's grid: an icon, a name for a screen reader, the action it runs. A button that has nothing to do says why.
+fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: Option<&str>, phone: bool) -> Dom {
+    let (w, h) = band_button(phone);
+    let mut button = Button::create(AzString::from(""))
+        .with_icon(AzString::from(icon))
+        .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType);
+    if let Some(why) = unavailable {
+        button = button.with_disabled(label(why));
+    }
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
+             width: {w}px; height: {h}px;"
+        ))
+        .with_child(button.dom().with_accessibility_name(label(key)).with_css("margin: 0px;"))
+}
+
+/// The File tab's band (tab 0), three rows as in the wireframe.
 ///
-/// - `fx` opens the functions pane.
-/// - The tick enters what is typed and the cross gives it up. They show only while a cell is being edited.
-/// - The dots open the File pages.
+/// - The selected range, small, in a fixed-width face, with a pencil.
+/// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
+///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages.
+/// - A search line for the sheet.
 ///
-/// Both fields are bare text with no box.
+/// The function catalogue is the rail's button, and the sum is the rail's too; both are here for a mouse as well.
 fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     let at = s.active();
     let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
@@ -1977,71 +1998,47 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     } else {
         s.cache.input(at.row, at.column)
     };
-    // A quiet icon without a face. The band is not a row of keys.
-    let icon = |name: &str, key: &str, action: Action| {
-        Button::with_type(AzString::from(""), azul::widgets::ButtonType::Link)
-            .with_icon(AzString::from(name))
-            .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType)
-            .dom()
-            .with_accessibility_name(label(key))
-            .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 2px;")
-    };
-    // The container style replaces the widget's own, so it keeps what the field needs (the position the caret is painted in, the text cursor,
-    // the box sizing, the growth) and drops its face. The label style keeps what lets a long formula scroll sideways on one line.
-    let bare = |size: &str, weight: u32, color: &str, height: u32| {
-        (
-            part_style(&format!(
-                "position: relative; cursor: text; box-sizing: border-box; min-height: {height}px; min-width: 0px; flex-grow: 1; \
-                 background: transparent; border: none; padding: 0px 2px; font-size: {size}; font-weight: {weight}; color: {color};"
-            )),
-            part_style(
-                "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; \
-                 white-space: pre;",
-            ),
-        )
-    };
-    // The sizes of the location block of the other document apps: the trail small, the name big (a phone's are larger, as its chrome is).
-    let (range_px, formula_px, range_h, formula_h) = if phone { (20, 36, 28, 44) } else { (13, 26, 20, 34) };
-    let (range_box, range_text_style) = bare(&format!("{range_px}px"), 600, "system:accent", range_h);
-    let (formula_box, formula_text_style) = bare(&format!("{formula_px}px"), 700, "system:text", formula_h);
-    let name_box = field(app, Field::NameBox, &range, "azsheets-name-box")
-        .with_accessibility_name(label("azsheets-name-box"))
-        .with_container_style(range_box)
-        .with_label_style(range_text_style)
-        .dom()
-        .with_id(ids::NAME_BOX);
-    let mut top = Dom::create_div()
+    let reporting = |which: Field| RefAny::new(FieldRef { app: app.clone(), field: which });
+    let address = EditLine::create(ids::NAME_BOX.as_str(), &range, "azsheets-name-box")
+        .with_size(EditLineSize::Small)
+        .with_monospace(true)
+        .with_accent(true)
+        .with_on_text(reporting(Field::NameBox), on_field_text as TextInputOnTextInputCallbackType)
+        .with_on_key(reporting(Field::NameBox), on_field_key as TextInputOnVirtualKeyDownCallbackType)
+        .dom(phone);
+    let content = EditLine::create(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar")
+        .with_size(EditLineSize::Big)
+        .with_weight(700)
+        .with_on_text(reporting(Field::Formula), on_field_text as TextInputOnTextInputCallbackType)
+        .with_on_key(reporting(Field::Formula), on_field_key as TextInputOnVirtualKeyDownCallbackType)
+        .dom(phone);
+    let idle = (!editing).then_some("azsheets-not-editing");
+    let (w, _) = band_button(phone);
+    let grid = Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: row; flex-wrap: wrap; flex-grow: 0; flex-shrink: 0; width: {}px; margin-left: 6px;",
+            2 * w
+        ))
+        .with_child(band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone))
+        .with_child(band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone))
+        .with_child(band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone))
+        .with_child(band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone));
+    let texts = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
+        .with_child(address)
+        .with_child(content);
+    let top = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
-        .with_child(
-            Dom::create_p_with_text(label("azsheets-range"))
-                .with_css(format!(
-                    "margin: 0px 6px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: {range_px}px; color: system:accent;"
-                )),
-        )
-        .with_child(
-            Dom::create_div()
-                .with_css(format!(
-                    "display: flex; flex-direction: row; min-width: 0px; flex-grow: 1; {}",
-                    if phone { "" } else { "max-width: 220px;" }
-                ))
-                .with_child(name_box),
-        );
-    top.add_child(icon("functions", "azsheets-insert-function", Action::InsertFunction));
-    if editing {
-        top.add_child(icon("check", "azsheets-enter-edit", Action::CommitEdit));
-        top.add_child(icon("close", "azsheets-cancel-edit", Action::CancelEdit));
-    }
-    top.add_child(icon("more_horiz", "azsheets-file-pages", Action::FilePages));
-    let input = field(app, Field::Formula, &formula, "")
-        .with_accessibility_name(label("azsheets-formula-bar"))
-        .with_container_style(formula_box)
-        .with_label_style(formula_text_style)
-        .dom()
-        .with_id(ids::FORMULA)
-        .with_css("flex-grow: 1; min-width: 0px;");
-    let bottom = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
-        .with_child(input);
+        .with_child(texts)
+        .with_child(grid);
+    let search = azul_appkit::edit_line::search_line(
+        ids::SEARCH.as_str(),
+        &s.find,
+        "azsheets-search-placeholder",
+        "azsheets-search-name",
+        (reporting(Field::Search), on_field_text as TextInputOnTextInputCallbackType),
+        (reporting(Field::Search), on_field_key as TextInputOnVirtualKeyDownCallbackType),
+    );
     Dom::create_div()
         .with_id(ids::FORMULA_ROW)
         .with_css(
@@ -2049,7 +2046,7 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
              padding: 4px 12px; box-sizing: border-box;",
         )
         .with_child(top)
-        .with_child(bottom)
+        .with_child(search)
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
@@ -2098,7 +2095,10 @@ fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
             .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
             .with_child(grid(s, app)),
     );
-    document.add_child(sheet_tabs(s, app));
+    // A phone lists the sheets in its sidebar and keeps the room for the grid.
+    if !s.phone {
+        document.add_child(sheet_tabs(s, app));
+    }
     if let Some(d) = &s.format {
         document.add_child(format_dialog::dialog(d, app));
     }
@@ -2230,6 +2230,11 @@ fn action_ref(app: &RefAny, action: Action) -> RefAny {
         app: app.clone(),
         action,
     })
+}
+
+/// The thin bar of a phone. It exists only while the app has something to say.
+fn message_bar(s: &AppState) -> Dom {
+    StatusBar::create(vec![StatusBarSegment::create(AzString::from(s.message.as_str()))]).dom()
 }
 
 fn status_bar(s: &AppState, app: &RefAny) -> Dom {
@@ -3297,6 +3302,8 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
                 s.renaming = Some((sheet, text));
             }
         }
+        // what is typed is kept, the window is not rebuilt for it (the line shows its own text)
+        Field::Search => s.find = text,
         Field::Formula => {
             // The formula bar edits the active cell: the grid shows the
             // same edit in the cell.
@@ -3402,6 +3409,16 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
             }
         }
         (Field::Rename, _) => s.renaming = None,
+        // Enter finds the next match of what was typed; the other keys are the line's own
+        (Field::Search, Some(VirtualKeyCode::Return)) => {
+            let needle = s.find.clone();
+            if !needle.is_empty() {
+                let from = s.active();
+                let opts = s.find_opts;
+                send(info, app, s, Command::Find { from, needle, opts }, Pending::Find, Post::None);
+            }
+        }
+        (Field::Search, _) => {}
     });
     text_return(update)
 }

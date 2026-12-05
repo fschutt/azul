@@ -283,3 +283,4 @@ kit-update-later = Später
 kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
 kit-update-no-manager = AzInstallManager wurde nicht gefunden. Schließen Sie die App und öffnen Sie AzInstallManager, um das Update abzuschließen.
+kit-edit-line-edit = Bearbeiten

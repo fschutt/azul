@@ -153,6 +153,7 @@ fn every_quick_action_has_its_own_tag_runs_the_ribbons_command_and_is_decoded_ba
     assert_eq!(Quick::Chart.action(), Action::Chart);
     assert_eq!(Quick::Percent.action(), Action::FormatPercent);
     assert_eq!(Quick::Fill.action(), Action::FillYellow);
+    assert_eq!(Quick::Function.action(), Action::InsertFunction, "the function catalogue left the band for the rail");
 }
 
 #[test]
@@ -191,3 +192,19 @@ fn the_drawer_of_a_phone_closes_after_a_choice_and_a_desktops_sidebar_stays() {
     after_choice(&mut s);
     assert_eq!(s.sidebar, SidebarState::Expanded);
 }
+
+#[test]
+fn a_phones_sheets_end_with_the_row_that_adds_one_because_it_has_no_tab_strip_with_a_plus() {
+    let mut s = state();
+    let snapshot = crate::worker::Snapshot { sheets: sheets(&["Budget", "Prices"]), ..crate::worker::Snapshot::default() };
+    s.cache = std::sync::Arc::new(crate::ViewCache::of(snapshot));
+    let desktop = rows_of(&build(&s, &RefAny::new(())), 1);
+    assert_eq!(desktop.len(), 2, "a desktop lists the sheets: its tab strip has the plus");
+    s.phone = true;
+    let phone = rows_of(&build(&s, &RefAny::new(())), 1);
+    assert_eq!(phone.len(), 3, "the sheets and the new-sheet row");
+    assert_eq!(phone[2].label.as_str(), "New sheet");
+    assert_eq!(phone[2].tag, NEW_SHEET_TAG);
+    assert!(sheet_of_tag(NEW_SHEET_TAG).is_none() && name_of_tag(NEW_SHEET_TAG).is_none(), "no sheet and no name has that tag");
+}
+

@@ -292,3 +292,4 @@ kit-update-later = Later
 kit-update-skip = Skip this version
 kit-update-failed = The update could not be started: { $reason }
 kit-update-no-manager = AzInstallManager was not found. Close the app and open AzInstallManager to finish the update.
+kit-edit-line-edit = Edit

@@ -10,7 +10,9 @@ pub const GRID: AzString = AzString::from_const_str("__azsheets_grid");
 pub const FORMULA: AzString = AzString::from_const_str("__azsheets_formula");
 /// The name box.
 pub const NAME_BOX: AzString = AzString::from_const_str("__azsheets_name-box");
-/// The row of the name box, fx and the formula field.
+/// The band's search line.
+pub const SEARCH: AzString = AzString::from_const_str("__azsheets_search");
+/// The band: the range, the formula and the search line.
 pub const FORMULA_ROW: AzString = AzString::from_const_str("__azsheets_formula-row");
 /// The formula autocomplete's row.
 pub const SUGGESTIONS: AzString = AzString::from_const_str("__azsheets_suggestions");
