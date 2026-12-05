@@ -90,7 +90,7 @@ fn a_reversed_extension_is_shown_with_its_code_point() {
 #[test]
 fn a_failure_is_classed_by_what_it_is_not_by_its_words() {
     let service = |status: u16| {
-        CloudError::Drive(DriveError::Service(ServiceError {
+        CloudError::Drive(DriveError::service(ServiceError {
             status,
             code: String::from("Error"),
             ..ServiceError::default()

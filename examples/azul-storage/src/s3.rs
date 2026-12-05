@@ -381,7 +381,7 @@ fn failure(reply: &HttpReply, key: Option<&str>) -> DriveError {
         ("InvalidRange", Some(key)) => DriveError::InvalidRange {
             key: key.to_string(),
         },
-        _ => DriveError::Service(error),
+        _ => DriveError::service(error),
     }
 }
 
@@ -1165,7 +1165,7 @@ impl S3Drive {
         keys.iter()
             .map(|key| match errors.iter().find(|(named, _, _)| named == key) {
                 Some((_, code, message)) if code != "NoSuchKey" => {
-                    Err(DriveError::Service(ServiceError {
+                    Err(DriveError::service(ServiceError {
                         status: reply.status,
                         code: code.clone(),
                         message: message.clone(),
@@ -1340,7 +1340,7 @@ impl S3Drive {
                     key: key.to_string(),
                 });
             }
-            return Err(DriveError::Service(error));
+            return Err(DriveError::service(error));
         }
         Ok(reply
             .header("etag")
@@ -1829,7 +1829,7 @@ impl Drive for S3Drive {
         }
         let body = String::from_utf8_lossy(&reply.body);
         if body.contains("<Error>") {
-            return Err(DriveError::Service(xml::parse_error(500, &body)));
+            return Err(DriveError::service(xml::parse_error(500, &body)));
         }
         if !body.contains("CopyObjectResult") {
             // A server that ignored `x-amz-copy-source` wrote an empty object.

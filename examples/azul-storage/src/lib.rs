@@ -603,8 +603,9 @@ pub enum DriveError {
     /// empty where the layer that saw it does not know which drive it is (the metadata repository
     /// below an index): the layer above names it.
     KeyRefused { drive: String, reason: String },
-    /// The service answered with an error.
-    Service(ServiceError),
+    /// The service answered with an error. Boxed: a service's answer is much bigger than every
+    /// other variant, and every `Result<_, DriveError>` would carry its size (`clippy::result_large_err`).
+    Service(Box<ServiceError>),
     /// The request did not get an answer (DNS, connection, TLS, timeout).
     Transport(String),
     /// A local file operation failed.
@@ -626,6 +627,14 @@ pub enum DriveError {
     /// upload was aborted and its state forgotten, a file copy removed its temporary file. Not
     /// a failure of the drive: it is never retried and never counted against the drive.
     Cancelled,
+}
+
+impl DriveError {
+    /// The service's answer as an error.
+    #[must_use]
+    pub fn service(error: ServiceError) -> DriveError {
+        DriveError::Service(Box::new(error))
+    }
 }
 
 impl fmt::Display for DriveError {

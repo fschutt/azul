@@ -137,7 +137,7 @@ fn x_ar5a_15_certainty_names_what_is_known_of_a_change_by_its_error() {
     }
     let may_have_landed = [
         DriveError::Transport("reset".into()),
-        DriveError::Service(ServiceError::default()),
+        DriveError::service(ServiceError::default()),
         DriveError::Io("x".into()),
         DriveError::Protocol("x".into()),
         DriveError::NotFound { key: "a".into() },
@@ -445,7 +445,7 @@ impl NameIndex for AnswersWith {
 }
 
 fn node_says(code: AzlinError) -> DriveError {
-    DriveError::Service(ServiceError {
+    DriveError::service(ServiceError {
         status: 403,
         azlin_error: Some(code),
         ..ServiceError::default()

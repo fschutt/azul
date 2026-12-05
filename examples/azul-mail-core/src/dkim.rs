@@ -612,7 +612,7 @@ mod tests {
     fn the_published_record_is_matched_by_its_key() {
         let key = "MIIBIjANkey+/=";
         let ours = format!("v=DKIM1; k=rsa; p={key}");
-        assert_eq!(match_record(&[ours.clone()], key), Published::Matches);
+        assert_eq!(match_record(std::slice::from_ref(&ours), key), Published::Matches);
         // White space inside the base64 (a zone file split) does not matter.
         assert_eq!(
             match_record(&[String::from("v=DKIM1;k=rsa;p=MIIBIj ANkey+/=")], key),

@@ -80,7 +80,7 @@ impl RemoteStore for FileByFile {
             match self.puts {
                 BlobPuts::Taken => {}
                 BlobPuts::TooLarge => {
-                    return Err(CloudError::Drive(DriveError::Service(ServiceError {
+                    return Err(CloudError::Drive(DriveError::service(ServiceError {
                         status: 413,
                         code: String::from("EntityTooLarge"),
                         message: String::from("the drive takes no file this big"),

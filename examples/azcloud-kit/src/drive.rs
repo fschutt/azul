@@ -213,7 +213,7 @@ fn drive_error_of(e: &TokenError) -> DriveError {
         // signing in again helps. That is the errors table's credentials_revoked, as a node's
         // refusal of revoked credentials is; `Denied` would read as the drive's own refusal
         // (a read-only grant), which keeps its own words.
-        TokenError::SignIn(_) => DriveError::Service(ServiceError {
+        TokenError::SignIn(_) => DriveError::service(ServiceError {
             status: 401,
             code: String::from("Unauthorized"),
             message: e.to_string(),
@@ -228,7 +228,7 @@ fn drive_error_of(e: &TokenError) -> DriveError {
             status,
             code,
             message,
-        } => DriveError::Service(ServiceError {
+        } => DriveError::service(ServiceError {
             status: *status,
             code: code.clone(),
             message: message.clone(),
@@ -243,7 +243,7 @@ fn drive_error_of(e: &TokenError) -> DriveError {
             message,
             retry_after,
             ..
-        } => DriveError::Service(ServiceError {
+        } => DriveError::service(ServiceError {
             status: *status,
             code: code.clone(),
             message: message.clone(),

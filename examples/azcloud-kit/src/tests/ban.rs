@@ -108,7 +108,7 @@ fn a_ban_without_a_reason_still_says_one() {
 
 #[test]
 fn a_refused_write_of_a_banned_drive_is_read_only_in_english_and_german() {
-    let refused = DriveError::Service(ServiceError {
+    let refused = DriveError::service(ServiceError {
         status: 403,
         code: String::from("AccessDenied"),
         message: String::from("the node's sentence"),

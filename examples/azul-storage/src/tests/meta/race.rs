@@ -124,7 +124,7 @@ impl Drive for Busy {
             .busy
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
         if busy.is_ok() {
-            return Err(DriveError::Service(ServiceError {
+            return Err(DriveError::service(ServiceError {
                 status: 409,
                 code: "ConditionalRequestConflict".to_string(),
                 message: "A conflicting conditional operation is in progress".to_string(),
