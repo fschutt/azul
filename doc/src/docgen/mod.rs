@@ -1234,12 +1234,17 @@ pub fn azlin_nav(active: &str) -> String {
     let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
     let orb = azlin_orb();
+    // On the pages of a product the ring and the glow of the orb take its color.
+    let orb_accent = map
+        .product_of(active)
+        .map(|p| format!(" data-accent=\"{}\"", p.accent))
+        .unwrap_or_default();
     format!(
         r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
   <nav class="navbar" aria-label="Main navigation">
     <div class="container">
       {tabs}
-      <div class="nav-right">
+      <div class="nav-right"{orb_accent}>
         {theme_toggle}
         {orb}
       </div>
