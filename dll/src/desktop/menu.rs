@@ -147,37 +147,7 @@ pub(crate) fn resolve_position_strategy(
     }
 }
 
-/// Resolves the anchor point in window-local logical px when a callback opens a menu.
-///
-/// Uses `requested` if given (`open_menu_at`, `open_menu_for_node`); otherwise falls back by
-/// strategy (`*OfCursor` prefers `cursor` then `anchor`, `*OfHitRect` prefers `anchor` then `cursor`),
-/// defaulting to `(0, 0)` only if neither exists.
-#[must_use]
-pub(crate) fn resolve_open_menu_position(
-    requested: Option<LogicalPosition>,
-    strategy: MenuPopupPosition,
-    cursor: Option<LogicalPosition>,
-    anchor: Option<LogicalRect>,
-) -> LogicalPosition {
-    if let Some(position) = requested {
-        return position;
-    }
-    let below_anchor =
-        anchor.map(|r| LogicalPosition::new(r.origin.x, r.origin.y + r.size.height));
-    let point = match strategy {
-        MenuPopupPosition::AutoHitRect
-        | MenuPopupPosition::BottomOfHitRect
-        | MenuPopupPosition::TopOfHitRect
-        | MenuPopupPosition::LeftOfHitRect
-        | MenuPopupPosition::RightOfHitRect => below_anchor.or(cursor),
-        MenuPopupPosition::AutoCursor
-        | MenuPopupPosition::BottomLeftOfCursor
-        | MenuPopupPosition::BottomRightOfCursor
-        | MenuPopupPosition::TopLeftOfCursor
-        | MenuPopupPosition::TopRightOfCursor => cursor.or(below_anchor),
-    };
-    point.unwrap_or(LogicalPosition::new(0.0, 0.0))
-}
+pub(crate) use azul_layout::menu_overlay::resolve_open_menu_position;
 
 /// Translates a [`MenuPopupPosition`] into an `azul_layout::placement::FloatingPlacement`.
 ///
@@ -911,76 +881,5 @@ mod chain_tests {
             should_open_submenu(Some(3), 5),
             "a different parent item opens its own submenu"
         );
-    }
-}
-
-/// Where a menu a callback opened appears when the callback named no
-/// position (`CallbackInfo::open_menu`, `TimerCallbackInfo::open_menu`).
-/// Pure: the cursor and the anchor are handed in, so these run headless.
-#[cfg(test)]
-mod open_position_tests {
-    use super::*;
-
-    fn cursor() -> Option<LogicalPosition> {
-        Some(LogicalPosition::new(300.0, 200.0))
-    }
-
-    /// Verifies `open_menu` without an explicit position opens at the cursor for cursor-relative strategies.
-    #[test]
-    fn a_menu_opened_without_a_position_opens_at_the_cursor() {
-        let pos =
-            resolve_open_menu_position(None, MenuPopupPosition::AutoCursor, cursor(), None);
-        assert_eq!((pos.x, pos.y), (300.0, 200.0));
-        // Every cursor-relative strategy starts from the pointer too; the
-        // backend decides the side.
-        for strategy in [
-            MenuPopupPosition::BottomLeftOfCursor,
-            MenuPopupPosition::BottomRightOfCursor,
-            MenuPopupPosition::TopLeftOfCursor,
-            MenuPopupPosition::TopRightOfCursor,
-        ] {
-            let pos = resolve_open_menu_position(None, strategy, cursor(), None);
-            assert_eq!((pos.x, pos.y), (300.0, 200.0), "{strategy:?}");
-        }
-    }
-
-    /// A position the callback named (`open_menu_at`, `open_menu_for_node`)
-    /// is where the menu opens, whatever the menu's own strategy and
-    /// wherever the pointer is.
-    #[test]
-    fn a_menu_opened_at_an_explicit_position_keeps_it() {
-        let named = Some(LogicalPosition::new(40.0, 60.0));
-        for strategy in [
-            MenuPopupPosition::AutoCursor,
-            MenuPopupPosition::AutoHitRect,
-            MenuPopupPosition::BottomOfHitRect,
-        ] {
-            let pos = resolve_open_menu_position(named, strategy, cursor(), None);
-            assert_eq!((pos.x, pos.y), (40.0, 60.0), "{strategy:?}");
-        }
-    }
-
-    /// A hit-rect strategy hangs the menu off the anchor's bottom-left
-    /// corner, as `open_menu_for_node` does; without an anchor it falls back
-    /// to the pointer rather than to the window's corner.
-    #[test]
-    fn a_hit_rect_menu_without_a_position_hangs_off_its_anchor_or_the_cursor() {
-        let anchor = Some(LogicalRect::new(
-            LogicalPosition::new(100.0, 50.0),
-            LogicalSize::new(120.0, 24.0),
-        ));
-        let pos =
-            resolve_open_menu_position(None, MenuPopupPosition::AutoHitRect, cursor(), anchor);
-        assert_eq!((pos.x, pos.y), (100.0, 74.0));
-        let pos =
-            resolve_open_menu_position(None, MenuPopupPosition::BottomOfHitRect, cursor(), None);
-        assert_eq!((pos.x, pos.y), (300.0, 200.0));
-    }
-
-    /// Verifies menu placement falls back to `(0, 0)` when neither cursor nor anchor is available.
-    #[test]
-    fn a_menu_with_nothing_to_open_at_opens_at_the_origin() {
-        let pos = resolve_open_menu_position(None, MenuPopupPosition::AutoCursor, None, None);
-        assert_eq!((pos.x, pos.y), (0.0, 0.0));
     }
 }

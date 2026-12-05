@@ -2,7 +2,7 @@
   "_source_hash": "cda474004a877916",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "compose_longpress_menu_thumb_drag_hover_pixel_identity_scroller_cda47400",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -128,6 +128,5 @@
       "x": 100,
       "y": 150
     }
-  ],
-  "expect": "fail"
+  ]
 }

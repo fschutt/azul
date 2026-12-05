@@ -4363,11 +4363,8 @@ pub trait PlatformWindow {
             return false;
         }
         let window = self.get_current_window_state().size.dimensions;
-        let anchor = anchor.unwrap_or_else(|| {
-            azul_core::geom::LogicalRect::new(at, azul_core::geom::LogicalSize::zero())
-        });
         if let Some(lw) = self.get_layout_window_mut() {
-            lw.open_menu_overlay(menu, anchor, window);
+            lw.open_menu_at(menu, at, anchor, window);
         }
         self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         true

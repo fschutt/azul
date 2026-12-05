@@ -2,7 +2,7 @@
   "_source_hash": "de242284cf452c2f",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
   "name": "compose_longpress_menu_thumb_drag_autoscroll_no_dead_node_scroll_list_de242284",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -175,6 +175,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }
