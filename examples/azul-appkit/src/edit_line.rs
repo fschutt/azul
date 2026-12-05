@@ -290,3 +290,55 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom) -> Dom {
         .with_child(search)
 }
 
+/// The width and the height of one button of the band, in pixels. Every button of the band has this size.
+#[must_use]
+pub const fn band_button_px(phone: bool) -> (u32, u32) {
+    if phone {
+        (44, 34)
+    } else {
+        (36, 28)
+    }
+}
+
+/// One icon button of the band: it runs `callback` with `data`, a screen reader hears `name`. A button with a `reason` is idle and says why;
+/// a `toggled` one is lit.
+#[must_use]
+pub fn band_button(
+    icon: &str,
+    name: &str,
+    data: RefAny,
+    callback: ButtonOnClickCallbackType,
+    toggled: bool,
+    reason: Option<&str>,
+    phone: bool,
+) -> Dom {
+    let (w, h) = band_button_px(phone);
+    let mut button = Button::create(AzString::from(""))
+        .with_icon(AzString::from(icon))
+        .with_toggled(toggled)
+        .with_on_click(data, callback);
+    if let Some(why) = reason {
+        button = button.with_disabled(label(why));
+    }
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
+             width: {w}px; height: {h}px;"
+        ))
+        .with_child(button.dom().with_accessibility_name(label(name)).with_css("margin: 0px;"))
+}
+
+/// Four buttons of the band in a grid of two by two, the way the band shows them beside its two rows of text.
+#[must_use]
+pub fn button_grid(cells: Vec<Dom>, phone: bool) -> Dom {
+    let (w, _) = band_button_px(phone);
+    let mut grid = Dom::create_div().with_css(format!(
+        "display: flex; flex-direction: row; flex-wrap: wrap; flex-grow: 0; flex-shrink: 0; width: {}px; margin-left: 6px;",
+        2 * w
+    ));
+    for cell in cells {
+        grid.add_child(cell);
+    }
+    grid
+}
+

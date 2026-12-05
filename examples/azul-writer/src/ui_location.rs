@@ -4,18 +4,18 @@
 //! - the title of the document, big (a document's title is its first heading, so it is edited in the page);
 //! - the search line, which also takes `/commands` (`ui_search`).
 //!
-//! At the side of the two rows stand two buttons of one size: the page layout (or the flow, whichever the other view is) and the dots that
-//! open File's other pages (Info, New, Open, Save, Export, Close), the backstage.
+//! At the side of the two rows stand four buttons of one size in a grid of two by two (bold, italic, bullets, undo), and the dots that open
+//! File's other pages (Info, New, Open, Save, Export, Close), the backstage. The view switch is the top button of the rail.
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RefAny},
     dom::Dom,
-    str::String as AzString,
-    widgets::Button,
+    widgets::{RichBlockKind, RichFormat},
 };
 use azul_appkit::{
-    edit_line::{headline, home_band, where_line},
-    l10n::{label, t, t_args, Arg},
+    edit_line::{band_button, button_grid, headline, home_band, where_line},
+    flow::Quick,
+    l10n::{t, t_args, Arg},
 };
 
 use crate::{
@@ -55,45 +55,30 @@ pub(crate) const fn other_view(view: View) -> View {
     }
 }
 
-/// The width and the height of one button of the band, px: both are the same size.
-const fn button_px(phone: bool) -> (u32, u32) {
-    if phone {
-        (44, 38)
-    } else {
-        (36, 30)
-    }
-}
-
-/// One icon button of the band: it runs `cmd`, a screen reader hears `name`.
-fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, phone: bool) -> Dom {
-    let (w, h) = button_px(phone);
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
-             width: {w}px; height: {h}px;"
-        ))
-        .with_child(
-            Button::create(AzString::from(""))
-                .with_icon(AzString::from(icon))
-                .with_on_click(command(app, cmd), on_command as ButtonOnClickCallbackType)
-                .dom()
-                .with_accessibility_name(label(name))
-                .with_css("margin: 0px;"),
-        )
+/// One button of the band: it runs `cmd`, a screen reader hears `name`. A `toggled` one is lit.
+fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: bool, phone: bool) -> Dom {
+    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, toggled, None, phone)
 }
 
 /// The band of the File tab.
 #[must_use]
 pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
-    let to = other_view(st.view);
-    let (view_name, view_icon) = match to {
-        View::Pages => ("azwriter-page-layout", to.icon()),
-        View::Flow => ("azwriter-flow-layout", to.icon()),
+    // The four buttons of the grid are the formatting a writer reaches for first, as the rail's; the dots open File's other pages.
+    let editor = st.doc().map(|d| &d.editor);
+    let lit = |quick: Quick| {
+        editor.is_some_and(|e| match quick {
+            Quick::Bold => e.is_current_format(RichFormat::Bold),
+            Quick::Italic => e.is_current_format(RichFormat::Italic),
+            Quick::Bullets => e.is_current_kind(RichBlockKind::Bullet(0)),
+            _ => false,
+        })
     };
+    let quick = |quick: Quick| band_icon(app, quick.icon(), quick.key(), Command::Quick(quick), lit(quick), phone);
+    let grid = button_grid(vec![quick(Quick::Bold), quick(Quick::Italic), quick(Quick::Bullets), quick(Quick::Undo)], phone);
     let side = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-grow: 0; flex-shrink: 0; margin-left: 6px;")
-        .with_child(band_icon(app, view_icon, view_name, Command::View(to), phone))
-        .with_child(band_icon(app, "more_horiz", "azwriter-page-info", Command::OpenBackstage(BackstagePage::Info), phone));
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0;")
+        .with_child(grid)
+        .with_child(band_icon(app, "more_horiz", "azwriter-page-info", Command::OpenBackstage(BackstagePage::Info), false, phone));
     home_band(
         ids::BAND.as_str(),
         vec![where_line(&where_text(st), phone), headline(&place(st), phone)],

@@ -5,8 +5,8 @@
 //!   and the sidebar's row follows; Escape gives it up);
 //! - the search line, which also takes `/commands` (`ui_search`).
 //!
-//! At the side of the two rows stand two buttons of one size: the notes (the pane that comes on demand) and the dots that open File's
-//! other pages (Info, New, Open, Save, Export, Close), the backstage.
+//! At the side of the two rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo), and the dots that open
+//! File's other pages (Info, New, Open, Save, Export, Close), the backstage.
 
 use azul::{
     callbacks::{
@@ -14,16 +14,15 @@ use azul::{
         TextInputOnVirtualKeyDownCallbackType, Update,
     },
     dom::{Dom, VirtualKeyCode},
-    str::String as AzString,
-    widgets::{Button, OnTextInputReturn, TextInputState, TextInputValid},
+    widgets::{OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azul_appkit::{
-    edit_line::{home_band, where_line, EditLine, EditLineSize},
-    l10n::{label, t, t_args, Arg},
+    edit_line::{band_button, button_grid, home_band, where_line, EditLine, EditLineSize},
+    l10n::{t, t_args, Arg},
 };
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command},
+    app::{command, AppState, BackstagePage, Command, NEW_SLIDE_LAYOUT},
     commands::on_command,
     ids, ui_search,
 };
@@ -46,31 +45,9 @@ pub(crate) fn where_text(st: &AppState) -> String {
     }
 }
 
-/// The width and the height of one button of the band, px: both are the same size.
-const fn button_px(phone: bool) -> (u32, u32) {
-    if phone {
-        (44, 38)
-    } else {
-        (36, 30)
-    }
-}
-
-/// One icon button of the band: it runs `cmd`, a screen reader hears `name`.
+/// One button of the band: it runs `cmd`, a screen reader hears `name`.
 fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, phone: bool) -> Dom {
-    let (w, h) = button_px(phone);
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
-             width: {w}px; height: {h}px;"
-        ))
-        .with_child(
-            Button::create(AzString::from(""))
-                .with_icon(AzString::from(icon))
-                .with_on_click(command(app, cmd), on_command as ButtonOnClickCallbackType)
-                .dom()
-                .with_accessibility_name(label(name))
-                .with_css("margin: 0px;"),
-        )
+    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, false, None, phone)
 }
 
 const fn done(update: Update) -> OnTextInputReturn {
@@ -127,9 +104,19 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         .with_on_key(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
         .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType)
         .dom(phone);
+    // The four buttons of the grid are what the rail has at hand for a slide; the dots open File's other pages.
+    let grid = button_grid(
+        vec![
+            band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), phone),
+            band_icon(app, "dashboard", "azshow-next-layout", Command::NextLayout, phone),
+            band_icon(app, "slideshow", "azshow-play", Command::StartShow { from_current: false }, phone),
+            band_icon(app, "undo", "azshow-undo", Command::Undo, phone),
+        ],
+        phone,
+    );
     let side = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-grow: 0; flex-shrink: 0; margin-left: 6px;")
-        .with_child(band_icon(app, "notes", "azshow-notes-toggle", Command::ToggleNotes, phone))
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0;")
+        .with_child(grid)
         .with_child(band_icon(app, "more_horiz", "azshow-page-info", Command::OpenBackstage(BackstagePage::Info), phone));
     home_band(ids::BAND.as_str(), vec![where_line(&where_text(st), phone), title], side, ui_search::search(app, st))
 }

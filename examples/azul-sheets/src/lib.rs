@@ -1956,30 +1956,17 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-/// The width and the height of one button of the File band's grid, in pixels: all four are the same size.
-const fn band_button(phone: bool) -> (u32, u32) {
-    if phone {
-        (44, 30)
-    } else {
-        (36, 28)
-    }
-}
-
 /// One button of the band's grid: an icon, a name for a screen reader, the action it runs. A button that has nothing to do says why.
 fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: Option<&str>, phone: bool) -> Dom {
-    let (w, h) = band_button(phone);
-    let mut button = Button::create(AzString::from(""))
-        .with_icon(AzString::from(icon))
-        .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType);
-    if let Some(why) = unavailable {
-        button = button.with_disabled(label(why));
-    }
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
-             width: {w}px; height: {h}px;"
-        ))
-        .with_child(button.dom().with_accessibility_name(label(key)).with_css("margin: 0px;"))
+    azul_appkit::edit_line::band_button(
+        icon,
+        key,
+        action_ref(app, action),
+        on_action as ButtonOnClickCallbackType,
+        false,
+        unavailable,
+        phone,
+    )
 }
 
 /// The File tab's band (tab 0), three rows as in the wireframe.
@@ -2014,16 +2001,15 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         .with_on_key(reporting(Field::Formula), on_field_key as TextInputOnVirtualKeyDownCallbackType)
         .dom(phone);
     let idle = (!editing).then_some("azsheets-not-editing");
-    let (w, _) = band_button(phone);
-    let grid = Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: row; flex-wrap: wrap; flex-grow: 0; flex-shrink: 0; width: {}px; margin-left: 6px;",
-            2 * w
-        ))
-        .with_child(band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone))
-        .with_child(band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone))
-        .with_child(band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone))
-        .with_child(band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone));
+    let grid = azul_appkit::edit_line::button_grid(
+        vec![
+            band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
+            band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone),
+            band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
+            band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
+        ],
+        phone,
+    );
     let search = azul_appkit::edit_line::search_line(
         ids::SEARCH.as_str(),
         &s.find,
