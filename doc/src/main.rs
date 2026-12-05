@@ -2367,6 +2367,16 @@ fn main() -> anyhow::Result<()> {
             // through docgen::azlin_nav.
             let site_map = docgen::site_map::SiteMap::embedded();
             let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
+            // The text of the apps and the date of the release, from api.json.
+            let no_copy = indexmap::IndexMap::new();
+            let app_copy = api_data
+                .get_version(&latest)
+                .map(|v| &v.apps)
+                .unwrap_or(&no_copy);
+            let latest_date = api_data
+                .get_version(&latest)
+                .map(|v| v.date.clone())
+                .unwrap_or_default();
             let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
                 .replace(
                     "<!-- APP_CARDS -->",
@@ -2374,8 +2384,7 @@ fn main() -> anyhow::Result<()> {
                         &docgen::apps::site_map(),
                         &project_root.join("doc").join("target").join("site-screens"),
                         &latest,
-                        // The text of a card is the copy of the app in api.json. It is not loaded yet.
-                        &|_package: &str| String::new(),
+                        &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
                     ),
                 )
                 .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
@@ -2407,8 +2416,10 @@ fn main() -> anyhow::Result<()> {
             // when it has not run.
             for (path, html) in docgen::apps::pages(
                 &latest,
+                &latest_date,
                 &project_root,
                 &project_root.join("doc").join("target").join("site-screens"),
+                app_copy,
             ) {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
