@@ -41,9 +41,9 @@ preset = "off"
 quality = 72
 max_bytes = 150000
 
-# The bytes of all pictures of one app. The three first apps stay under 1.5 MB together.
+# The bytes of all pictures of one app. The three first apps stay under 1.5 MB together (the measured sum is in the report of the run).
 [budget]
-app_bytes = 600000
+app_bytes = 650000
 
 # The look of every scene unless it says otherwise.
 [look]
@@ -56,42 +56,54 @@ package = "AzWriter"
 slug = "docs"
 name = "Azlin Docs"
 sample = false
-
-[[app.scene]]
-platform = "mobile"
-name = "Document"
-alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
-args = ["scripts/site_screens/samples/docs.md"]
-
-[[app.scene]]
-platform = "mobile"
-name = "Sidebar"
-alt = "The sidebar on a phone, with the open documents, the outline and the styles."
-args = ["scripts/site_screens/samples/docs.md"]
-steps = [
+# Opening the file leaves "Imported <file>" in the status bar until the next notice. Switching the document's collaboration
+# on and off clears it (the switch is a UI-only state, it is off again afterwards). A phone shows the switch in the open drawer.
+prelude_desktop = [
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+]
+prelude_mobile = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
 ]
 
 [[app.scene]]
 platform = "mobile"
-name = "Home"
-alt = "The Home tab of the ribbon on a phone above the trip plan."
-args = ["scripts/site_screens/samples/docs.md"]
+name = "Document"
+alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
+open = "scripts/site_screens/samples/docs.md"
+
+[[app.scene]]
+platform = "mobile"
+name = "Checklist"
+alt = "The lists of the trip plan on a phone: what to bring and what to do before the trip."
+open = "scripts/site_screens/samples/docs.md"
 steps = [
-  { op = "click", selector = ".__azul-native-tabs-icon-pill:nth-child(2)" },
+  { op = "scroll", x = 220.0, y = 500.0, delta_x = 0.0, delta_y = 700.0 },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar on a phone, with the open documents, the outline and the styles."
+open = "scripts/site_screens/samples/docs.md"
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
 ]
 
 [[app.scene]]
 platform = "desktop"
 name = "Document"
 alt = "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
-args = ["scripts/site_screens/samples/docs.md"]
+open = "scripts/site_screens/samples/docs.md"
 
 [[app.scene]]
 platform = "desktop"
 name = "Home"
 alt = "The Home tab of the ribbon with the styles gallery above the trip plan."
-args = ["scripts/site_screens/samples/docs.md"]
+open = "scripts/site_screens/samples/docs.md"
 steps = [
   { op = "click", text = "HOME" },
 ]
@@ -100,7 +112,7 @@ steps = [
 platform = "desktop"
 name = "Pages"
 alt = "The trip plan laid out as a page."
-args = ["scripts/site_screens/samples/docs.md"]
+open = "scripts/site_screens/samples/docs.md"
 steps = [
   { op = "click", x = 680.0, y = 14.0 },
   { op = "click", text = "Page layout" },
@@ -244,16 +256,6 @@ steps = [
 
 [[app.scene]]
 platform = "mobile"
-name = "Sorter"
-alt = "The slides of a deck as a grid of thumbnails on a phone."
-open = "scripts/site_screens/samples/present.show"
-steps = [
-  { op = "click", selector = ".__azul-native-tabs-icon-pill:nth-child(5)" },
-  { op = "click", text = "Slide Sorter" },
-]
-
-[[app.scene]]
-platform = "mobile"
 name = "Sidebar"
 alt = "The list of slides on a phone."
 open = "scripts/site_screens/samples/present.show"
@@ -266,15 +268,6 @@ platform = "desktop"
 name = "Title"
 alt = "A slide deck with the slide list at the left and the title slide in the middle."
 open = "scripts/site_screens/samples/present.show"
-
-[[app.scene]]
-platform = "desktop"
-name = "Slide"
-alt = "A slide with bullets and a bar chart, with the slide list at the left."
-open = "scripts/site_screens/samples/present.show"
-steps = [
-  { op = "click", text = "Three days on the waterfront" },
-]
 
 [[app.scene]]
 platform = "desktop"
