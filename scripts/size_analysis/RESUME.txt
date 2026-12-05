@@ -1,0 +1,10 @@
+RESUME HERE (size work), 2026-12-05 16:55 CET
+State: landing branch ci-wip/size-land, tip 162831d7b4 (8 commits on master 92342dc568), pushed. Not yet on master.
+Verified on the pre-rebase tree: dll lib tests 5367/0, e2e 7120/0/176/0, clippy, doc gates, lock, preflight, split on Linux, macOS, aarch64 cross, Android.
+Verified on the rebased tree (a6ed47723f on bd6dca7f42): dll lib tests 5367/0, doc gates 37+433 ok, azul-doc check ok, lock ok, bench equal in both orders, preflight ok.
+Runs in flight: 47539393130 (Windows split recipe), 47539414244 (iOS split recipe), commit 7b2ea8bc98 (ci-wip/size-land-validate4).
+Next three steps:
+  1. Read both runs with remote.sh log; if green, rerun tools/preflight_tree.sh (m4p-bin/azul-session-2026-11-21/tools) on the size-land tree.
+  2. Rebase size-land on origin/master again if it moved; git push origin HEAD:master (plain fast-forward).
+  3. git worktree remove size-land and size-analysis; list the remote branches ci-wip/size-* and local validate-tmp, validate-master for the owner.
+Not landed on purpose: pyext crate-type change, demo_lib.sh desktop staticlib-only, ICF, fat LTO, no-rlib shared library, relr.
