@@ -120,6 +120,24 @@ if [ -n "${CT_TIME_PASSES_DIR:-}" ]; then
   tar czf "$out/time-passes.tgz" -C "$CT_TIME_PASSES_DIR" . 2>/dev/null || true
 fi
 
+# a second build after a small real change (a new private function) in each file of CT_REBUILD_FILES, one round per file:
+# what a CI run with a restored target directory pays when one crate changed
+if [ -n "${CT_REBUILD_FILES:-}" ] && [ "$status" = 0 ]; then
+  n=0
+  for f in $CT_REBUILD_FILES; do
+    n=$((n + 1))
+    printf '\n#[allow(dead_code)]\nfn __ct_probe_%s() -> u32 {\n    %s\n}\n' "$n" "$RANDOM" >> "$f"
+    export CT_LOG="$out/rustc-rebuild$n.tsv"; : > "$CT_LOG"
+    rs=$(date +%s)
+    /usr/bin/time -v -o "$out/time-v-rebuild$n.txt" $cargo "${args[@]}" ${configs[@]+"${configs[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee "$out/build-rebuild$n.log" | tail -n 5
+    re=$(date +%s)
+    echo "rebuild $n after a change in $f: wall $((re - rs)) s" | tee -a "$out/summary.txt"
+    cp "$CARGO_TARGET_DIR"/cargo-timings/cargo-timing.html "$out/cargo-timing-rebuild$n.html" 2>/dev/null || true
+    python3 "$root/scripts/compile_time/timings_report.py" "$out/cargo-timing-rebuild$n.html" --ncpu "$(nproc)" --rustc "$CT_LOG" --top 12 > "$out/report-rebuild$n.txt" 2>&1 || true
+    cat "$out/report-rebuild$n.txt"
+  done
+fi
+
 # what was built
 for f in prod-release/libazul.so prod-release/libazul.a pyext/libazul.so pyext-e2e/libazul.so e2e-dll/libazul.so release/azul-doc; do
   p="$CARGO_TARGET_DIR/$f"
