@@ -138,15 +138,13 @@ pub enum Command {
     /// Space: Quick Look, a large preview of the focused item over the window (the arrows step
     /// through the files, Space or Escape closes it).
     QuickLook,
-    /// Cmd+K: the command palette (folders, files, commands, a search of every drive).
-    Palette,
 }
 
 /// The keyboard shortcuts as the Options' "Keyboard shortcuts" section lists them (azul-appkit's
 /// table, `Mod` = Cmd on macOS, Ctrl elsewhere; the groups and actions are keys of the
 /// resources). A test checks that every one of them runs a command in [`command_for`], so the
 /// list cannot drift from the keys (DEDUP_OFFICE D13).
-pub const SHORTCUTS: [Shortcut; 42] = [
+pub const SHORTCUTS: [Shortcut; 41] = [
     Shortcut::new("azdrive-shortcut-group-open", "Enter", "azdrive-shortcut-open-selected"),
     Shortcut::new("azdrive-shortcut-group-open", "Alt+Enter", "azdrive-shortcut-properties"),
     Shortcut::new("azdrive-shortcut-group-open", "Backspace", "azdrive-shortcut-up"),
@@ -186,7 +184,6 @@ pub const SHORTCUTS: [Shortcut; 42] = [
     Shortcut::new("azdrive-shortcut-group-view", "Alt+Shift+P", "azdrive-shortcut-details-pane"),
     Shortcut::new("azdrive-shortcut-group-view", "Mod+Alt+P", "azdrive-shortcut-preview-pane"),
     Shortcut::new("azdrive-shortcut-group-view", "Space", "azdrive-shortcut-quick-look"),
-    Shortcut::new("azdrive-shortcut-group-view", "Mod+K", "azdrive-shortcut-palette"),
     Shortcut::new("azdrive-shortcut-group-tabs", "Ctrl+T", "azdrive-shortcut-new-tab"),
     Shortcut::new("azdrive-shortcut-group-tabs", "Ctrl+W", "azdrive-shortcut-close-tab"),
     Shortcut::new("azdrive-shortcut-group-tabs", "Ctrl+Tab", "azdrive-shortcut-next-tab"),
@@ -267,7 +264,6 @@ pub fn command_for(key: Key, mods: Mods) -> Option<Command> {
         Key::F10 if shift => Command::ContextMenu,
         Key::Space if ctrl => Command::ToggleFocused,
         Key::Space if !alt && !shift && !control => Command::QuickLook,
-        Key::Char('k') if plain_ctrl => Command::Palette,
         Key::Char('n') if ctrl && shift && !alt => Command::NewFolder,
         Key::Char(c @ '1'..='8') if ctrl && shift && !alt => Command::Layout(c as u8 - b'0'),
         Key::Char('p') if alt && !ctrl && shift => Command::DetailsPane,
@@ -546,14 +542,14 @@ mod tests {
         assert_eq!(command_for(Key::Char('1'), PC_CTRL), Some(Command::JumpTab(1)));
     }
 
-    /// Space alone is Quick Look (Ctrl+Space still toggles the focused item); Cmd+K opens the
-    /// command palette.
+    /// Space alone is Quick Look (Ctrl+Space still toggles the focused item). Cmd+K is no key: the bar's commands
+    /// start with a slash.
     #[test]
-    fn space_opens_quick_look_and_cmd_k_the_command_palette() {
+    fn space_opens_quick_look_and_cmd_k_is_no_key() {
         assert_eq!(command_for(Key::Space, NONE), Some(Command::QuickLook));
         assert_eq!(command_for(Key::Space, CTRL), Some(Command::ToggleFocused));
-        assert_eq!(command_for(Key::Char('k'), CTRL), Some(Command::Palette));
-        assert_eq!(command_for(Key::Char('k'), PC_CTRL), Some(Command::Palette));
+        assert_eq!(command_for(Key::Char('k'), CTRL), None);
+        assert_eq!(command_for(Key::Char('k'), PC_CTRL), None);
         assert_eq!(command_for(Key::Char('k'), NONE), Some(Command::TypeAhead('k')));
     }
 

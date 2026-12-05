@@ -498,7 +498,7 @@ pub fn sort_branches(list: &mut [Branch]) {
     });
 }
 
-/// The branches whose name holds every term typed (case and accents folded, as the palette
+/// The branches whose name holds every term typed (case and accents folded, as the search
 /// matches), in their order.
 #[must_use]
 pub fn filter_branches<'a>(list: &'a [Branch], query: &str) -> Vec<&'a Branch> {
