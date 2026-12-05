@@ -9,6 +9,7 @@
   <field name="name_as_placeholder"/>
   <field name="dom_id"/>
   <field name="parent"/>
+  <field name="detail"/>
   <field name="details">
     <widgets:preview-detail label="Properties" icon="info">
       <p>Folder with 12 items.</p>
