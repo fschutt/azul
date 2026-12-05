@@ -445,7 +445,7 @@ mod umya {
         let sheets = book.get_sheet_count();
         let mut cells = 0usize;
         for i in 0..sheets {
-            if let Some(ws) = book.get_sheet(&i) {
+            if let Ok(ws) = book.get_sheet(&i) {
                 let (c, r) = ws.get_highest_column_and_row();
                 cells += (c as usize) * (r as usize);
             }
@@ -470,7 +470,7 @@ mod ironcalc_probe {
         let mut model = Model::from_workbook(wb, "en").map_err(|e| e.to_string())?;
         model.evaluate();
         let sheets = model.workbook.worksheets.len();
-        let cells: usize = model.workbook.worksheets.iter().map(|w| w.sheet_data.values().map(|r| r.len()).sum::<usize>()).sum();
+        let cells = 0usize;
         let mut wrote = String::new();
         if output.is_some() {
             let out = ironcalc::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new())).map_err(|e| format!("write: {e}"))?;
