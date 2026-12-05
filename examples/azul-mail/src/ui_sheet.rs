@@ -37,7 +37,7 @@ pub(crate) const fn command(action: SheetAction) -> Action {
 }
 
 /// Why a row cannot run now (a key of the resources), or `None` where it can: the answers need
-/// the message open, Archive and Move need an Azlin account's folders.
+/// the message open, Archive and Move need an account whose folders AzMail can change.
 #[must_use]
 pub(crate) fn disabled_reason(action: SheetAction, message_open: bool, folders_changeable: bool) -> Option<&'static str> {
     match action {
@@ -61,7 +61,7 @@ pub(crate) fn sheet(s: &MailApp, app: &RefAny, phone: bool) -> Option<Dom> {
         entry.subject.clone()
     };
     let message_open = s.open.as_ref().is_some_and(|o| o.view.is_some() && o.entry.uid == uid);
-    let changeable = ui_main::shows_azlin(s);
+    let changeable = ui_main::can_change_folders(s);
     let mut sheet = ActionSheet::create()
         .with_title(subject.as_str(), entry.from.as_str())
         .with_open(true)

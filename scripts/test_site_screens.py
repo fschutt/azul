@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Tests of scripts/site_screens.py: the scene data, the scenarios, the run of an app, the packing and the gate.
+
+    python3 scripts/test_site_screens.py        (Python 3.11+ or tomli; the picture tests need Pillow)
+"""
+import contextlib
+import io
+import json
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import textwrap
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import site_screens as ss  # noqa: E402
+
+try:
+    from PIL import Image, ImageDraw
+except ImportError:  # pragma: no cover
+    Image = None
+
+SMALL = textwrap.dedent("""
+    schema = 1
+    [platform.mobile]
+    width = 40
+    height = 88
+    scale = 2
+    preset = "pixel8"
+    crop_top = 6
+    crop_bottom = 4
+    quality = 80
+    max_bytes = 6000
+    [platform.desktop]
+    width = 120
+    height = 70
+    scale = 1
+    quality = 80
+    max_bytes = 6000
+    [budget]
+    app_bytes = 14000
+    [look]
+    theme = "flora"
+    mode = "light"
+    [[app]]
+    package = "AzWriter"
+    slug = "docs"
+    name = "Azlin Docs"
+    [[app.scene]]
+    platform = "mobile"
+    name = "Document"
+    alt = "A document on a phone."
+    [[app.scene]]
+    platform = "desktop"
+    name = "Document"
+    alt = "A document."
+    [[app.scene]]
+    platform = "desktop"
+    name = "Insert"
+    alt = "The Insert tab."
+    steps = [ { op = "click", text = "INSERT" } ]
+    args = ["--screen", "normal"]
+""")
+
+
+def small(text=SMALL):
+    with tempfile.TemporaryDirectory() as d:
+        path = pathlib.Path(d) / "scenes.toml"
+        path.write_text(text, encoding="utf-8")
+        return ss.load(path)
+
+
+def broken(replace, by):
+    return SMALL.replace(replace, by)
+
+
+def picture(w, h, kind="app"):
+    """A picture of an app (text-like marks on a flat ground), a blank one, or a noisy one that does not compress."""
+    img = Image.new("RGB", (w, h), (244, 241, 233))
+    if kind == "blank":
+        return img
+    draw = ImageDraw.Draw(img)
+    if kind == "noise":
+        pixels = img.load()
+        state = 12345
+        for y in range(h):
+            for x in range(w):
+                state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+                pixels[x, y] = (state & 255, (state >> 8) & 255, (state >> 16) & 255)
+        return img
+    for i in range(0, h - 6, 3):
+        draw.rectangle([4, i + 1, 4 + (i * 7) % (w - 10), i + 2], fill=(30 + i * 5 % 160, 40 + i * 3 % 100, 90 + i % 90))
+    draw.rectangle([0, 0, w, 3], fill=(20, 40, 110))
+    return img
+
+
+class Data(unittest.TestCase):
+    def test_the_data_of_the_repository_is_fit(self):
+        m = ss.load()
+        self.assertEqual(ss.check_data(m), [])
+        for app in m["app"]:
+            for p in ss.PLATFORMS:
+                self.assertTrue([s for s in app["scene"] if s["platform"] == p], "%s has no %s scene" % (app["slug"], p))
+
+    def test_ids_files_and_sizes_are_derived(self):
+        m = small()
+        scenes = m["app"][0]["scene"]
+        self.assertEqual([s["id"] for s in scenes], ["mobile-1", "desktop-1", "desktop-2"])
+        self.assertEqual([s["file"] for s in scenes], ["mobile-1.webp", "desktop-1.webp", "desktop-2.webp"])
+        # the picture is the window without the bands of the preset
+        self.assertEqual((scenes[0]["window_width"], scenes[0]["window_height"]), (40, 88))
+        self.assertEqual((scenes[0]["width"], scenes[0]["height"]), (40, 78))
+        self.assertEqual((scenes[0]["pixel_width"], scenes[0]["pixel_height"]), (80, 156))
+        self.assertEqual((scenes[1]["pixel_width"], scenes[1]["pixel_height"]), (120, 70))
+
+    def assert_refused(self, text, message):
+        with self.assertRaises(ss.DataError) as raised:
+            small(text)
+        self.assertIn(message, str(raised.exception))
+
+    def test_a_scene_without_alt_text_is_refused(self):
+        self.assert_refused(broken('alt = "A document."', ""), "needs a alt")
+
+    def test_a_prelude_may_not_take_the_picture(self):
+        text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_mobile = [ { op = "take_screenshot" } ]')
+        self.assert_refused(text, "the scenario takes the picture")
+
+    def test_a_scene_may_not_take_its_own_picture(self):
+        self.assert_refused(broken('{ op = "click", text = "INSERT" }', '{ op = "take_screenshot" }'), "the scenario's own")
+
+    def test_an_app_needs_both_platforms(self):
+        text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nalt = "A document on a phone."\n', "")
+        self.assert_refused(text, "has no mobile scene")
+
+    def test_a_slug_is_lowercase_words(self):
+        self.assert_refused(broken('slug = "docs"', 'slug = "Docs_1"'), "is not lowercase words")
+
+    def test_a_phone_that_is_taller_than_a_phone_is_refused(self):
+        self.assert_refused(broken("height = 88", "height = 200"), "a phone is 1.78 to 2.22")
+
+    def test_the_phone_of_the_repository_has_a_real_proportion(self):
+        mobile = ss.load()["platform"]["mobile"]
+        window = mobile["height"] / mobile["width"]
+        picture = (mobile["height"] - mobile["crop_top"] - mobile["crop_bottom"]) / mobile["width"]
+        self.assertTrue(ss.MOBILE_ASPECT[0] <= picture <= window <= ss.MOBILE_ASPECT[1], (picture, window))
+
+    def test_a_preset_the_engine_does_not_know_is_refused(self):
+        self.assert_refused(broken('preset = "pixel8"', 'preset = "pixel9"'), "preset is one of")
+
+    def test_the_crop_of_the_phone_is_the_insets_of_its_preset(self):
+        """The bands cut from a phone picture are the ones the engine leaves empty: the insets of the preset."""
+        source = (ss.ROOT / "core" / "src" / "display_features.rs").read_text(encoding="utf-8")
+        status = float(__import__("re").search(r"const ANDROID_STATUS: f32 = ([0-9.]+);", source).group(1))
+        navigation = float(__import__("re").search(r"const ANDROID_NAVIGATION: f32 = ([0-9.]+);", source).group(1))
+        mobile = ss.load()["platform"]["mobile"]
+        self.assertEqual(mobile["preset"], "pixel8")
+        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (status, navigation))
+
+    def test_a_desktop_has_no_bands_to_crop(self):
+        self.assert_refused(broken("[platform.desktop]\nwidth = 120", "[platform.desktop]\ncrop_top = 3\nwidth = 120"), "crops the bands of a preset, and it has none")
+
+    def test_more_than_2x_is_refused(self):
+        self.assert_refused(broken("scale = 2", "scale = 3"), "at most 2x")
+
+    def test_an_unknown_key_is_refused(self):
+        self.assert_refused(broken('name = "Insert"', 'name = "Insert"\n    colour = "x"'), "unknown key colour")
+
+    def test_an_app_that_is_not_in_the_demo_list_is_named(self):
+        m = small(broken('package = "AzWriter"', 'package = "AzNothing"'))
+        self.assertEqual(ss.check_data(m), ["AzNothing is not in scripts/demo_apps.toml"])
+
+
+class Scenarios(unittest.TestCase):
+    def test_a_scenario_sets_the_window_up_and_ends_with_one_picture(self):
+        m = small()
+        app = m["app"][0]
+        steps = ss.scenario(m, app, app["scene"][0])[0]["steps"]
+        self.assertEqual(steps[0], {"op": "set_display_preset", "preset": "pixel8"})
+        self.assertEqual(steps[1], {"op": "resize", "width": 40, "height": 88})
+        self.assertEqual(steps[2], {"op": "dpi_changed", "dpi": 192})
+        self.assertEqual(steps[-1], {"op": "take_screenshot"})
+        self.assertEqual([s["op"] for s in steps].count("take_screenshot"), 1)
+        # settled before the picture
+        self.assertEqual(steps[-2]["op"], "wait_settled")
+
+    def test_a_desktop_scene_is_at_1x_and_its_steps_settle(self):
+        m = small()
+        app = m["app"][0]
+        steps = ss.scenario(m, app, app["scene"][2])[0]["steps"]
+        self.assertEqual(steps[0], {"op": "set_display_preset", "preset": "off"})
+        self.assertEqual(steps[2], {"op": "dpi_changed", "dpi": 96})
+        at = [s["op"] for s in steps].index("click")
+        self.assertEqual([s["op"] for s in steps[at + 1:at + 4]], ["wait_frame", "wait_frame", "wait_settled"])
+
+    def test_the_prelude_of_a_platform_comes_before_the_steps_of_the_scene(self):
+        text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_desktop = [ { op = "click", selector = ".quiet" } ]')
+        m = small(text)
+        app = m["app"][0]
+        ops = lambda scene: [(s["op"], s.get("selector") or s.get("text")) for s in ss.scenario(m, app, scene)[0]["steps"] if s["op"] == "click"]
+        self.assertEqual(ops(app["scene"][2]), [("click", ".quiet"), ("click", "INSERT")])
+        self.assertEqual(ops(app["scene"][0]), [])
+
+    def test_the_command_line_names_the_window_and_the_look(self):
+        m = small()
+        app = m["app"][0]
+        self.assertEqual(ss.app_args(m, app, app["scene"][0]), ["--sample", "--size", "40x88", "--theme", "flora", "--mode", "light"])
+        self.assertEqual(ss.app_args(m, app, app["scene"][2])[-2:], ["--screen", "normal"])
+
+    def test_the_scenario_files_and_the_plan_are_written(self):
+        m = small()
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(m, d)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+            self.assertEqual([p["scene"] for p in plan], ["mobile-1", "desktop-1", "desktop-2"])
+            for item in plan:
+                scenario = json.loads((pathlib.Path(d) / item["scenario"]).read_text())
+                self.assertEqual(scenario[0]["name"], "site_docs_" + item["scene"])
+
+
+@unittest.skipIf(Image is None, "Pillow is not installed")
+class Pictures(unittest.TestCase):
+    def setUp(self):
+        self.m = small()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.shots = pathlib.Path(self.tmp.name) / "shots"
+        self.out = pathlib.Path(self.tmp.name) / "out"
+
+    def put(self, scene_id, img, name="shot-000.png"):
+        folder = self.shots / "docs" / scene_id
+        folder.mkdir(parents=True, exist_ok=True)
+        img.save(folder / name)
+
+    def put_all(self):
+        self.put("mobile-1", picture(80, 176))
+        self.put("desktop-1", picture(120, 70))
+        self.put("desktop-2", picture(120, 70))
+
+    def pack(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_pack(self.m, self.shots, self.out)
+        return code, out.getvalue(), err.getvalue()
+
+    def check(self):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = ss.cmd_check(self.m, self.out)
+        return code, err.getvalue()
+
+    def test_good_pictures_are_packed_and_pass_the_gate(self):
+        self.put_all()
+        code, out, err = self.pack()
+        self.assertEqual(code, 0, err)
+        manifest = json.loads((self.out / "docs" / "screens.json").read_text())
+        self.assertEqual([s["id"] for s in manifest["screens"]], ["mobile-1", "desktop-1", "desktop-2"])
+        self.assertEqual((manifest["screens"][0]["pixel_width"], manifest["screens"][0]["pixel_height"]), (80, 156))
+        for s in manifest["screens"]:
+            self.assertEqual(s["bytes"], (self.out / "docs" / s["file"]).stat().st_size)
+            with Image.open(self.out / "docs" / s["file"]) as img:
+                self.assertEqual((img.format, img.size), ("WEBP", (s["pixel_width"], s["pixel_height"])))
+        self.assertIn("bytes  all apps", out)
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_picture_of_the_wrong_size_names_its_scene(self):
+        self.put_all()
+        self.put("mobile-1", picture(40, 88), "shot-000.png")
+        code, _, err = self.pack()
+        self.assertEqual(code, 1)
+        self.assertIn("docs mobile-1 (Document): the picture is 40x88 pixels, the window of the scene is 80x176", err)
+
+    def test_a_blank_picture_names_its_scene(self):
+        self.put_all()
+        self.put("desktop-2", picture(120, 70, "blank"))
+        code, _, err = self.pack()
+        self.assertEqual(code, 1)
+        self.assertIn("docs desktop-2 (Insert): the picture is blank", err)
+
+    def test_a_picture_that_is_almost_one_color_is_blank(self):
+        img = picture(120, 70, "blank")
+        img.putpixel((3, 3), (0, 0, 0))
+        self.put_all()
+        self.put("desktop-1", img)
+        code, _, err = self.pack()
+        self.assertEqual(code, 1)
+        self.assertIn("docs desktop-1 (Document): the picture is blank", err)
+
+    def test_a_missing_picture_and_a_second_picture_name_their_scene(self):
+        self.put("mobile-1", picture(80, 176))
+        self.put("desktop-1", picture(120, 70))
+        self.put("desktop-1", picture(120, 70), "shot-001.png")
+        code, _, err = self.pack()
+        self.assertEqual(code, 1)
+        self.assertIn("docs desktop-1 (Document): 2 pictures in the run, one expected", err)
+        self.assertIn("docs desktop-2 (Insert): 0 pictures in the run, one expected", err)
+
+    def test_a_picture_over_its_byte_budget_fails(self):
+        self.put_all()
+        self.put("desktop-1", picture(120, 70, "noise"))
+        self.m["platform"]["desktop"]["max_bytes"] = 2000
+        code, _, err = self.pack()
+        self.assertEqual(code, 1)
+        self.assertIn("docs desktop-1 (Document):", err)
+        self.assertIn("the budget of a desktop picture is 2000", err)
+
+    def test_the_budget_of_an_app_fails_the_gate(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        self.m["budget"]["app_bytes"] = 100
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("docs: ", err)
+        self.assertIn("the budget of an app is 100", err)
+
+    def test_the_gate_names_what_the_manifest_gets_wrong(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        path = self.out / "docs" / "screens.json"
+        manifest = json.loads(path.read_text())
+        manifest["screens"][1]["bytes"] += 1
+        manifest["screens"][2]["alt"] = "Something else."
+        path.write_text(json.dumps(manifest))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("docs desktop-1 (Document): screens.json says", err)
+        self.assertIn("docs desktop-2 (Insert): screens.json says alt = 'Something else.'", err)
+
+    def test_the_gate_names_a_file_no_scene_owns_and_a_folder_no_app_owns(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        (self.out / "docs" / "old-1.webp").write_bytes(b"x")
+        (self.out / "stray").mkdir()
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("docs/old-1.webp is in the tree but in no scene", err)
+        self.assertIn("stray/ is in the tree but in no [[app]]", err)
+
+    def test_a_missing_file_fails_the_gate(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        (self.out / "docs" / "mobile-1.webp").unlink()
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("docs mobile-1 (Document): no picture", err)
+
+    def test_the_bands_of_the_preset_are_cut_from_the_picture(self):
+        window = picture(80, 176)
+        draw = ImageDraw.Draw(window)
+        draw.rectangle([0, 0, 79, 11], fill=(255, 0, 0))       # the status bar band: 6 points at 2x
+        draw.rectangle([0, 168, 79, 175], fill=(0, 0, 255))    # the gesture bar band: 4 points at 2x
+        scene = self.m["app"][0]["scene"][0]
+        cropped = ss.crop_bands(window, scene)
+        self.assertEqual(cropped.size, (80, 156))
+        self.assertNotIn((255, 0, 0), [cropped.getpixel((x, 0)) for x in range(80)])
+        self.assertNotIn((0, 0, 255), [cropped.getpixel((x, 155)) for x in range(80)])
+        self.assertIsNone(ss.crop_bands(picture(80, 156), scene))
+
+    def test_the_contact_sheet_has_every_picture_of_an_app_in_a_row(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_contact(self.m, self.out, self.tmp.name + "/contact")
+        with Image.open(self.tmp.name + "/contact/docs.png") as sheet:
+            # three tiles of 900 points height: 40 x 80 phone, two 120 x 70 desktop pictures; 24 px gaps all round
+            self.assertEqual(sheet.height, 900 + 48)
+            self.assertGreater(sheet.width, 24 * 4)
+
+    def test_a_transparent_render_is_flattened_to_white(self):
+        img = Image.new("RGBA", (120, 70), (0, 0, 0, 0))
+        flat = ss.flat_rgb(img)
+        self.assertEqual((flat.mode, flat.getpixel((5, 5))), ("RGB", (255, 255, 255)))
+
+
+@unittest.skipIf(Image is None, "Pillow is not installed")
+class Runs(unittest.TestCase):
+    """The run of an app, with a stand-in for the app: a script that writes the picture of its scene."""
+
+    APP = textwrap.dedent("""\
+        #!{python}
+        import json, os, sys
+        from PIL import Image, ImageDraw
+        scenario = json.load(open(os.environ["AZ_E2E"]))
+        assert os.environ["AZ_BACKEND"] == "headless"
+        if "--fail" in sys.argv:
+            print("the verdict of the failing step"); sys.exit(3)
+        size = sys.argv[sys.argv.index("--size") + 1].split("x")
+        scale = [s for s in scenario[0]["steps"] if s["op"] == "dpi_changed"][0]["dpi"] // 96
+        w, h = int(size[0]) * scale, int(size[1]) * scale
+        img = Image.new("RGB", (w, h), (240, 240, 230))
+        d = ImageDraw.Draw(img)
+        for i in range(0, h - 6, 3):
+            d.rectangle([3, i, 3 + (i * 5) % (w - 8), i + 1], fill=(30 + i * 5 % 160, 40 + i * 3 % 100, 90 + i % 90))
+        img.save(os.path.join(os.environ["AZ_E2E_SHOT_DIR"], "shot-000.png"))
+    """)
+
+    def setUp(self):
+        self.m = small()
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.bins = self.tmp / "bin"
+        self.bins.mkdir()
+        self.out = self.tmp / "scenarios"
+        self.shots = self.tmp / "shots"
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+
+    def app(self, extra=""):
+        path = self.bins / "AzWriter"
+        path.write_text(self.APP.format(python=sys.executable) + extra, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def run_all(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_run(self.m, self.bins, self.out, self.shots)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_every_scene_is_run_in_its_app_and_leaves_one_picture(self):
+        self.app()
+        code, out, err = self.run_all()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("scene docs mobile-1: exit 0, 1 picture(s)", out)
+        for scene in ("mobile-1", "desktop-1", "desktop-2"):
+            self.assertEqual(len(list((self.shots / "docs" / scene).glob("*.png"))), 1)
+        # the pictures have the declared size, so they pack
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ss.cmd_pack(self.m, self.shots, self.tmp / "packed"), 0)
+
+    def test_a_failing_scene_is_named_and_the_others_still_run(self):
+        self.m["app"][0]["scene"][0]["args"] = ["--fail"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        self.app()
+        code, out, err = self.run_all()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL docs mobile-1: exit 3, 0 picture(s)", err)
+        self.assertIn("the verdict of the failing step", out)
+        self.assertIn("scene docs desktop-2: exit 0, 1 picture(s)", out)
+
+    def test_an_app_without_a_binary_is_named(self):
+        code, _, err = self.run_all()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL docs mobile-1: no binary", err)
+
+    def test_a_scene_that_never_takes_its_picture_is_named(self):
+        self.app("")
+        path = self.bins / "AzWriter"
+        path.write_text(self.APP.format(python=sys.executable).replace('img.save(os.path.join(os.environ["AZ_E2E_SHOT_DIR"], "shot-000.png"))', "pass"), encoding="utf-8")
+        code, _, err = self.run_all()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL docs desktop-1: exit 0, 0 picture(s)", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

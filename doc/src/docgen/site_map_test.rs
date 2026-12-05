@@ -632,7 +632,7 @@ fn every_accent_of_the_map_is_mapped_onto_the_stone() {
             );
         }
         assert!(FLORA.contains(&format!(
-            "[data-accent=\"{accent}\"] {{ --tab-acc: var(--site-accent-{accent}); --tab-deep: var(--site-accent-{accent}-deep); }}"
+            "[data-accent=\"{accent}\"] {{ --tab-acc: var(--site-accent-{accent}); --tab-deep: var(--site-accent-{accent}-deep); --tab-glow: var(--site-accent-{accent}-glow); }}"
         )));
     }
 }

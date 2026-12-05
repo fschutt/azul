@@ -24,8 +24,8 @@
 //! document is. Nothing here keeps one.
 
 use azul::{
-    callbacks::CallbackInfo,
-    css::ColorU,
+    callbacks::{CallbackInfo, CallbackType, RefAny},
+    css::{ColorU, EventFilter, HoverEventFilter},
     dom::{AttributeType, Dom},
     option::OptionColorU,
     widgets::{
@@ -64,6 +64,25 @@ pub fn canvas(page: Dom, o: &FlowOptions) -> Dom {
 /// placeholder of a blank document.
 #[must_use]
 pub fn canvas_pages(pages: Vec<Dom>, o: &FlowOptions) -> Dom {
+    build_pages(pages, o, None)
+}
+
+/// [`canvas_pages`] where a click anywhere on a sheet, its margins included, runs `callback`. The callback gets the data `data_of` gives for
+/// the sheet's index. A read-only preview of the sheets uses it.
+#[must_use]
+pub fn canvas_pages_clickable(
+    pages: Vec<Dom>,
+    o: &FlowOptions,
+    data_of: &dyn Fn(usize) -> RefAny,
+    callback: CallbackType,
+) -> Dom {
+    build_pages(pages, o, Some((data_of, callback)))
+}
+
+/// What a click on a sheet runs: the data of a sheet by its index, and the callback.
+type SheetTap<'a> = (&'a dyn Fn(usize) -> RefAny, CallbackType);
+
+fn build_pages(pages: Vec<Dom>, o: &FlowOptions, tap: Option<SheetTap<'_>>) -> Dom {
     let mut scroller = Dom::create_div().with_css(o.scroller_css());
     for (index, page) in pages.into_iter().enumerate() {
         let page = if o.autofocus && index == 0 {
@@ -74,6 +93,9 @@ pub fn canvas_pages(pages: Vec<Dom>, o: &FlowOptions) -> Dom {
         let mut paper = Dom::create_div().with_css(o.paper_css());
         if !o.paper_class.is_empty() {
             paper = paper.with_class(o.paper_class.clone());
+        }
+        if let Some((data_of, callback)) = tap {
+            paper = paper.with_callback(EventFilter::Hover(HoverEventFilter::Click), data_of(index), callback);
         }
         if index == 0 && o.blank && !o.placeholder.is_empty() {
             paper.add_child(placeholder(o));

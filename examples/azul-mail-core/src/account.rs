@@ -83,6 +83,9 @@ pub enum Security {
     /// No encryption at all. Only for a test server on this computer: see
     /// [`AccountForm::to_account`].
     Plain,
+    /// The connection starts in the clear and is encrypted by `STARTTLS` before anything is signed
+    /// in (RFC 8314: port 143). Without `STARTTLS` the sync does not connect.
+    StartTls,
 }
 
 /// What the secret is.
@@ -146,6 +149,9 @@ pub struct Provider {
     pub smtp: (&'static str, u16),
     /// What the setup form says about signing in.
     pub note: &'static str,
+    /// The provider's outgoing server files a copy of every mail it sends in the Sent folder
+    /// itself: AzMail files none (a second copy would be a duplicate).
+    pub saves_sent: bool,
 }
 
 /// The providers whose servers the setup form fills in from the address.
@@ -157,6 +163,7 @@ pub const PROVIDERS: &[Provider] = &[
         smtp: ("smtp.gmail.com", 465),
         note: "Gmail needs an app password, not your Google password: turn on 2-Step \
                Verification, then create one at myaccount.google.com/apppasswords.",
+        saves_sent: true,
     },
     Provider {
         name: "Outlook",
@@ -177,6 +184,7 @@ pub const PROVIDERS: &[Provider] = &[
         smtp: ("smtp.office365.com", 587),
         note: "Outlook.com and Microsoft 365 no longer accept passwords over IMAP for most \
                accounts: tick \"OAuth access token\" and paste an access token.",
+        saves_sent: true,
     },
     Provider {
         name: "iCloud",
@@ -185,6 +193,7 @@ pub const PROVIDERS: &[Provider] = &[
         smtp: ("smtp.mail.me.com", 587),
         note: "iCloud needs an app-specific password: create one at account.apple.com under \
                Sign-In and Security, App-Specific Passwords.",
+        saves_sent: false,
     },
     Provider {
         name: "Fastmail",
@@ -193,6 +202,7 @@ pub const PROVIDERS: &[Provider] = &[
         smtp: ("smtp.fastmail.com", 465),
         note: "Fastmail needs an app password: Settings, Privacy & Security, Manage app \
                passwords.",
+        saves_sent: false,
     },
 ];
 
@@ -202,6 +212,8 @@ pub const APP_PASSWORD_NOTE: &str =
 
 /// The IMAP port with TLS.
 pub const IMAPS_PORT: u16 = 993;
+/// The IMAP port that starts in the clear and is encrypted with `STARTTLS`.
+pub const IMAP_STARTTLS_PORT: u16 = 143;
 /// The SMTP submission port with TLS.
 pub const SMTPS_PORT: u16 = 465;
 
@@ -256,6 +268,12 @@ pub fn provider_for(email: &str) -> Option<&'static Provider> {
     PROVIDERS
         .iter()
         .find(|p| p.domains.contains(&domain.as_str()))
+}
+
+/// Whether the account's provider files a copy of a sent mail in the Sent folder by itself (Gmail,
+/// Outlook): AzMail then files none on the server. Every other server gets the copy from AzMail.
+pub fn saves_sent_copy(account: &Account) -> bool {
+    provider_for(&account.email).is_some_and(|provider| provider.saves_sent)
 }
 
 /// The IMAP and SMTP servers to prefill for an address: the provider's, else `imap.<domain>`
@@ -842,6 +860,9 @@ impl AccountForm {
             },
             security: if self.plain {
                 Security::Plain
+            } else if imap_port == IMAP_STARTTLS_PORT {
+                // Port 143 speaks STARTTLS; TLS from the first byte is port 993's.
+                Security::StartTls
             } else {
                 Security::Tls
             },
@@ -907,6 +928,39 @@ mod tests {
         assert_eq!(secret.expose(), "hunter2-app-password");
         assert!(!secret.is_empty());
         assert!(Secret::new(String::new()).is_empty());
+    }
+
+    /// RED before: an account on port 143 got TLS from the first byte, which a server on that port
+    /// does not speak: it could never connect.
+    #[test]
+    fn port_143_starts_in_the_clear_and_is_encrypted_by_starttls() {
+        let form = |port: &str, plain: bool| AccountForm {
+            email: String::from("ada@example.org"),
+            imap_host: String::from("mail.example.org"),
+            imap_port: port.to_string(),
+            plain,
+            ..AccountForm::default()
+        };
+        assert_eq!(form("143", false).to_account().unwrap().security, Security::StartTls);
+        assert_eq!(form("993", false).to_account().unwrap().security, Security::Tls);
+        assert_eq!(form("1993", false).to_account().unwrap().security, Security::Tls);
+        let kept = form("143", false).to_account().unwrap();
+        assert_eq!(AccountForm::from_account(&kept).to_account(), Ok(kept.clone()));
+        let json = serde_json::to_string(&kept.security).unwrap();
+        assert_eq!(json, "\"starttls\"");
+    }
+
+    #[test]
+    fn gmail_and_outlook_file_their_own_sent_copy_and_the_others_get_ours() {
+        let account = |email: &str| Account {
+            email: email.to_string(),
+            ..account()
+        };
+        assert!(saves_sent_copy(&account("ada@gmail.com")));
+        assert!(saves_sent_copy(&account("ada@outlook.com")));
+        assert!(!saves_sent_copy(&account("ada@fastmail.com")));
+        assert!(!saves_sent_copy(&account("ada@icloud.com")));
+        assert!(!saves_sent_copy(&account("ada@example.org")));
     }
 
     #[test]

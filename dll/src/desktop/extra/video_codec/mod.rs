@@ -210,6 +210,43 @@ fn say_not_open(what: &str, why: &str) {
     }
 }
 
+/// Why a codec that waits for its own thread is not opened before the Android context exists.
+///
+/// An Android app starts in the library's constructor. `System.loadLibrary` runs it on the main
+/// thread, inside `dlopen`, with the dynamic linker's lock held. A codec thread asks the linker for
+/// libraries, and so does the platform's code under it: MediaCodec loads its format shaper while it
+/// configures. Those calls wait for the lock. The opener waits for the codec thread. Nothing ever
+/// returns, and the app shows no frame and no crash. The context exists once the constructor has
+/// returned: `android_main` publishes it.
+const OPEN_BEFORE_CONTEXT: &str = "the Android context is not ready: a video codec was opened \
+    before the app has a window (from the library's constructor, which holds the dynamic linker's \
+    lock, and the codec's own threads wait behind it for ever); open it after the window exists, \
+    from a callback such as the window's create callback or a button press";
+
+/// `Some(why)` when a codec that waits for its own thread may not be opened now; `context_ready` is
+/// whether the platform's context exists ([`context_ready`]).
+fn open_refusal(context_ready: bool) -> Option<&'static str> {
+    (!context_ready).then_some(OPEN_BEFORE_CONTEXT)
+}
+
+/// Whether the Android context (the JavaVM and the activity) exists. Always true off Android, and
+/// where the build has no NativeActivity glue to ask.
+fn context_ready() -> bool {
+    #[cfg(all(target_os = "android", feature = "android-activity"))]
+    {
+        !crate::desktop::shell2::android::activity_ptr().is_null()
+    }
+    #[cfg(not(all(target_os = "android", feature = "android-activity")))]
+    {
+        true
+    }
+}
+
+/// `Ok` when a codec that waits for its own thread may be opened now, else why not.
+fn require_context() -> Result<(), String> {
+    open_refusal(context_ready()).map_or(Ok(()), |why| Err(why.to_string()))
+}
+
 /// Returns a one-line diagnostic explaining why video decoding is unavailable on this build.
 fn decode_engine_missing_reason() -> String {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -929,7 +966,9 @@ impl VideoEncoder {
         } else {
             encode_engine()
         };
-        let inner = match engine.and_then(|_| EncoderInner::open_h264(width, height, bitrate_kbps))
+        let inner = match engine
+            .and_then(|_| require_context())
+            .and_then(|()| EncoderInner::open_h264(width, height, bitrate_kbps))
         {
             Ok(inner) => Box::new(inner),
             Err(why) => {
@@ -1421,7 +1460,12 @@ impl VideoDecoder {
         } else {
             decode_engine()
         };
-        let inner = match engine.and_then(|_| DecoderInner::open_h264(threaded)) {
+        // an open that waits for a codec thread needs the context; one on the caller's thread does not
+        let ready = if threaded { require_context() } else { Ok(()) };
+        let inner = match engine
+            .and_then(|_| ready)
+            .and_then(|()| DecoderInner::open_h264(threaded))
+        {
             Ok(inner) => Box::new(inner),
             Err(why) => {
                 say_not_open("VideoDecoder::open", &why);
@@ -1924,3 +1968,7 @@ mod codec_thread_tests {
 #[cfg(test)]
 #[path = "backlog_test.rs"]
 mod backlog_test;
+
+#[cfg(test)]
+#[path = "open_context_test.rs"]
+mod open_context_test;

@@ -62,3 +62,24 @@ fn the_landing_templates_carry_the_navigation_marker_once_and_no_skip_link_of_th
         );
     }
 }
+
+/// On the pages of a product the ring and the glow of the orb take its color. Elsewhere they stay
+/// gold.
+#[test]
+fn the_orb_takes_the_color_of_the_product_and_stays_gold_on_other_pages() {
+    let map = apps::site_map();
+    for product in map.public_products() {
+        let home = product.home().unwrap();
+        let html = azlin_nav(&home.id);
+        assert!(
+            html.contains(&format!(
+                "<div class=\"nav-right\" data-accent=\"{}\">",
+                product.accent
+            )),
+            "{}",
+            product.id
+        );
+    }
+    let html = azlin_nav("nowhere");
+    assert!(html.contains("<div class=\"nav-right\">"), "{html}");
+}

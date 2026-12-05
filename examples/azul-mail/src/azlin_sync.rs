@@ -465,7 +465,7 @@ fn year_month_of(entry: &IndexEntry) -> (i32, u32) {
 }
 
 /// `flags` with `flag` (`\Seen`) set or cleared.
-fn set_flag(flags: &mut Vec<String>, flag: &str, on: bool) {
+pub(crate) fn set_flag(flags: &mut Vec<String>, flag: &str, on: bool) {
     flags.retain(|f| !f.eq_ignore_ascii_case(flag));
     if on {
         flags.push(flag.to_string());
@@ -536,7 +536,7 @@ fn drive_reading(remote: &[RemoteFolder]) -> Option<u64> {
 /// fetched, or one an earlier pass moved) has nothing to move: its line is in the record. A stop
 /// anywhere leaves every line in the folder's index or in a record, every file where it was or in
 /// the holding folder.
-fn hold(
+pub(crate) fn hold(
     store: &MailStore,
     folder: &str,
     leaving: &[IndexEntry],

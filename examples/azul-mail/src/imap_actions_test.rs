@@ -1,0 +1,454 @@
+//! Moving, deleting and marking an IMAP account's mail, against a server in memory.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::{
+    folders::ServerMailbox,
+    store::{index_from_jsonl, index_key},
+    sync::{sync_account, MessageMeta, Selected, UidFlags},
+    testutil::{MailFolder, TempDir},
+};
+
+/// 2026-09-30T08:42:00Z
+const SEP_30: i64 = 1_790_757_720;
+
+fn message(n: u32) -> Vec<u8> {
+    format!(
+        "Message-ID: <m{n}@example.org>\r\nDate: Wed, 30 Sep 2026 10:42:00 +0200\r\n\
+         From: Ada <ada@example.org>\r\nTo: ben@example.org\r\nSubject: Message {n}\r\n\r\n\
+         Body {n}\r\n"
+    )
+    .into_bytes()
+}
+
+#[derive(Default)]
+struct Folder {
+    attributes: Vec<String>,
+    messages: BTreeMap<u32, Vec<u8>>,
+    next: u32,
+}
+
+/// A server that keeps its mail in memory, takes moves and deletes, and says what it was asked.
+#[derive(Default)]
+struct Server {
+    folders: BTreeMap<String, Folder>,
+    open: String,
+    uidvalidity: u32,
+    /// Refuse every command that changes mail.
+    refuse: bool,
+    /// What was asked to change mail: `select_rw INBOX`, `move INBOX [2] Archive`, ...
+    calls: Vec<String>,
+}
+
+impl Server {
+    fn new() -> Server {
+        Server {
+            uidvalidity: 1,
+            ..Server::default()
+        }
+    }
+
+    fn with(mut self, name: &str, attributes: &[&str], uids: &[u32]) -> Server {
+        self.folders.insert(
+            name.to_string(),
+            Folder {
+                attributes: attributes.iter().map(|a| a.to_string()).collect(),
+                messages: uids.iter().map(|&u| (u, message(u))).collect(),
+                next: uids.iter().max().map_or(1, |u| u + 1),
+            },
+        );
+        self
+    }
+
+    fn uids(&self, name: &str) -> Vec<u32> {
+        self.folders[name].messages.keys().copied().collect()
+    }
+
+    fn selected(&self, name: &str) -> Result<Selected, SyncError> {
+        let folder = self
+            .folders
+            .get(name)
+            .ok_or_else(|| SyncError::Protocol(format!("no folder {name}")))?;
+        Ok(Selected {
+            uidvalidity: self.uidvalidity,
+            uid_next: Some(folder.next),
+            exists: folder.messages.len() as u32,
+        })
+    }
+
+    fn changeable(&mut self, call: String) -> Result<(), SyncError> {
+        self.calls.push(call);
+        if self.refuse {
+            return Err(SyncError::Protocol(String::from("NO [NOPERM] not allowed")));
+        }
+        Ok(())
+    }
+}
+
+impl MailSource for Server {
+    fn list(&mut self) -> Result<Vec<ServerMailbox>, SyncError> {
+        Ok(self
+            .folders
+            .iter()
+            .map(|(name, folder)| ServerMailbox {
+                name: name.clone(),
+                delimiter: Some(String::from("/")),
+                attributes: folder.attributes.clone(),
+            })
+            .collect())
+    }
+
+    fn select(&mut self, name: &str) -> Result<Selected, SyncError> {
+        self.open = name.to_string();
+        self.selected(name)
+    }
+
+    fn select_rw(&mut self, name: &str) -> Result<Selected, SyncError> {
+        self.calls.push(format!("select_rw {name}"));
+        self.select(name)
+    }
+
+    fn search_from(&mut self, first: u32) -> Result<Vec<u32>, SyncError> {
+        let uids = self.uids(&self.open.clone());
+        let mut found: Vec<u32> = uids.iter().copied().filter(|&u| u >= first).collect();
+        if let Some(&newest) = uids.last() {
+            if !found.contains(&newest) {
+                found.push(newest);
+            }
+        }
+        Ok(found)
+    }
+
+    fn fetch_meta(&mut self, uids: &[u32]) -> Result<Vec<MessageMeta>, SyncError> {
+        let folder = &self.folders[&self.open];
+        Ok(uids
+            .iter()
+            .filter_map(|u| {
+                folder.messages.get(u).map(|m| MessageMeta {
+                    uid: *u,
+                    size: Some(m.len() as u64),
+                    flags: vec![String::from("\\Seen")],
+                    internal_date: Some(SEP_30),
+                })
+            })
+            .collect())
+    }
+
+    fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError> {
+        let folder = &self.folders[&self.open];
+        Ok(uids
+            .iter()
+            .filter_map(|u| folder.messages.get(u).map(|m| (*u, m.clone())))
+            .collect())
+    }
+
+    fn all_flags(&mut self, _exists: u32) -> Result<Option<UidFlags>, SyncError> {
+        let folder = &self.folders[&self.open];
+        Ok(Some(
+            folder
+                .messages
+                .keys()
+                .map(|&u| (u, vec![String::from("\\Seen")]))
+                .collect(),
+        ))
+    }
+
+    fn store_flags(&mut self, uids: &[u32], flag: &str, on: bool) -> Result<(), SyncError> {
+        self.changeable(format!("store {} {uids:?} {flag} {on}", self.open))
+    }
+
+    fn move_messages(&mut self, uids: &[u32], to: &str) -> Result<(), SyncError> {
+        self.changeable(format!("move {} {uids:?} {to}", self.open))?;
+        let from = self.open.clone();
+        for uid in uids {
+            let Some(bytes) = self.folders.get_mut(&from).and_then(|f| f.messages.remove(uid))
+            else {
+                continue;
+            };
+            let target = self.folders.get_mut(to).expect("the target folder");
+            target.messages.insert(target.next, bytes);
+            target.next += 1;
+        }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        server_name: &str,
+        bytes: &[u8],
+        flags: &[&str],
+        _internal_date: Option<i64>,
+    ) -> Result<(), SyncError> {
+        self.changeable(format!("append {server_name} {flags:?}"))?;
+        let folder = self
+            .folders
+            .get_mut(server_name)
+            .ok_or_else(|| SyncError::Protocol(format!("no folder {server_name}")))?;
+        folder.messages.insert(folder.next, bytes.to_vec());
+        folder.next += 1;
+        Ok(())
+    }
+
+    fn delete_messages(&mut self, uids: &[u32]) -> Result<(), SyncError> {
+        self.changeable(format!("delete {} {uids:?}", self.open))?;
+        let from = self.open.clone();
+        for uid in uids {
+            self.folders.get_mut(&from).unwrap().messages.remove(uid);
+        }
+        Ok(())
+    }
+}
+
+/// An account synced once from `server`.
+fn synced(name: &str, server: &mut Server) -> (TempDir, MailStore) {
+    let dir = TempDir::new(name);
+    let store = MailStore::new(dir.folder());
+    let options = SyncOptions {
+        now: SEP_30,
+        ..SyncOptions::default()
+    };
+    sync_account(server, &store, &options, &mut |_| true).unwrap();
+    (dir, store)
+}
+
+fn uids_here(store: &MailStore, folder: &str) -> Vec<u32> {
+    match store.get(&index_key(folder)) {
+        Ok(bytes) => index_from_jsonl(&String::from_utf8(bytes).unwrap())
+            .iter()
+            .map(|e| e.uid)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn mv(from: &str, uids: &[u32], to: &str) -> ImapAction {
+    ImapAction::Move {
+        from: from.to_string(),
+        uids: uids.to_vec(),
+        to: to.to_string(),
+    }
+}
+
+fn delete(folder: &str, uids: &[u32]) -> ImapAction {
+    ImapAction::Delete {
+        folder: folder.to_string(),
+        uids: uids.to_vec(),
+    }
+}
+
+/// RED before: AzMail never wrote to an IMAP server; Archive, Junk and Move said "read-only".
+#[test]
+fn a_move_is_done_on_the_server_then_here_and_shows_in_the_target_folder() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1, 2, 3])
+        .with("Archive", &["\\Archive"], &[]);
+    let (_dir, store) = synced("imap-move", &mut server);
+    let moved = run(&mut server, &store, &mv("inbox", &[2], "archive"), SEP_30).unwrap();
+    assert_eq!(moved, 1);
+    assert_eq!(server.uids("INBOX"), vec![1, 3]);
+    assert_eq!(server.uids("Archive"), vec![1]);
+    assert_eq!(uids_here(&store, "inbox"), vec![1, 3]);
+    assert_eq!(uids_here(&store, "archive"), vec![1]);
+    assert_eq!(
+        server.calls,
+        vec![
+            String::from("select_rw INBOX"),
+            String::from("move INBOX [2] Archive")
+        ]
+    );
+    // Nothing is held under removed/: the mail is on the server, in its new folder.
+    assert!(store.keys(store::REMOVED_PREFIX).is_empty());
+}
+
+#[test]
+fn a_move_the_server_refuses_changes_nothing_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1, 2])
+        .with("Archive", &["\\Archive"], &[]);
+    let (_dir, store) = synced("imap-move-refused", &mut server);
+    server.refuse = true;
+    let refused = run(&mut server, &store, &mv("inbox", &[1], "archive"), SEP_30);
+    assert!(
+        matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("NOPERM")),
+        "{refused:?}"
+    );
+    assert_eq!(uids_here(&store, "inbox"), vec![1, 2]);
+    assert_eq!(server.uids("INBOX"), vec![1, 2]);
+}
+
+#[test]
+fn a_folder_the_server_renumbered_is_left_alone() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1, 2])
+        .with("Archive", &["\\Archive"], &[]);
+    let (_dir, store) = synced("imap-move-renumbered", &mut server);
+    server.uidvalidity = 2;
+    let refused = run(&mut server, &store, &mv("inbox", &[1], "archive"), SEP_30);
+    assert!(
+        matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("renumbered")),
+        "{refused:?}"
+    );
+    assert_eq!(server.uids("INBOX"), vec![1, 2], "no message moved");
+    assert_eq!(uids_here(&store, "inbox"), vec![1, 2]);
+}
+
+#[test]
+fn delete_moves_to_the_trash_and_in_the_trash_it_is_for_good() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1, 2])
+        .with("Trash", &["\\Trash"], &[]);
+    let (_dir, store) = synced("imap-delete", &mut server);
+    assert_eq!(run(&mut server, &store, &delete("inbox", &[1]), SEP_30).unwrap(), 1);
+    assert_eq!(server.uids("INBOX"), vec![2]);
+    assert_eq!(server.uids("Trash"), vec![1]);
+    assert_eq!(uids_here(&store, "inbox"), vec![2]);
+    assert_eq!(uids_here(&store, "trash"), vec![1], "the Trash shows it at once");
+    // In the Trash: for good.
+    assert_eq!(run(&mut server, &store, &delete("trash", &[1]), SEP_30).unwrap(), 1);
+    assert!(server.uids("Trash").is_empty());
+    assert!(uids_here(&store, "trash").is_empty());
+}
+
+#[test]
+fn delete_on_a_server_without_a_trash_says_so_and_deletes_nothing() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-no-trash", &mut server);
+    let refused = run(&mut server, &store, &delete("inbox", &[1]), SEP_30);
+    assert!(
+        matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("no Trash")),
+        "{refused:?}"
+    );
+    assert_eq!(server.uids("INBOX"), vec![1]);
+    assert_eq!(uids_here(&store, "inbox"), vec![1]);
+}
+
+#[test]
+fn mail_written_here_does_not_move_and_a_delete_takes_it_out_of_the_folder() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[])
+        .with("Trash", &["\\Trash"], &[]);
+    let (dir, store) = synced("imap-local-mail", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    let local = copy.uid;
+    let before = server.calls.len();
+    let refused = run(&mut server, &store, &mv("sent", &[local], "trash"), SEP_30);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(uids_here(&store, "sent"), vec![local]);
+    assert_eq!(run(&mut server, &store, &delete("sent", &[local]), SEP_30).unwrap(), 1);
+    assert!(uids_here(&store, "sent").is_empty());
+    assert_eq!(store.size_of(&copy.path), None, "its file is gone too");
+    assert_eq!(server.calls.len(), before, "the server was not asked to change anything");
+}
+
+#[test]
+fn pushing_the_marks_sets_them_on_the_server_and_counts_them() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2]);
+    let (_dir, store) = synced("imap-push", &mut server);
+    let mut marks = crate::listing::LocalFlags::create();
+    marks.read.insert(1, false);
+    store
+        .put(&crate::listing::flags_key("inbox"), marks.to_json().as_bytes())
+        .unwrap();
+    let pushed = run(
+        &mut server,
+        &store,
+        &ImapAction::PushMarks {
+            folder: String::from("inbox"),
+        },
+        SEP_30,
+    )
+    .unwrap();
+    assert_eq!(pushed, 1);
+    assert!(server.calls.contains(&String::from("store INBOX [1] \\Seen false")));
+}
+
+#[test]
+fn an_action_names_a_folder_the_server_does_not_have() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-unknown-folder", &mut server);
+    let refused = run(&mut server, &store, &mv("inbox", &[1], "Work"), SEP_30);
+    assert!(
+        matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("no folder Work")),
+        "{refused:?}"
+    );
+}
+
+/// RED before: a mail sent from an IMAP account stayed a local copy in the Sent folder here; the
+/// server's Sent folder (and so every other program of the user) never saw it.
+#[test]
+fn a_sent_copy_is_filed_on_the_server_and_leaves_the_folder_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-sent-copy", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[String::from("\\Seen")], SEP_30)
+        .unwrap();
+    assert!(copy.uid >= LOCAL_UID_FLOOR);
+    assert_eq!(upload_sent_copies(&mut server, &store).unwrap(), 1);
+    assert_eq!(server.uids("Sent"), vec![1]);
+    assert!(server.calls.contains(&String::from("append Sent [\"\\\\Seen\"]")), "{:?}", server.calls);
+    assert!(uids_here(&store, "sent").is_empty(), "the local copy went at once");
+    // Nothing is filed twice.
+    assert_eq!(upload_sent_copies(&mut server, &store).unwrap(), 0);
+    // The next sync brings the server's copy.
+    let options = SyncOptions {
+        now: SEP_30,
+        ..SyncOptions::default()
+    };
+    sync_account(&mut server, &store, &options, &mut |_| true).unwrap();
+    assert_eq!(uids_here(&store, "sent"), vec![1]);
+}
+
+#[test]
+fn a_server_without_a_sent_folder_keeps_the_copy_here() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (dir, store) = synced("imap-sent-none", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    assert_eq!(upload_sent_copies(&mut server, &store).unwrap(), 0);
+    assert_eq!(uids_here(&store, "sent"), vec![copy.uid]);
+}
+
+#[test]
+fn a_server_that_refuses_the_copy_keeps_it_for_the_next_send_receive() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-sent-refused", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    server.refuse = true;
+    assert!(upload_sent_copies(&mut server, &store).is_err());
+    assert_eq!(uids_here(&store, "sent"), vec![copy.uid]);
+}
+
+/// A provider that files the copy itself (Gmail, Outlook) brings it with the next sync: the
+/// local copy has the same Message-ID and goes.
+#[test]
+fn a_local_copy_the_server_has_as_well_is_taken_out_of_the_folder() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-twins", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    // The provider filed its own copy of the same message.
+    server
+        .folders
+        .get_mut("Sent")
+        .unwrap()
+        .messages
+        .insert(1, message(9));
+    server.folders.get_mut("Sent").unwrap().next = 2;
+    let options = SyncOptions {
+        now: SEP_30,
+        ..SyncOptions::default()
+    };
+    sync_account(&mut server, &store, &options, &mut |_| true).unwrap();
+    assert_eq!(uids_here(&store, "sent"), vec![1, copy.uid], "both are here before the twin goes");
+    assert_eq!(drop_twins(&store, "sent").unwrap(), 1);
+    assert_eq!(uids_here(&store, "sent"), vec![1]);
+    // Mail with another Message-ID stays.
+    let other = crate::send::file_message(&dir.folder(), "sent", &message(10), &[], SEP_30).unwrap();
+    assert_eq!(drop_twins(&store, "sent").unwrap(), 0);
+    assert!(uids_here(&store, "sent").contains(&other.uid));
+}
