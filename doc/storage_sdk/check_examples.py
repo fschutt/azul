@@ -489,8 +489,12 @@ def check_cpp(std):
     def check(folder, work):
         cxx = need("cxx", "clang++", "g++")
         probe = os.path.join(work, "probe.cpp")
-        needs = {"17": "string_view", "20": "span", "23": "expected"}.get(std)
-        open(probe, "w").write("#include <iostream>\n" + (f"#include <{needs}>\n" if needs else "") + "int main() { return 0; }\n")
+        uses = {
+            "17": "#include <string_view>\nstd::string_view v;",
+            "20": "#include <span>\nstd::span<int> v;",
+            "23": "#include <expected>\nstd::expected<int, int> v(1);",
+        }.get(std, "")
+        open(probe, "w").write("#include <iostream>\n" + uses + "\nint main() { return 0; }\n")
         rc, out = sh([cxx, "-std=c++" + flag, "-fsyntax-only", probe])
         if rc != 0:
             raise Skip("no C++ standard library for c++" + flag)
