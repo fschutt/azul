@@ -102,8 +102,10 @@ fn a_content_file_with_a_mistake_is_refused() {
 #[test]
 fn the_tabs_of_the_picker_are_the_languages_of_the_printers() {
     use crate::api::{DialectConfig, DialectVariant, Installation, LanguageInstallConfig};
-    let mut installation = Installation::default();
-    installation.tab_order = vec!["python".into(), "cpp".into(), "rust".into(), "ada".into()];
+    let mut installation = Installation {
+        tab_order: vec!["python".into(), "cpp".into(), "rust".into(), "ada".into()],
+        ..Installation::default()
+    };
     let lang = |dialect_of: Option<&str>| {
         serde_json::from_value::<LanguageInstallConfig>(serde_json::json!({
             "displayName": "x",
