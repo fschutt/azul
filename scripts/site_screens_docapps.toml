@@ -12,7 +12,7 @@
 # Handles the scenes use, all stable:
 #   .__azul-native-ribbon-chevron                      folds and unfolds the band of the first tab
 #   .__azul-native-sidebar-toggle                      the sidebar, rail or drawer
-#   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the top button of the rail
+#   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the first button of the rail's quick group
 #   .__azul-native-sidebar-quick-button:last-child     the last quick button of the rail (AzSheets: the chart)
 #   #__azsheets_grid  #__azsheets_search  #__azsheets_pane      the grid, the band's search line, the pane that opens on demand
 #   #__azwriter_search  #__azwriter_canvas  #__azshow_search  #__azshow_slide  #__azshow_thumbs

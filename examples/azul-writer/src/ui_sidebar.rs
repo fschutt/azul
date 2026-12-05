@@ -44,7 +44,7 @@ pub static RAIL: [Quick; 7] = [
 /// The tag of the rail's view switch: the first of the app's own tags, above the kit's formatting tags.
 pub(crate) const VIEW_TAG: usize = flow::TAG_LIMIT;
 
-/// The rail's view switch, the top button of the rail (the formatting keys stand under it, the most used nearest the thumb). A phone has no
+/// The rail's view switch, the first button of its quick group (the formatting keys stand under it, the most used nearest the thumb). A phone has no
 /// status bar to switch the view in: one tap here goes between the flowing text and the pages, the pages lit while they are shown. It
 /// stands for the page layout (or the flow) that the next tap goes to.
 #[must_use]

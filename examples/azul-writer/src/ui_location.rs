@@ -5,7 +5,7 @@
 //! - the search line, which also takes `/commands` (`ui_search`).
 //!
 //! At the side of the two rows stand four buttons of one size in a grid of two by two (bold, italic, bullets, undo), and the dots that open
-//! File's other pages (Info, New, Open, Save, Export, Close), the backstage. The view switch is the top button of the rail.
+//! File's other pages (Info, New, Open, Save, Export, Close), the backstage. The view switch is the first button of the rail's quick group.
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RefAny},
