@@ -13,7 +13,7 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo apt-get install -y -qq fonts-liberation fonts-dejavu-core fonts-noto-core || true
 fi
 if [ -z "${SF_APPS_DIR:-}" ]; then
-  bash scripts/ci/desktop_e2e_build.sh linux AzWidgets AzDrive AzWriter 2>&1 | tail -80
+  bash scripts/ci/desktop_e2e_build.sh linux AzWidgets AzDrive AzWriter AzSheets AzShow 2>&1 | tail -80
   echo "BUILD exit ${PIPESTATUS[0]}"
   SF_APPS_DIR=demo-out/apps
 fi

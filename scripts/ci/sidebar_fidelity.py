@@ -27,6 +27,8 @@ SETS = [
     ("AzWidgets", "azul-widgets", ["sidebar_pictures.json", "sidebar.json", "sidebar_text_size.json", "tab_touch_phone.json", "phone_sections.json", "tab_ribbon_band.json", "tab_content_toggle.json", "tab_overflow_pictures.json"], []),
     ("AzDrive", "azul-drive", ["redesign.json", "redesign_phone.json", "redesign_phone_sizes.json", "redesign_sizes.json", "redesign_quick.json"], ["--screen", "home", "--sample"]),
     ("AzWriter", "azul-writer", ["writer_rail.json", "writer_first_look.json", "writer_tabs.json", "writer_text_sizes.json"], ["--sample"]),
+    ("AzSheets", "azul-sheets", ["sheets_first_look.json", "sheets_rail.json", "sheets_tabs.json", "sheets_chart_pane.json"], ["--sample"]),
+    ("AzShow", "azul-show", ["show_first_look.json", "show_rail.json", "show_notes_pane.json"], ["--sample"]),
 ]
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
