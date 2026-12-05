@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula, Insert Function and the File pages; the tick and the cross exist and are named while a cell is edited; AutoSum is named on the Home band. The sync pie of the status slot is named Sync and says the state in its text.",
+  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula and the File pages; the tick and the cross exist and are named while a cell is edited; AutoSum is named on the Home band. The sync pie of the status slot is named Sync and says the state in its text.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -45,10 +45,6 @@
    {
     "op": "assert_response",
     "contains": "\"name\":\"Formula bar\""
-   },
-   {
-    "op": "assert_response",
-    "contains": "\"name\":\"Insert Function\""
    },
    {
     "op": "assert_response",
@@ -153,7 +149,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too.",
+  "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too. The rail's function button is named Insert function.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -204,6 +200,10 @@
    {
     "op": "assert_response",
     "contains": "\"name\":\"Chart\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Insert function\""
    }
   ]
  }

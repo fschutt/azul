@@ -9,7 +9,7 @@ use azul::{
 };
 use azul_appkit::{
     command_line_rules::{parse, resolve, CommandSpec, Line},
-    edit_line::search_line,
+    edit_line::{clear_field, search_line},
     flow::Quick,
     l10n::{t_args, Arg},
 };
@@ -141,6 +141,7 @@ extern "C" fn on_search_key(mut data: RefAny, mut info: CallbackInfo, _state: Te
                     // the command is done: the line is empty again
                     st.find.clear();
                 }
+                clear_field(&mut info, ids::SEARCH.as_str());
                 commands::run(&mut data, command, &mut info)
             }
             None => {

@@ -33,7 +33,7 @@ fn the_text_of_a_line_is_at_least_as_tall_as_its_font() {
 #[test]
 fn the_container_keeps_what_a_field_needs_and_leaves_out_its_face() {
     let css = container_css(metrics(EditLineSize::Big, true), false, false, 700);
-    for kept in ["position: relative", "cursor: text", "box-sizing: border-box", "flex-grow: 1", "min-height: 40px", "font-size: 36px"] {
+    for kept in ["position: relative", "cursor: text", "box-sizing: border-box", "flex-grow: 1", "min-height: 38px", "font-size: 30px"] {
         assert!(css.contains(kept), "{kept}: {css}");
     }
     assert!(css.contains("background: transparent") && css.contains("border: none"), "no face: {css}");

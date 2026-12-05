@@ -26,7 +26,7 @@ pub const fn metrics(size: EditLineSize, phone: bool) -> Metrics {
     let (font_px, min_height_px, pencil_px) = match (size, phone) {
         (EditLineSize::Small, true) => (20, 24, 18),
         (EditLineSize::Medium, true) => (28, 34, 22),
-        (EditLineSize::Big, true) => (36, 40, 28),
+        (EditLineSize::Big, true) => (30, 38, 26),
         (EditLineSize::Small, false) => (13, 20, 14),
         (EditLineSize::Medium, false) => (20, 28, 18),
         (EditLineSize::Big, false) => (26, 34, 22),

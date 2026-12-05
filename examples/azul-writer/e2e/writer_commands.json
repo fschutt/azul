@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the band's search line finds a word (the text scrolls to the block that holds it) and takes /pages and /reflow, which switch the view. One picture after each.",
+  "description": "AzWriter on a Pixel 8: the band's search line takes /pages and /reflow, which switch the view, and finds a word (the text scrolls to the block that holds it). One picture after each.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -34,70 +34,6 @@
    {
     "op": "wait_settled",
     "timeout_ms": 3000
-   },
-   {
-    "op": "click",
-    "selector": "#__azwriter_search"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "text_input",
-    "text": "Costs"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "key_down",
-    "key": "Return"
-   },
-   {
-    "op": "key_up",
-    "key": "Return"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "wait",
-    "ms": 600,
-    "real": true
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "take_screenshot"
    },
    {
     "op": "click",
@@ -240,44 +176,6 @@
    },
    {
     "op": "take_screenshot"
-   }
-  ]
- },
- {
-  "name": "azwriter_commands_desktop",
-  "only_on": [
-   "linux",
-   "windows",
-   "macos"
-  ],
-  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px.",
-  "steps": [
-   {
-    "op": "set_display_preset",
-    "preset": "off"
-   },
-   {
-    "op": "resize",
-    "width": 1280,
-    "height": 800
-   },
-   {
-    "op": "set_mode",
-    "mode": "light"
-   },
-   {
-    "op": "set_theme",
-    "theme": "flora"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
    },
    {
     "op": "click",
@@ -342,6 +240,44 @@
    },
    {
     "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azwriter_commands_desktop",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "off"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "click",
@@ -481,6 +417,70 @@
     "property": "width",
     "expected": 760.0,
     "tolerance": 3.0
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azwriter_search"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "text_input",
+    "text": "Costs"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait",
+    "ms": 600,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "take_screenshot"

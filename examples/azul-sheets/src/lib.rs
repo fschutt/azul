@@ -3390,6 +3390,7 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
                     Some(action) => {
                         // the command is done: the line is empty again
                         s.find.clear();
+                        azul_appkit::edit_line::clear_field(info, ids::SEARCH.as_str());
                         act(info, app, s, action);
                     }
                     None => s.message = t_args("azsheets-unknown-command", &[("name", Arg::from(name))]),

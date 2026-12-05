@@ -205,6 +205,16 @@ impl EditLine {
     }
 }
 
+/// Empties the text of the field with the DOM `id` (a search line after a command ran: the field keeps its own text, the owner's state does
+/// not reach it).
+pub fn clear_field(info: &mut CallbackInfo, id: &str) {
+    let dom = DomId { inner: 0 };
+    let node = info.get_node_id_by_id_attribute(dom, AzString::from(id));
+    if node.into_raw() != 0 {
+        TextInput::set_text_in(*info, DomNodeId { dom, node }, AzString::from(""));
+    }
+}
+
 /// A search line: a magnifier and a field in the default look, for a document's find. The owner hears the text and the keys (Enter finds
 /// the next match). One line for every app that searches its document.
 #[must_use]
@@ -246,7 +256,8 @@ pub fn where_line(text: &str, phone: bool) -> Dom {
             m.min_height_px
         ))
         .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(format!(
-            "margin: 0px; font-size: {}px; font-weight: 600; color: system:accent; white-space: nowrap;",
+            "margin: 0px; font-size: {}px; font-weight: 600; color: system:accent; white-space: nowrap; overflow: hidden; \
+             text-overflow: ellipsis;",
             m.font_px
         )))
 }
@@ -263,7 +274,8 @@ pub fn headline(text: &str, phone: bool) -> Dom {
             m.min_height_px
         ))
         .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(format!(
-            "margin: 0px; font-size: {}px; font-weight: 700; color: system:text; white-space: nowrap; overflow: hidden;",
+            "margin: 0px; font-size: {}px; font-weight: 700; color: system:text; white-space: nowrap; overflow: hidden; \
+             text-overflow: ellipsis;",
             m.font_px
         )))
 }
