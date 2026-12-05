@@ -5,7 +5,9 @@
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString};
 
-use crate::{jobs, store::Job, AppState};
+use azul::widgets::SidebarState;
+
+use crate::{jobs, store::Job, AppState, Overlay, Sheet};
 
 /// The op that fills the library with the sample notes.
 pub const OP_NAME: &str = "aznotes_load_sample";
@@ -17,6 +19,10 @@ pub const MANY_OP_NAME: &str = "aznotes_load_many";
 /// The op that writes one pinned note of `paragraphs` paragraphs (at most `sample::LONG_MAX`) and opens it, for
 /// the scenarios that look at a very long page.
 pub const LONG_OP_NAME: &str = "aznotes_load_long";
+
+/// The op that reports what the window holds (the pages, the open page, the shown section, the notice, the
+/// sidebar, the sheet), so that a scenario asserts the state and not only the words on the screen.
+pub const STATE_OP_NAME: &str = "aznotes_state";
 
 /// The op that delivers three files to the app as the system would (`sample::ARRIVALS`: a Markdown
 /// note, a text list, a picture named like a note), through the same function the drop, File's
@@ -41,6 +47,12 @@ pub fn register_ops(config: &mut AppConfig) {
             "write a library of generated notes and read it",
             "Writes `count` generated notes (at most 20000) in eight notebooks, one in twenty pinned, and loads the library.",
             "[{\"name\":\"count\",\"type\":\"integer\"}]",
+        ),
+        (
+            STATE_OP_NAME,
+            "what the window holds: the pages, the open page, the shown section, the notice, the sidebar, the sheet",
+            "Answers one JSON object: loaded, pages, pinned, trash, open_title, open_blank, scope, notice, phone, sidebar (expanded, rail or handle), overlay (none, palette, new_notebook, link, confirm_delete, rename_notebook or confirm_trash_notebook), sheet (none, page, file or notebook). A scenario reads one with assert_response and a path such as result.pages.",
+            "[]",
         ),
         (
             LONG_OP_NAME,
@@ -101,6 +113,44 @@ fn number_of(args: &str, key: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// What `aznotes_state` answers.
+fn state_json(s: &AppState) -> String {
+    let counts = s.library.counts();
+    let open = s.open_note();
+    let sidebar = match s.sidebar {
+        SidebarState::Expanded => "expanded",
+        SidebarState::Rail => "rail",
+        SidebarState::Handle => "handle",
+    };
+    let overlay = match &s.overlay {
+        Overlay::None => "none",
+        Overlay::Palette => "palette",
+        Overlay::NewNotebook { .. } => "new_notebook",
+        Overlay::Link { .. } => "link",
+        Overlay::ConfirmDelete { .. } => "confirm_delete",
+        Overlay::RenameNotebook { .. } => "rename_notebook",
+        Overlay::ConfirmTrashNotebook { .. } => "confirm_trash_notebook",
+    };
+    let sheet = match &s.sheet {
+        None => "none",
+        Some(Sheet::Page(_)) => "page",
+        Some(Sheet::File) => "file",
+        Some(Sheet::Notebook(_)) => "notebook",
+    };
+    format!(
+        "{{\"success\":true,\"loaded\":{},\"pages\":{},\"pinned\":{},\"trash\":{},\"open_title\":{:?},\"open_blank\":{},\"scope\":{:?},\"notice\":{:?},\"phone\":{},\"sidebar\":\"{sidebar}\",\"overlay\":\"{overlay}\",\"sheet\":\"{sheet}\"}}",
+        s.loaded,
+        counts.all,
+        counts.pinned,
+        counts.trash,
+        open.map_or("", |n| n.display_title()),
+        open.is_some_and(|n| n.doc.is_blank()),
+        s.query.scope.label(),
+        s.notice,
+        s.phone,
+    )
+}
+
 /// `aznotes_stage_files`: the sample files, written into the folder the scenario names.
 fn stage_files(args: &str) -> CustomE2eOpResult {
     let folder = text_of(args, "folder");
@@ -117,8 +167,14 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     if name.as_str() == STAGE_OP_NAME {
         return stage_files(args.as_str());
     }
-    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME].contains(&name.as_str()) {
+    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME].contains(&name.as_str()) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
+    }
+    if name.as_str() == STATE_OP_NAME {
+        return match data.downcast_ref::<AppState>() {
+            Some(s) => answer(&state_json(&s)),
+            None => answer("{\"success\":false,\"error\":\"no app state\"}"),
+        };
     }
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {

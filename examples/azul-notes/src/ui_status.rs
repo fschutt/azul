@@ -27,8 +27,18 @@ pub(crate) fn is_error(status: &Status) -> bool {
     matches!(status, Status::Error(_))
 }
 
+/// Whether the footer has nothing to say. A phone has no standing status line (the sidebar holds the
+/// counts): its footer speaks only when there is a notice or a save failed.
+#[must_use]
+pub(crate) fn is_silent(phone: bool, notice: &str, status: &Status) -> bool {
+    phone && notice.is_empty() && !is_error(status)
+}
+
 /// The footer: the notice of the last problem, else the status.
 pub(crate) fn footer(s: &AppState) -> Dom {
+    if is_silent(s.phone, &s.notice, &s.status) {
+        return Dom::create_div();
+    }
     let said = if s.notice.is_empty() { status_text(s) } else { s.notice.clone() };
     let ink = if is_error(&s.status) { "system:danger" } else { "system:secondary-text" };
     Dom::create_div()

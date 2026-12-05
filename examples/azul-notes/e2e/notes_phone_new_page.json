@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_the_rail_holds_the_quick_access_and_new_page_opens_a_blank_page",
-    "description": "On a phone the rail's quick-access buttons are the page's formatting and New page, anchored at the bottom of the rail where the thumb reaches. New page opens a blank page and the drawer, if it was open, gives way.",
+    "description": "On a phone the rail's quick-access buttons are the page's formatting and New page, anchored at the bottom of the rail where the thumb reaches. New page opens a blank page and the drawer, if it was open, gives way. The state says there are fourteen pages and the open one is blank.",
     "only_on": [
       "linux",
       "windows",
@@ -81,12 +81,22 @@
         "op": "wait_frame"
       },
       {
-        "op": "find_node_by_text",
-        "text": "14 pages"
+        "op": "aznotes_state"
       },
       {
         "op": "assert_response",
-        "contains": "\"found\":true"
+        "path": "result.pages",
+        "equals": 14
+      },
+      {
+        "op": "assert_response",
+        "path": "result.open_blank",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": true
       },
       {
         "op": "assert_exists",
