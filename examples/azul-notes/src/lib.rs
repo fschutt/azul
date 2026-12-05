@@ -165,6 +165,10 @@ pub enum Overlay {
     },
     /// Delete a trashed note for good.
     ConfirmDelete { id: String },
+    /// The new path of a notebook: `from` is the one that is renamed.
+    RenameNotebook { from: String, name: String, error: String },
+    /// The notebook `path` and its pages go to the Trash.
+    ConfirmTrashNotebook { path: String },
 }
 
 /// The save state the status bar shows.
@@ -219,6 +223,8 @@ pub enum Sheet {
     Page(String),
     /// File's old items (the `...` of the location).
     File,
+    /// The actions of a notebook (a long press on its row in the drawer): its path.
+    Notebook(String),
 }
 
 /// The open note's versions (the History screen).

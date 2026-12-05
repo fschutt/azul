@@ -149,6 +149,12 @@ pub extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> U
     if !state.loaded {
         return Update::DoNothing;
     }
+    rescan(&mut info, &app, state);
+    Update::DoNothing
+}
+
+/// Reads the drive again: the notes whose file changed, the notes that are gone, the markers.
+pub fn rescan(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     let known = state
         .library
         .notes
@@ -156,8 +162,7 @@ pub extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> U
         .filter(|n| !n.saved.is_empty())
         .map(|n| (n.key(), n.file_modified))
         .collect();
-    spawn(&mut info, &app, state, Job::Rescan { known });
-    Update::DoNothing
+    spawn(info, app, state, Job::Rescan { known });
 }
 
 /// The window is asked to close: unsaved notes are saved first (with a
@@ -641,6 +646,15 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             state.library.notes.retain(|n| n.id != id);
             Update::RefreshDom
         }
+        Outcome::Moved { result } => match result {
+            Ok(_) => Update::DoNothing,
+            Err(why) => {
+                // the memory moved and the files did not: read the drive again, which puts the pages back
+                state.notice = azul_appkit::l10n::t_args("aznotes-move-failed", &[("why", azul_appkit::l10n::Arg::from(why))]);
+                rescan(info, app, state);
+                Update::RefreshDom
+            }
+        },
         Outcome::Done { what, result } => match result {
             Ok(()) => Update::DoNothing,
             Err(e) => {

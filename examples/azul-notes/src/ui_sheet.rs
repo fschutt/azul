@@ -60,6 +60,25 @@ pub(crate) fn page_menu_items(app: &RefAny, trashed: bool) -> Vec<azul::menu::Me
         .collect()
 }
 
+/// The command a row of a notebook's sheet runs on the notebook at `path`.
+#[must_use]
+pub(crate) fn notebook_command(action: nav::NotebookAction, path: &str) -> Action {
+    match action {
+        nav::NotebookAction::NewInside => Action::NewNotebookIn(path.to_string()),
+        nav::NotebookAction::Rename => Action::RenameNotebook(path.to_string()),
+        nav::NotebookAction::Trash => Action::TrashNotebook(path.to_string()),
+    }
+}
+
+/// The right-click menu of a notebook: the rows of the notebook's sheet as menu items.
+#[must_use]
+pub(crate) fn notebook_menu_items(app: &RefAny, path: &str) -> Vec<azul::menu::MenuItem> {
+    nav::NOTEBOOK_SHEET
+        .iter()
+        .map(|row| actions::menu_item(app, row.label, notebook_command(row.action, path), false))
+        .collect()
+}
+
 /// The tag of the row that takes a page out of the Trash (only a page in the Trash has it).
 const RESTORE_TAG: usize = 100;
 
@@ -74,6 +93,7 @@ pub(crate) fn sheet(s: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
         match open {
             Sheet::Page(id) => page_sheet(s, sheet, &id)?,
             Sheet::File => file_sheet(s, sheet),
+            Sheet::Notebook(path) => notebook_sheet(sheet, &path),
         }
         .dom(),
     )
@@ -98,6 +118,16 @@ fn page_sheet(s: &AppState, sheet: ActionSheet, id: &str) -> Option<ActionSheet>
     Some(sheet)
 }
 
+/// A notebook's actions.
+fn notebook_sheet(sheet: ActionSheet, path: &str) -> ActionSheet {
+    let parent = path.rsplit_once('/').map_or_else(String::new, |(parent, _)| parent.replace('/', " \u{203a} "));
+    let mut sheet = sheet.with_title(crate::model::notebook_name(path), parent);
+    for (i, row) in nav::NOTEBOOK_SHEET.iter().enumerate() {
+        sheet = sheet.with_item(ActionSheetItem::create(label(row.label), row.icon, nav::sheet_tag(i)).with_danger(row.danger));
+    }
+    sheet
+}
+
 /// File's old items.
 fn file_sheet(s: &AppState, sheet: ActionSheet) -> ActionSheet {
     let mut sheet = sheet.with_title(t("aznotes-file-sheet"), "");
@@ -118,6 +148,7 @@ pub(crate) fn chosen(sheet: Option<&Sheet>, tag: usize, trashed: bool) -> Option
         Sheet::Page(_) if tag == RESTORE_TAG && trashed => Some(Action::Restore),
         Sheet::Page(_) => nav::sheet_row_of(tag).map(|row| command(row.action, trashed)),
         Sheet::File => nav::more_of(tag).map(ui_more::action_of),
+        Sheet::Notebook(path) => nav::notebook_row_of(tag).map(|row| notebook_command(row.action, path)),
     }
 }
 

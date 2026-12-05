@@ -24,6 +24,12 @@ pub(crate) enum Action {
     NewPage,
     /// The sheet that names a new notebook.
     NewNotebook,
+    /// The sheet that names a new notebook inside the one at this path.
+    NewNotebookIn(String),
+    /// The sheet that names the new path of the notebook at this path.
+    RenameNotebook(String),
+    /// The notebook at this path and its pages go to the Trash (a notebook with pages asks first).
+    TrashNotebook(String),
     /// The file picker: a Markdown or text file becomes a page.
     OpenFile,
     /// Pin or unpin the open page.
@@ -134,6 +140,20 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
                 error: String::new(),
             };
         }
+        Action::NewNotebookIn(path) => {
+            s.overlay = Overlay::NewNotebook {
+                name: format!("{path}/"),
+                error: String::new(),
+            };
+        }
+        Action::RenameNotebook(path) => {
+            s.overlay = Overlay::RenameNotebook {
+                from: path.clone(),
+                name: path,
+                error: String::new(),
+            };
+        }
+        Action::TrashNotebook(path) => ui::trash_notebook(info, app, s, &path),
         Action::OpenFile => ui::open_file_dialog(app),
         Action::Pin => return ui::toggle_pin(info, app, s),
         Action::History => ui::show_history(info, app, s),

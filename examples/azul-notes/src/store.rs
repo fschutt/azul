@@ -59,6 +59,9 @@ pub enum Job {
     },
     /// Writes one small text object (a notebook marker, the settings).
     PutText { key: String, text: String },
+    /// Moves every object under each `(from prefix, to prefix)` to the same place under the other
+    /// (a notebook renamed, or a notebook sent to the Trash): the pages, their images, the markers.
+    MoveTrees { moves: Vec<(String, String)> },
     /// The versions of a note, newest first.
     History { id: String },
     /// One version's text.
@@ -103,6 +106,10 @@ pub enum Outcome {
     Deleted {
         id: String,
         result: Result<(), String>,
+    },
+    /// What a [`Job::MoveTrees`] did: how many objects moved, or why not.
+    Moved {
+        result: Result<usize, String>,
     },
     Done {
         what: String,
@@ -165,6 +172,61 @@ fn capped(mut notes: Vec<&ObjectInfo>) -> (Vec<&ObjectInfo>, Option<String>) {
     let left = notes.len() - MAX_NOTES;
     notes.truncate(MAX_NOTES);
     (notes, Some(format!("{left} notes past the first {MAX_NOTES} were not loaded")))
+}
+
+/// The moves a rename of the notebook `from` to `to` makes: its folder, and its twin in the Trash, so
+/// that a page that comes back from the Trash finds its notebook under the new name.
+#[must_use]
+pub fn rename_moves(from: &str, to: &str) -> Vec<(String, String)> {
+    let root = model::NOTES_ROOT;
+    let trash = model::TRASH;
+    vec![
+        (format!("{root}{from}/"), format!("{root}{to}/")),
+        (format!("{root}{trash}/{from}/"), format!("{root}{trash}/{to}/")),
+    ]
+}
+
+/// The move that sends the notebook `path` to its place in the Trash (`.trash/<path>`).
+#[must_use]
+pub fn trash_moves(path: &str) -> Vec<(String, String)> {
+    let root = model::NOTES_ROOT;
+    vec![(format!("{root}{path}/"), format!("{root}{}/{path}/", model::TRASH))]
+}
+
+/// Copies every object under each `from` prefix to the same place under its `to` prefix, then deletes
+/// the originals. A copy that fails undoes the copies made so far, so that no page is in two places.
+/// Returns how many objects moved.
+fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, String> {
+    let mut made: Vec<String> = Vec::new();
+    let mut originals: Vec<String> = Vec::new();
+    for (from, to) in moves {
+        let objects = list_all(drive, from).map_err(|e| e.to_string())?;
+        for info in objects {
+            // a folder marker of a bucket is no object to copy; the folders follow their objects
+            let Some(rest) = info.key.strip_prefix(from.as_str()).filter(|_| !info.key.ends_with('/')) else {
+                continue;
+            };
+            let key = format!("{to}{rest}");
+            if let Err(e) = drive.copy(&info.key, &key) {
+                for done in &made {
+                    let _ = drive.delete(done);
+                }
+                return Err(format!("{}: {e}", info.name()));
+            }
+            made.push(key);
+            originals.push(info.key);
+        }
+    }
+    let mut first_error = None;
+    for key in &originals {
+        if let Err(e) = drive.delete(key) {
+            first_error.get_or_insert_with(|| format!("{key}: {e}"));
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(made.len()),
+    }
 }
 
 fn read_text(drive: &dyn Drive, info: &ObjectInfo) -> Result<FileText, String> {
@@ -318,6 +380,9 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             }
             Outcome::Deleted { id, result }
         }
+        Job::MoveTrees { moves } => Outcome::Moved {
+            result: move_trees(drive, &moves),
+        },
         Job::PutText { key, text } => Outcome::Done {
             result: drive.put(&key, text.as_bytes()).map_err(err),
             what: key,
@@ -582,6 +647,50 @@ mod tests {
         assert_eq!(left_out.as_deref(), Some("5 notes past the first 20000 were not loaded"));
         let (kept, left_out) = capped(objects.iter().take(MAX_NOTES).collect());
         assert_eq!((kept.len(), left_out), (MAX_NOTES, None));
+    }
+
+    #[test]
+    fn a_renamed_notebook_moves_its_pages_images_markers_and_its_trash_twin() {
+        let temp = Temp::new();
+        let drive = LocalDrive::new(&temp.0);
+        let _ = run_job(&drive, save("a", "notes/Work/Offsite/a.md", "one"));
+        let _ = run_job(&drive, save("b", "notes/Work2/b.md", "two"));
+        let _ = run_job(&drive, save("c", "notes/.trash/Work/c.md", "three"));
+        drive.put("notes/Work/Offsite/a/assets/1-x.png", b"png").expect("an image");
+        drive.put("notes/Work/Ideas/.notebook", b"").expect("a marker");
+        let moved = run_job(&drive, Job::MoveTrees { moves: rename_moves("Work", "Job") });
+        assert_eq!(moved, Outcome::Moved { result: Ok(4) });
+        for key in [
+            "notes/Job/Offsite/a.md",
+            "notes/Job/Offsite/a/assets/1-x.png",
+            "notes/Job/Ideas/.notebook",
+            "notes/.trash/Job/c.md",
+            "notes/Work2/b.md",
+        ] {
+            assert!(drive.head(key).is_ok(), "{key} is there");
+        }
+        for key in ["notes/Work/Offsite/a.md", "notes/Work/Ideas/.notebook", "notes/.trash/Work/c.md"] {
+            assert!(drive.head(key).is_err(), "{key} is gone");
+        }
+    }
+
+    #[test]
+    fn a_notebook_sent_to_the_trash_lands_under_the_trash_and_a_sibling_stays() {
+        let temp = Temp::new();
+        let drive = LocalDrive::new(&temp.0);
+        let _ = run_job(&drive, save("a", "notes/Work/a.md", "one"));
+        let _ = run_job(&drive, save("b", "notes/Work/Offsite/b.md", "two"));
+        let _ = run_job(&drive, save("c", "notes/Workshop/c.md", "three"));
+        let moved = run_job(&drive, Job::MoveTrees { moves: trash_moves("Work") });
+        assert_eq!(moved, Outcome::Moved { result: Ok(2) });
+        assert!(drive.head("notes/.trash/Work/a.md").is_ok());
+        assert!(drive.head("notes/.trash/Work/Offsite/b.md").is_ok());
+        assert!(drive.head("notes/Work/a.md").is_err());
+        assert!(drive.head("notes/Workshop/c.md").is_ok(), "a notebook that starts with the same letters is not inside");
+        assert_eq!(
+            run_job(&drive, Job::MoveTrees { moves: trash_moves("Nothing") }),
+            Outcome::Moved { result: Ok(0) }
+        );
     }
 
     #[test]

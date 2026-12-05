@@ -362,32 +362,49 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             }
             // a long press on a page: the page opens and the phone's sheet offers what to do with it
             SidebarEventKind::RowLongPressed => {
-                let Some(NavTarget::Page(i)) = nav::target_of(event.tag) else {
-                    return Update::DoNothing;
-                };
                 if !phone {
                     return Update::DoNothing;
                 }
-                let Some(id) = page_id(s, i) else {
-                    return Update::DoNothing;
-                };
-                jobs::open_note(info, app, s, &id);
-                s.sheet = Some(Sheet::Page(id));
+                match nav::target_of(event.tag) {
+                    Some(NavTarget::Page(i)) => {
+                        let Some(id) = page_id(s, i) else {
+                            return Update::DoNothing;
+                        };
+                        jobs::open_note(info, app, s, &id);
+                        s.sheet = Some(Sheet::Page(id));
+                    }
+                    // a notebook: its sheet offers a new notebook inside it, a new name and the Trash
+                    Some(NavTarget::Notebook(i)) => {
+                        let Some(path) = notebook_rows(s).get(i).map(|n| n.path.clone()) else {
+                            return Update::DoNothing;
+                        };
+                        s.sheet = Some(Sheet::Notebook(path));
+                    }
+                    _ => return Update::DoNothing,
+                }
             }
             // a right click on a page of a desktop's sidebar: the page opens and the menu offers what a long press offers a phone
             SidebarEventKind::RowMenuRequested => {
-                let Some(NavTarget::Page(i)) = nav::target_of(event.tag) else {
-                    return Update::DoNothing;
-                };
                 if phone {
                     return Update::DoNothing;
                 }
-                let Some(id) = page_id(s, i) else {
-                    return Update::DoNothing;
-                };
-                jobs::open_note(info, app, s, &id);
-                let trashed = s.library.get(&id).is_some_and(crate::model::Note::is_trashed);
-                info.open_menu(azul::menu::Menu::create(crate::ui_sheet::page_menu_items(app, trashed)));
+                match nav::target_of(event.tag) {
+                    Some(NavTarget::Page(i)) => {
+                        let Some(id) = page_id(s, i) else {
+                            return Update::DoNothing;
+                        };
+                        jobs::open_note(info, app, s, &id);
+                        let trashed = s.library.get(&id).is_some_and(crate::model::Note::is_trashed);
+                        info.open_menu(azul::menu::Menu::create(crate::ui_sheet::page_menu_items(app, trashed)));
+                    }
+                    Some(NavTarget::Notebook(i)) => {
+                        let Some(path) = notebook_rows(s).get(i).map(|n| n.path.clone()) else {
+                            return Update::DoNothing;
+                        };
+                        info.open_menu(azul::menu::Menu::create(crate::ui_sheet::notebook_menu_items(app, &path)));
+                    }
+                    _ => return Update::DoNothing,
+                }
             }
             // nothing here is dragged onto a row (a page moves by Move to...): no row takes a drop
             SidebarEventKind::RowDropped | SidebarEventKind::RowStatusClicked | SidebarEventKind::RowCollabToggled => {

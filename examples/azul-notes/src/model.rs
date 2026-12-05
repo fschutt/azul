@@ -468,6 +468,24 @@ pub fn notebook_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The path `path` has once the notebook `from` is called `to`: `to` for `from` itself, `to/rest`
+/// for the notebook `from/rest` inside it, and `None` for any other path (`Work2` is not inside `Work`).
+#[must_use]
+pub fn renamed_path(path: &str, from: &str, to: &str) -> Option<String> {
+    if path == from {
+        return Some(to.to_string());
+    }
+    path.strip_prefix(from)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(|rest| format!("{to}/{rest}"))
+}
+
+/// Whether `inner` is `outer` or a notebook inside it.
+#[must_use]
+pub fn is_inside(inner: &str, outer: &str) -> bool {
+    renamed_path(inner, outer, outer).is_some()
+}
+
 // ==== Queries ====
 
 /// Which notes the list shows.
@@ -691,6 +709,48 @@ impl Library {
         let mut paths: Vec<String> = all.into_iter().collect();
         paths.sort_by_key(|p| p.to_lowercase());
         paths
+    }
+
+    /// Whether a notebook is at `path`: it has a marker, a page, or a notebook inside it.
+    #[must_use]
+    pub fn has_notebook(&self, path: &str) -> bool {
+        self.notebook_paths().iter().any(|p| p == path)
+    }
+
+    /// Calls the notebook `from` `to`, with everything in it: its pages (the Trash's too, so that a
+    /// restored page finds its notebook under the new name) and its markers. Only the memory changes
+    /// here; `store::rename_moves` moves the files. Returns how many pages moved.
+    pub fn rename_notebook(&mut self, from: &str, to: &str) -> usize {
+        let mut moved = 0;
+        for note in &mut self.notes {
+            let Some(home) = renamed_path(note.home_notebook(), from, to) else {
+                continue;
+            };
+            note.notebook = if note.is_trashed() { trash_path(&home) } else { home };
+            moved += 1;
+        }
+        self.notebooks = self
+            .notebooks
+            .iter()
+            .map(|marker| renamed_path(marker, from, to).unwrap_or_else(|| marker.clone()))
+            .collect();
+        moved
+    }
+
+    /// Puts every page of the notebook `path` and of the notebooks inside it into the Trash and forgets
+    /// their markers. Only the memory changes here; `store::trash_moves` moves the files. Returns how
+    /// many pages moved.
+    pub fn trash_notebook(&mut self, path: &str) -> usize {
+        let mut moved = 0;
+        for note in &mut self.notes {
+            if note.is_trashed() || !is_inside(note.home_notebook(), path) {
+                continue;
+            }
+            note.notebook = trash_path(note.home_notebook());
+            moved += 1;
+        }
+        self.notebooks.retain(|marker| !is_inside(marker, path));
+        moved
     }
 
     /// Notes in `path` and the notebooks inside it.
@@ -1327,5 +1387,44 @@ mod tests {
         assert_eq!(back.meta, n.meta);
         assert_eq!(back.doc, n.doc);
         assert_eq!(status_text(&back), "5 words | 0 of 1 done");
+    }
+    #[test]
+    fn a_path_is_renamed_only_inside_the_notebook() {
+        assert_eq!(renamed_path("Work", "Work", "Job"), Some("Job".to_string()));
+        assert_eq!(renamed_path("Work/Offsite", "Work", "Job"), Some("Job/Offsite".to_string()));
+        assert_eq!(renamed_path("Work2", "Work", "Job"), None);
+        assert_eq!(renamed_path("Personal", "Work", "Job"), None);
+        assert!(is_inside("Work/Offsite/2027", "Work"));
+        assert!(is_inside("Work", "Work"));
+        assert!(!is_inside("Workshop", "Work"));
+    }
+
+    #[test]
+    fn renaming_a_notebook_moves_its_pages_the_trash_and_the_markers() {
+        let mut lib = library();
+        lib.notebooks.insert("Work/Ideas".to_string());
+        let moved = lib.rename_notebook("Work", "Job");
+        assert_eq!(moved, 3, "the offsite page, the standup page and the trashed one");
+        assert_eq!(lib.get("a").map(|n| n.notebook.as_str()), Some("Job/Offsite"));
+        assert_eq!(lib.get("b").map(|n| n.notebook.as_str()), Some("Job/Meetings"));
+        assert_eq!(lib.get("e").map(|n| n.notebook.as_str()), Some(".trash/Job"), "a trashed page keeps its place in the Trash");
+        assert_eq!(lib.get("c").map(|n| n.notebook.as_str()), Some("Personal/Recipes"));
+        assert!(lib.notebooks.contains("Job/Ideas") && lib.notebooks.contains("Archive"));
+        assert!(!lib.has_notebook("Work") && lib.has_notebook("Job/Offsite") && lib.has_notebook("Job"));
+    }
+
+    #[test]
+    fn trashing_a_notebook_puts_its_pages_in_the_trash_and_forgets_its_markers() {
+        let mut lib = library();
+        lib.notebooks.insert("Personal/Empty".to_string());
+        let moved = lib.trash_notebook("Personal");
+        assert_eq!(moved, 2, "the recipe and the old idea");
+        assert_eq!(lib.get("c").map(|n| n.notebook.as_str()), Some(".trash/Personal/Recipes"));
+        assert_eq!(lib.get("d").map(|n| n.notebook.as_str()), Some(".trash/Personal"));
+        assert!(lib.get("c").is_some_and(Note::is_trashed));
+        assert!(!lib.notebooks.iter().any(|m| m.starts_with("Personal")), "{:?}", lib.notebooks);
+        assert!(!lib.has_notebook("Personal"));
+        assert_eq!(lib.trash_notebook("Personal"), 0, "nothing is left to move");
+        assert_eq!(lib.get("e").map(|n| n.notebook.as_str()), Some(".trash/Work"), "another notebook's trash stays");
     }
 }

@@ -460,6 +460,41 @@ pub(crate) fn sheet_row_of(tag: usize) -> Option<&'static SheetRow> {
     tag.checked_sub(1).and_then(|i| SHEET.get(i))
 }
 
+// ---- the notebook's action sheet (a phone's long press on a notebook row, a desktop's right click) ----
+
+/// What a row of the notebook's sheet does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotebookAction {
+    /// The sheet that names a new notebook inside this one.
+    NewInside,
+    /// The sheet that names the notebook's new path.
+    Rename,
+    /// The notebook and its pages go to the Trash.
+    Trash,
+}
+
+/// One row of the notebook's sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NotebookRow {
+    pub action: NotebookAction,
+    pub icon: &'static str,
+    pub label: &'static str,
+    pub danger: bool,
+}
+
+/// The rows, in the order the sheet draws them (the destructive one last).
+pub(crate) static NOTEBOOK_SHEET: [NotebookRow; 3] = [
+    NotebookRow { action: NotebookAction::NewInside, icon: "create_new_folder", label: "aznotes-new-notebook-inside", danger: false },
+    NotebookRow { action: NotebookAction::Rename, icon: "drive_file_rename_outline", label: "aznotes-rename-notebook", danger: false },
+    NotebookRow { action: NotebookAction::Trash, icon: "delete", label: "aznotes-trash-notebook", danger: true },
+];
+
+/// The notebook row a tag names: its place in [`NOTEBOOK_SHEET`] plus one.
+#[must_use]
+pub(crate) fn notebook_row_of(tag: usize) -> Option<&'static NotebookRow> {
+    tag.checked_sub(1).and_then(|i| NOTEBOOK_SHEET.get(i))
+}
+
 // ---- File's old items, behind the `...` of the location ----
 
 /// What a row of the `...` menu does.

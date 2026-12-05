@@ -235,3 +235,25 @@ aznotes-open-left-out = { $count ->
  }
 aznotes-shared-text = Geteilter Text
 aznotes-share-failed = Das Teilen-Menü konnte nicht geöffnet werden: { $why }
+aznotes-new-notebook-inside = Neues Notizbuch darin
+aznotes-rename-notebook = Notizbuch umbenennen
+aznotes-rename-notebook-hint = Der neue Name, oder ein neuer Pfad (Arbeit/Ideen), um das Notizbuch mit seinen Seiten zu verschieben.
+aznotes-rename = Umbenennen
+aznotes-trash-notebook = Notizbuch in den Papierkorb verschieben
+aznotes-trash-notebook-what = { $count ->
+    [one] Das Notizbuch „{ $name }“ und seine Seite kommen in den Papierkorb. Die Seite lässt sich von dort wiederherstellen.
+   *[other] Das Notizbuch „{ $name }“ und seine { $count } Seiten kommen in den Papierkorb. Die Seiten lassen sich von dort wiederherstellen.
+ }
+aznotes-notebook-inside-itself = Ein Notizbuch kann nicht in sich selbst verschoben werden.
+aznotes-notebook-exists = Ein Notizbuch mit diesem Namen gibt es schon. Wähle einen anderen Namen.
+aznotes-notebook-saving = Seiten werden gespeichert. Versuche es gleich noch einmal.
+aznotes-notebook-renamed = Das Notizbuch heißt jetzt { $name }.
+aznotes-notebook-trashed = { $count ->
+    [one] Eine Seite wurde in den Papierkorb verschoben.
+   *[other] { $count } Seiten wurden in den Papierkorb verschoben.
+ }
+aznotes-notebook-removed = Das Notizbuch wurde entfernt.
+aznotes-move-failed = Das Notizbuch konnte nicht verschoben werden: { $why }
+aznotes-palette-new-notebook-inside = Neues Notizbuch in „{ $path }“
+aznotes-palette-rename-notebook = Notizbuch „{ $path }“ umbenennen
+aznotes-palette-trash-notebook = Notizbuch „{ $path }“ in den Papierkorb verschieben

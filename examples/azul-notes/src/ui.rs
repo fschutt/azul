@@ -365,6 +365,99 @@ pub fn delete_note(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: 
     jobs::save_note(info, app, s, id, false);
 }
 
+/// Whether pages are being saved or wait for their save: a notebook's files do not move under them.
+fn saves_pending(s: &AppState) -> bool {
+    !s.saving.is_empty() || s.library.notes.iter().any(|n| n.dirty)
+}
+
+/// Calls the notebook `from` by the path `name` says: its pages, their images and the Trash's twin
+/// move in one storage job. The reason (a key of the resources) when it cannot be done now.
+pub(crate) fn rename_notebook(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    s: &mut AppState,
+    from: &str,
+    name: &str,
+) -> Result<(), &'static str> {
+    let to = model::clean_notebook_path(name)?;
+    if to == from {
+        return Ok(());
+    }
+    if model::is_inside(&to, from) {
+        return Err("aznotes-notebook-inside-itself");
+    }
+    if s.library.has_notebook(&to) {
+        return Err("aznotes-notebook-exists");
+    }
+    if saves_pending(s) {
+        return Err("aznotes-notebook-saving");
+    }
+    let moved = s.library.rename_notebook(from, &to);
+    let open: Vec<String> = s.nav.expanded.iter().filter(|p| model::is_inside(p, from)).cloned().collect();
+    for path in open {
+        s.nav.expanded.remove(&path);
+        if let Some(now) = model::renamed_path(&path, from, &to) {
+            s.nav.expanded.insert(now);
+        }
+    }
+    let mut so_far = String::new();
+    for segment in to.split('/') {
+        if !so_far.is_empty() {
+            so_far.push('/');
+        }
+        so_far.push_str(segment);
+        s.nav.expanded.insert(so_far.clone());
+    }
+    if let Scope::Notebook(shown) = &s.query.scope {
+        if let Some(now) = model::renamed_path(shown, from, &to) {
+            s.query.scope = Scope::Notebook(now);
+        }
+    }
+    jobs::spawn(info, app, s, Job::MoveTrees { moves: crate::store::rename_moves(from, &to) });
+    s.notice = t_args("aznotes-notebook-renamed", &[("name", Arg::from(to.as_str()))]);
+    println!("AZNOTES_NOTEBOOK_RENAMED {from} {to} {moved}");
+    Ok(())
+}
+
+/// A notebook with pages asks before its pages go to the Trash; an empty one just goes.
+pub(crate) fn trash_notebook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: &str) {
+    if s.library.count_in(path) > 0 {
+        s.overlay = Overlay::ConfirmTrashNotebook { path: path.to_string() };
+    } else {
+        trash_notebook_now(info, app, s, path);
+    }
+}
+
+/// The notebook `path` and its pages go to the Trash, in memory at once and in storage by one job;
+/// what is shown moves to All pages, and the open page moves to the next one if it went.
+fn trash_notebook_now(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: &str) {
+    if saves_pending(s) {
+        s.notice = t("aznotes-notebook-saving");
+        return;
+    }
+    let open_went = s
+        .open
+        .as_deref()
+        .and_then(|id| s.library.get(id))
+        .is_some_and(|n| !n.is_trashed() && model::is_inside(n.home_notebook(), path));
+    let moved = s.library.trash_notebook(path);
+    s.nav.expanded.retain(|p| !model::is_inside(p, path));
+    if matches!(&s.query.scope, Scope::Notebook(shown) if model::is_inside(shown, path)) {
+        s.query.scope = Scope::All;
+    }
+    jobs::spawn(info, app, s, Job::MoveTrees { moves: crate::store::trash_moves(path) });
+    if open_went {
+        let id = s.open.clone().unwrap_or_default();
+        open_next(info, app, s, &id);
+    }
+    s.notice = if moved == 0 {
+        t("aznotes-notebook-removed")
+    } else {
+        t_args("aznotes-notebook-trashed", &[("count", Arg::from(moved))])
+    };
+    println!("AZNOTES_NOTEBOOK_TRASHED {path} {moved}");
+}
+
 /// Restores a trashed note into its notebook.
 pub fn restore_note(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     let Some(home) = s.library.get(id).map(|n| n.home_notebook().to_string()) else {
@@ -547,7 +640,8 @@ fn sheet(look: &Look, id: AzString, title: &str, body: Dom, buttons: Dom) -> Dom
         .with_id(ids::SHEET_BACKDROP)
         .with_css(format!(
             "position: absolute; left: 0px; top: 0px; right: 0px; bottom: 0px; background: {}; \
-             display: flex; flex-direction: column; align-items: center; justify-content: center;",
+             display: flex; flex-direction: column; align-items: center; justify-content: center; \
+             padding: 16px; box-sizing: border-box;",
             look.backdrop
         ))
         .with_child(
@@ -555,8 +649,8 @@ fn sheet(look: &Look, id: AzString, title: &str, body: Dom, buttons: Dom) -> Dom
                 .with_id(id)
                 .with_accessibility_name(label(title))
                 .with_css(format!(
-                    "width: 440px; padding: 18px 20px; background: {}; color: {}; border-radius: {}; \
-                     border: 1px solid {}; display: flex; flex-direction: column;",
+                    "width: 100%; max-width: 440px; padding: 18px 20px; box-sizing: border-box; background: {}; color: {}; \
+                     border-radius: {}; border: 1px solid {}; display: flex; flex-direction: column;",
                     look.sheet, look.text, look.sheet_radius, look.line
                 ))
                 .with_child(text_line(title, "font-size: 16px; font-weight: bold; margin-bottom: 12px;"))
@@ -648,6 +742,46 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                 .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-delete-forever", ButtonType::Danger, on_sheet_ok));
             sheet(look, ids::SHEET_DELETE, "aznotes-delete-forever-ask", body, buttons)
         }
+        Overlay::RenameNotebook { name, error, .. } => {
+            let mut body = Dom::create_div()
+                .with_css("display: flex; flex-direction: column;")
+                .with_child(text_line("aznotes-rename-notebook-hint",
+                    &format!("font-size: 12px; color: {}; margin-bottom: 8px;", look.muted),
+                ))
+                .with_child(
+                    TextInput::create()
+                        .with_text(name.as_str())
+                        .with_placeholder(label("aznotes-notebook-name"))
+                        .with_accessibility_name(label("aznotes-notebook-name"))
+                        .with_on_text_input(app.clone(), on_sheet_text as TextInputOnTextInputCallbackType)
+                        .with_on_virtual_key_down(app.clone(), on_sheet_key as TextInputOnVirtualKeyDownCallbackType)
+                        .dom()
+                        .with_id(ids::SHEET_FIELD),
+                );
+            if !error.is_empty() {
+                body.add_child(text_line(error, &format!("font-size: 12px; color: {}; margin-top: 6px;", look.error)));
+            }
+            let buttons = Dom::create_div()
+                .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
+                .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-rename", ButtonType::Primary, on_sheet_ok));
+            sheet(look, ids::SHEET_RENAME_NOTEBOOK, "aznotes-rename-notebook", body, buttons)
+        }
+        Overlay::ConfirmTrashNotebook { path } => {
+            let body = text_line(
+                &t_args(
+                    "aznotes-trash-notebook-what",
+                    &[
+                        ("name", Arg::from(model::notebook_name(path))),
+                        ("count", Arg::from(s.library.count_in(path))),
+                    ],
+                ),
+                "font-size: 13px;",
+            );
+            let buttons = Dom::create_div()
+                .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
+                .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-trash-notebook", ButtonType::Danger, on_sheet_ok));
+            sheet(look, ids::SHEET_TRASH_NOTEBOOK, "aznotes-trash-notebook", body, buttons)
+        }
     }
 }
 
@@ -685,7 +819,7 @@ extern "C" fn on_sheet_text(mut data: RefAny, mut info: CallbackInfo, field: Tex
     let text = field.get_text().as_str().to_string();
     with_state(&mut data, &mut info, |s, _, _| {
         match &mut s.overlay {
-            Overlay::NewNotebook { name, error } => {
+            Overlay::NewNotebook { name, error } | Overlay::RenameNotebook { name, error, .. } => {
                 *name = text;
                 error.clear();
             }
@@ -802,6 +936,24 @@ fn sheet_ok(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) -> Update {
             delete_forever(info, app, s, &id);
             Update::RefreshDom
         }
+        Overlay::RenameNotebook { from, name, .. } => {
+            match rename_notebook(info, app, s, &from, &name) {
+                Ok(()) => s.overlay = Overlay::None,
+                Err(why) => {
+                    s.overlay = Overlay::RenameNotebook {
+                        from,
+                        name,
+                        error: why.to_string(),
+                    };
+                }
+            }
+            Update::RefreshDom
+        }
+        Overlay::ConfirmTrashNotebook { path } => {
+            s.overlay = Overlay::None;
+            trash_notebook_now(info, app, s, &path);
+            Update::RefreshDom
+        }
         Overlay::None | Overlay::Palette => Update::DoNothing,
     }
 }
@@ -834,6 +986,13 @@ pub(crate) fn palette_actions(s: &AppState) -> Vec<(Action, String, &'static str
                 out.push((Action::MoveTo(path.clone()), t_args("aznotes-palette-move-to", &[("path", Arg::from(path.as_str()))]), "aznotes-palette-move", "drive_file_move", ""));
             }
         }
+    }
+    // the notebook the sidebar shows: what a right click or a long press on its row offers
+    if let Scope::Notebook(path) = &s.query.scope {
+        let named = |key: &str| t_args(key, &[("path", Arg::from(path.as_str()))]);
+        out.push((Action::NewNotebookIn(path.clone()), named("aznotes-palette-new-notebook-inside"), "aznotes-notes", "create_new_folder", ""));
+        out.push((Action::RenameNotebook(path.clone()), named("aznotes-palette-rename-notebook"), "aznotes-notes", "drive_file_rename_outline", ""));
+        out.push((Action::TrashNotebook(path.clone()), named("aznotes-palette-trash-notebook"), "aznotes-notes", "delete", ""));
     }
     out.push((Action::ShowScope(Scope::All), t("aznotes-palette-show-all"), "aznotes-palette-go", "notes", ""));
     out.push((Action::ShowScope(Scope::Pinned), t("aznotes-palette-show-pinned"), "aznotes-palette-go", "push_pin", ""));

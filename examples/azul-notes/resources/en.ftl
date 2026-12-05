@@ -235,3 +235,25 @@ aznotes-open-left-out = { $count ->
  }
 aznotes-shared-text = Shared text
 aznotes-share-failed = The share sheet could not be shown: { $why }
+aznotes-new-notebook-inside = New notebook inside
+aznotes-rename-notebook = Rename notebook
+aznotes-rename-notebook-hint = The new name, or a new path (Work/Ideas) to move the notebook with its pages.
+aznotes-rename = Rename
+aznotes-trash-notebook = Move notebook to Trash
+aznotes-trash-notebook-what = { $count ->
+    [one] The notebook "{ $name }" and its page go to the Trash. You can restore the page from there.
+   *[other] The notebook "{ $name }" and its { $count } pages go to the Trash. You can restore the pages from there.
+ }
+aznotes-notebook-inside-itself = A notebook cannot move into itself.
+aznotes-notebook-exists = A notebook with this name exists. Choose another name.
+aznotes-notebook-saving = Pages are being saved. Try again in a moment.
+aznotes-notebook-renamed = The notebook is now { $name }.
+aznotes-notebook-trashed = { $count ->
+    [one] One page moved to the Trash.
+   *[other] { $count } pages moved to the Trash.
+ }
+aznotes-notebook-removed = The notebook is removed.
+aznotes-move-failed = The notebook could not be moved: { $why }
+aznotes-palette-new-notebook-inside = New notebook inside "{ $path }"
+aznotes-palette-rename-notebook = Rename notebook "{ $path }"
+aznotes-palette-trash-notebook = Move notebook "{ $path }" to Trash

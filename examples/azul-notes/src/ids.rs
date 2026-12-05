@@ -45,4 +45,6 @@ pub const SHEET_NEW_NOTEBOOK: AzString = AzString::from_const_str("__aznotes_she
 pub const SHEET_OK: AzString = AzString::from_const_str("__aznotes_sheet-ok");
 pub const SHEET_OPEN: AzString = AzString::from_const_str("__aznotes_sheet-open");
 pub const SHEET_REMOVE: AzString = AzString::from_const_str("__aznotes_sheet-remove");
+pub const SHEET_RENAME_NOTEBOOK: AzString = AzString::from_const_str("__aznotes_sheet-rename-notebook");
+pub const SHEET_TRASH_NOTEBOOK: AzString = AzString::from_const_str("__aznotes_sheet-trash-notebook");
 pub const TRASH_BAR: AzString = AzString::from_const_str("__aznotes_trash-bar");

@@ -47,3 +47,21 @@ fn a_pages_right_click_menu_lists_the_rows_of_its_sheet_and_a_page_in_the_trash_
     assert_eq!(in_trash.last().cloned(), Some(("aznotes-delete-forever", Action::DeleteForever)), "the red row of a page in the Trash");
     assert_eq!(rows.last().map(|r| r.1.clone()), Some(Action::Trash));
 }
+
+#[test]
+fn a_notebooks_sheet_runs_a_new_notebook_inside_a_new_name_and_the_trash_on_its_path() {
+    let sheet = Sheet::Notebook("Work/Offsite".into());
+    let expect = [
+        Action::NewNotebookIn("Work/Offsite".into()),
+        Action::RenameNotebook("Work/Offsite".into()),
+        Action::TrashNotebook("Work/Offsite".into()),
+    ];
+    assert_eq!(nav::NOTEBOOK_SHEET.len(), expect.len());
+    for (i, want) in expect.iter().enumerate() {
+        assert_eq!(chosen(Some(&sheet), nav::sheet_tag(i), false).as_ref(), Some(want));
+    }
+    assert_eq!(chosen(Some(&sheet), 0, false), None);
+    assert_eq!(chosen(Some(&sheet), nav::NOTEBOOK_SHEET.len() + 1, false), None);
+    assert!(nav::NOTEBOOK_SHEET.last().is_some_and(|r| r.danger && r.action == nav::NotebookAction::Trash));
+    assert_eq!(nav::NOTEBOOK_SHEET.iter().filter(|r| r.danger).count(), 1);
+}
