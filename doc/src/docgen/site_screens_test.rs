@@ -5,9 +5,12 @@ const SMALL: &str = r#"
 schema = 1
 
 [platform.mobile]
-width = 390
-height = 844
+width = 412
+height = 915
 scale = 2
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
 quality = 80
 max_bytes = 1000
 
@@ -70,7 +73,7 @@ fn manifest() -> String {
  "schema": 1, "slug": "docs", "name": "Azlin Docs", "package": "AzWriter",
  "screens": [
   {"id": "mobile-1", "platform": "mobile", "name": "Document", "alt": "A document on a phone.", "file": "mobile-1.webp",
-   "width": 390, "height": 844, "scale": 2, "pixel_width": 780, "pixel_height": 1688, "bytes": 800},
+   "width": 412, "height": 843, "scale": 2, "pixel_width": 824, "pixel_height": 1686, "bytes": 800},
   {"id": "desktop-1", "platform": "desktop", "name": "Document", "alt": "A document with its sidebar.", "file": "desktop-1.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 900},
   {"id": "desktop-2", "platform": "desktop", "name": "Insert", "alt": "The Insert tab.", "file": "desktop-2.webp",
@@ -84,7 +87,7 @@ fn manifest() -> String {
 fn folder(root: &Path) -> PathBuf {
     let dir = root.join("docs");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("mobile-1.webp"), lossy_file(780, 1688, 800)).unwrap();
+    fs::write(dir.join("mobile-1.webp"), lossy_file(824, 1686, 800)).unwrap();
     fs::write(dir.join("desktop-1.webp"), lossy_file(1280, 800, 900)).unwrap();
     fs::write(dir.join("desktop-2.webp"), lossy_file(1280, 800, 700)).unwrap();
     fs::write(dir.join("screens.json"), manifest()).unwrap();
@@ -94,7 +97,7 @@ fn folder(root: &Path) -> PathBuf {
 #[test]
 fn the_header_of_a_lossy_file_gives_its_size() {
     assert_eq!(webp_dimensions(&LOSSY_16X8), Some((16, 8)));
-    assert_eq!(webp_dimensions(&lossy_file(780, 1688, 100)), Some((780, 1688)));
+    assert_eq!(webp_dimensions(&lossy_file(824, 1686, 100)), Some((824, 1686)));
 }
 
 #[test]
@@ -186,9 +189,9 @@ fn a_missing_picture_is_named() {
 fn a_picture_of_the_wrong_size_is_named() {
     let root = tempfile::tempdir().unwrap();
     let dir = folder(root.path());
-    fs::write(dir.join("mobile-1.webp"), lossy_file(390, 844, 800)).unwrap();
+    fs::write(dir.join("mobile-1.webp"), lossy_file(412, 843, 800)).unwrap();
     let p = problems_of(&dir);
-    assert!(p.contains("docs mobile-1 (Document): the file is 390x844 pixels, screens.json says 780x1688"), "{p}");
+    assert!(p.contains("docs mobile-1 (Document): the file is 412x843 pixels, screens.json says 824x1686"), "{p}");
 }
 
 #[test]
@@ -216,7 +219,7 @@ fn the_bytes_of_all_pictures_of_an_app_have_a_budget() {
     let root = tempfile::tempdir().unwrap();
     let dir = folder(root.path());
     for (file, len) in [("mobile-1.webp", 1000), ("desktop-1.webp", 1000), ("desktop-2.webp", 1000)] {
-        fs::write(dir.join(file), lossy_file(if file.starts_with("mobile") { 780 } else { 1280 }, if file.starts_with("mobile") { 1688 } else { 800 }, len)).unwrap();
+        fs::write(dir.join(file), lossy_file(if file.starts_with("mobile") { 824 } else { 1280 }, if file.starts_with("mobile") { 1686 } else { 800 }, len)).unwrap();
     }
     let manifest = manifest()
         .replace("\"bytes\": 800", "\"bytes\": 1000")
@@ -285,11 +288,12 @@ fn publishing_copies_the_images_to_the_apps_folder() {
             let spec = &d.platform[scene.platform.word()];
             let id = format!("{}-{}", scene.platform.word(), n);
             let file = format!("{id}.webp");
-            let (pw, ph) = (spec.width * spec.scale, spec.height * spec.scale);
+            let (width, height) = (spec.width, spec.picture_height());
+            let (pw, ph) = (width * spec.scale, height * spec.scale);
             fs::write(dir.join(&file), lossy_file(pw as u16, ph as u16, 400)).unwrap();
             screens.push(format!(
                 r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
-                scene.platform.word(), scene.name, scene.alt, spec.width, spec.height, spec.scale
+                scene.platform.word(), scene.name, scene.alt, width, height, spec.scale
             ));
         }
         fs::write(

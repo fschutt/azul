@@ -124,10 +124,23 @@ struct Data {
 
 #[derive(Debug, Deserialize)]
 struct PlatformData {
+    /// The window, in points. The picture is as wide as the window.
     width: u32,
     height: u32,
     scale: u32,
+    /// The bands of the preset the picture leaves out, in points.
+    #[serde(default)]
+    crop_top: u32,
+    #[serde(default)]
+    crop_bottom: u32,
     max_bytes: u64,
+}
+
+impl PlatformData {
+    /// The height of the picture: the window without the cropped bands.
+    fn picture_height(&self) -> u32 {
+        self.height.saturating_sub(self.crop_top + self.crop_bottom)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,13 +274,13 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
         if screen.file != format!("{}.webp", screen.id) {
             problems.push(format!("{who}: the file is {}, not {}.webp", screen.file, screen.id));
         }
-        if (screen.width, screen.height, screen.scale) != (platform.width, platform.height, platform.scale)
+        if (screen.width, screen.height, screen.scale) != (platform.width, platform.picture_height(), platform.scale)
             || screen.pixel_width != screen.width * screen.scale
             || screen.pixel_height != screen.height * screen.scale
         {
             problems.push(format!(
-                "{who}: the size {}x{} at {}x is not the window of the platform ({}x{} at {}x)",
-                screen.width, screen.height, screen.scale, platform.width, platform.height, platform.scale
+                "{who}: the size {}x{} at {}x is not the picture of the platform ({}x{} at {}x)",
+                screen.width, screen.height, screen.scale, platform.width, platform.picture_height(), platform.scale
             ));
         }
         match fs::read(dir.join(&screen.file)) {

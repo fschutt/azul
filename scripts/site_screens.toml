@@ -16,24 +16,32 @@
 schema = 1
 
 # The window of a platform, in logical points. `scale` is the device pixels per point (1 or 2).
+# A phone window is made to look like a phone (`preset`): the apps then use their phone layout. The preset keeps
+# the status bar and the gesture bar clear, and the engine leaves those two bands empty because the system draws
+# them. `crop_top` and `crop_bottom` cut them from the picture. They are the insets of the preset
+# (ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs); a test holds them to it.
 # `quality` is the lossy WebP quality; `max_bytes` is the budget of one picture.
 [platform.mobile]
-width = 390
-height = 844
+width = 412
+height = 915
 scale = 2
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
 quality = 80
-max_bytes = 90000
+max_bytes = 120000
 
 [platform.desktop]
 width = 1280
 height = 800
-scale = 1
-quality = 82
-max_bytes = 90000
+scale = 2
+preset = "off"
+quality = 80
+max_bytes = 200000
 
 # The bytes of all pictures of one app. The three first apps stay under 1.5 MB together.
 [budget]
-app_bytes = 500000
+app_bytes = 600000
 
 # The look of every scene unless it says otherwise.
 [look]
@@ -45,16 +53,19 @@ mode = "light"
 package = "AzWriter"
 slug = "docs"
 name = "Azlin Docs"
+sample = false
 
 [[app.scene]]
 platform = "mobile"
 name = "Document"
-alt = "A document on a phone: a heading, a bulleted list and a table under the format bar."
+alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
+open = "scripts/site_screens/samples/docs.md"
 
 [[app.scene]]
 platform = "mobile"
 name = "Sidebar"
-alt = "The sidebar of the document on a phone, with the outline and the styles."
+alt = "The sidebar on a phone, with the open documents, the outline and the styles."
+open = "scripts/site_screens/samples/docs.md"
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
 ]
@@ -62,14 +73,26 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Document"
-alt = "A document with its outline and styles in the sidebar and the ribbon above the page."
+alt = "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
+open = "scripts/site_screens/samples/docs.md"
 
 [[app.scene]]
 platform = "desktop"
-name = "Insert"
-alt = "The Insert tab of the ribbon above the document."
+name = "Home"
+alt = "The Home tab of the ribbon with the styles gallery above the trip plan."
+open = "scripts/site_screens/samples/docs.md"
 steps = [
-  { op = "click", text = "INSERT" },
+  { op = "click", text = "HOME" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Pages"
+alt = "The trip plan laid out as pages."
+open = "scripts/site_screens/samples/docs.md"
+steps = [
+  { op = "click", x = 680.0, y = 14.0 },
+  { op = "click", text = "Page layout" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -82,18 +105,116 @@ name = "Azlin Sheets"
 platform = "mobile"
 name = "Workbook"
 alt = "A budget workbook on a phone: a table of numbers with totals."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Chart"
+alt = "The chart pane on a phone, with the chart types and a preview of the selected range."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar on a phone, with the open workbooks, the sheets and the names."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
 
 [[app.scene]]
 platform = "desktop"
 name = "Workbook"
-alt = "A budget workbook with the sheet list in the sidebar and the formula band above the grid."
+alt = "A budget workbook with the sheets in the sidebar and the formula band above the grid."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+]
 
 [[app.scene]]
 platform = "desktop"
-name = "Formulas"
-alt = "The Formulas tab of the ribbon above the budget workbook."
+name = "Home"
+alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
 steps = [
-  { op = "click", text = "FORMULAS" },
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "click", text = "HOME" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Chart"
+alt = "The chart pane beside the workbook, with the chart types and a preview of the selected range."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -101,21 +222,49 @@ steps = [
 package = "AzShow"
 slug = "present"
 name = "Azlin Present"
+sample = false
 
 [[app.scene]]
 platform = "mobile"
-name = "Deck"
-alt = "A slide deck on a phone: the title slide."
+name = "Slide"
+alt = "A slide deck on a phone: the title slide of a festival plan."
+open = "scripts/site_screens/samples/present.show"
+
+[[app.scene]]
+platform = "mobile"
+name = "Sorter"
+alt = "The slides of a deck as a grid of thumbnails on a phone."
+open = "scripts/site_screens/samples/present.show"
+args = ["--screen", "sorter"]
+
+[[app.scene]]
+platform = "mobile"
+name = "Outline"
+alt = "The outline of a deck on a phone."
+open = "scripts/site_screens/samples/present.show"
+args = ["--screen", "outline"]
 
 [[app.scene]]
 platform = "desktop"
-name = "Slides"
-alt = "A slide deck with the slide list beside the title slide."
+name = "Title"
+alt = "A slide deck with the slide list at the left and the title slide in the middle."
+open = "scripts/site_screens/samples/present.show"
+
+[[app.scene]]
+platform = "desktop"
+name = "Slide"
+alt = "A slide with bullets and a bar chart, with the slide list at the left."
+open = "scripts/site_screens/samples/present.show"
+steps = [
+  { op = "click", text = "Three days on the waterfront" },
+]
 
 [[app.scene]]
 platform = "desktop"
 name = "Notes"
-alt = "The title slide with the speaker notes open beside it."
+alt = "The speaker notes beside a slide, with the slide list at the left."
+open = "scripts/site_screens/samples/present.show"
 steps = [
+  { op = "click", text = "Three days on the waterfront" },
   { op = "click", text = "NOTES (HIDDEN)" },
 ]

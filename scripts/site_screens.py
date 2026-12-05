@@ -51,9 +51,11 @@ MIN_STRUCTURE = 0.02
 # The ops a scene must not use: the scenario ends with the one picture of the scene.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # Per-scene keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "steps", "args", "theme", "mode"}
-APP_KEYS = {"package", "slug", "name", "scene"}
-PLATFORM_KEYS = {"width", "height", "scale", "quality", "max_bytes"}
+SCENE_KEYS = {"platform", "name", "alt", "steps", "args", "open", "theme", "mode"}
+APP_KEYS = {"package", "slug", "name", "sample", "scene"}
+PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
+# The names `set_display_preset` takes (core/src/display_features.rs).
+PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
 
 
 class DataError(Exception):
@@ -78,8 +80,17 @@ def load(path=SCENES):
         for key in ("width", "height", "scale", "quality", "max_bytes"):
             if not isinstance(spec.get(key), int) or spec[key] <= 0:
                 errors.append("[platform.%s] needs a positive whole number %s" % (p, key))
+        for key in ("crop_top", "crop_bottom"):
+            if not isinstance(spec.get(key, 0), int) or spec.get(key, 0) < 0:
+                errors.append("[platform.%s] %s is a whole number of points, 0 or more" % (p, key))
         if spec.get("scale") not in (1, 2):
             errors.append("[platform.%s] scale is 1 or 2 (at most 2x)" % p)
+        if spec.get("preset", "off") not in PRESETS:
+            errors.append("[platform.%s] preset is one of %s" % (p, ", ".join(PRESETS)))
+        if spec.get("preset", "off") == "off" and (spec.get("crop_top", 0) or spec.get("crop_bottom", 0)):
+            errors.append("[platform.%s] crops the bands of a preset, and it has none" % p)
+        if isinstance(spec.get("height"), int) and spec.get("crop_top", 0) + spec.get("crop_bottom", 0) >= spec["height"]:
+            errors.append("[platform.%s] crops the whole window" % p)
     look = raw.get("look", {})
     if look.get("theme", "") == "" or look.get("mode") not in ("light", "dark"):
         errors.append("[look] needs a theme and a mode (light or dark)")
@@ -106,6 +117,8 @@ def load(path=SCENES):
         seen_packages.add(package)
         if not app.get("name"):
             errors.append("%s needs a name" % where)
+        if not isinstance(app.get("sample", True), bool):
+            errors.append("%s: sample is true or false" % where)
         counts = {p: 0 for p in PLATFORMS}
         for scene in app.get("scene", []):
             platform = scene.get("platform")
@@ -128,14 +141,23 @@ def load(path=SCENES):
                     errors.append("%s: the step %s is the scenario's own, the scene ends with one picture" % (at, step["op"]))
             if not all(isinstance(a, str) for a in scene.get("args", [])):
                 errors.append("%s: args are strings" % at)
+            if "open" in scene and not (ROOT / scene["open"]).is_file():
+                errors.append("%s: open names %s, which is not a file of the repository" % (at, scene["open"]))
             if scene.get("mode", look.get("mode")) not in ("light", "dark"):
                 errors.append("%s: mode is light or dark" % at)
             spec = platforms.get(platform, {})
             scene["id"] = sid
             scene["file"] = sid + ".webp"
-            scene["width"] = spec.get("width", 0)
-            scene["height"] = spec.get("height", 0)
+            # The window, and the picture: the window without the bands of its preset (the status bar and the gesture bar
+            # are the system's, the engine leaves them empty). The page shows the picture at its size in points.
             scene["scale"] = spec.get("scale", 1)
+            scene["preset"] = spec.get("preset", "off")
+            scene["window_width"] = spec.get("width", 0)
+            scene["window_height"] = spec.get("height", 0)
+            scene["crop_top"] = spec.get("crop_top", 0)
+            scene["crop_bottom"] = spec.get("crop_bottom", 0)
+            scene["width"] = scene["window_width"]
+            scene["height"] = scene["window_height"] - scene["crop_top"] - scene["crop_bottom"]
             scene["pixel_width"] = scene["width"] * scene["scale"]
             scene["pixel_height"] = scene["height"] * scene["scale"]
         for p in PLATFORMS:
@@ -180,13 +202,17 @@ def scenario(m, app, scene):
     mode = scene.get("mode", look["mode"])
     settle = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled", "timeout_ms": 3000}]
     steps = [
-        {"op": "set_display_preset", "preset": "off"},
-        {"op": "resize", "width": scene["width"], "height": scene["height"]},
+        {"op": "set_display_preset", "preset": scene["preset"]},
+        {"op": "resize", "width": scene["window_width"], "height": scene["window_height"]},
         {"op": "dpi_changed", "dpi": DPI_AT_1X * scene["scale"]},
         {"op": "set_mode", "mode": mode},
         {"op": "set_theme", "theme": theme},
     ]
     steps += settle
+    if "open" in scene:
+        # The system hands the app a file, as a share sheet or "Open with" does: the sample content of the scene.
+        steps.append({"op": "simulate_open", "files": [str(ROOT / scene["open"])]})
+        steps += settle
     for step in scene.get("steps", []):
         steps.append(dict(step))
         steps += settle
@@ -201,9 +227,8 @@ def scenario(m, app, scene):
 def app_args(m, app, scene):
     """The command line switches of one scene, after the data folder: the window, the look and the sample content."""
     look = m["look"]
-    return [
-        "--sample",
-        "--size", "%dx%d" % (scene["width"], scene["height"]),
+    return (["--sample"] if app.get("sample", True) else []) + [
+        "--size", "%dx%d" % (scene["window_width"], scene["window_height"]),
         "--theme", scene.get("theme", look["theme"]),
         "--mode", scene.get("mode", look["mode"]),
     ] + list(scene.get("args", []))
@@ -296,7 +321,7 @@ def structure(img):
 
 
 def check_picture(img, scene):
-    """The reasons one picture is not fit, as a list of messages (empty: fit)."""
+    """The reasons one picture is not fit, as a list of messages (empty: fit). `img` is the picture as it ships."""
     problems = []
     want = (scene["pixel_width"], scene["pixel_height"])
     if img.size != want:
@@ -316,6 +341,20 @@ def flat_rgb(img):
         base.paste(img.convert("RGBA"), mask=img.convert("RGBA").split()[-1])
         return base
     return img.convert("RGB")
+
+
+def window_size(scene):
+    """The pixel size of the window the run photographs: the picture plus the bands of its preset."""
+    return (scene["window_width"] * scene["scale"], scene["window_height"] * scene["scale"])
+
+
+def crop_bands(img, scene):
+    """The window without the bands of its preset. `None` when the window has not the size the scene declares."""
+    if img.size != window_size(scene):
+        return None
+    top = scene["crop_top"] * scene["scale"]
+    bottom = scene["crop_bottom"] * scene["scale"]
+    return img.crop((0, top, img.width, img.height - bottom))
 
 
 def shots_of(shots, app, scene):
@@ -339,6 +378,11 @@ def cmd_pack(m, shots, out):
                 continue
             with Image.open(found[0]) as raw:
                 img = flat_rgb(raw)
+            cropped = crop_bands(img, scene)
+            if cropped is None:
+                failures.append("%s: the picture is %dx%d pixels, the window of the scene is %dx%d" % ((who,) + img.size + window_size(scene)))
+                continue
+            img = cropped
             problems = check_picture(img, scene)
             if problems:
                 failures += ["%s: the picture %s" % (who, p) for p in problems]

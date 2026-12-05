@@ -149,6 +149,12 @@ jobs:
       - name: The demo apps agree with the workspace (scripts/demo_apps.toml)
         run: python3 scripts/demo_apps.py check && python3 scripts/test_demo_apps.py
 
+      # The scenes of the website's app screenshots (scripts/site_screens.toml) against the demo list, and the tests of their script.
+      - name: The site screenshots agree with the demo apps (scripts/site_screens.toml)
+        run: >-
+          python3 -m pip install --quiet pillow==11.3.0
+          && python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
+
       # The page's dead-link pruning, the release contracts, the 16 KiB gate of the Android libraries and the symbol gate of the iOS
       # binaries have tests of their own (std only; the manifest cases need tomllib)
       - name: Tests of the link pruning, of the release contracts and of the Android and iOS gates

@@ -31,7 +31,8 @@ phase() {
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo apt-get update -qq || true
   sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev fonts-dejavu-core fonts-liberation fonts-noto-core
-  python3 -m pip install --quiet --user tomli 'pillow>=10,<13'
+  # Pillow's libwebp decides the bytes of a picture, so the version is pinned: the budgets are measured with it.
+  python3 -m pip install --quiet --user tomli==2.2.1 pillow==11.3.0
 fi
 phase setup
 
