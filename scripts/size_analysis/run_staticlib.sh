@@ -20,4 +20,43 @@ strip --strip-debug --strip-unneeded "$A" || true
 ls -l "$A" | tee -a "$OUT/sizes.txt"
 echo "=== shipped archive (after CI's strip steps)"
 python3 scripts/size_analysis/archive_sections.py "$A" | tee "$OUT/archive_shipped.txt"
+
+# Pruning experiment: one relocatable object with the sections the C API reaches (rust-lld, -r with --gc-sections).
+SYSROOT="$(rustc --print sysroot)"
+HOST="$(rustc -vV | sed -n 's/^host: //p')"
+LLD="$SYSROOT/lib/rustlib/$HOST/bin/rust-lld"
+ls -l "$LLD"
+cp "$A" "$OUT/libazul.shipped.a"
+start=$(date +%s)
+"$LLD" -flavor gnu -r --gc-sections --whole-archive "$A" --no-whole-archive \
+  --undefined-glob='Az*' --undefined-glob='az_*' -o "$OUT/azul_pruned.o" 2>&1 | tail -n 5
+echo "prune exit ${PIPESTATUS[0]} after $(( $(date +%s) - start )) s"
+ls -l "$OUT/azul_pruned.o"
+rm -f "$OUT/libazul.pruned.a"
+ar rcs "$OUT/libazul.pruned.a" "$OUT/azul_pruned.o"
+ls -l "$OUT/libazul.pruned.a" | tee -a "$OUT/sizes.txt"
+nm --defined-only -g "$A" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print $3}' | sort -u > "$OUT/az_syms_shipped.txt"
+nm --defined-only -g "$OUT/libazul.pruned.a" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print $3}' | sort -u > "$OUT/az_syms_pruned.txt"
+wc -l "$OUT/az_syms_shipped.txt" "$OUT/az_syms_pruned.txt"
+diff "$OUT/az_syms_shipped.txt" "$OUT/az_syms_pruned.txt" | head -n 20
+echo "=== pruned archive sections"
+python3 scripts/size_analysis/archive_sections.py "$OUT/libazul.pruned.a" | tee "$OUT/archive_pruned.txt"
+# A C program that links the archive: both must give the same output.
+cat > "$OUT/t.c" <<'CEOF'
+#include <stdio.h>
+#include "azul.h"
+int main(void) {
+  AzString s = AzString_copyFromBytes((const uint8_t*)"hello static", 0, 12);
+  printf("len %zu\n", (size_t)s.vec.len);
+  AzString_delete(&s);
+  return 0;
+}
+CEOF
+for lib in libazul.shipped.a libazul.pruned.a; do
+  echo "--- link $lib"
+  clang -std=c99 -I target/codegen "$OUT/t.c" "$OUT/$lib" -lpthread -ldl -lm -lstdc++ -lgcc_s -o "$OUT/t_$lib" 2>&1 | tail -n 8
+  "$OUT/t_$lib" 2>&1 | tail -n 3
+  ls -l "$OUT/t_$lib" 2>/dev/null
+done
+rm -f "$OUT/libazul.shipped.a" "$OUT/azul_pruned.o" "$OUT/libazul.pruned.a"
 echo "=== END ==="
