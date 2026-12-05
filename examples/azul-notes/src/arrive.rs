@@ -1,7 +1,6 @@
 //! What arrives in AzNotes from outside, and what becomes of it: a text file dropped on the window,
-//! picked in File's "Open a file" and (once the engine's open handler, `set_open_handler`, is on
-//! master) the files the system sends to the app - "Open with", "Share to". ONE rule serves every
-//! way in: a text file becomes a page of the shown notebook (`jobs::open_text_files`).
+//! picked in File's "Import a file", or sent by the system ("Open with", "Share to"). ONE rule
+//! serves every way in: a text file becomes a page of the shown notebook (`jobs::open_text_files`).
 //!
 //! The questions every app asks of an arriving file - the extension, whether it is there, how
 //! large, whether its bytes are text, and the words for a refusal - are azul-appkit's

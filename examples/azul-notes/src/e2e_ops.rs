@@ -12,7 +12,7 @@ pub const OP_NAME: &str = "aznotes_load_sample";
 
 /// The op that delivers three files to the app as the system would (`sample::ARRIVALS`: a Markdown
 /// note, a text list, a picture named like a note), through the same function the drop, File's
-/// "Open a file" and the system's open handler use.
+/// "Import a file" and the system's open handler use.
 pub const ARRIVE_OP_NAME: &str = "aznotes_arrive_files";
 
 /// The op that writes the same three files into a folder the scenario names and delivers nothing: the scenario then plays the system with

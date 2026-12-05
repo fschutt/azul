@@ -337,7 +337,7 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     focus_editor_soon(info);
 }
 
-/// Text files arrive - dropped on the window, picked in File's "Open a file": each becomes a page of the shown notebook
+/// Text files arrive - dropped on the window, picked in File's "Import a file": each becomes a page of the shown notebook
 /// ([`open_arrivals`]).
 pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, paths: &[std::path::PathBuf]) {
     open_arrivals(info, app, state, paths, &[], Vec::new(), 0);

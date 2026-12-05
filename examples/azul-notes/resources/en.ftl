@@ -222,7 +222,7 @@ aznotes-status-pages = { $count ->
  }
 aznotes-exported-to = Exported to { $path }
 aznotes-export-failed = The export could not be written: { $why }
-aznotes-open-file = Open a file
+aznotes-open-file = Import a file
 aznotes-open-dialog = Open a Markdown or text file
 aznotes-open-failed = No file was opened: { $why }
 aznotes-opened = { $count ->

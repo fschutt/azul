@@ -256,7 +256,7 @@ extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Updat
     })
 }
 
-/// File's "Open a file": the system's file picker, then the arrival of what was picked.
+/// File's "Import a file": the system's file picker, then the arrival of what was picked.
 pub(crate) fn open_file_dialog(data: &RefAny) {
     let _request = FileDialog::open_file(
         label("aznotes-open-dialog"),

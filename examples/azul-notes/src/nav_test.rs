@@ -400,12 +400,11 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
 #[test]
 fn the_phone_sheet_has_the_same_items_without_the_lines_and_each_tag_leads_back() {
     let rows = more_sheet_rows();
-    // the menu's items but the file picker's (a desktop's until the engine's open path is on master)
-    assert_eq!(rows.len(), 11);
-    assert!(rows.iter().all(|r| r.2 != MoreAction::OpenFile));
-    assert!(!on_phone(MoreAction::OpenFile));
+    // every item of the menu: the file picker is the system's on a phone
+    assert_eq!(rows.len(), 12);
+    assert!(rows.iter().any(|r| r.2 == MoreAction::OpenFile));
     for action in [MoreAction::NewPage, MoreAction::ExportMarkdown, MoreAction::Close] {
-        assert!(on_phone(action), "{action:?}");
+        assert!(rows.iter().any(|r| r.2 == action), "{action:?}");
     }
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(more_of(more_tag(i)), Some(row.2));

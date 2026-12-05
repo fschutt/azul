@@ -436,8 +436,8 @@ pub(crate) struct SheetRow {
     pub danger: bool,
 }
 
-/// The rows, in the order the sheet draws them (the destructive one last). The system's share
-/// sheet joins them with WP-F's API (`CallbackInfo::share`).
+/// The rows, in the order the sheet draws them (the destructive one last). An export is handed to
+/// the system's share sheet on a phone.
 pub(crate) static SHEET: [SheetRow; 7] = [
     SheetRow { action: SheetAction::TogglePin, icon: "push_pin", label: "aznotes-pin-page", danger: false },
     SheetRow { action: SheetAction::Move, icon: "drive_file_move", label: "aznotes-move-page", danger: false },
@@ -522,22 +522,14 @@ pub(crate) fn needs_page(action: MoreAction) -> bool {
     )
 }
 
-/// Whether the phone's sheet lists `action`. The file picker answers on a desktop; on a phone it
-/// is the engine's open path (the system's picker and "Open with", WP-F's `set_open_handler`) that
-/// brings a file in, and until that is on master a row that does nothing would be a dead control.
-#[must_use]
-pub(crate) fn on_phone(action: MoreAction) -> bool {
-    !matches!(action, MoreAction::OpenFile)
-}
-
-/// The rows of the phone's sheet: the same list without the lines and without what a phone cannot
-/// do yet ([`on_phone`]).
+/// The rows of the phone's sheet: the same list without the lines. The file picker is the system's
+/// on a phone (it hands the app a working copy), so every row of the menu works there.
 #[must_use]
 pub(crate) fn more_sheet_rows() -> Vec<(&'static str, &'static str, MoreAction)> {
     MORE.iter()
         .filter_map(|row| match row {
-            MoreRow::Item { label, icon, action } if on_phone(*action) => Some((*label, *icon, *action)),
-            MoreRow::Item { .. } | MoreRow::Separator => None,
+            MoreRow::Item { label, icon, action } => Some((*label, *icon, *action)),
+            MoreRow::Separator => None,
         })
         .collect()
 }
