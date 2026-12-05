@@ -26,13 +26,14 @@ fn an_ops_description_is_a_json_object_with_its_name() {
 #[test]
 fn the_sample_has_the_card_s_rooms_with_two_unread_messages_in_the_meeting() {
     let ids: Vec<&str> = SAMPLE.iter().map(|r| r.id).collect();
-    assert_eq!(ids, vec!["release-night", "design", "support"]);
+    assert_eq!(ids, vec!["release-night", "design", "support", "engineering", "all-hands"]);
     assert_eq!(SAMPLE[0].unread, 2);
     assert_eq!(SAMPLE[0].kind, chatroom::RoomKind::Meeting);
-    assert!(SAMPLE[1..].iter().all(|r| r.kind == chatroom::RoomKind::Chat && r.unread == 0));
+    assert!(SAMPLE[1..4].iter().all(|r| r.kind == chatroom::RoomKind::Chat && r.unread == 0));
+    assert!(SAMPLE[1..].iter().all(|r| r.unread == 0));
     for room in &SAMPLE {
-        // every line is written by this device (0) or one of the two people (1, 2)
-        assert!(room.lines.iter().all(|(who, _)| *who <= 2), "{}", room.id);
+        // every line is written by this device (0) or one of the room's people (1..)
+        assert!(room.lines.iter().all(|(who, _)| *who <= room.people.len()), "{}", room.id);
         assert!(sample_of(room.id).is_some());
     }
     assert!(sample_of("nobody").is_none());
@@ -43,11 +44,11 @@ fn the_sample_waits_for_the_identity_and_then_fills_the_rooms_of_this_device_onc
     let mut s = state();
     assert_eq!(load_sample(&mut s), None, "no identity yet: asked again next turn");
     s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
-    assert_eq!(load_sample(&mut s), Some(3));
+    assert_eq!(load_sample(&mut s), Some(5));
     assert_eq!(load_sample(&mut s), Some(0), "twice adds nothing");
     let view = snapshot(&s);
     let lobby = view.lobby.expect("the start screen's rooms");
-    assert_eq!(lobby.rooms.len(), 3);
+    assert_eq!(lobby.rooms.len(), 5);
     assert_eq!(lobby.rooms[0].unread, 2, "the newest first: Release night with its two unread messages");
     assert!(!lobby.rooms[0].chat && lobby.rooms[1].chat && lobby.rooms[2].chat);
 }
@@ -64,7 +65,7 @@ fn a_sample_room_opens_without_the_network_and_its_view_names_it() {
     assert!(matches!(view.screen, ui::UiScreen::Room));
     assert_eq!(view.selected_room.as_deref(), Some("design"));
     let page = view.room_page.expect("the room's page");
-    assert_eq!(page.members.len(), 3);
+    assert_eq!(page.members.len(), 4, "this device and Anna, Carla and Elif");
     assert!(page.can_call);
     assert_eq!(view.room_title.as_deref(), Some(page.title.as_str()));
 }
@@ -77,10 +78,10 @@ fn the_demo_call_is_the_call_screen_with_the_people_as_participants_and_a_direct
     assert!(demo_call(&mut s, &SAMPLE[0]));
     let view = snapshot(&s);
     assert!(matches!(view.screen, ui::UiScreen::Call));
-    // this side and the two people
-    assert_eq!(view.tiles.len(), 3, "{:?}", view.tiles);
+    // this side and the four people
+    assert_eq!(view.tiles.len(), 5, "{:?}", view.tiles);
     let names: Vec<&str> = view.people.iter().map(|p| p.name.as_str()).collect();
-    assert!(names.contains(&"Anna") && names.contains(&"Bernd"), "{names:?}");
+    assert!(names.contains(&"Anna") && names.contains(&"Bernd") && names.contains(&"Dario"), "{names:?}");
     assert!(view.people.iter().all(|p| p.presence.is_some()));
     assert_eq!((view.link_strength.percent, view.link_strength.tone), (100, nav::Tone::Good));
     assert_eq!(view.selected_room.as_deref(), Some("release-night"));

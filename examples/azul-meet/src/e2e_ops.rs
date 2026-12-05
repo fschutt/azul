@@ -40,7 +40,7 @@ pub(crate) const TAB_COUNT: u64 = 4;
 
 /// The ops and what `list_app_ops` says of them.
 static OPS: [(&str, &str); 7] = [
-    (OP_LOAD_SAMPLE, "put three sample rooms (a meeting and two chat rooms, with people and messages) into the rooms of this device"),
+    (OP_LOAD_SAMPLE, "put five sample rooms (two meetings and three chat rooms, with made-up people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"file|room|none\"}"),
@@ -51,26 +51,32 @@ static OPS: [(&str, &str); 7] = [
 
 /// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
 /// id, name), the lines (the member who wrote it: 0 is this device, 1.. the people), the unread count.
+/// The names and the talk are made up.
 struct SampleRoom {
     id: &'static str,
     code: &'static str,
     kind: chatroom::RoomKind,
-    people: [(&'static str, &'static str); 2],
+    people: &'static [(&'static str, &'static str)],
     lines: &'static [(usize, &'static str)],
     unread: usize,
 }
 
-static SAMPLE: [SampleRoom; 3] = [
+static SAMPLE: [SampleRoom; 5] = [
     SampleRoom {
         id: "release-night",
         code: "4k7-29q",
         kind: chatroom::RoomKind::Meeting,
-        people: [("sample-anna", "Anna"), ("sample-bernd", "Bernd")],
+        people: &[("sample-anna", "Anna"), ("sample-bernd", "Bernd"), ("sample-carla", "Carla"), ("sample-dario", "Dario")],
         lines: &[
             (1, "Is the gate green?"),
             (0, "Run #7 is out."),
             (2, "Great, publishing next."),
             (1, "Check the sizes first."),
+            (3, "Sizes look fine: 34 MB, down from 36."),
+            (4, "The release notes are in the shared folder."),
+            (0, "Thanks, Dario. Tagging now."),
+            (2, "The website deploy is queued behind it."),
+            (1, "I will watch the status page."),
         ],
         unread: 2,
     },
@@ -78,16 +84,60 @@ static SAMPLE: [SampleRoom; 3] = [
         id: "design",
         code: "xq4-8kd",
         kind: chatroom::RoomKind::Chat,
-        people: [("sample-anna", "Anna"), ("sample-carla", "Carla")],
-        lines: &[(1, "New icons are in the folder."), (0, "Thanks, looking now.")],
+        people: &[("sample-anna", "Anna"), ("sample-carla", "Carla"), ("sample-elif", "Elif")],
+        lines: &[
+            (1, "New icons are in the folder."),
+            (0, "Thanks, looking now."),
+            (3, "The rail icons need a 24 px version too."),
+            (2, "I can export those tonight."),
+            (0, "Perfect."),
+        ],
         unread: 0,
     },
     SampleRoom {
         id: "support",
         code: "m2n-77x",
         kind: chatroom::RoomKind::Chat,
-        people: [("sample-bernd", "Bernd"), ("sample-carla", "Carla")],
-        lines: &[(2, "A customer cannot join by link."), (1, "Which version?"), (0, "I will ask.")],
+        people: &[("sample-bernd", "Bernd"), ("sample-carla", "Carla"), ("sample-dario", "Dario")],
+        lines: &[
+            (3, "A customer cannot join by link."),
+            (1, "Which version?"),
+            (0, "I will ask."),
+            (2, "Last time it was an old Android build."),
+            (0, "Asked. Waiting for the answer."),
+        ],
+        unread: 0,
+    },
+    SampleRoom {
+        id: "engineering",
+        code: "r6t-3hc",
+        kind: chatroom::RoomKind::Chat,
+        people: &[("sample-bernd", "Bernd"), ("sample-dario", "Dario"), ("sample-elif", "Elif")],
+        lines: &[
+            (1, "CI is green on all four platforms."),
+            (2, "The nightly took 41 minutes."),
+            (0, "Better than last week."),
+            (3, "I trimmed the font cache step."),
+            (1, "Nice, merging it."),
+        ],
+        unread: 0,
+    },
+    SampleRoom {
+        id: "all-hands",
+        code: "w8d-5pn",
+        kind: chatroom::RoomKind::Meeting,
+        people: &[
+            ("sample-anna", "Anna"),
+            ("sample-bernd", "Bernd"),
+            ("sample-carla", "Carla"),
+            ("sample-dario", "Dario"),
+            ("sample-elif", "Elif"),
+        ],
+        lines: &[
+            (1, "Monday 10:00, Studio B."),
+            (0, "I will join from my phone."),
+            (2, "The slides are in the folder."),
+        ],
         unread: 0,
     },
 ];
