@@ -44,8 +44,9 @@
 //!   Each tool has an icon, a tooltip and a state (plain, a toggle off or on, disabled). It may
 //!   carry a colour bar. A tool shows in the rail, in the tools zone or in both (`with_place`; the
 //!   default is the rail only). In the expanded sidebar and in the phone's drawer the tools zone is
-//!   a grid of buttons under the list, in groups (`with_group`). The zone takes at most half of the
-//!   column's height and scrolls inside itself.
+//!   a grid of buttons under the list, in groups (`with_group`). A group with a title folds when the
+//!   title is pressed: the app keeps which groups are folded and hands them back (`with_closed_groups`).
+//!   The zone takes at most half of the column's height and scrolls inside itself.
 //! - DOCUMENT ROWS (`AzWriter`, `AzSheets`, `AzShow` list their open documents here): a row may
 //!   carry its own sync PIE and a COLLABORATION icon (off / on, a click asks to switch it,
 //!   [`SidebarCollab`]); in the rail the document keeps its icon and a small pie at its corner.
@@ -1086,6 +1087,11 @@ pub enum SidebarEventKind {
     /// Items dragged in the window were dropped on a row that accepts drops
     /// ([`SidebarRow::accepts_drops`]); `CallbackInfo::get_key_modifiers` says copy or move.
     RowDropped,
+    /// The title of a group of tools was pressed.
+    /// `index` is the group's place among the groups of the tools zone, counted from 0, and `tag` is the tag of its first tool.
+    /// `expand` says whether the group should be open now.
+    /// The app keeps the answer and hands it back in [`Sidebar::closed_groups`].
+    ToolGroupToggled,
 }
 
 /// One report of the sidebar.
@@ -1161,6 +1167,9 @@ pub struct Sidebar {
     /// The rail draws the first `MAX_QUICK_ACTIONS` of its tools at the bottom, the last nearest to the thumb.
     /// The expanded sidebar draws the tools of its zone as a grid under the list.
     pub quick_access: SidebarQuickActionVec,
+    /// The groups of the tools zone that are folded: bit n is the n-th group, counted from 0.
+    /// 0 is every group open. Only a group with a title folds.
+    pub closed_groups: u64,
     /// The landmark's accessible name.
     pub label: AzString,
     /// The help row's label; empty for no help row.
@@ -1209,6 +1218,7 @@ impl Sidebar {
             sections: SidebarSectionVec::from_const_slice(&[]),
             statuses: SidebarStatusVec::from_const_slice(&[]),
             quick_access: SidebarQuickActionVec::from_const_slice(&[]),
+            closed_groups: 0,
             label: AzString::from_const_str("Sidebar"),
             help: AzString::from_const_str(""),
             dom_id: AzString::from_const_str(""),
@@ -1287,6 +1297,18 @@ impl Sidebar {
     #[must_use]
     pub fn with_quick_action(mut self, action: SidebarQuickAction) -> Self {
         self.add_quick_action(action);
+        self
+    }
+
+    /// The groups of the tools zone that are folded: bit n is the n-th group, counted from 0.
+    pub const fn set_closed_groups(&mut self, closed_groups: u64) {
+        self.closed_groups = closed_groups;
+    }
+
+    /// [`Self::set_closed_groups`] for the builder chain.
+    #[must_use]
+    pub const fn with_closed_groups(mut self, closed_groups: u64) -> Self {
+        self.set_closed_groups(closed_groups);
         self
     }
 
@@ -2500,46 +2522,100 @@ fn tool_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     on_all(node, list)
 }
 
+/// The title row of a group of tools: a button that folds the group.
+/// It is as tall as a row of the drawer, whether the group is open or not.
+fn tool_group_title(ctx: &Ctx, title: &str, ordinal: usize, first_tag: usize, open: bool) -> Dom {
+    let css = format!(
+        "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; flex-shrink: 0; \
+         min-height: {}px; margin: 0px 2px; padding: 0px {}px; font-size: {}px; font-weight: 700; color: {}; cursor: pointer; \
+         border-radius: 6px; :hover {{ background: {}; }} \
+         @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
+        ctx.row_h(),
+        ctx.row_pad(),
+        ctx.u(11.0),
+        ctx.look.quiet,
+        ctx.look.hover
+    );
+    let children = alloc::vec![
+        styled(
+            widget_p_with_text(AzString::from(title)),
+            "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
+        ),
+        icon(if open { "expand_more" } else { "chevron_right" }, ctx.u(16.0), ""),
+    ];
+    let node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css)
+        .with_ids_and_classes(classes(SIDEBAR_TOOLS_TITLE_CLASS, &[]))
+        .with_accessibility_info(AccessibilityInfo {
+            role: AccessibilityRole::PushButton,
+            accessibility_name: azul_css::OptionString::Some(AzString::from(title)),
+            states: AccessibilityStateVec::from_vec(alloc::vec![if open {
+                AccessibilityState::Expanded
+            } else {
+                AccessibilityState::Collapsed
+            }]),
+            ..Default::default()
+        })
+        .with_tab_index(TabIndex::Auto);
+    on(
+        node,
+        EventFilter::Hover(HoverEventFilter::Click),
+        ctx.part(SidebarEvent {
+            kind: SidebarEventKind::ToolGroupToggled,
+            index: ordinal,
+            tag: first_tag,
+            expand: !open,
+            state: ctx.state,
+        }),
+        on_part_click,
+    )
+}
+
+/// Whether the group with this ordinal is folded: bit `ordinal` of `closed`.
+/// A group past the 64th is never folded.
+const fn group_closed(closed: u64, ordinal: usize) -> bool {
+    ordinal < 64 && (closed >> ordinal) & 1 == 1
+}
+
 /// The tools zone of the expanded sidebar and the drawer, between the list and the foot.
 /// The tools are a grid of buttons, each group under its title.
+/// A group with a title folds when its title is pressed, as `closed` says: bit n is the n-th group, counted from 0.
 /// The zone takes at most [`TOOLS_MAX_SHARE`] of the column's height and scrolls inside itself beyond it.
-fn tools_zone(ctx: &Ctx, tools: &[(usize, &SidebarQuickAction)]) -> Dom {
+fn tools_zone(ctx: &Ctx, tools: &[(usize, &SidebarQuickAction)], closed: u64) -> Dom {
     let mut groups: Vec<Dom> = Vec::new();
     let mut run: Vec<Dom> = Vec::new();
     let mut title: &str = "";
-    let close = |groups: &mut Vec<Dom>, run: &mut Vec<Dom>, title: &str| {
+    let mut first_tag = 0usize;
+    let mut ordinal = 0usize;
+    let mut started = false;
+    let close = |groups: &mut Vec<Dom>, run: &mut Vec<Dom>, title: &str, ordinal: usize, first_tag: usize| {
         if run.is_empty() {
             return;
         }
+        let open = title.is_empty() || !group_closed(closed, ordinal);
         if !title.is_empty() {
-            groups.push(
-                styled(
-                    widget_p_with_text(AzString::from(title)),
-                    &format!(
-                        "flex-shrink: 0; margin: {}px 2px 2px 2px; font-size: {}px; font-weight: 700; color: {}; \
-                         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \
-                         @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
-                        ctx.u(8.0),
-                        ctx.u(11.0),
-                        ctx.look.quiet
-                    ),
-                )
-                .with_ids_and_classes(classes(SIDEBAR_TOOLS_TITLE_CLASS, &[])),
-            );
+            groups.push(tool_group_title(ctx, title, ordinal, first_tag, open));
         }
-        groups.push(styled(
-            Dom::create_div().with_children(DomVec::from_vec(core::mem::take(run))),
-            "display: flex; flex-direction: row; flex-wrap: wrap; flex-shrink: 0; align-items: center;",
-        ));
+        let buttons = core::mem::take(run);
+        if open {
+            groups.push(styled(
+                Dom::create_div().with_children(DomVec::from_vec(buttons)),
+                "display: flex; flex-direction: row; flex-wrap: wrap; flex-shrink: 0; align-items: center;",
+            ));
+        }
     };
     for &(index, tool) in tools {
-        if tool.group.as_str() != title {
-            close(&mut groups, &mut run, title);
+        if started && tool.group.as_str() != title {
+            close(&mut groups, &mut run, title, ordinal, first_tag);
+            ordinal += 1;
+        }
+        if !started || run.is_empty() {
             title = tool.group.as_str();
+            first_tag = tool.tag;
+            started = true;
         }
         run.push(tool_button(ctx, tool, index));
     }
-    close(&mut groups, &mut run, title);
+    close(&mut groups, &mut run, title, ordinal, first_tag);
     styled(
         Dom::create_div().with_children(DomVec::from_vec(groups)),
         &format!(
@@ -2860,6 +2936,7 @@ fn build(sb: Sidebar) -> Dom {
         sections,
         statuses,
         quick_access,
+        closed_groups,
         label,
         help,
         dom_id,
@@ -3160,7 +3237,7 @@ fn build(sb: Sidebar) -> Dom {
     let zone = zone_tools(&tools);
     if !zone.is_empty() {
         kids.push(rule("width: calc(100% - 20px);"));
-        kids.push(tools_zone(&ctx, &zone));
+        kids.push(tools_zone(&ctx, &zone, closed_groups));
     }
 
     // ---- the foot: help, the status indicators, the toggle ----

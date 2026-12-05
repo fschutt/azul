@@ -1305,7 +1305,7 @@
   },
   {
     "name": "azul_widgets_the_expanded_sidebars_tools_are_a_grid_in_groups_under_the_list",
-    "description": "The expanded sidebar holds the app's tools in a zone between the list and the foot: a grid of 28 px buttons, each group under its title. The rail shows the tools that are for it (Bold, Font colour, Undo) and not the alignments, which are for the zone only. A press reports the tool's place in the app's list, and a toggle is lit once the app has the state.",
+    "description": "The expanded sidebar holds the app's tools in a zone between the list and the foot: a grid of 28 px buttons, each group under its title. The rail shows the tools that are for it (Bold, Font colour, Undo) and not the alignments, which are for the zone only. A press reports the tool's place in the app's list, and a toggle is lit once the app has the state. The title of a group folds it: its tools go, its title stays, and a second press opens it again.",
     "only_on": [
       "linux",
       "windows",
@@ -1418,6 +1418,57 @@
       {
         "op": "assert_exists",
         "selector": ".__azul-native-sidebar-tool-button.__azul-native-sidebar-selected"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-tool-button:nth-child(3)"
+      },
+      {
+        "op": "click",
+        "text": "Paragraph"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Last report: tool group 1 asks for false"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-tool-button:nth-child(3)"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-tools-title"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Paragraph"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Last report: tool group 1 asks for true"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-tool-button:nth-child(3)"
       },
       {
         "op": "take_screenshot"

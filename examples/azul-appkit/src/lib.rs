@@ -127,6 +127,7 @@ pub mod qr;
 pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;
+pub mod tool_groups;
 pub mod update;
 pub mod window_place;
 #[cfg(test)]
