@@ -4139,7 +4139,13 @@ impl Ribbon {
         // The row of buttons is the title bar itself: no grab strip above it
         // (the window controls are centred in the same 28px row), and the
         // controls' room is its whole lead.
+        // A touch row has no controls' room. It stands where its lanes put it: the lead is the
+        // lane's start, the chevron's room and the centring of the pills (`touch_row_style`),
+        // and the title bar adds nothing to it.
         let tabs_in_titlebar = match tabs_in_titlebar.into_option() {
+            Some(chrome) if pills && touch => {
+                OptionTabsInTitlebar::Some(TabsInTitlebar { top: 0.0, left: 0.0, right: 0.0, ..chrome })
+            }
             Some(chrome) if pills => OptionTabsInTitlebar::Some(TabsInTitlebar { top: 0.0, ..chrome }),
             other => other.into(),
         };
@@ -4507,7 +4513,7 @@ impl Ribbon {
         // tabs clear of the window controls and moves the window. A row of
         // buttons takes the controls' room as its whole lead.
         let tab_bar_style = match tabs_in_titlebar.into_option() {
-            Some(chrome) if pills => {
+            Some(chrome) if pills && !touch => {
                 let mut v = style.resolved_tab_bar_style().into_library_owned_vec();
                 v.push(Cond::simple(P::const_padding_left(LayoutPaddingLeft::const_px(0))));
                 chrome.strip_style(&CssPropertyWithConditionsVec::from_vec(v))
