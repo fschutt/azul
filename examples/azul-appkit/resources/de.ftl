@@ -283,4 +283,11 @@ kit-update-later = Später
 kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
 kit-update-no-manager = AzInstallManager wurde nicht gefunden. Schließen Sie die App und öffnen Sie AzInstallManager, um das Update abzuschließen.
+
+## Eine Datei kommt an (azul_appkit::arrive): warum sie abgelehnt wurde
+kit-arrive-too-large = { $name } ist zu groß ({ $size } MiB; erlaubt sind { $limit } MiB)
+kit-arrive-not-text = { $name } ist keine Textdatei
+kit-arrive-missing = { $name } gibt es nicht mehr
+kit-arrive-not-a-file = { $name } ist ein Ordner, keine Datei
+kit-arrive-unreadable = { $name } konnte nicht gelesen werden: { $why }
 kit-edit-line-edit = Bearbeiten

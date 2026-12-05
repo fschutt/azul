@@ -27,6 +27,12 @@ fn a_phone_starts_with_the_drawer_shut_and_a_desktop_with_the_sidebar_open() {
 }
 
 #[test]
+fn a_writing_apps_band_starts_folded_on_a_phone_and_never_on_a_desktop() {
+    assert!(folds_at_start(true));
+    assert!(!folds_at_start(false));
+}
+
+#[test]
 fn a_build_for_a_desktop_leaves_the_bars_to_the_engine() {
     assert_eq!(draws_under_the_bars(), cfg!(any(target_os = "android", target_os = "ios")));
 }
