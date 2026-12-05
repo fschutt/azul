@@ -383,6 +383,7 @@ version = "0.1.0"
 dependencies = [
  "azul-appkit",
  "azul-dll",
+ "azul-office-core",
  "azul-storage",
  "base64 0.22.1",
  "ctor",

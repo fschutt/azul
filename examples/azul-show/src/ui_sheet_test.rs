@@ -21,7 +21,8 @@ fn the_rows_show_close_and_switch_collaboration_for_the_deck_the_sheet_is_for() 
 fn the_export_rows_export_the_deck_the_sheet_is_for_not_the_shown_one() {
     assert_eq!(command_of(EXPORT_PDF, 3, false), Some(Command::ExportOf(3, Export::Pdf)));
     assert_eq!(command_of(EXPORT_DECK, 0, true), Some(Command::ExportOf(0, Export::Deck)));
-    let tags = [SHOW, COLLAB, CLOSE, EXPORT_PDF, EXPORT_DECK];
+    assert_eq!(command_of(EXPORT_PPTX, 1, false), Some(Command::ExportOf(1, Export::Pptx)));
+    let tags = [SHOW, COLLAB, CLOSE, EXPORT_PDF, EXPORT_DECK, EXPORT_PPTX];
     for (i, a) in tags.iter().enumerate() {
         assert_ne!(*a, 0, "tag 0 is no row");
         for b in &tags[i + 1..] {
