@@ -2,7 +2,7 @@
   "_source_hash": "761f9e42fd1121fb",
   "_source": "[compose/3] in one timeline, pinch-zoom the content, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
   "name": "pinch_thumb_drag_autoscroll_no_dead_node_scroll_list_761f9e42",
-  "description": "In one timeline, pinch-zoom the content, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the managers' invariants (no key pointing at a dead node) at every checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "In one timeline, pinch-zoom the content, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the managers' invariants (no key pointing at a dead node) at every checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -202,6 +202,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

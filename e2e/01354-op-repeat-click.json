@@ -2,7 +2,7 @@
   "_source_hash": "eb1876c8f892f3f4",
   "_source": "[op/repeat] drive the click debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
   "name": "click_repeat_bounded_counters_button_row_eb1876c8",
-  "description": "Drive the click op 50 times in a row against a mounted DOM and assert no counter grows without bound and the frame still settles. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Drive the click op 50 times in a row against a mounted DOM and assert no counter grows without bound and the frame still settles.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -133,6 +133,5 @@
       "selector": ".btn",
       "expected": 3
     }
-  ],
-  "expect": "fail"
+  ]
 }

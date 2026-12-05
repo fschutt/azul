@@ -8647,6 +8647,13 @@ mod close_protocol_tests {
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
 
+// ==== the invariant X6 of `assert_manager_invariants` and the focus rule it rests on ====
+// A text session needs no focus, and an editing session ends with the focus of its host.
+// A child of this module for `run_e2e_test_keeping_runner`.
+#[cfg(test)]
+#[path = "manager_invariants_tests.rs"]
+mod manager_invariants_tests;
+
 // ==== the scripted gamepad backend ====
 // A pad connected, pressed, read back and unplugged through the real op
 // dispatch. A child of this module so it can read the manager the scenario left.

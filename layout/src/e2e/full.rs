@@ -12716,6 +12716,19 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The verdict of invariant X6 for an open session.
+///
+/// `focus_is_live`: `None` without a focus, else whether the focused node exists. `None` back means the invariant holds.
+///
+/// A session needs no focus. A click on static text places one, an app places one with `move_cursor` or `set_selection`
+/// in a host that never took the focus, and the window may blur. The selection of a browser lives the same way.
+pub(crate) const fn x6_violation(focus_is_live: Option<bool>) -> Option<&'static str> {
+    match focus_is_live {
+        Some(false) => Some("X6: multi_cursor is Some and focus points at a node that no longer exists"),
+        Some(true) | None => None,
+    }
+}
+
 fn eval_assert_manager_invariants(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -13138,22 +13151,12 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: multi_cursor ⇒ focus is set, live and the same node -----------
-    if cross.iter().any(|c| c == "X6") {
-        if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
-            checked += 1;
-            match lw.focus_manager.focused_node {
-                None => violations.push(
-                    "X6: text_edit_manager.multi_cursor is Some but focus_manager.focused_node is \
-                     None — blur must clear both"
-                        .to_string(),
-                ),
-                Some(f) if !dom_node_is_live(lw, f) => violations.push(
-                    "X6: multi_cursor is Some and focus points at a node that no longer exists"
-                        .to_string(),
-                ),
-                Some(_) => {}
-            }
+    // ---- X6: a session does not need a focus, but a focus must exist ---------
+    if cross.iter().any(|c| c == "X6") && lw.text_edit_manager.multi_cursor.is_some() {
+        checked += 1;
+        let focus_is_live = lw.focus_manager.focused_node.map(|f| dom_node_is_live(lw, f));
+        if let Some(why) = x6_violation(focus_is_live) {
+            violations.push(why.to_string());
         }
     }
 

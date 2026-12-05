@@ -2,7 +2,7 @@
   "_source_hash": "950ee1f465a1ae97",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert no manager key points at a dead node at any checkpoint",
   "name": "compose_no_dead_manager_keys_tab_swap_select_all_950ee1f4",
-  "description": "Switch a tab so a whole subtree is replaced, re-run the click on the replacing subtree, click into a text node to focus it, select all with ctrl+a, and check that no manager key points at a dead node at every checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the click on the replacing subtree, click into a text node to focus it, select all with ctrl+a, and check that no manager key points at a dead node at every checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -178,6 +178,5 @@
       "op": "assert_manager_invariants",
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

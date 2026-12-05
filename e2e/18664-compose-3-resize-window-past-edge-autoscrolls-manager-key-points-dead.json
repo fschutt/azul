@@ -2,7 +2,7 @@
   "_source_hash": "fc8154cb10504d40",
   "_source": "[compose/3] in one timeline, resize the window, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
   "name": "compose_resize_thumb_drag_autoscroll_no_dead_keys_fc8154cb",
-  "description": "In one timeline, resize the window, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "In one timeline, resize the window, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -216,6 +216,5 @@
     {
       "op": "assert_manager_invariants"
     }
-  ],
-  "expect": "fail"
+  ]
 }

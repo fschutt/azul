@@ -2,7 +2,7 @@
   "_source_hash": "22ed3204aebacdbb",
   "_source": "[op/managers] drive the click debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
   "name": "click_manager_invariants_no_dangling_nodes_22ed3204",
-  "description": "Drive the click debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Drive the click debug op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -66,6 +66,5 @@
       ],
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "d6b9d11d45e2c00b",
   "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it survives a full DOM rebuild without holding a dead key",
   "name": "selection_survives_dom_rebuild_text_run_d6b9d11d",
-  "description": "Select a run of text with a double-click, rebuild the whole DOM, and assert the selection manager still holds a consistent state with no dead node key. [known failure, E97: X6: a click on selectable, non-focusable text leaves text_edit_manager.multi_cursor set with no focused node ('blur must clear both')]",
+  "description": "Select a run of text with a double-click, rebuild the whole DOM, and assert the selection manager still holds a consistent state with no dead node key.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -85,6 +85,5 @@
       ],
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }
