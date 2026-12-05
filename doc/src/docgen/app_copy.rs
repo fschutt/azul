@@ -69,32 +69,7 @@ static BRITISH: &[&str] = &[
 /// The apps whose copy is still to be written. [`problems`] does not ask for their copy. The
 /// commit that adds the copy of an app takes the app off this list, and a test keeps the list
 /// honest. It is empty when every app has its text.
-pub static PENDING: &[&str] = &[
-    "AzPdf",
-    "AzReview",
-    "AzCompanion",
-    "AzBuilder",
-    "AzCalculator",
-    "AzClock",
-    "AzCode",
-    "AzMonitor",
-    "AzPasswordManager",
-    "AzTerm",
-    "AzMaps",
-    "AzPaint",
-    "AzMusic",
-    "AzNews",
-    "AzPhoto",
-    "AzPlayer",
-    "AzReader",
-    "AzVideoCut",
-    "AzWidgets",
-    "AzDashboard",
-    "AzERP",
-    "AzInstallManager",
-    "AzSetup",
-    "AzShells",
-];
+pub static PENDING: &[&str] = &[];
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
