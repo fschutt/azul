@@ -8510,6 +8510,77 @@ fn eval_assert_dom(
     ))
 }
 
+/// The scroll box a wheel or scroll at `point` goes to: of the boxes that hold the point, the smallest - the innermost, as the
+/// wheel of a pointer reaches the deepest box first - and of two of the same size the higher node id, so that the answer does
+/// not depend on the order the boxes were listed in.
+fn innermost_scroll_box_at(
+    boxes: &[(azul_core::dom::DomId, azul_core::id::NodeId, azul_core::geom::LogicalRect)],
+    point: LogicalPosition,
+) -> Option<(azul_core::dom::DomId, azul_core::id::NodeId)> {
+    boxes
+        .iter()
+        .filter(|(_, _, r)| {
+            point.x >= r.origin.x
+                && point.x <= r.origin.x + r.size.width
+                && point.y >= r.origin.y
+                && point.y <= r.origin.y + r.size.height
+        })
+        .min_by(|(dom_a, node_a, a), (dom_b, node_b, b)| {
+            (a.size.width * a.size.height)
+                .total_cmp(&(b.size.width * b.size.height))
+                .then_with(|| (dom_b.inner, node_b.index()).cmp(&(dom_a.inner, node_a.index())))
+        })
+        .map(|(dom, node, _)| (*dom, *node))
+}
+
+#[cfg(test)]
+mod scroll_box_choice_tests {
+    use azul_core::{
+        dom::DomId,
+        geom::{LogicalPosition, LogicalRect, LogicalSize},
+        id::NodeId,
+    };
+
+    use super::innermost_scroll_box_at;
+
+    fn scroll_box(node: usize, x: f32, y: f32, w: f32, h: f32) -> (DomId, NodeId, LogicalRect) {
+        (
+            DomId::ROOT_ID,
+            NodeId::new(node),
+            LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(w, h)),
+        )
+    }
+
+    /// The page and the list in it both hold the point: the list is the box the scroll goes to, in whatever order
+    /// the boxes were listed.
+    #[test]
+    fn the_smaller_of_two_boxes_that_hold_the_point_is_chosen_in_any_order() {
+        let page = scroll_box(1, 0.0, 0.0, 400.0, 300.0);
+        let list = scroll_box(3, 0.0, 0.0, 200.0, 150.0);
+        let point = LogicalPosition::new(100.0, 75.0);
+        for boxes in [[page, list], [list, page]] {
+            assert_eq!(innermost_scroll_box_at(&boxes, point), Some((DomId::ROOT_ID, NodeId::new(3))));
+        }
+    }
+
+    /// Two boxes of one size tie: the higher node id wins, in whatever order they were listed.
+    #[test]
+    fn two_boxes_of_one_size_tie_on_the_node_id() {
+        let first = scroll_box(2, 0.0, 0.0, 100.0, 100.0);
+        let second = scroll_box(5, 0.0, 0.0, 100.0, 100.0);
+        let point = LogicalPosition::new(10.0, 10.0);
+        for boxes in [[first, second], [second, first]] {
+            assert_eq!(innermost_scroll_box_at(&boxes, point), Some((DomId::ROOT_ID, NodeId::new(5))));
+        }
+    }
+
+    #[test]
+    fn a_point_outside_every_box_has_no_scroll_box() {
+        let list = scroll_box(3, 0.0, 0.0, 200.0, 150.0);
+        assert_eq!(innermost_scroll_box_at(&[list], LogicalPosition::new(300.0, 10.0)), None);
+    }
+}
+
 /// Resolve a pointer-event target to a window position: an explicit `(x, y)`,
 /// the centre of a node id, the centre of the first node matching a CSS
 /// selector, or the centre of the first node whose text contains `text`.
@@ -20050,9 +20121,13 @@ fn serve_debug_event(
             let layout_window = callback_info.get_layout_window();
             let cursor_pos = LogicalPosition { x: *x, y: *y };
 
-            let mut scroll_node: Option<(DomId, NodeId)> = None;
+            // Every scroll box that holds the point. The map of them has no order, and the first
+            // hit used to be the one the process's hash seed put first: two boxes that hold the
+            // point (a page and the list in it) were scrolled by turns, so a scenario passed in
+            // one run in two.
+            let mut candidates: Vec<(DomId, NodeId, azul_core::geom::LogicalRect)> = Vec::new();
             for (dom_id, layout_result) in &layout_window.layout_results {
-                for (scroll_id, &node_id) in &layout_result.scroll_id_to_node_id {
+                for &node_id in layout_result.scroll_id_to_node_id.values() {
                     // The cursor is in WINDOW space, so the node's rect has to
                     // be too. `calculated_positions` is DOM-LOCAL: for a
                     // VirtualView's document (or any child DOM) its origin is
@@ -20067,20 +20142,11 @@ fn serve_debug_event(
                         })
                         .map(|r| lift_rect_to_window_space(callback_info, *dom_id, r));
                     if let Some(r) = rect {
-                        if cursor_pos.x >= r.origin.x
-                            && cursor_pos.x <= r.origin.x + r.size.width
-                            && cursor_pos.y >= r.origin.y
-                            && cursor_pos.y <= r.origin.y + r.size.height
-                        {
-                            scroll_node = Some((*dom_id, node_id));
-                            break;
-                        }
+                        candidates.push((*dom_id, node_id, r));
                     }
                 }
-                if scroll_node.is_some() {
-                    break;
-                }
             }
+            let scroll_node = innermost_scroll_box_at(&candidates, cursor_pos);
 
             if let Some((dom_id, node_id)) = scroll_node {
                 let current = callback_info
