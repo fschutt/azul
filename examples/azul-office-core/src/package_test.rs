@@ -72,7 +72,15 @@ fn a_bomb_is_refused_by_how_many_times_it_inflates() {
     let bomb = docx_of(&vec![0u8; 4 << 20]);
     assert_eq!(open(&bomb, &limits).unwrap_err(), Refusal::Bomb { name: "word/document.xml".to_string() });
     // real text of the same size is far below the ratio
-    let text: Vec<u8> = (0..(1 << 20)).map(|i: u32| b'a' + u8::try_from(i.wrapping_mul(2_654_435_761) >> 27).unwrap_or(0) % 26).collect();
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let text: Vec<u8> = (0..(1 << 20))
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            b'a' + u8::try_from((state >> 33) % 26).unwrap_or(0)
+        })
+        .collect();
     assert!(open(&docx_of(&text), &limits).is_ok());
 }
 

@@ -22,7 +22,7 @@ pub struct Picture {
 }
 
 fn color_out(color: &OptionColorU) -> Option<[u8; 3]> {
-    color.clone().into_option().map(|c| [c.r, c.g, c.b])
+    (*color).into_option().map(|c| [c.r, c.g, c.b])
 }
 
 fn color_in(color: Option<[u8; 3]>) -> OptionColorU {

@@ -112,7 +112,7 @@ fn the_slides_carry_their_shapes_places_and_text() {
     assert!(s1.contains("<a:t>Quarterly &lt;review&gt; &amp; plans</a:t>"));
     assert!(s1.contains("<a:off x=\"609600\" y=\"457200\"/><a:ext cx=\"10972800\" cy=\"1143000\"/>"));
     assert!(s1.contains("rot=\"900000\""), "15 degrees are 900 000 sixtieths");
-    assert!(s1.contains("<a:bgPr><a:solidFill><a:srgbClr val=\"FAFAF0\"/>"));
+    assert!(s1.contains("<p:bgPr><a:solidFill><a:srgbClr val=\"FAFAF0\"/>"));
     assert!(s1.contains(" sz=\"2800\" b=\"1\" i=\"1\" u=\"sng\" strike=\"sngStrike\""));
     assert!(s1.contains("<a:srgbClr val=\"CC0000\"/></a:solidFill><a:latin typeface=\"EB Garamond\"/>"));
     assert!(s1.contains("<a:buChar char=\"&#8226;\"/>") && s1.contains("lvl=\"1\""));
