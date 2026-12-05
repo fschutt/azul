@@ -158,6 +158,17 @@ if [ -n "${CT_REBUILD_FILES:-}" ] && [ "$status" = 0 ]; then
   done
 fi
 
+# -Zself-profile: the largest profiles of the build, summarised by the measureme tool
+if [ -n "${CT_SELF_PROFILE_DIR:-}" ]; then
+  cargo install --locked --root "$work/measureme" --git https://github.com/rust-lang/measureme --branch stable summarize >/dev/null 2>&1 \
+    || cargo install --root "$work/measureme" --git https://github.com/rust-lang/measureme --branch stable summarize 2>&1 | tail -n 5
+  for f in $(ls -S "$CT_SELF_PROFILE_DIR"/*.mm_profdata | head -n 8); do
+    echo "=== $(basename "$f") ($(du -m "$f" | cut -f1) MB)" >> "$out/self-profile.txt"
+    "$work/measureme/bin/summarize" summarize --percent-above 1 "${f%.mm_profdata}" 2>&1 | head -n 45 >> "$out/self-profile.txt"
+  done
+  cat "$out/self-profile.txt" || true
+fi
+
 # what was built
 for f in prod-release/libazul.so prod-release/libazul.a pyext/libazul.so pyext-e2e/libazul.so e2e-dll/libazul.so release/azul-doc; do
   p="$CARGO_TARGET_DIR/$f"
