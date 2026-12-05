@@ -1848,10 +1848,10 @@ pub fn sample_deck(id: &str, theme: Theme) -> Deck {
     deck.slides[quote].notes = String::from("Pause after the quote.");
 
     let hidden = deck.add_slide(8, LayoutKind::TitleAndContent);
-    set(&mut deck, hidden, PlaceholderRole::Title, "Backup: pricing details");
-    set(&mut deck, hidden, PlaceholderRole::Body, "Storage at cost\nNo seat licences");
+    set(&mut deck, hidden, PlaceholderRole::Title, "Backup: how sync works");
+    set(&mut deck, hidden, PlaceholderRole::Body, "Files stay in your bucket\nChanges merge on every device");
     deck.slides[hidden].hidden = true;
-    deck.slides[hidden].notes = String::from("Only if someone asks about money.");
+    deck.slides[hidden].notes = String::from("Only if someone asks how sync works.");
 
     let next = deck.add_slide(9, LayoutKind::TitleAndContent);
     set(&mut deck, next, PlaceholderRole::Title, "What comes next");

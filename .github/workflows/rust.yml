@@ -149,6 +149,12 @@ jobs:
       - name: The demo apps agree with the workspace (scripts/demo_apps.toml)
         run: python3 scripts/demo_apps.py check && python3 scripts/test_demo_apps.py
 
+      # The scenes of the app screenshots on the website (scripts/site_screens.toml) against the demo list, and the tests of their script.
+      - name: The site screenshots agree with the demo apps (scripts/site_screens.toml)
+        run: >-
+          python3 -m pip install --quiet pillow==11.3.0
+          && python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
+
       # The page's dead-link pruning, the release contracts, the 16 KiB gate of the Android libraries and the symbol gate of the iOS
       # binaries have tests of their own (std only; the manifest cases need tomllib)
       - name: Tests of the link pruning, of the release contracts and of the Android and iOS gates
@@ -1896,14 +1902,20 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true' && matrix.use_cross
         env:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
-        run: cross build --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist"
+        run: |
+          # The shared and the static library are built apart (see build_lib).
+          cross rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type cdylib --crate-type rlib
+          cross rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type staticlib
 
       - name: Build natively (Windows/macOS cross-arch)
         if: steps.cache-valid.outputs.skip != 'true' && !matrix.use_cross
         env:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_deployment_target || '' }}
-        run: cargo build --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist"
+        run: |
+          # The shared and the static library are built apart (see build_lib).
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type cdylib --crate-type rlib
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll --features="dist" --lib --crate-type staticlib
 
       - name: Strip static lib (bitcode + debug)
         if: steps.cache-valid.outputs.skip != 'true' && (success() || matrix.experimental)
@@ -2935,9 +2947,18 @@ jobs:
             fi
           done
 
-      - name: Build DLL (for C/C++ examples)
+      # The shared and the static library are built apart. With the crate types cdylib, staticlib and rlib in one run,
+      # rustc exports every public Rust function of every crate, and an archive has no link step to drop them again:
+      # libazul.a was 280 MB, built alone it is 197 MB (Linux, 2026-12-05). The shared library keeps the rlib next to the
+      # cdylib: without it LLVM inlines and specialises more, and libazul.so is 9 MB larger. Together both builds take
+      # as long as the one did.
+      - name: Build the shared library (for C/C++ examples)
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --profile prod-release -p azul-dll --features="dist"
+        run: cargo rustc --profile prod-release -p azul-dll --features="dist" --lib --crate-type cdylib --crate-type rlib
+
+      - name: Build the static library
+        if: steps.cache-valid.outputs.skip != 'true'
+        run: cargo rustc --profile prod-release -p azul-dll --features="dist" --lib --crate-type staticlib
 
       - name: Strip static lib (.a/.lib)
         if: steps.cache-valid.outputs.skip != 'true'
@@ -3112,8 +3133,9 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         shell: bash
         run: |
-          cargo build --profile prod-release -p azul-dll \
-            --features build-dll,debug-server --target-dir target/azuldbg
+          # Only the shared library ships: no archive is built (the rlib stays, see build_lib).
+          cargo rustc --profile prod-release -p azul-dll \
+            --features build-dll,debug-server --target-dir target/azuldbg --lib --crate-type cdylib --crate-type rlib
           SRC=target/azuldbg/prod-release
           DST=dist-dbg
           mkdir -p "$DST"
@@ -3145,12 +3167,22 @@ jobs:
     # binding in parallel units. 120 minutes is the ceiling with a cold cache.
     timeout-minutes: 120
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        # `os` names the artifact and the platform the module is for. `runner` is the machine that builds it.
+        # The macOS module is built for arm64 on the Intel runner: 4 cores and 14 GB against 3 cores and 7 GB.
+        # build_binaries imports it on the arm64 runner.
+        include:
+          - os: ubuntu-22.04
+            runner: ubuntu-22.04
+          - os: macos-15
+            runner: macos-15-intel
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            runner: windows-2022
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3178,6 +3210,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
           toolchain: 1.91.0
+          targets: ${{ matrix.target }}
 
       - name: Install clang (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
@@ -3233,7 +3266,13 @@ jobs:
 
       - name: Build Python extension
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext
+        shell: bash
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # With --target, cargo writes to target/pyext/<target>/pyext instead of target/pyext/pyext.
+          cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext ${BUILD_TARGET:+--target "$BUILD_TARGET"}
 
       - name: Stage the Python extension
         shell: bash
@@ -3242,7 +3281,7 @@ jobs:
           mkdir -p dist-pyext
           case "${{ matrix.os }}" in
             windows-2022) cp target/pyext/pyext/azul.dll     dist-pyext/azul.pyd ;;
-            macos-15)     cp target/pyext/pyext/libazul.dylib dist-pyext/azul.so ;;
+            macos-15)     cp target/pyext/aarch64-apple-darwin/pyext/libazul.dylib dist-pyext/azul.so ;;
             *)            cp target/pyext/pyext/libazul.so    dist-pyext/azul.so ;;
           esac
           ls -la dist-pyext
@@ -4643,7 +4682,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/${{ matrix.target }}/release
+            target/${{ matrix.target }}/prod-release
           key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
           restore-keys: |
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-
@@ -4656,7 +4695,7 @@ jobs:
           if [ "${{ steps.build-cache.outputs.cache-hit }}" != "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          DIR="target/${{ matrix.target }}/release"
+          DIR="target/${{ matrix.target }}/prod-release"
           if compgen -G "$DIR/libazul.*" > /dev/null 2>&1; then
             echo "Cache valid - output artifacts present in $DIR"
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -4700,14 +4739,22 @@ jobs:
       - name: Build libazul (Android)
         if: steps.cache-valid.outputs.skip != 'true' && startsWith(matrix.label, 'android')
         run: |
-          cargo ndk -t ${{ matrix.abi }} --platform 24 build --release -p azul-dll \
-            --no-default-features --features "$MOBILE_FEATURES,android-activity"
+          # prod-release, as the desktop libraries: thin LTO drops what no C function reaches. The same
+          # arm64 libazul.so was 45 MB and its libazul.a 186 MB under `release` (2026-12-05).
+          # The shared and the static library are built apart (see build_lib).
+          cargo ndk -t ${{ matrix.abi }} --platform 24 rustc --profile prod-release -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES,android-activity" --lib --crate-type cdylib --crate-type rlib
+          cargo ndk -t ${{ matrix.abi }} --platform 24 rustc --profile prod-release -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES,android-activity" --lib --crate-type staticlib
 
       - name: Build libazul (iOS)
         if: steps.cache-valid.outputs.skip != 'true' && startsWith(matrix.label, 'ios')
         run: |
-          cargo build --release --target ${{ matrix.target }} -p azul-dll \
-            --no-default-features --features "$MOBILE_FEATURES"
+          # The shared and the static library are built apart (see build_lib).
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES" --lib --crate-type cdylib --crate-type rlib
+          cargo rustc --profile prod-release --target ${{ matrix.target }} -p azul-dll \
+            --no-default-features --features "$MOBILE_FEATURES" --lib --crate-type staticlib
 
       - name: Collect libazul + minimal link stubs
         shell: bash
@@ -4715,7 +4762,7 @@ jobs:
           set -e
           OUT="mobile/${{ matrix.label }}"
           mkdir -p "$OUT/stubs"
-          T="target/${{ matrix.target }}/release"
+          T="target/${{ matrix.target }}/prod-release"
           [ -f "$T/libazul.a" ] && cp "$T/libazul.a" "$OUT/" || true
           for ext in so dylib; do [ -f "$T/libazul.$ext" ] && cp "$T/libazul.$ext" "$OUT/" || true; done
 
@@ -5088,10 +5135,72 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  site_app_shots:
+    # The screenshots of the Az apps for the website. They come from the real apps over the headless backend.
+    # scripts/site_screens.toml lists the scenes. scripts/ci/site_screens_job.sh builds the apps, runs the scenes and packs the pictures.
+    # The skeleton job unpacks the artifact into the site. A failed scene fails this job and the log names it.
+    # The job builds its own libazul with the E2E scripting. It does not wait for the macOS and Windows legs of build_dll_e2e.
+    name: Site app screenshots
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
+    timeout-minutes: 75
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.91.0
+
+      - name: Download generated bindings (built once per OS)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      - name: Rust build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/e2e-dll
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+          key: site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs', 'examples/azul-writer/**', 'examples/azul-sheets/**', 'examples/azul-show/**', 'examples/azul-appkit/**') }}
+          restore-keys: |
+            site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-${{ hashFiles('Cargo.lock') }}-
+            site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-
+
+      - name: Take the screenshots
+        run: bash scripts/ci/site_screens_job.sh
+
+      - name: Upload the screenshots
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: site-app-shots
+          path: site-screens/
+          retention-days: 30
+          if-no-files-found: error
+
+      # What the scenes wrote, for a look at a failure: the raw pictures and the log of each scene.
+      - name: Upload the raw pictures and logs of the scenes
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: site-app-shots-raw
+          path: site-screens-work/shots/
+          retention-days: 7
+          if-no-files-found: ignore
+
   build_website_skeleton:
     # Builds the initial website skeleton with placeholder binaries.
     name: Build Website Skeleton
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, site_app_shots]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -5147,7 +5256,17 @@ jobs:
       - name: Render guide screenshots
         run: azul-doc autoreview autodoc-screenshots
 
+      # The screenshots of the apps come from the job site_app_shots. azul-doc deploy copies them to /apps/<slug>/.
+      # AZ_REQUIRE_SITE_SCREENS makes the build fail when they are missing or do not fit scripts/site_screens.toml.
+      - name: Download the app screenshots
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: site-app-shots
+          path: doc/target/site-screens
+
       - name: Build website with placeholders
+        env:
+          AZ_REQUIRE_SITE_SCREENS: "1"
         run: azul-doc deploy
 
       - name: Debug - Tree before upload

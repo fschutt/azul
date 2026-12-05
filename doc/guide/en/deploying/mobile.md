@@ -339,19 +339,17 @@ That is the *entire* difference from a desktop app.
 
 ### What the constructor may do
 
-`start()` runs inside `System.loadLibrary`, on the activity's main thread, before `dlopen` has returned: the dynamic
-linker's lock is held for as long as `start()` runs, and neither the activity nor the JVM's context exists yet (an engine
-call that needs them, such as `IrohEndpoint::bind`, answers "the Android context is not ready": make it from a callback,
-once the window is up). The first frame waits for `start()`. So:
+`start()` runs inside `System.loadLibrary`, on the activity's main thread. The dynamic linker's lock is held until `start()`
+returns. The activity and the JVM's context do not exist yet. An engine call that needs them answers "the Android context is
+not ready". `IrohEndpoint::bind` is one of these. Make such a call from a callback, once the window is up. The first frame
+waits for `start()`. So:
 
-- Do not wait for another thread that loads a library. A thread that calls `dlopen` (an NDK library opened on first use,
-  or anything that asks the linker for the loaded objects, such as a panic's unwinder, or the platform's own code under a
-  call: MediaCodec asks the linker for its format shaper while it configures) blocks until `start()` returns, and a `start()`
-  that waits for that thread never returns: the app shows no frame and no crash. `VideoEncoder::open` and `VideoDecoder::open`
-  wait for a codec thread, so they refuse before the window exists (the handle is invalid, the log says why); the same goes
-  for `IrohEndpoint::bind`. Keep your own spawn-and-wait code to the same rule.
-- Keep it short. Setup that opens codecs, probes the hardware or scans a data folder belongs in the window's create
-  callback.
+- Do not wait for another thread that loads a library. Such a thread blocks until `start()` returns. A `start()` that waits
+  for it never returns, and the app shows no frame and no crash. Loading happens in more places than `dlopen`. A panic's
+  unwinder asks the linker for the loaded objects. MediaCodec asks it for its format shaper while it configures.
+  `VideoEncoder::open` and `VideoDecoder::open` wait for a codec thread. They refuse before the window exists: the handle is
+  invalid and the log says why. Keep your own spawn-and-wait code to the same rule.
+- Keep it short. Opening codecs, probing the hardware or scanning a data folder belongs in the window's create callback.
 
 ### One process per activity, and the app's folders
 

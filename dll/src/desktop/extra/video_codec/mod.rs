@@ -212,12 +212,12 @@ fn say_not_open(what: &str, why: &str) {
 
 /// Why a codec that waits for its own thread is not opened before the Android context exists.
 ///
-/// An Android app's start runs in the library's constructor: `System.loadLibrary` runs it on the
-/// activity's main thread, inside `dlopen`, with the dynamic linker's lock held. A codec thread, and
-/// the platform's code under it (MediaCodec asks the linker for its format shaper while it
-/// configures), wait behind that lock for as long as the opener waits for the codec thread's answer:
-/// for ever, the app shows no frame and no crash. The context (`android_main` publishes it) exists
-/// once the constructor has returned.
+/// An Android app starts in the library's constructor. `System.loadLibrary` runs it on the main
+/// thread, inside `dlopen`, with the dynamic linker's lock held. A codec thread asks the linker for
+/// libraries, and so does the platform's code under it: MediaCodec loads its format shaper while it
+/// configures. Those calls wait for the lock. The opener waits for the codec thread. Nothing ever
+/// returns, and the app shows no frame and no crash. The context exists once the constructor has
+/// returned: `android_main` publishes it.
 const OPEN_BEFORE_CONTEXT: &str = "the Android context is not ready: a video codec was opened \
     before the app has a window (from the library's constructor, which holds the dynamic linker's \
     lock, and the codec's own threads wait behind it for ever); open it after the window exists, \

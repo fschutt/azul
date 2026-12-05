@@ -45,3 +45,7 @@ pub mod tls;
 /// Test helpers: this crate's tests, and AzMail's through the `testing` feature.
 #[cfg(any(test, feature = "testing"))]
 pub mod testutil;
+
+// Submission against a real SMTP server (scripts/ci/mail_server_job.sh); every test is ignored.
+#[cfg(test)]
+mod real_smtp_test;

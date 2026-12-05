@@ -290,3 +290,4 @@ kit-arrive-not-text = { $name } ist keine Textdatei
 kit-arrive-missing = { $name } gibt es nicht mehr
 kit-arrive-not-a-file = { $name } ist ein Ordner, keine Datei
 kit-arrive-unreadable = { $name } konnte nicht gelesen werden: { $why }
+kit-edit-line-edit = Bearbeiten

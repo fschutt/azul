@@ -4,9 +4,17 @@ use gl_context_loader::GenericGlContext;
 
 /// Populates every field of [`GenericGlContext`] via `get_func` (backed by `eglGetProcAddress`,
 /// `dlsym`, `wglGetProcAddress`, etc.).
+///
+/// The table is filled by one function that takes the lookup as a trait object. With the
+/// closure inlined, each of the 760 lookups was a copy of the closure body: about 190 KB.
 pub fn load_gl_context(
     get_func: impl Fn(&str) -> *mut gl_context_loader::c_void,
 ) -> GenericGlContext {
+    load_gl_context_with(&get_func)
+}
+
+#[inline(never)]
+fn load_gl_context_with(get_func: &dyn Fn(&str) -> *mut gl_context_loader::c_void) -> GenericGlContext {
     GenericGlContext {
         glAccum: get_func("glAccum"),
         glActiveTexture: get_func("glActiveTexture"),

@@ -1900,8 +1900,10 @@ mod tests {
 
         // The file's own address stays over any profile's.
         let path = Path::new("/c.json");
-        let mut section = EndpointsSection::default();
-        section.profile = Some(Profile::Trial);
+        let mut section = EndpointsSection {
+            profile: Some(Profile::Trial),
+            ..EndpointsSection::default()
+        };
         section
             .set(Endpoint::Token, Some("http://127.0.0.1:18081"))
             .unwrap();

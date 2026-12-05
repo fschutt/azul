@@ -35,8 +35,8 @@ use azul_css::{
     props::{
         basic::pixel::PixelValue,
         layout::{
-            LayoutAlignContent, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutFlexShrink, LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutWidth,
+            LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink,
+            LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutWidth,
         },
         property::CssProperty,
         basic::length::FloatValue,
@@ -306,23 +306,16 @@ fn gallery(tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     let columns = gallery_columns(tiles.len());
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let share = (100.0 / columns as f32).floor() as isize;
-    // A cell's share of the row includes its padding (border-box): with the default content-box a
-    // cell of `50%` and a padding of 4 px is wider than half the row, so two of them do not fit one
-    // line and the gallery wraps to ONE column for two, three and four people.
+    // A cell's share of the row includes its padding (border-box). With the default content-box a
+    // cell of 50% and 4 px of padding is wider than half the row. Two of them do not fit one line,
+    // and the gallery wraps to one column for two, three and four people.
     let cells: Vec<Dom> = tiles
         .into_iter()
         .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_percent(share)), true, look))
         .collect();
-    // The rows keep their tile's height and the block sits in the middle. With the default
-    // `align-content: stretch` every row takes an equal share of the grid's height: a 16:9 tile
-    // stood at the top of a tall empty cell, and the rows were far apart on a phone.
-    let mut grid: Vec<CssPropertyWithConditions> = WRAP_ROW_BASE.to_vec();
-    grid.push(CssPropertyWithConditions::simple(CssProperty::const_align_content(
-        LayoutAlignContent::Center,
-    )));
     Dom::create_div()
         .with_class(AzString::from_const_str(GRID_CLASS))
-        .with_css_props(part(&grid, &look.tiles_grid))
+        .with_css_props(part(WRAP_ROW_BASE, &look.tiles_grid))
         .with_children(DomVec::from_vec(cells))
 }
 
@@ -353,8 +346,8 @@ fn speaker_layout(stage: Dom, tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     column
 }
 
-/// One tile's cell, `width` wide; `border_box`: the width counts the cell's padding (a share of the
-/// row), else it is the tile's own (a filmstrip cell's 16:9 stream).
+/// One tile's cell, `width` wide. With `border_box` the width counts the cell's padding (a share of
+/// the row). Without it the width is the tile's own (a filmstrip cell's 16:9 stream).
 fn tile_cell(tile: Dom, width: LayoutWidth, border_box: bool, look: &ShellLook) -> Dom {
     let mut base: Vec<CssPropertyWithConditions> = CELL_BASE.to_vec();
     base.push(CssPropertyWithConditions::simple(CssProperty::const_width(width)));
@@ -394,10 +387,10 @@ fn office_shell_in(shell: CallShell, look: &ShellLook) -> OfficeShell {
             Dom::create_div()
                 .with_ids_and_classes(id_and_class(&AzString::from_const_str(CONTROLS_ID), CONTROLS_CLASS))
                 .with_css_props(part(CHROME_ROW_BASE, &look.toolbar_row))
-                // A labelled GROUP, not a Toolbar: a toolbar is ONE tab stop whose items the arrow keys
-                // move between, which a shell cannot give the buttons an app puts into the slot (each
-                // keeps its own tab stop); claiming the role made the a11y check of the Tab order fail
-                // for every call ("a Toolbar with 6 Tab stops inside it").
+                // A labelled group, not a Toolbar. A toolbar is one tab stop, and the arrow keys move
+                // between its items. A shell cannot give the app's own buttons that: each keeps its own
+                // tab stop. Claiming the role made the a11y check of the Tab order fail for every call
+                // ("a Toolbar with 6 Tab stops inside it").
                 .with_accessibility_info(AccessibilityInfo::named("Call controls", AccessibilityRole::Grouping))
                 .with_child(controls),
         ),
@@ -495,8 +488,8 @@ mod call_shell_tests {
         );
         assert_eq!(tc::find_all(&dom, TILE_CLASS).len(), 3);
         let controls = tc::find(&dom, CONTROLS_CLASS).expect("controls");
-        // a labelled group: the buttons in it are the app's, each a tab stop (a Toolbar would be one stop
-        // with arrow keys between its items)
+        // A labelled group: the buttons in it are the app's, each a tab stop. A Toolbar would be one
+        // stop with arrow keys between its items.
         assert_eq!(
             controls.root.get_accessibility_info().map(|i| (i.role, i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))),
             Some((AccessibilityRole::Grouping, Some(String::from("Call controls"))))
@@ -516,9 +509,9 @@ mod call_shell_tests {
         }
     }
 
-    /// The gallery's cells are a share of the row INCLUDING their padding (border-box): with the
+    /// The gallery's cells are a share of the row including their padding (border-box). With the
     /// default content-box a cell of 50% and 4 px of padding on each side is wider than half the
-    /// row, two of them do not fit one line, and the gallery of two, three or four people wrapped
+    /// row. Two of them do not fit one line, and the gallery of two, three or four people wrapped
     /// to a single column. The filmstrip's cells keep the tile's own width (content-box).
     #[test]
     fn a_gallery_cell_counts_its_padding_in_its_share_of_the_row() {
@@ -540,22 +533,6 @@ mod call_shell_tests {
             assert!(
                 !matches!(own, Some(CssProperty::BoxSizing(ref b)) if b.get_property() == Some(&LayoutBoxSizing::BorderBox)),
                 "{theme:?}: the filmstrip keeps the tile's own width: {own:?}"
-            );
-        }
-    }
-
-    /// The gallery's rows keep their tile's height and sit in the middle of the grid: the default
-    /// `align-content: stretch` gave each row an equal share of a tall grid, with the tile at the top of
-    /// its share and the rows far apart.
-    #[test]
-    fn the_gallery_rows_are_centered_and_not_stretched() {
-        for theme in [UiTheme::Flat, UiTheme::Flora] {
-            let gallery = full(5).with_theme(theme).dom();
-            let grid = tc::find(&gallery, GRID_CLASS).expect("the grid");
-            let align = tc::resolve(grid, azul_css::props::property::CssPropertyType::AlignContent, false, None);
-            assert!(
-                matches!(align, Some(CssProperty::AlignContent(ref a)) if a.get_property() == Some(&LayoutAlignContent::Center)),
-                "{theme:?}: {align:?}"
             );
         }
     }

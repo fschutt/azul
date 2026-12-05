@@ -1,0 +1,92 @@
+# The use cases of the Sync SDK page, in one neutral form.
+#
+# The page text of each use case is its title and its text: all of it is public, keep each
+# sentence short and keep it to one fact. The steps are printed once per language of the language
+# bar by doc/src/docgen/sync_sdk. The API they call is listed in api.txt.
+#
+# Lines:
+#   usecase <id>
+#   title <one line>
+#   text <one line>
+#   then the steps, then "end":
+#     let <var> = <Type>.<function>(<args>)      a function of a type
+#     let <var> = <value>.<method>(<args>)       a method of a value
+#     <value>.<method>(<args>)                   a call whose result is not used
+#     each <item> in <list>                      repeat the steps up to the next "end"
+#     say "text" <value>.<field> "text" ...      print a line
+# Arguments: "a string", a whole number, or Enum.Variant.
+
+usecase backup-dump
+title Back up a database dump
+text Store a nightly dump in a space, encrypted before it leaves the machine.
+let client = StorageClient.connect("default")
+let space = client.open_space("backups")
+let stored = space.put_file("/var/backups/app.dump", "db/app.dump")
+say "stored " stored.path ", " stored.size " bytes"
+end
+
+usecase sync-folder
+title Keep a folder in sync
+text Pair a local folder with a path in a space, and changes travel both ways.
+let client = StorageClient.connect("default")
+let space = client.open_space("notes")
+let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
+let status = folder.status()
+say "waiting: " status.pending ", conflicts: " status.conflicts
+end
+
+usecase service-logs
+title Store the logs of a service
+text Append lines to a log in a space, and each line is stored in order.
+let client = StorageClient.connect("default")
+let space = client.open_space("service-logs")
+let journal = space.open_log("web")
+journal.append("user 42 signed in")
+journal.append("user 42 signed out")
+end
+
+usecase restore-file
+title Restore a file from yesterday
+text Bring a file back as it was at an earlier time.
+let client = StorageClient.connect("default")
+let space = client.open_space("documents")
+let restored = space.restore_as_of("reports/q3.pdf", "2026-12-04T08:00:00Z")
+say "restored " restored.path ", " restored.size " bytes"
+end
+
+usecase read-range
+title Read part of a large file
+text Fetch a byte range of a stored file and leave the rest in the space.
+let client = StorageClient.connect("default")
+let space = client.open_space("datasets")
+let part = space.read_range("images.tar", 0, 1048576)
+say "read " part.size " bytes"
+end
+
+usecase list-files
+title List what is stored
+text List the files under a prefix, each with a path and a size.
+let client = StorageClient.connect("default")
+let space = client.open_space("invoices")
+let items = space.list("2026/")
+each item in items
+say item.path ", " item.size " bytes"
+end
+end
+
+usecase share-link
+title Share a read-only link
+text Create a link that lets others read one file and gives no write access.
+let client = StorageClient.connect("default")
+let space = client.open_space("photos")
+let link = space.create_link("trip/beach.jpg", LinkAccess.ReadOnly)
+say "share this link: " link.url
+end
+
+usecase customer-space
+title Give each customer a space
+text Create one space per customer and grant the customer's app access to that space only.
+let client = StorageClient.connect("default")
+let space = client.create_space("customer-4711")
+space.grant("app-billing", SpaceRole.Writer)
+end

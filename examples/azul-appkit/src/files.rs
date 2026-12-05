@@ -113,8 +113,8 @@ impl PendingWrites {
 }
 
 /// Every key under `prefix`, at any depth, in key order (all pages: azul-storage's
-/// `ops::list_all`).
-pub fn list_all(drive: &dyn Drive, prefix: &str) -> Result<Vec<String>, DriveError> {
+/// `ops::list_all`). The error is boxed: a `DriveError` is large, the service's answer sits in it.
+pub fn list_all(drive: &dyn Drive, prefix: &str) -> Result<Vec<String>, Box<DriveError>> {
     let mut keys: Vec<String> = azul_storage::ops::list_all(drive, prefix)?
         .into_iter()
         .map(|o| o.key)
