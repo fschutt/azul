@@ -44,7 +44,13 @@ try combo_safe -Wl,--icf=safe -Wl,--hash-style=gnu -Wl,-O2
 try combo_all -Wl,--icf=all -Wl,--hash-style=gnu -Wl,-O2
 try relr_probe -Wl,-z,pack-relative-relocs
 try nosep -Wl,-z,noseparate-code
-try norelro -Wl,-z,norelro
+try bsymbolic -Wl,-Bsymbolic
+try bsymbolic_functions -Wl,-Bsymbolic-functions
+try map -Wl,-Map="$PWD/$V/link.map"
+try icf_all_print -Wl,--icf=all -Wl,--print-icf-sections
+try icf_safe_print -Wl,--icf=safe -Wl,--print-icf-sections
+xz -T0 -6 -f "$V/link.map" 2>/dev/null
+for f in "$V"/icf_*_print.so.log; do xz -T0 -6 -f "$f" 2>/dev/null; done
 echo "=== SIZES ==="
 ls -l "$V"/*.so | awk '{print $5, $9}'
 for f in "$V"/*.so; do
@@ -56,6 +62,13 @@ out = subprocess.run(['readelf', '-SW', sys.argv[1]], capture_output=True, text=
 print(' '.join(f'{m.group(1)}={int(m.group(2), 16):,}' for m in re.finditer(r'\]\s+(\S+)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)', out) if m.group(1) in want))
 " "$f"
 done
+
+ls -l "$V"
+# keep the size table, not the libraries (80 MB each)
+for f in "$V"/*.so; do : > "$f.size"; wc -c < "$f" > "$f.size"; done
+mkdir -p "$V/keep"
+mv "$V"/*.size "$V"/*.xz "$V/keep/" 2>/dev/null || true
+find "$V" -maxdepth 1 -name '*.so' -delete
 
 # the static library: what the packages ship next to the .so
 ls -l "target/$PROFILE/libazul.a"

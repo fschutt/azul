@@ -57,6 +57,9 @@ def main():
     if p.returncode != 0:
         sys.stderr.write(p.stderr[-3000:])
         sys.exit(p.returncode)
+    with open(out + ".log", "w") as f:
+        f.write(p.stdout[-20_000_000:])
+        f.write(p.stderr[-2_000_000:])
     print(f"{out}: {os.path.getsize(out):,} bytes  flags: {' '.join(extra) or '(none)'}")
 
 
