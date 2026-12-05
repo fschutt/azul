@@ -26,15 +26,14 @@ fn the_files_of_the_repository_print_every_example() {
 }
 
 #[test]
-fn every_use_case_has_a_title_and_short_sentences() {
+fn every_use_case_has_a_title_and_one_short_sentence() {
     for case in embedded().unwrap().cases {
         assert!(!case.title.trim().is_empty(), "{}", case.id);
         let words = case.title.split_whitespace().count();
         assert!(words <= 7, "{}: the title has {words} words", case.id);
-        for sentence in case.text.split(". ") {
-            let n = sentence.split_whitespace().count();
-            assert!(n <= 20, "{}: a sentence of {n} words: {sentence}", case.id);
-        }
+        assert!(!case.text.contains(". "), "{}: more than one sentence", case.id);
+        let n = case.text.split_whitespace().count();
+        assert!(n <= 20, "{}: a sentence of {n} words", case.id);
         assert!(case.text.is_ascii(), "{}: not ASCII", case.id);
         assert!(case.title.is_ascii(), "{}: not ASCII", case.id);
     }

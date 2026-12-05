@@ -1,22 +1,25 @@
 //! The content of the Storage SDK page and of the Storage Server page.
 //!
-//! The shell of both pages (the hero, the navigation, the first sections) comes from
-//! `docgen::roadmap`. This module adds the sections below it: the use cases with their examples
-//! for the Storage SDK, the features with their AzCtl pictures for the Storage Server. It touches
-//! the shell in one place, [`extend`], which puts the sections in front of the closing `</main>`.
+//! `docgen::product_page` makes the shell of every product page: the hero and one block for each
+//! feature. This module feeds two of those pages from other data. The Storage SDK page gets one
+//! block for each use case, with its example in the language the reader picked. The Storage Server
+//! page gets one block for each feature of AzCtl, with its picture. Both use the blocks and the
+//! label "Status: planned" of the product page.
 
 pub mod sdk;
 pub mod server;
 
-use super::storage_sdk;
+use super::product_page::{self, Feature};
+use super::site_map::{Product, SiteMap};
+use super::storage_sdk::{self, Snippets};
 use crate::api::Installation;
 use std::path::Path;
 
-/// The path of the Storage SDK page, as `docgen::roadmap::pages` names it.
-pub const SDK_PATH: &str = "storage-sdk";
+/// The id of the Storage SDK in the site map.
+pub const SDK_PRODUCT: &str = "storage-sdk";
 
-/// The path of the Storage Server page.
-pub const SERVER_PATH: &str = "storage-server";
+/// The id of the Storage Server in the site map.
+pub const SERVER_PRODUCT: &str = "storage-server";
 
 static CSS: &str = include_str!("../../../storage_pages/storage-pages.css");
 static JS: &str = include_str!("../../../storage_pages/storage-pages.js");
@@ -62,52 +65,83 @@ pub fn check_languages(installation: &Installation) -> Result<(), String> {
     }
 }
 
-/// Puts `sections` in front of the closing `</main>` of `html`.
-fn splice(html: &str, sections: &str, what: &str) -> Result<String, String> {
-    let at = html
-        .rfind("</main>")
-        .ok_or_else(|| format!("the shell of the {what} page has no </main>"))?;
-    Ok(format!("{}{}{}", &html[..at], sections, &html[at..]))
+/// The use cases as features of the product page. The label is on every one: the SDK is planned.
+pub fn sdk_features(snippets: &Snippets) -> Vec<Feature> {
+    sdk::blocks(snippets)
+        .into_iter()
+        .map(|b| Feature {
+            name: b.name,
+            text: b.text,
+            status: Some("planned".to_string()),
+            image: None,
+            code: Some(b.code),
+        })
+        .collect()
 }
 
-/// Adds the sections to the pages of the Storage SDK and the Storage Server.
-///
-/// `pages` is what `docgen::roadmap::pages` made: (path below the site root, html).
+/// The page of the Storage SDK.
+pub fn sdk_page(
+    product: &Product,
+    snippets: &Snippets,
+    installation: &Installation,
+) -> Result<String, String> {
+    check_languages(installation)?;
+    let langbar = super::render_language_picker_widget(installation, " sp-lang-bar", "");
+    let main = format!(
+        "{hero}<section class=\"pf-section\" aria-label=\"Use cases\">\n<div class=\"container\">\n\
+         {head}<ul class=\"pf-list\">\n{blocks}</ul>\n{tail}</div>\n</section>\n{picker}\
+         <script src=\"/storage-pages.js\" defer></script>\n",
+        hero = product_page::hero_html(&product.name, ""),
+        head = sdk::head(&langbar),
+        blocks = product_page::feature_blocks_html(&sdk_features(snippets)),
+        tail = sdk::tail(snippets),
+        picker = super::get_language_picker_script(),
+    );
+    Ok(product_page::shell(
+        &format!("{} - Azlin", product.name),
+        &product.accent,
+        &product.id,
+        &main,
+    ))
+}
+
+/// The page of the Storage Server.
+pub fn server_page(product: &Product, content: &server::Content) -> String {
+    product_page::page_html(product, &content.features())
+}
+
+/// Puts the two pages into the list of pages that `product_page::pages` made: a page that is
+/// there is replaced, a page that is not is added.
 pub fn extend(
     pages: Vec<(String, String)>,
+    map: &SiteMap,
     installation: &Installation,
 ) -> Result<Vec<(String, String)>, String> {
-    check_languages(installation)?;
     let snippets = storage_sdk::embedded()?;
     let content = server::Content::parse(server::CONTENT)?;
-    let langbar =
-        super::render_language_picker_widget(installation, " sp-lang-bar", "");
-    let sdk_block = format!(
-        "{}{}\n",
-        sdk::sections(&snippets, &langbar),
-        super::get_language_picker_script()
-    ) + "<script src=\"/storage-pages.js\" defer></script>\n";
-    let server_block = server::sections(&content);
-    let mut seen_sdk = false;
-    let mut seen_server = false;
-    let mut out = Vec::new();
-    for (path, html) in pages {
-        let html = if path == SDK_PATH {
-            seen_sdk = true;
-            splice(&html, &sdk_block, "Storage SDK")?
-        } else if path == SERVER_PATH {
-            seen_server = true;
-            splice(&html, &server_block, "Storage Server")?
-        } else {
-            html
+    let mut mine: Vec<(String, String)> = Vec::new();
+    for (id, page) in [
+        (SDK_PRODUCT, None),
+        (SERVER_PRODUCT, Some(&content)),
+    ] {
+        let product = map
+            .product(id)
+            .ok_or_else(|| format!("the site map has no product `{id}`"))?;
+        let home = product
+            .pages()
+            .next()
+            .ok_or_else(|| format!("the product `{id}` has no page"))?;
+        let html = match page {
+            None => sdk_page(product, &snippets, installation)?,
+            Some(content) => server_page(product, content),
         };
-        out.push((path, html));
+        mine.push((home.path().trim_matches('/').to_string(), html));
     }
-    if !seen_sdk || !seen_server {
-        return Err(format!(
-            "docgen::roadmap made no page at `{SDK_PATH}` or at `{SERVER_PATH}`"
-        ));
-    }
+    let mut out: Vec<(String, String)> = pages
+        .into_iter()
+        .filter(|(path, _)| !mine.iter().any(|(m, _)| m == path))
+        .collect();
+    out.extend(mine);
     Ok(out)
 }
 
@@ -120,9 +154,11 @@ pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> 
     let from = project_root.join("doc").join("storage_pages").join("img");
     let to = root_dir.join(server::IMAGE_DIR);
     fs::create_dir_all(&to)?;
-    for image in &content.images {
-        fs::copy(from.join(&image.file), to.join(&image.file))
-            .map_err(|e| anyhow::anyhow!("picture {}: {e}", image.file))?;
+    for block in &content.features {
+        if let Some(image) = &block.image {
+            fs::copy(from.join(&image.file), to.join(&image.file))
+                .map_err(|e| anyhow::anyhow!("picture {}: {e}", image.file))?;
+        }
     }
     Ok(())
 }

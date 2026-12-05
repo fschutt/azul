@@ -1,14 +1,25 @@
-//! The use case sections of the Storage SDK page.
+//! The use case blocks of the Storage SDK page.
 //!
-//! Every use case is a block with its title, its sentence, the label "Status: planned" and the
-//! example for the language the reader picked. The examples of all languages sit in one JSON
-//! block of the page, and `storage-pages.js` swaps the text of each code block when the picker
-//! changes. The block shows the Rust example until the script runs.
+//! Every use case becomes one feature block of the product page: its title, its sentence, the
+//! example for the language the reader picked, and the label "Status: planned". The examples of all
+//! languages sit in one JSON block of the page, and `storage-pages.js` swaps the text of each code
+//! block when the picker changes. The block shows the Rust example until the script runs.
+//!
+//! This module uses only `std`, so that it can be tried on its own.
 
 use crate::docgen::storage_sdk::Snippets;
 
 /// The language the page shows before the picker has spoken. It is the default of the picker.
 pub const DEFAULT_LANG: &str = "rust";
+
+/// One use case as the page shows it.
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub name: String,
+    pub text: String,
+    /// The code block with its Copy button, as HTML.
+    pub code: String,
+}
 
 /// Text for an HTML body or an attribute.
 pub fn esc_html(s: &str) -> String {
@@ -60,54 +71,54 @@ pub fn snippets_json(snips: &Snippets) -> String {
     )
 }
 
-/// The label of a use case that the SDK does not ship yet. The owner removes it when it ships.
-pub const STATUS_PLANNED: &str = "Status: planned";
+/// The code block of one use case.
+fn code_block(id: &str, title: &str, code: &str) -> String {
+    let id = esc_html(id);
+    format!(
+        "<div class=\"sp-code\">\n\
+         <div class=\"sp-code-bar\"><button type=\"button\" class=\"copy-btn sp-copy\" \
+         data-target=\"sp-code-{id}\" aria-label=\"Copy the example: {title}\">Copy</button></div>\n\
+         <pre class=\"sp-pre\" tabindex=\"0\" role=\"group\" aria-label=\"{title}\">\
+         <code id=\"sp-code-{id}\">{code}</code></pre>\n\
+         </div>",
+        title = esc_html(title),
+        code = esc_html(code),
+    )
+}
 
-/// The sections of the page. `langbar` is the language picker widget.
-pub fn sections(snips: &Snippets, langbar: &str) -> String {
+/// The use cases of the page, in order.
+pub fn blocks(snips: &Snippets) -> Vec<Block> {
     let default_row = snips
         .rows
         .iter()
         .find(|(id, _, _)| *id == DEFAULT_LANG)
         .map(|(_, _, p)| p.as_slice())
         .unwrap_or(&[]);
-    let mut out = String::new();
-    out.push_str("<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n");
-    out.push_str(
-        "<section class=\"sp-section\" id=\"use-cases\" aria-labelledby=\"sp-usecases-heading\">\n\
-         <div class=\"container\">\n\
-         <h2 id=\"sp-usecases-heading\">Use cases</h2>\n",
-    );
-    out.push_str(&format!(
-        "<div class=\"sp-langbar\" role=\"group\" aria-label=\"Programming language\">{langbar}</div>\n"
-    ));
-    for (i, case) in snips.cases.iter().enumerate() {
-        let id = esc_html(&case.id);
-        let code = default_row.get(i).map(String::as_str).unwrap_or("");
-        out.push_str(&format!(
-            "<article class=\"sp-case\" id=\"{id}\" aria-labelledby=\"sp-title-{id}\">\n\
-             <div class=\"sp-case-head\"><h3 id=\"sp-title-{id}\">{title}</h3>\
-             <span class=\"sp-status\">{status}</span></div>\n\
-             <p>{text}</p>\n\
-             <div class=\"sp-code\">\n\
-             <div class=\"sp-code-bar\"><button type=\"button\" class=\"copy-btn sp-copy\" \
-             data-target=\"sp-code-{id}\" aria-label=\"Copy the example: {title_attr}\">Copy</button></div>\n\
-             <pre class=\"sp-pre\" tabindex=\"0\" role=\"group\" aria-labelledby=\"sp-title-{id}\">\
-             <code id=\"sp-code-{id}\">{code}</code></pre>\n\
-             </div>\n\
-             </article>\n",
-            title = esc_html(&case.title),
-            title_attr = esc_html(&case.title),
-            status = STATUS_PLANNED,
-            text = esc_html(&case.text),
-            code = esc_html(code),
-        ));
-    }
-    out.push_str("<span id=\"sp-copy-status\" class=\"sp-sr\" role=\"status\" aria-live=\"polite\"></span>\n");
-    out.push_str("</div>\n</section>\n");
-    out.push_str(&format!(
-        "<script type=\"application/json\" id=\"sp-snippets\">{}</script>\n",
+    snips
+        .cases
+        .iter()
+        .enumerate()
+        .map(|(i, case)| Block {
+            name: case.title.clone(),
+            text: case.text.clone(),
+            code: code_block(&case.id, &case.title, default_row.get(i).map(String::as_str).unwrap_or("")),
+        })
+        .collect()
+}
+
+/// What goes above the list of use cases: the stylesheet of the page and the language picker.
+pub fn head(langbar: &str) -> String {
+    format!(
+        "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
+         <div class=\"sp-langbar\" role=\"group\" aria-label=\"Programming language\">{langbar}</div>\n"
+    )
+}
+
+/// What goes below the list: the live region of the Copy buttons and the examples of all languages.
+pub fn tail(snips: &Snippets) -> String {
+    format!(
+        "<span id=\"sp-copy-status\" class=\"sp-sr\" role=\"status\" aria-live=\"polite\"></span>\n\
+         <script type=\"application/json\" id=\"sp-snippets\">{}</script>\n",
         snippets_json(snips)
-    ));
-    out
+    )
 }

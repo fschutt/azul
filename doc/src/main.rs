@@ -2349,9 +2349,24 @@ fn main() -> anyhow::Result<()> {
             fs::write(root_dir.join("index.html"), page)?;
             // The pages of the products that are not shipped, written from
             // doc/product_pages.toml.
-            for (path, html) in docgen::product_page::pages(&site_map) {
+            // The Storage SDK and Storage Server pages are fed from their own data:
+            // the use cases with examples in every language of the language bar, and the
+            // features of AzCtl with their pictures (docgen::storage_pages).
+            let installation = api_data
+                .get_latest_version_str()
+                .and_then(|v| api_data.get_version(v))
+                .map(|v| &v.installation)
+                .ok_or_else(|| anyhow::anyhow!("api.json lists no version"))?;
+            let product_pages = docgen::storage_pages::extend(
+                docgen::product_page::pages(&site_map),
+                &site_map,
+                installation,
+            )
+            .map_err(anyhow::Error::msg)?;
+            for (path, html) in product_pages {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
+            docgen::storage_pages::write_assets(&project_root, &root_dir)?;
             // The apps of the demo list: /apps and a page, a releases page and a
             // docs page for each app. The screenshots come from the screenshot
             // job (doc/target/site-screens), and the pages leave the strip out

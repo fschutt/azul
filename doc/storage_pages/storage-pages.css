@@ -1,47 +1,11 @@
-/* The content sections of the Storage SDK and Storage Server pages.
+/* The parts of the Storage SDK page that the product page does not draw: the language picker and the
+   code panel of a use case. The blocks, the labels and the pictures are the product page's own.
    Colors come from the tokens of flora.css, so both themes and every accent follow. */
 
-.sp-section { padding: 56px 0 8px; }
-.sp-section h2 { margin-bottom: 16px; }
-.sp-section:last-of-type { padding-bottom: 56px; }
-
-/* ---- the label of a feature that is not built yet ---- */
-.sp-status {
-    display: inline-block;
-    padding: 1px 10px;
-    font-family: var(--font-caps);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--fl-ink);
-    background: var(--fl-strip);
-    border: 1px solid var(--fl-gold-b, var(--fl-bd2));
-    border-radius: var(--fl-r);
-    white-space: nowrap;
-}
-
-/* ---- Storage SDK: the use cases ---- */
 .sp-langbar { margin: 4px 0 24px; }
 .sp-langbar .tab-bar { margin-bottom: 0; }
-.sp-case {
-    margin: 0 0 22px;
-    padding: 20px 22px 22px;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r2);
-    box-shadow: var(--fl-shadow-1);
-}
-.sp-case-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 14px;
-    margin: 0 0 6px;
-}
-.sp-case-head h3 { margin: 0; font-size: 22px; }
-.sp-case > p { margin: 0 0 14px; max-width: 46em; }
 .sp-code {
+    margin: 0 0 12px;
     background: var(--fl-code-bg);
     border-radius: var(--fl-r);
     box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45), var(--fl-shadow-1);
@@ -51,6 +15,7 @@
     justify-content: flex-end;
     padding: 8px 10px 0;
 }
+.pf .sp-pre,
 .sp-pre {
     margin: 0;
     padding: 6px 18px 16px;
@@ -89,44 +54,4 @@
     clip: rect(0 0 0 0);
     white-space: nowrap;
     border: 0;
-}
-
-/* ---- Storage Server: the features ---- */
-.sp-features { display: grid; gap: 22px; }
-.sp-feature {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 14px 28px;
-    align-items: start;
-    padding: 20px 22px 22px;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r2);
-    box-shadow: var(--fl-shadow-1);
-}
-.sp-feature.has-image { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
-.sp-feature-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 14px;
-    margin: 0 0 8px;
-}
-.sp-feature-head h3 { margin: 0; font-size: 22px; }
-.sp-feature p { margin: 0 0 0.7em; max-width: 40em; }
-.sp-figure { margin: 0; }
-.sp-figure img {
-    display: block;
-    max-width: 100%;
-    height: auto;
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r);
-    box-shadow: var(--fl-shadow-1);
-    background: var(--fl-fld);
-}
-
-@media (max-width: 768px) {
-    .sp-case { padding: 16px 14px 18px; }
-    .sp-feature,
-    .sp-feature.has-image { grid-template-columns: minmax(0, 1fr); padding: 16px 14px 18px; }
 }
