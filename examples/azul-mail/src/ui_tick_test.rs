@@ -60,10 +60,8 @@ fn nothing_starts_while_a_sync_or_a_command_runs() {
     let late = start + Wait::from_secs(600);
     assert_eq!(clock.plan(late, true, &accounts), Tick::Nothing, "a sync runs");
     clock.in_flight(true);
-    assert!(clock.busy());
     assert_eq!(clock.plan(late, false, &accounts), Tick::Nothing, "a command runs");
     clock.in_flight(false);
-    assert!(!clock.busy());
     assert!(matches!(clock.plan(late, false, &accounts), Tick::PushMarks { .. }));
 }
 

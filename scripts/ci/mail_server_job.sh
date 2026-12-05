@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The real-server mail job: AzMail's IMAP and SMTP paths against Dovecot and aiosmtpd on a CI runner.
+#
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/mail_server_job.sh'
+#
+# 1. installs Dovecot (apt) and aiosmtpd (pip), starts both on 127.0.0.1 under a temporary folder
+#    (scripts/ci/mail_server_setup.py: certificate, config, fixture mailboxes of
+#    scripts/ci/mail_fixture.py, 2000 messages for one user);
+# 2. the submission tests of azul-mail-core (no engine library: minutes);
+# 3. the IMAP tests of AzMail (examples/azul-mail/src/real_server_test.rs) against the stub of the
+#    engine API (scripts/ci/api_stub_check.py --then): the code under test never calls the engine.
+# Each step runs whatever the one before said; the exit code is non-zero when any failed, and the
+# "=== steps" line says which. The mail in the fixture is made up (example.org, example.net).
+set +e
+work="$(mktemp -d)"
+smtp=1 imap=1 setup=1
+
+echo "##### servers"
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dovecot-core dovecot-imapd >/dev/null
+sudo systemctl stop dovecot 2>/dev/null
+python3 -m pip install --quiet --user aiosmtpd
+python3 scripts/ci/mail_server_setup.py --dir "$work"
+setup=$?
+if [ "$setup" -ne 0 ]; then
+  echo "=== the servers did not start"; tail -40 "$work/dovecot.log" 2>/dev/null; tail -20 "$work/smtp.log" 2>/dev/null
+  echo "=== steps: servers $setup, smtp skipped, imap skipped"
+  exit 1
+fi
+# shellcheck disable=SC1091
+. "$work/env.sh"
+
+echo "##### SMTP (azul-mail-core)"
+cargo test -p azul-mail-core --lib real_smtp_test -- --ignored --test-threads 1 --nocapture 2>&1 | tail -60
+smtp=${PIPESTATUS[0]}
+
+echo "##### IMAP (AzMail over the stub)"
+bash scripts/ci/api_stub_check.sh AzMail --no-clippy AzMail \
+  --then 'cargo test -p AzMail --lib real_server_test -- --ignored --test-threads 4 --nocapture' 2>&1 | tail -150
+imap=${PIPESTATUS[0]}
+
+echo "##### server logs (the end)"
+tail -30 "$work/dovecot.log" 2>/dev/null
+tail -10 "$work/smtp.log" 2>/dev/null
+echo "=== steps: servers $setup, smtp $smtp, imap $imap"
+[ "$setup" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$imap" -eq 0 ]

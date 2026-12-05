@@ -17,7 +17,7 @@ use crate::{
     account::{Account, Secret, Security},
     auth::{self, AuthMethod, ServerCaps},
     folders::ServerMailbox,
-    sync::{uid_set, MailSource, MessageMeta, Selected, SyncError},
+    sync::{uid_set, MailSource, MessageMeta, Selected, SyncError, UidFlags},
 };
 
 /// How long connecting may take.
@@ -306,7 +306,7 @@ impl MailSource for ImapSource {
             .collect())
     }
 
-    fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+    fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
         let fetches = self
             .session
             .uid_fetch("1:*", "(UID FLAGS)")

@@ -35,6 +35,9 @@ pub struct Selected {
     pub exists: u32,
 }
 
+/// The UID and the flags of each message of a folder.
+pub type UidFlags = Vec<(u32, Vec<String>)>;
+
 /// A message's metadata, before its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageMeta {
@@ -91,7 +94,7 @@ pub trait MailSource {
 
     /// The UID and the flags of every message of the selected folder. `None`: this source cannot
     /// tell, and the sync does not look for changes of flags or for messages that are gone.
-    fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+    fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
         Ok(None)
     }
 
@@ -1057,7 +1060,7 @@ mod tests {
             self.select(name)
         }
 
-        fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+        fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
             let Some(state) = &self.flags else {
                 return Ok(None);
             };

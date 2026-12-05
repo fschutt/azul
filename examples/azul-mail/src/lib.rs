@@ -88,6 +88,8 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 #[cfg(test)]
+mod real_server_test;
+#[cfg(test)]
 mod sync_cancel_tests;
 #[cfg(test)]
 mod compose_address_tests;

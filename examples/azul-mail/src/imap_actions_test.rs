@@ -6,8 +6,8 @@ use super::*;
 use crate::{
     folders::ServerMailbox,
     store::{index_from_jsonl, index_key},
-    sync::{sync_account, MessageMeta, Selected},
-    testutil::TempDir,
+    sync::{sync_account, MessageMeta, Selected, UidFlags},
+    testutil::{MailFolder, TempDir},
 };
 
 /// 2026-09-30T08:42:00Z
@@ -143,7 +143,7 @@ impl MailSource for Server {
             .collect())
     }
 
-    fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+    fn all_flags(&mut self) -> Result<Option<UidFlags>, SyncError> {
         let folder = &self.folders[&self.open];
         Ok(Some(
             folder

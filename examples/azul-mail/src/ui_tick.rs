@@ -95,12 +95,6 @@ impl Clock {
         };
     }
 
-    /// Whether a command on a server runs.
-    #[must_use]
-    pub(crate) fn busy(&self) -> bool {
-        self.in_flight > 0
-    }
-
     /// What to do at `now`. `syncing`: Send / Receive runs or waits for the keyring. The marks
     /// come first; Send / Receive goes to the accounts in turn, and one that needs the keyring
     /// is asked once per run.
