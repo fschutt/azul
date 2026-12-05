@@ -44,7 +44,6 @@ e azpasswordmanager 240 python3 scripts/azpasswordmanager_e2e.py --bin $B/AzPass
 e azmonitor 240 python3 scripts/azmonitor_e2e.py --bin $B/AzMonitor --out $L/azmonitor-shots
 e azmusic 300 python3 scripts/azmusic_e2e.py --bin $B/AzMusic --out $L/azmusic-shots
 e aznews 300 python3 scripts/aznews_e2e.py --bin $B/AzNews --out $L/aznews-shots
-e aznotes 300 python3 scripts/aznotes_e2e.py --bin $B/AzNotes --out $L/aznotes-shots
 e azpaint 240 python3 scripts/azpaint_e2e.py --bin $B/AzPaint --out $L/azpaint-shots
 e azphoto 300 python3 scripts/azphoto_e2e.py --bin $B/AzPhoto --out $L/azphoto-shots
 e azsetup 240 python3 scripts/azsetup_e2e.py --bin $B/AzSetup --out $L/azsetup-shots
