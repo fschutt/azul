@@ -1,6 +1,9 @@
 mod agentic;
 mod apidocs;
 pub mod blog;
+pub mod blog_header;
+pub mod embed;
+pub mod notify;
 pub mod donate;
 pub mod guide;
 mod search;

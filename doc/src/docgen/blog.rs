@@ -1,6 +1,6 @@
 use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 
-use super::{azlin_page, AzlinPage, HTML_ROOT};
+use super::{azlin_page, blog_header, embed, notify, site_map::SiteMap, AzlinPage, HTML_ROOT};
 
 /// Blog post information structure
 pub struct BlogPost {
@@ -10,14 +10,21 @@ pub struct BlogPost {
     pub file_name: String,
     /// Date of the post (extracted from filename: YYYY-MM-DD-title.md)
     pub date: String,
-    /// Raw markdown content
+    /// Raw markdown content, without the header
     pub content: String,
+    /// The product of the "Get notified" form at the end of the post (`blog` for the posts
+    /// themselves), when the header says `show-email`. See `blog_header`.
+    pub show_email: Option<String>,
 }
 
 /// Create a BlogPost from a markdown file path, content
-fn blog_post_from_md(md_filename: &str, content: &'static str) -> BlogPost {
+///
+/// A malformed header stops the build: a post that silently lost its form would go live without it.
+fn blog_post_from_md(md_filename: &str, content: &str) -> BlogPost {
     // Expected format: YYYY-MM-DD-title.md
     let file_name = md_filename.trim_end_matches(".md").to_string();
+    let (header, content) = blog_header::split(content, &SiteMap::embedded())
+        .unwrap_or_else(|problem| panic!("doc/blog/{file_name}.md: {problem}"));
 
     // Extract date from filename (first 10 chars: YYYY-MM-DD)
     let date = if file_name.len() >= 10
@@ -48,7 +55,15 @@ fn blog_post_from_md(md_filename: &str, content: &'static str) -> BlogPost {
         file_name,
         date,
         content: content.to_string(),
+        show_email: header.show_email,
     }
+}
+
+/// The post with its videos taken out: the text that is rendered, and the videos.
+/// A video that cannot be embedded stops the build, like a malformed header.
+fn take_videos(post: &BlogPost) -> (String, Vec<embed::Embed>) {
+    embed::extract(&post.content)
+        .unwrap_or_else(|problem| panic!("doc/blog/{}.md: {problem}", post.file_name))
 }
 
 /// Pre-process markdown content:
@@ -125,11 +140,12 @@ fn strip_md_links(s: &str) -> String {
 /// First paragraph of the post (after the H1), de-markdowned, for the
 /// blog index excerpt.
 fn post_excerpt(post: &BlogPost) -> String {
+    let (text, _) = take_videos(post);
     let mut lines: Vec<&str> = Vec::new();
     let mut started = false;
-    for line in post.content.lines() {
+    for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('#') || trimmed.starts_with("```") {
+        if trimmed.starts_with('#') || trimmed.starts_with("```") || embed::is_token_line(trimmed) {
             if started {
                 break;
             }
@@ -191,8 +207,17 @@ fn render_markdown(content: &str) -> String {
 
 /// Generate HTML for a specific blog post (azlin docs shell).
 pub fn generate_blog_post_html(post: &BlogPost) -> String {
-    let processed_content = preprocess_markdown_content(&post.content);
-    let content = render_markdown(&processed_content);
+    let (text, videos) = take_videos(post);
+    let processed_content = preprocess_markdown_content(&text);
+    let content = embed::insert(&render_markdown(&processed_content), &videos);
+    // The form at the end of the post, for the posts whose header asks for it.
+    let (notify_form, notify_assets) = match &post.show_email {
+        Some(product) => (
+            notify::inline_section(product, &notify::Config::embedded(), &SiteMap::embedded()),
+            notify::asset_tags(),
+        ),
+        None => (String::new(), ""),
+    };
 
     let title = escape_html(&post.title);
     let date = &post.date;
@@ -208,6 +233,7 @@ pub fn generate_blog_post_html(post: &BlogPost) -> String {
       <div class="container">
         <div class="docs-content">
 {content}
+{notify_form}
           <hr/>
           <p><a href="{HTML_ROOT}/blog">&larr; Back to blog</a></p>
         </div>
@@ -222,11 +248,16 @@ pub fn generate_blog_post_html(post: &BlogPost) -> String {
             // Sticky API-search rail next to the post body (the post's
             // reading measure leaves the right gutter free for results).
             head_extra: format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 crate::docgen::get_prism_script(),
-                crate::docgen::get_search_init(crate::docgen::PageKind::Other)
+                crate::docgen::get_search_init(crate::docgen::PageKind::Other),
+                notify_assets
             ),
-            page_css: None,
+            // The frame of a video needs its rules. A post without one does not carry them.
+            page_css: (!videos.is_empty()).then(|| {
+                crate::live_templates::get("embed.css", include_str!("../../templates/embed.css"))
+                    .into_owned()
+            }),
             main_html,
         },
         true,
@@ -285,3 +316,7 @@ pub fn generate_blog_index() -> String {
         true,
     )
 }
+
+#[cfg(test)]
+#[path = "blog_test.rs"]
+mod blog_test;
