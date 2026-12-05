@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_desktop_an_export_is_handed_to_the_share_sheet_once_its_file_landed",
-    "description": "Export as iCalendar (from the command palette, Mod+K, narrowed by the query \"Export as iCal\" to its one row: File's ... is a native menu a headless host draws none of) writes the shown list into the data folder; where the platform has a share sheet (a scripted run has one that records what it is given) the file goes to it as soon as it landed, titled Tasks, and the status line keeps saying where the file is.",
+    "description": "Export as iCalendar (from the bar: /export and Enter; File's ... is a native menu a headless host draws none of) writes the shown list into the data folder; where the platform has a share sheet (a scripted run has one that records what it is given) the file goes to it as soon as it landed, titled Tasks, and the status line keeps saying where the file is.",
     "only_on": [
       "linux",
       "windows",
@@ -73,47 +73,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "key_down",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "key_up",
-        "key": "k",
-        "modifiers": {
-          "ctrl": true,
-          "meta": true
-        }
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "click",
-        "selector": ".__azul-native-command-palette-input"
+        "selector": "#__azbar_input"
       },
       {
         "op": "text_input",
-        "text": "Export as iCal"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "text": "/export"
       },
       {
         "op": "wait_frame"
@@ -138,14 +103,18 @@
       },
       {
         "op": "print",
-        "text": "SHOT The command palette (Mod+K) with the query \"Export as iCal\": the one row is Export as iCalendar"
+        "text": "SHOT The bar with /export: the popup lists Export as iCalendar, the one command that starts with it"
       },
       {
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "selector": ".__azul-native-command-palette-row"
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
       },
       {
         "op": "wait",

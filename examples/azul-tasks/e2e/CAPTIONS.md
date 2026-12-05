@@ -110,5 +110,5 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 3. Doing chosen
 
 ## tasks_desktop_export_goes_to_the_share_sheet
-0. The command palette (Mod+K) lists every command, Export as iCalendar among them
+0. The bar with /export lists Export as iCalendar, the one command that starts with it
 1. Exported: the status line says how many to-dos and where the file is, and the file went to the system's share sheet

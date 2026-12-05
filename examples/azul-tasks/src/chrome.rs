@@ -1,23 +1,19 @@
 //! What the window can be told to do, and the parts of the window that are no widget of the frame:
-//! the command table with its runner, the To-Do bar, the command palette and the confirmation bar.
+//! the command table with its runner, the To-Do bar and the confirmation bar.
 //!
 //! The ribbon, the sidebar's quick access, File's `...` (the menu and the phone's sheet), the task's
-//! sheet, the palette, the keyboard and the shortcuts page are views of ONE table of commands
+//! sheet, the bar, the keyboard and the shortcuts page are views of ONE table of commands
 //! ([`Command`]), run by [`run`]. The ribbon is `ui_ribbon.rs`, the footer `ui_status.rs`.
 
 use std::path::PathBuf;
 
 use azul::{
-    callbacks::{
-        ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, ShellCommandPaletteOnQueryCallbackType,
-        ShellCommandPaletteOnRunCallbackType, ToDoBarOnEventCallbackType,
-    },
+    callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, ToDoBarOnEventCallbackType},
     css::DarkLightMode,
     dialog::{FileDialog, FileOpenResult},
     dom::{DomNodeId, FocusTarget},
     option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
     prelude::*,
-    shells::{ShellCommandPalette, ShellPaletteCommand},
     str::String as AzString,
     vec::StringVec,
     widgets::{AlertKind, ButtonType, DropDown, InfoBar, SidebarState, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask},
@@ -78,11 +74,10 @@ pub enum Command {
     ModeLight,
     ModeDark,
     ModeSystem,
-    Palette,
 }
 
-/// The palette's table, in its order (the shortcuts page lists the ones that have keys).
-pub static COMMANDS: [Command; 49] = [
+/// The command table, in its order (the shortcuts page lists the ones that have keys).
+pub static COMMANDS: [Command; 48] = [
     Command::NewTask,
     Command::NewList,
     Command::ListSettings,
@@ -131,11 +126,10 @@ pub static COMMANDS: [Command; 49] = [
     Command::ModeLight,
     Command::ModeDark,
     Command::ModeSystem,
-    Command::Palette,
 ];
 
 impl Command {
-    /// The command's name in the window's language (the palette, the ribbon, the shortcuts).
+    /// The command's name in the window's language (the bar, the ribbon, the shortcuts).
     #[must_use]
     pub fn label(self) -> String {
         let key = match self {
@@ -184,7 +178,6 @@ impl Command {
             Command::ModeLight => "aztasks-cmd-mode-light",
             Command::ModeDark => "aztasks-cmd-mode-dark",
             Command::ModeSystem => "aztasks-cmd-mode-system",
-            Command::Palette => "aztasks-cmd-palette",
         };
         t(key)
     }
@@ -233,7 +226,6 @@ impl Command {
             Command::ModeLight => "light_mode",
             Command::ModeDark => "dark_mode",
             Command::ModeSystem => "contrast",
-            Command::Palette => "terminal",
         }
     }
 
@@ -255,12 +247,11 @@ impl Command {
             Command::Show(Smart::Completed) => "Mod+6",
             Command::Search => "Mod+F",
             Command::Settings => "Mod+,",
-            Command::Palette => "Mod+K",
             _ => "",
         }
     }
 
-    /// The keys as the palette and the shortcuts page show them: the Mac's symbols, elsewhere
+    /// The keys as the shortcuts page shows them: the Mac's symbols, elsewhere
     /// the key names in the window's language.
     #[must_use]
     pub fn shown_shortcut(self, mac: bool) -> String {
@@ -272,7 +263,7 @@ impl Command {
             .join(" / ")
     }
 
-    /// The command's group in the palette and on the shortcuts page, in the window's language.
+    /// The command's group on the shortcuts page, in the window's language.
     #[must_use]
     pub fn category(self) -> String {
         t(match self {
@@ -295,8 +286,7 @@ impl Command {
             | Command::Settings
             | Command::Shortcuts
             | Command::About
-            | Command::Close
-            | Command::Palette => "aztasks-category-app",
+            | Command::Close => "aztasks-category-app",
             _ => "aztasks-category-view",
         })
     }
@@ -401,7 +391,6 @@ extern "C" fn on_import_file_picked(mut data: RefAny, mut info: CallbackInfo, re
 /// Runs `command` (inside `crate::with_tasks`).
 #[allow(clippy::too_many_lines)] // one match: a command, its effect
 pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Command) {
-    s.palette = None;
     s.sheet = None;
     let now = state::now();
     let phone = s.phone;
@@ -468,13 +457,9 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             s.show(View::Smart(smart));
             s.sidebar = after_choice(s.sidebar, phone);
         }
+        // the bar is the search: it takes the keyboard (the sidebar's header holds it until the Home band has a third row)
         Command::Search => {
-            s.page = None;
-            // the search field is the sidebar's header: it is there once the sidebar is open
-            if s.sidebar != SidebarState::Expanded {
-                s.sidebar = SidebarState::Expanded;
-            }
-            focus_id(info, ids::SEARCH);
+            let _ = azul_appkit::command_bar::focus_bar(s, info, app);
         }
         Command::Layout(layout) => set_layout(s, layout),
         Command::Import => import_pick(app),
@@ -516,11 +501,10 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         Command::ModeLight => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light)),
         Command::ModeDark => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark)),
         Command::ModeSystem => info.set_mode(OptionDarkLightMode::None),
-        Command::Palette => s.palette = Some(String::new()),
     }
 }
 
-/// What a ribbon button, a menu row or a palette row carries.
+/// What a ribbon button or a menu row carries.
 struct CommandRef {
     app: RefAny,
     command: Command,
@@ -695,48 +679,6 @@ extern "C" fn on_todo(mut data: RefAny, mut info: CallbackInfo, event: ToDoBarEv
             ToDoBarEventKind::AppointmentOpened => {}
         }
     })
-}
-
-// ==== Command palette ====
-
-/// The palette over the window (closed: an empty node).
-pub fn palette(s: &Tasks, app: &RefAny) -> Dom {
-    let mut p = ShellCommandPalette::create()
-        .with_placeholder(label("aztasks-palette-placeholder"))
-        .with_query(s.palette.clone().unwrap_or_default())
-        .with_open(s.palette.is_some())
-        .with_on_query(app.clone(), on_palette_query as ShellCommandPaletteOnQueryCallbackType)
-        .with_on_run(app.clone(), on_palette_run as ShellCommandPaletteOnRunCallbackType)
-        .with_on_close(app.clone(), on_palette_close as ButtonOnClickCallbackType);
-    for command in COMMANDS.iter().copied() {
-        p = p.with_command(
-            ShellPaletteCommand::create(command.label())
-                .with_icon(command.icon())
-                .with_shortcut(command.shown_shortcut(cfg!(target_os = "macos")))
-                .with_category(command.category()),
-        );
-    }
-    p.dom()
-}
-
-extern "C" fn on_palette_query(mut data: RefAny, _info: CallbackInfo, query: AzString) -> Update {
-    let Some(mut s) = data.downcast_mut::<Tasks>() else {
-        return Update::DoNothing;
-    };
-    s.palette = Some(query.as_str().to_string());
-    Update::RefreshDom
-}
-
-extern "C" fn on_palette_run(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let Some(command) = COMMANDS.get(index).copied() else {
-        return Update::DoNothing;
-    };
-    println!("AZTASKS_RUN {}", command.label());
-    crate::with_tasks(&mut data, &mut info, |info, app, s| run(info, app, s, command))
-}
-
-extern "C" fn on_palette_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| s.palette = None)
 }
 
 // ==== Confirmation ====

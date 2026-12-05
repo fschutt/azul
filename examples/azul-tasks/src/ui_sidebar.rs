@@ -10,19 +10,16 @@
 //! list aside, and choosing a list closes it.
 
 use azul::{
-    callbacks::{
-        ButtonOnClickCallbackType, SidebarOnEventCallbackType, TextInputOnTextInputCallbackType,
-        TextInputOnVirtualKeyDownCallbackType,
-    },
+    callbacks::{ButtonOnClickCallbackType, SidebarOnEventCallbackType},
     css::ColorU,
-    dom::VirtualKeyCode,
     prelude::*,
     widgets::{
-        OnTextInputReturn, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState,
-        SidebarRow, SidebarSection, SidebarState, SidebarSurface, TextInputState, TextInputValid,
+        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
+        SidebarState, SidebarSurface,
     },
 };
 use azul_appkit::{
+    command_bar::command_bar,
     form::after_choice,
     l10n::{label, t},
 };
@@ -113,10 +110,10 @@ pub fn sections_of(s: &Tasks, now: NaiveDateTime, dark: bool) -> Vec<nav::NavSec
 }
 
 /// The sidebar of the window now.
-pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool) -> Sidebar {
+pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool, window_width: f32) -> Sidebar {
     let sections: Vec<SidebarSection> = sections_of(s, now, dark).iter().map(section).collect();
     let mut sidebar = Sidebar::create()
-        .with_header(header(s, app))
+        .with_header(header(s, app, window_width))
         .with_sections(sections)
         .with_quick_access(quick_actions(s))
         .with_help(label("aztasks-help"))
@@ -163,18 +160,11 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
     built
 }
 
-// ---- the header: the search field and New list ----
+// ---- the header: the bar and New list ----
 
-/// The search over the tasks and "New list", over the rows (the rail drops the header).
-fn header(s: &Tasks, app: &RefAny) -> Dom {
-    let search = TextInput::create_search()
-        .with_text(s.search.as_str())
-        .with_placeholder(label("aztasks-search"))
-        .with_accessibility_name(label("aztasks-search"))
-        .with_on_text_input(app.clone(), on_search_text as TextInputOnTextInputCallbackType)
-        .with_on_virtual_key_down(app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom()
-        .with_id(ids::SEARCH);
+/// The bar (the search over the tasks and the commands, azul-appkit's `command_bar`) and "New list", over the
+/// rows (the rail drops the header). The bar stands here until the Home band has a third row for it.
+fn header(s: &Tasks, app: &RefAny, window_width: f32) -> Dom {
     let new_list = Button::create(label("aztasks-cmd-new-list"))
         .with_icon("playlist_add")
         .with_on_click(app.clone(), on_new_list as ButtonOnClickCallbackType)
@@ -182,62 +172,8 @@ fn header(s: &Tasks, app: &RefAny) -> Dom {
         .with_id(ids::NEW_LIST);
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; padding: 8px; gap: 6px;")
-        .with_child(search)
+        .with_child(command_bar::<Tasks>(app, s, window_width))
         .with_child(new_list)
-}
-
-extern "C" fn on_search_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    if let Some(mut s) = data.downcast_mut::<Tasks>() {
-        s.search = state.get_text().as_str().to_string();
-    }
-    OnTextInputReturn {
-        update: Update::DoNothing,
-        valid: TextInputValid::Yes,
-    }
-}
-
-/// Enter searches (an empty line goes back to All); Escape clears the search.
-extern "C" fn on_search_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let keep = OnTextInputReturn {
-        update: Update::DoNothing,
-        valid: TextInputValid::Yes,
-    };
-    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    let Some(mut s) = data.downcast_mut::<Tasks>() else {
-        return keep;
-    };
-    match key {
-        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
-            let query = state.get_text().as_str().trim().to_string();
-            s.search = query.clone();
-            if query.is_empty() {
-                s.show(View::Smart(Smart::All));
-            } else {
-                s.show(View::Search(query));
-            }
-            // the list is what a phone shows now: the drawer gives way to it
-            s.sidebar = after_choice(s.sidebar, s.phone);
-            info.prevent_default();
-            OnTextInputReturn {
-                update: Update::RefreshDom,
-                valid: TextInputValid::Yes,
-            }
-        }
-        Some(VirtualKeyCode::Escape) => {
-            s.search.clear();
-            if matches!(s.view, View::Search(_)) {
-                s.show(View::Smart(Smart::All));
-            }
-            // The cleared field is the app's: take the typing as seen.
-            let revision = info.get_document_text_revision();
-            info.mark_text_revision_synced(revision);
-            OnTextInputReturn {
-                update: Update::RefreshDom,
-                valid: TextInputValid::Yes,
-            }
-        }
-        _ => keep,
-    }
 }
 
 extern "C" fn on_new_list(mut data: RefAny, mut info: CallbackInfo) -> Update {

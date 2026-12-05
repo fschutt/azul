@@ -15,7 +15,7 @@
 //!   rules) with File as the LOCATION (`ui_location.rs`; File's old items - settings, import and
 //!   export, shortcuts, about, close - behind its `...`: `ui_more.rs`, a menu on a desktop and the
 //!   quick-action sheet of `ui_sheet.rs` on a phone), the To-Do bar, the footer (`ui_status.rs`), the
-//!   command palette (Cmd+K) - `chrome.rs`, `backstage.rs`.
+//!   bar (Cmd+F: search the tasks, "/" runs a command) - `ui_bar.rs`, `bar_commands.rs`, `chrome.rs`, `backstage.rs`.
 //!
 //! The frame is `ui_frame.rs`; the commands every control runs are `chrome::Command`.
 //!
@@ -37,6 +37,7 @@
 
 pub mod appearance;
 pub mod args;
+mod bar_commands;
 pub mod backstage;
 pub mod chrome;
 pub mod detail;
@@ -61,6 +62,7 @@ pub mod schedule;
 pub mod share;
 pub mod state;
 pub mod store;
+mod ui_bar;
 pub mod ui_frame;
 pub mod ui_location;
 pub mod ui_more;
@@ -159,8 +161,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     };
     let root = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(content)
-        .with_child(chrome::palette(s, &app));
+        .with_child(content);
+    // Ctrl or Cmd with F takes the keyboard to the bar from anywhere in the window
+    let root = azul_appkit::command_bar::attach_shortcut::<Tasks>(root, &app);
     // LOOK: a hand-styled <body> kept the UA's 8 px margin (a white strip at the left and
     // bottom); the theme scope's own body (SMALL6) fills the window.
     ShellThemeScope::create(root)
@@ -231,8 +234,6 @@ fn command_of(key: VirtualKeyCode, cmd: bool, alt: bool, focus: Focus) -> Option
         let smart = |n: usize| Some(Command::Show(Smart::ALL[n]));
         return match key {
             VirtualKeyCode::N => Some(Command::NewTask),
-            VirtualKeyCode::K => Some(Command::Palette),
-            VirtualKeyCode::F => Some(Command::Search),
             VirtualKeyCode::Comma => Some(Command::Settings),
             VirtualKeyCode::Key1 => smart(0),
             VirtualKeyCode::Key2 => smart(1),
@@ -301,9 +302,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     }
     if key == VirtualKeyCode::Escape {
         return with_tasks(&mut data, &mut info, |_info, _app, s| {
-            if s.palette.is_some() {
-                s.palette = None;
-            } else if s.sheet.is_some() {
+            if s.sheet.is_some() {
                 s.sheet = None;
             } else if s.confirm.is_some() {
                 s.confirm = None;
@@ -328,11 +327,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     info.prevent_default();
     with_tasks(&mut data, &mut info, |info, app, s| {
-        if command == Command::Palette {
-            s.palette = if s.palette.is_some() { None } else { Some(String::new()) };
-        } else {
-            chrome::run(info, app, s, command);
-        }
+        chrome::run(info, app, s, command);
     })
 }
 
@@ -562,7 +557,6 @@ pub fn start() {
         Screen::Settings => s.page = Some(Page::Settings),
         Screen::Shortcuts => s.page = Some(Page::Shortcuts),
         Screen::About => s.page = Some(Page::About),
-        Screen::Palette => s.palette = Some(String::new()),
     }
     // Asked once: on Linux the probe is a D-Bus round trip.
     let cap = PlatformCapability::notifications();
@@ -690,7 +684,8 @@ mod key_tests {
             command_of(VirtualKeyCode::Key2, true, false, Typing),
             Some(Command::Show(Smart::Upcoming))
         );
-        assert_eq!(command_of(VirtualKeyCode::K, true, false, Typing), Some(Command::Palette));
+        // Cmd+F is the bar's: its own shortcut on the frame, so the window's keys leave it alone
+        assert_eq!(command_of(VirtualKeyCode::F, true, false, Typing), None);
         assert_eq!(command_of(VirtualKeyCode::Comma, true, false, Free), Some(Command::Settings));
     }
 }
