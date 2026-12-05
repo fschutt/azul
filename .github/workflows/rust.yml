@@ -4846,6 +4846,11 @@ jobs:
           # built over these by scripts/build_registry_mirrors.sh in the
           # deploy job. Same files, per-packager `depends` from api.json.
           nfpm pkg --packager archlinux --target .
+          # nfpm packs the deb, the rpm and the Arch package with a small window. A window of 64 MiB packs
+          # the six C++ headers, which are nearly equal, much smaller. The script lists the numbers.
+          bash ../../scripts/recompress_packages.sh deb ./*.deb
+          bash ../../scripts/recompress_packages.sh rpm ./*.rpm
+          bash ../../scripts/recompress_packages.sh arch ./*.pkg.tar.zst
 
       # Alpine is musl: the glibc libazul.so cannot be linked there at all,
       # and `gcc hello-world.c -lazul` is the documented route's own step. So
@@ -4960,6 +4965,8 @@ jobs:
               nfpm pkg --config nfpm.yaml --packager deb --target . && \
               nfpm pkg --config nfpm.yaml --packager rpm --target . ) \
               || { echo "::error::nfpm packaging failed for $dir"; pkg_failed=1; }
+            bash scripts/recompress_packages.sh deb "$outdir"/*.deb || pkg_failed=1
+            bash scripts/recompress_packages.sh rpm "$outdir"/*.rpm || pkg_failed=1
             ls -la "$outdir"/*.deb "$outdir"/*.rpm 2>/dev/null || true
           done
           echo "=== per-arch packages ==="

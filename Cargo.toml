@@ -321,6 +321,109 @@ strip = "symbols" # Strip symbols for smallest binary.
 # also runs `strip --strip-debug` on the `.a` as a belt (removes local symbols).
 debug = 0
 
+# Size of libazul.
+#
+# The library grew from 34 MB in 0.2.0 to 84 MB. The website packs the same file into about twenty
+# package files. scripts/libazul_size_by_crate.py prints the share of each crate.
+#
+# The crates below never run while a frame is laid out or painted. They are built for size with
+# opt-level "s". Cargo marks their functions `optsize`, and thin LTO keeps that mark.
+# Layout, text, CSS, webrender, image and font crates stay at opt-level 3.
+# Crypto primitives (aes, ring, curve25519) stay at 3 as well. They set the speed of a transfer.
+# Cargo ignores a package that a build does not contain, such as zbus off Linux.
+[profile.prod-release.package]
+# The `Db` API (db-sqlite): a SQL engine.
+turso_core = { opt-level = "s" }
+turso_parser = { opt-level = "s" }
+turso-sdk-kit-azul = { opt-level = "s" }
+
+# PDF export (pdf).
+printpdf = { opt-level = "s" }
+lopdf = { opt-level = "s" }
+
+# AT-SPI over D-Bus on Linux (a11y): talks to the screen reader.
+zbus = { opt-level = "s" }
+zvariant = { opt-level = "s" }
+accesskit_unix = { opt-level = "s" }
+async-io = { opt-level = "s" }
+accesskit_atspi_common = { opt-level = "s" }
+async-executor = { opt-level = "s" }
+async-task = { opt-level = "s" }
+zvariant_utils = { opt-level = "s" }
+event-listener = { opt-level = "s" }
+async-broadcast = { opt-level = "s" }
+zbus_names = { opt-level = "s" }
+async-process = { opt-level = "s" }
+
+# Audio and video files (audio-decode, video-native).
+gpu-video-azul = { opt-level = "s" }
+mp4 = { opt-level = "s" }
+symphonia-format-isomp4 = { opt-level = "s" }
+symphonia-metadata = { opt-level = "s" }
+symphonia-core = { opt-level = "s" }
+symphonia-format-mkv = { opt-level = "s" }
+symphonia-bundle-mp3 = { opt-level = "s" }
+ash = { opt-level = "s" }
+symphonia-codec-aac = { opt-level = "s" }
+symphonia-format-ogg = { opt-level = "s" }
+symphonia-bundle-flac = { opt-level = "s" }
+symphonia-codec-vorbis = { opt-level = "s" }
+symphonia-format-riff = { opt-level = "s" }
+h264-reader = { opt-level = "s" }
+symphonia-format-caf = { opt-level = "s" }
+symphonia-codec-pcm = { opt-level = "s" }
+symphonia-common = { opt-level = "s" }
+symphonia-codec-alac = { opt-level = "s" }
+symphonia-codec-adpcm = { opt-level = "s" }
+
+# Peer to peer (iroh), TLS, HTTP and DNS.
+"netlink-packet-route@0.33.0" = { opt-level = "s" }
+"netlink-packet-route@0.31.0" = { opt-level = "s" }
+noq-proto = { opt-level = "s" }
+iroh = { opt-level = "s" }
+rustls = { opt-level = "s" }
+regex-automata = { opt-level = "s" }
+tokio = { opt-level = "s" }
+regex-syntax = { opt-level = "s" }
+swarm-discovery = { opt-level = "s" }
+n0-dns-resolver = { opt-level = "s" }
+iroh-relay = { opt-level = "s" }
+ureq = { opt-level = "s" }
+aho-corasick = { opt-level = "s" }
+hickory-proto = { opt-level = "s" }
+hyper-util = { opt-level = "s" }
+reqwest = { opt-level = "s" }
+http = { opt-level = "s" }
+tracing = { opt-level = "s" }
+"netlink-packet-core@0.9.0" = { opt-level = "s" }
+"netlink-packet-core@0.8.2" = { opt-level = "s" }
+micromail = { opt-level = "s" }
+hyper = { opt-level = "s" }
+netwatch = { opt-level = "s" }
+noq = { opt-level = "s" }
+netlink-proto = { opt-level = "s" }
+data-encoding = { opt-level = "s" }
+acto = { opt-level = "s" }
+simple-dns = { opt-level = "s" }
+"netdev@0.46.2" = { opt-level = "s" }
+"netdev@0.45.0" = { opt-level = "s" }
+iroh-mdns-address-lookup = { opt-level = "s" }
+tracing-subscriber = { opt-level = "s" }
+ureq-proto = { opt-level = "s" }
+n0-watcher = { opt-level = "s" }
+iroh-dns = { opt-level = "s" }
+tokio-websockets = { opt-level = "s" }
+iroh-base = { opt-level = "s" }
+rustls-pki-types = { opt-level = "s" }
+tokio-rustls = { opt-level = "s" }
+tracing-core = { opt-level = "s" }
+iroh-tickets = { opt-level = "s" }
+tokio-util = { opt-level = "s" }
+n0-error = { opt-level = "s" }
+hyper-rustls = { opt-level = "s" }
+rustls-platform-verifier = { opt-level = "s" }
+noq-udp = { opt-level = "s" }
+
 # CI's `build_pyext` job: the Python extension that goes into the release zip.
 # prod-release's single codegen unit plus thin LTO compiled the half-million-line
 # generated binding for 137 minutes on the 3-core macOS runner (run 47245789631);
