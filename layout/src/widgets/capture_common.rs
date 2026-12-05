@@ -2685,7 +2685,7 @@ mod autotest_generated {
         );
         assert_eq!(out.len(), 2 * 3 * 4);
         assert!(
-            out.as_chunks::<4>().0.iter().all(|px| px == [0, 0, 0, 255]),
+            out.as_chunks::<4>().0.iter().all(|px| *px == [0, 0, 0, 255]),
             "tick 0 is opaque black"
         );
         (vt.close)(h);
