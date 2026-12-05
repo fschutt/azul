@@ -1403,10 +1403,12 @@ def e2e_session(args):
         s.check("a real swipe to the right comes back to the first column", q.sig_diff(back, todo) < q.sig_diff(doing, todo), f"differs {q.sig_diff(back, todo):.3f} from the first, the second column differed {q.sig_diff(doing, todo):.3f}", required=False)
         # the list leaves the app: File's "..." -> Export as iCalendar writes the file and, once it landed, hands it to the system's share sheet
         mark = dev.now_mark()
-        file_pill = tap_node(s, ".__azul-native-tabs-icon-pill")
-        dev.settle(1.5)
+        # File is shown by the app's op: where the strip puts the pills of a window with a camera is the strip's
+        shown = srv.op("aztasks_show_tab", index=0, timeout=30)
+        file_pill = "\"success\":true" in json.dumps(shown).replace(" ", "")
+        dev.settle(2.0)
         more = tap_node(s, ".__azul-native-location-more")
-        s.check("File, the first pill, shows the location with its ... button", bool(file_pill) and bool(more), f"pill {file_pill}, more {more}")
+        s.check("File, the first tab, shows the location with its ... button", bool(file_pill) and bool(more), f"shown {file_pill}, more {more}")
         dev.settle(1.5)
         device_shot(s, "tasks-file-sheet")
         export = find_named("Export as iCalendar", role="PushButton") or find_named("Export as iCalendar")

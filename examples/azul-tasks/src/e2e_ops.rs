@@ -29,6 +29,8 @@ pub const OP_NAME: &str = "aztasks_load_sample";
 pub const LAYOUT_OP: &str = "aztasks_show_layout";
 /// The state op's name.
 pub const STATE_OP: &str = "aztasks_state";
+/// The tab op's name.
+pub const SHOW_TAB_OP: &str = "aztasks_show_tab";
 
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
@@ -52,7 +54,13 @@ pub fn register_ops(config: &mut AppConfig) {
          (expanded, rail or handle), notice. A scenario reads one with assert_response and a path such as result.board_column.\",\
          \"args\":[],\"examples\":[]}}"
     );
-    for (name, def) in [(OP_NAME, sample), (LAYOUT_OP, layout), (STATE_OP, state)] {
+    let show_tab = format!(
+        "{{\"name\":\"{SHOW_TAB_OP}\",\"summary\":\"show a tab of the ribbon (0 File, 1 Home, 2 View)\",\
+         \"description\":\"index: the tab, as a tap on its header shows it. A phone's headers are icons a script can tap only \
+         where the strip puts them; the op does not depend on that. The band shows only while it is not folded.\",\
+         \"args\":[{{\"name\":\"index\",\"type\":\"integer\"}}],\"examples\":[]}}"
+    );
+    for (name, def) in [(OP_NAME, sample), (LAYOUT_OP, layout), (STATE_OP, state), (SHOW_TAB_OP, show_tab)] {
         let json = Json::parse(AzString::from(def.as_str()))
             .into_result()
             .unwrap_or_else(|_| Json::null());
@@ -139,10 +147,38 @@ extern "C" fn on_op(data: RefAny, info: CallbackInfo, name: AzString, args: AzSt
         OP_NAME => load_sample(data, info),
         LAYOUT_OP => show_layout(data, info, args.as_str()),
         STATE_OP => state_op(data),
+        SHOW_TAB_OP => show_tab(data, info, args.as_str()),
         _ => CustomE2eOpResult {
             handled: false,
             json: AzString::from(""),
         },
+    }
+}
+
+/// `aztasks_show_tab`: the ribbon tab the argument `index` names, the window built again.
+fn show_tab(mut data: RefAny, mut info: CallbackInfo, args: &str) -> CustomE2eOpResult {
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<Tasks>() else {
+        return CustomE2eOpResult {
+            handled: true,
+            json: AzString::from("{\"success\":false,\"error\":\"no app state\"}"),
+        };
+    };
+    let index = Json::parse(AzString::from(args))
+        .into_result()
+        .ok()
+        .and_then(|json| json.get_key(AzString::from("index")).into_option())
+        .and_then(|value| value.as_int().into_option())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
+        .min(2);
+    guard.ribbon_tab = index;
+    let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
+        .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
+    info.add_timer(TimerId::unique(), timer);
+    CustomE2eOpResult {
+        handled: true,
+        json: AzString::from(format!("{{\"success\":true,\"tab\":{index}}}").as_str()),
     }
 }
 
