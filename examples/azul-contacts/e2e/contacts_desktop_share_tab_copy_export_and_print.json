@@ -57,7 +57,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azcontacts_contacts-search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "wait_frame"

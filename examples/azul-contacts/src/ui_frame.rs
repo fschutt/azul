@@ -68,13 +68,15 @@ fn frame(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, &facts), info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip, &facts);
-    let body = ui::reading_body(s, app, &facts);
-    shell.frame(
+    let body = ui::reading_body(s, app, &facts, info.get_window_width());
+    let root = shell.frame(
         header,
         body,
         ui_status::footer(s, app, &facts),
         ui_preview::preview(s, app),
         ui_sheet::sheet(s, app),
         ids::FRAME,
-    )
+    );
+    // Ctrl or Cmd with F takes the keyboard to the bar from anywhere in the window
+    azul_appkit::command_bar::attach_shortcut::<ContactsApp>(root, app)
 }

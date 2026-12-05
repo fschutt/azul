@@ -103,7 +103,8 @@ pub const ABOUT: AboutInfo = AboutInfo {
 };
 
 /// The keys (the group and what each does are keys of the resources).
-pub static SHORTCUTS: [Shortcut; 10] = [
+pub static SHORTCUTS: [Shortcut; 11] = [
+    Shortcut::new("azcontacts-contacts", "Mod+F", "azcontacts-shortcut-bar"),
     Shortcut::new("azcontacts-contacts", "Mod+N", "azcontacts-new-contact"),
     Shortcut::new("azcontacts-contacts", "Mod+E", "azcontacts-shortcut-edit"),
     Shortcut::new("azcontacts-contacts", "Mod+S", "azcontacts-shortcut-save"),
@@ -284,6 +285,10 @@ pub struct ContactsApp {
     /// What the system asked the app to open before the address book was read (the request that started the app): it arrives when the load
     /// answers, the import preview compares the file with the contacts that are there.
     pub(crate) pending_open: Vec<azul_appkit::arrive::Opened>,
+    /// The bar's state: the text, the popup, the history (azul-appkit's `command_bar`).
+    pub(crate) bar: azul_appkit::command_bar::BarState,
+    /// An action the bar left to run once its own call is over (a PDF renders with the state let go).
+    pub(crate) deferred: Option<Action>,
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -446,6 +451,8 @@ impl ContactsApp {
             ribbon_tab: 1,
             can_share: false,
             pending_open: Vec::new(),
+            bar: azul_appkit::command_bar::BarState::default(),
+            deferred: None,
         }
     }
 
@@ -1325,12 +1332,12 @@ fn settings_sections(s: &ContactsApp, app: &RefAny) -> Vec<AppSection> {
 
 /// What the main view shows: the list of the people, or the screen that replaces it (the edit form,
 /// the import preview, the merge screen).
-pub(crate) fn reading_body(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
+pub(crate) fn reading_body(s: &ContactsApp, app: &RefAny, facts: &Facts, window_width: f32) -> Dom {
     match &s.reading {
         Reading::Edit(form) => edit_view(s, app, form),
         Reading::Import(st) => import_view(s, app, st),
         Reading::Merge(st) => merge_view(s, app, st),
-        Reading::Card => crate::ui_list::list_pane(s, app, facts),
+        Reading::Card => crate::ui_list::list_pane(s, app, facts, window_width),
     }
 }
 

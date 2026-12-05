@@ -73,7 +73,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azcontacts_contacts-search"
+        "selector": "#__azbar_input"
       },
       {
         "op": "assert_exists",

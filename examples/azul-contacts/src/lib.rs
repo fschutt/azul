@@ -26,6 +26,7 @@ pub use azcontacts_core::{book, contact, csv, dupes, sample, store, vcard};
 
 mod actions;
 mod arrive;
+mod commands;
 mod e2e_ops;
 pub mod ids;
 pub mod l10n;
@@ -37,6 +38,7 @@ mod print;
 mod recent;
 mod share;
 mod snapshot;
+mod ui_bar;
 mod ui_frame;
 mod ui_list;
 mod ui_location;
