@@ -829,29 +829,35 @@ impl UnifiedLayout {
         Some(idx + trailing)
     }
 
-    /// [`Self::grapheme_caret_offset`] for a caret that may stand where NO
-    /// cluster starts (`is_cluster` says which ids are clusters of the
-    /// layout): past the last stop that is the END of the text - `(len,
-    /// Leading)`, what a typed insertion leaves - so the offset after it. A
-    /// caret on a folded mark (a cluster that is no stop) still snaps back to
-    /// its grapheme. Read as the last stop, one Shift+Left from the end of a
-    /// typed "krug" selected "ug" (E2E-A, 2026-10-06).
+    /// The caret offset (0..=len) one step from `cursor` in `stops`: the previous stop with `forward`
+    /// false, the next with it true.
+    ///
+    /// A caret on a stop moves one stop. A caret INSIDE a grapheme - on a folded combining mark, or on
+    /// a byte no cluster starts at - moves to the boundary of the grapheme it is in: back to its
+    /// start, forward to its end. A caret past the last stop (`is_cluster` says which ids are clusters
+    /// of the layout) is the END of the text - `(len, Leading)`, what a typed insertion leaves - so
+    /// back is the last stop and forward stays. Read as the last stop, one Shift+Left from the end of
+    /// a typed "krug" selected "ug" (E2E-A, 2026-10-06).
     #[doc(hidden)] // pub for the dense movement twins
-    pub fn grapheme_caret_offset_in(
+    pub fn grapheme_caret_step(
         stops: &[GraphemeClusterId],
         cursor: &TextCursor,
         is_cluster: &dyn Fn(&GraphemeClusterId) -> bool,
+        forward: bool,
     ) -> Option<usize> {
+        let len = stops.len();
         let offset = Self::grapheme_caret_offset(stops, cursor)?;
-        let on_a_stop = stops.contains(&cursor.cluster_id);
-        if !on_a_stop && !is_cluster(&cursor.cluster_id) {
-            let key = (cursor.cluster_id.source_run, cursor.cluster_id.start_byte_in_run);
-            let idx = stops
-                .iter()
-                .rposition(|id| (id.source_run, id.start_byte_in_run) <= key)?;
-            return Some((idx + 1).min(stops.len()));
+        if stops.contains(&cursor.cluster_id) {
+            return Some(if forward { (offset + 1).min(len) } else { offset.saturating_sub(1) });
         }
-        Some(offset)
+        let key = (cursor.cluster_id.source_run, cursor.cluster_id.start_byte_in_run);
+        let idx = stops
+            .iter()
+            .rposition(|id| (id.source_run, id.start_byte_in_run) <= key)?;
+        if is_cluster(&cursor.cluster_id) || idx + 1 < len {
+            return Some(if forward { idx + 1 } else { idx });
+        }
+        Some(if forward { len } else { len - 1 })
     }
 
     /// Canonical cursor for a grapheme-stop `offset` (0..=len): interior/first
@@ -892,10 +898,10 @@ impl UnifiedLayout {
                 .iter()
                 .any(|it| it.item.as_cluster().is_some_and(|c| c.source_cluster_id == *id))
         };
-        let Some(offset) = Self::grapheme_caret_offset_in(&stops, &cursor, &is_cluster) else {
+        let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, false) else {
             return cursor;
         };
-        let moved = Self::cursor_from_grapheme_offset(&stops, offset.saturating_sub(1));
+        let moved = Self::cursor_from_grapheme_offset(&stops, target);
         if let Some(d) = debug {
             d.push(format!(
                 "[Cursor] move_cursor_left: byte {} -> byte {}",
@@ -923,10 +929,10 @@ impl UnifiedLayout {
                 .iter()
                 .any(|it| it.item.as_cluster().is_some_and(|c| c.source_cluster_id == *id))
         };
-        let Some(offset) = Self::grapheme_caret_offset_in(&stops, &cursor, &is_cluster) else {
+        let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, true) else {
             return cursor;
         };
-        let moved = Self::cursor_from_grapheme_offset(&stops, (offset + 1).min(stops.len()));
+        let moved = Self::cursor_from_grapheme_offset(&stops, target);
         if let Some(d) = debug {
             d.push(format!(
                 "[Cursor] move_cursor_right: byte {} -> byte {}",

@@ -260,15 +260,13 @@ impl BlockContent {
         FlatByte(acc)
     }
 
-    /// `cursor` as the engine itself names that place. A caret at or past the end of its run's
-    /// text is `Trailing` on the run's last grapheme, and a caret inside a grapheme is on the
-    /// start of it: no cluster of the layout starts at either place, so an operation that looks
-    /// for the cluster (`move_cursor_to_line_start`) finds none and leaves the caret where it is.
-    /// Every other caret, and one on an item that is not text, is returned as it is.
+    /// `cursor` as the engine itself names the end of the text. A caret at or past the end of its run's
+    /// text is `Trailing` on the run's last grapheme: no cluster of the layout starts at the end, so an
+    /// operation that looks for the cluster (`move_cursor_to_line_start`) finds none and leaves the caret
+    /// where it is. Every other caret is returned as it is, one inside a grapheme included: the arrow
+    /// keys move it to the boundary of the grapheme it stands in.
     #[must_use]
     pub fn canonical_caret(&self, cursor: &TextCursor) -> TextCursor {
-        use unicode_segmentation::UnicodeSegmentation;
-
         let run = cursor.cluster_id.source_run as usize;
         let Some(InlineContent::Text(t)) = self.items.get(run) else {
             return *cursor;
@@ -276,13 +274,10 @@ impl BlockContent {
         if run < self.generated || self.readings.contains_key(&run) || t.text.is_empty() {
             return *cursor;
         }
-        let byte = cursor.cluster_id.start_byte_in_run as usize;
-        let starts_a_grapheme =
-            byte < t.text.len() && t.text.grapheme_indices(true).any(|(start, _)| start == byte);
-        if starts_a_grapheme {
+        if (cursor.cluster_id.start_byte_in_run as usize) < t.text.len() {
             *cursor
         } else {
-            caret_in_run(run, &t.text, byte)
+            caret_in_run(run, &t.text, t.text.len())
         }
     }
 

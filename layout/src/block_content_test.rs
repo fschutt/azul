@@ -1,5 +1,4 @@
-//! The carets an app names are the carets the engine names: the end of a text is one place, and a place inside a grapheme
-//! is the start of the grapheme.
+//! The carets an app names are the carets the engine names: the end of a text is one place.
 
 use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
 
@@ -39,23 +38,16 @@ fn a_caret_at_the_end_of_the_text_is_trailing_on_its_last_grapheme() {
 }
 
 #[test]
-fn a_caret_that_starts_a_grapheme_is_left_as_it_is() {
+fn a_caret_before_the_end_is_left_as_it_is_inside_a_grapheme_too() {
     let hello = content("hello world");
     for affinity in [CursorAffinity::Leading, CursorAffinity::Trailing] {
         let at = caret(4, affinity);
         assert_eq!(hello.canonical_caret(&at), at);
     }
-}
-
-#[test]
-fn a_caret_inside_a_grapheme_is_the_start_of_it() {
-    // "cafe" and an acute accent on the e: bytes 3..6 are one grapheme.
+    // "cafe" and an acute accent on the e: bytes 3..6 are one grapheme. A caret at byte 4 stands inside it.
     let cafe = content("cafe\u{301} ok");
-    assert_eq!(cafe.canonical_caret(&caret(4, CursorAffinity::Leading)), caret(3, CursorAffinity::Leading));
-    // A family emoji joined by zero-width joiners is one grapheme of 18 bytes after "a".
-    let family = content("a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b");
-    assert_eq!(family.canonical_caret(&caret(8, CursorAffinity::Leading)), caret(1, CursorAffinity::Leading));
-    assert_eq!(family.canonical_caret(&caret(19, CursorAffinity::Leading)), caret(19, CursorAffinity::Leading));
+    let inside = caret(4, CursorAffinity::Leading);
+    assert_eq!(cafe.canonical_caret(&inside), inside);
 }
 
 #[test]
