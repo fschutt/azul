@@ -5174,9 +5174,6 @@ jobs:
       pages: write
       id-token: write
       actions: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     outputs:
       channel_digests: ${{ steps.channel_digests.outputs.channels }}
     steps:
@@ -6159,6 +6156,23 @@ jobs:
         with:
           path: 'website'
 
+  # Publishes the Pages artifact of deploy_pages. It is a job of its own on purpose: right after the upload, in the same
+  # job, actions/deploy-pages can find no artifact ("Found 0 artifact(s)"). That failed 2 of 3 runs of the printpdf demo
+  # with these action versions, and a re-run of the same job passed.
+  publish_pages:
+    name: Publish to GitHub Pages
+    needs: deploy_pages
+    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
@@ -6168,6 +6182,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           gh workflow run dockery.yml \
@@ -6182,7 +6197,7 @@ jobs:
   # Fails the build if any published channel is uninstallable.
   verify_install_linux:
     name: Verify documented install (${{ matrix.channel }})
-    needs: deploy_pages
+    needs: [deploy_pages, publish_pages]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     # `runner` only where the check has to run on real hardware of another
     # arch (the Alpine repository is per-arch, and a linked binary has to run).
@@ -6280,7 +6295,7 @@ jobs:
   # Verify brew on macOS. The formula uses on_macos, so Linux testing would be a false positive.
   verify_install_brew:
     name: Verify documented install (brew)
-    needs: deploy_pages
+    needs: [deploy_pages, publish_pages]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: macos-15
     env:
@@ -6319,7 +6334,7 @@ jobs:
   # testable" for months; it is tested now.
   verify_install_windows:
     name: Verify documented install (${{ matrix.channel }}, Windows)
-    needs: deploy_pages
+    needs: [deploy_pages, publish_pages]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
     strategy:
