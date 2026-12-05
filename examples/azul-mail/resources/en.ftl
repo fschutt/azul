@@ -609,3 +609,30 @@ azmail-notice-loaded-older-all = { $count ->
    *[other] { $count } older messages loaded: all mail of this folder is here.
  }
 azmail-notice-not-loaded-older = Could not load older mail: { $why }
+azmail-ask-delete-folder = Delete the folder "{ $folder }"?
+azmail-ask-delete-folder-detail = The folder and the mail in it are deleted on the server too.
+azmail-ask-delete-all = { $count ->
+    [one] Delete the one message of "{ $folder }"?
+   *[other] Delete all { $count } messages of "{ $folder }"?
+ }
+azmail-ask-delete-all-to-trash = They move to the Trash.
+azmail-ask-delete-all-for-good = They are deleted for good.
+azmail-ask-button-delete = Delete
+azmail-ask-folder-name = Name (write Work/2027 for a folder inside Work):
+azmail-ask-new-folder = New folder
+azmail-ask-rename-folder = Rename folder
+azmail-cmd-copy-to = Copy to
+azmail-notice-select-folder-first = Open a folder first.
+azmail-notice-folder-has-a-task = The Inbox, Sent, Drafts, Trash, Junk and Archive keep their names and stay.
+azmail-notice-folder-is-empty = The folder is empty.
+azmail-notice-folder-made = Folder made.
+azmail-notice-folder-not-made = Could not make the folder: { $why }
+azmail-notice-folder-renamed = Folder renamed.
+azmail-notice-folder-not-renamed = Could not rename the folder: { $why }
+azmail-notice-folder-deleted = Folder deleted.
+azmail-notice-folder-not-deleted = Could not delete the folder: { $why }
+azmail-notice-copied = { $count ->
+    [one] 1 message copied to { $folder }.
+   *[other] { $count } messages copied to { $folder }.
+ }
+azmail-notice-not-copied = Could not copy to { $folder }: { $why }

@@ -609,3 +609,30 @@ azmail-notice-loaded-older-all = { $count ->
    *[other] { $count } ältere Nachrichten geladen: die ganze Post dieses Ordners ist hier.
  }
 azmail-notice-not-loaded-older = Ältere Post konnte nicht geladen werden: { $why }
+azmail-ask-delete-folder = Den Ordner „{ $folder }“ löschen?
+azmail-ask-delete-folder-detail = Der Ordner und die Post darin werden auch auf dem Server gelöscht.
+azmail-ask-delete-all = { $count ->
+    [one] Die eine Nachricht in „{ $folder }“ löschen?
+   *[other] Alle { $count } Nachrichten in „{ $folder }“ löschen?
+ }
+azmail-ask-delete-all-to-trash = Sie wandern in den Papierkorb.
+azmail-ask-delete-all-for-good = Sie werden endgültig gelöscht.
+azmail-ask-button-delete = Löschen
+azmail-ask-folder-name = Name (Work/2027 schreiben für einen Ordner in Work):
+azmail-ask-new-folder = Neuer Ordner
+azmail-ask-rename-folder = Ordner umbenennen
+azmail-cmd-copy-to = Kopieren nach
+azmail-notice-select-folder-first = Zuerst einen Ordner öffnen.
+azmail-notice-folder-has-a-task = Posteingang, Gesendet, Entwürfe, Papierkorb, Spam und Archiv behalten ihren Namen und bleiben.
+azmail-notice-folder-is-empty = Der Ordner ist leer.
+azmail-notice-folder-made = Ordner angelegt.
+azmail-notice-folder-not-made = Der Ordner konnte nicht angelegt werden: { $why }
+azmail-notice-folder-renamed = Ordner umbenannt.
+azmail-notice-folder-not-renamed = Der Ordner konnte nicht umbenannt werden: { $why }
+azmail-notice-folder-deleted = Ordner gelöscht.
+azmail-notice-folder-not-deleted = Der Ordner konnte nicht gelöscht werden: { $why }
+azmail-notice-copied = { $count ->
+    [one] 1 Nachricht nach { $folder } kopiert.
+   *[other] { $count } Nachrichten nach { $folder } kopiert.
+ }
+azmail-notice-not-copied = Kopieren nach { $folder } ist fehlgeschlagen: { $why }

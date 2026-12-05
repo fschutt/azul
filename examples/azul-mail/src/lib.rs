@@ -103,6 +103,7 @@ mod sync_drive_tests;
 mod mailto;
 mod nav;
 mod ui_account;
+mod ui_ask;
 mod ui_backstage;
 mod ui_bridge;
 mod ui_compose;
@@ -297,6 +298,8 @@ pub(crate) struct MailApp {
     pub(crate) clock: ui_tick::Clock,
     /// The IDLE watch of the shown folder (`ui_watch`).
     pub(crate) watching: ui_watch::Watching,
+    /// The question over the main window (a confirmation, a folder's name), `ui_ask`.
+    pub(crate) ask: Option<ui_ask::Ask>,
     /// How much of a folder its first Send/Receive downloads (the Mail options); `None`: all of it.
     pub(crate) window: Option<sync::Window>,
     /// How many messages the shown folder has on the server that are not downloaded (its state file).
@@ -536,6 +539,7 @@ impl MailApp {
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
             watching: ui_watch::Watching::default(),
+            ask: None,
             window: Some(sync::Window::RECENT),
             not_downloaded: 0,
             composes: Vec::new(),

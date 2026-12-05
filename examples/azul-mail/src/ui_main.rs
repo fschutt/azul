@@ -528,6 +528,13 @@ pub(crate) enum Action {
     NavigationPaneMenu,
     ReadingPaneMenu,
     TodoBarMenu,
+    /// Folder > New Folder / Rename Folder / Delete Folder / Delete All: a question first (`ui_ask.rs`).
+    NewFolder,
+    RenameFolder,
+    DeleteFolder,
+    DeleteAll,
+    /// Home > Copy to: the menu of the folders to copy the selected messages into.
+    CopyMenu,
     /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
     RecentOnly,
     /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
@@ -645,6 +652,19 @@ fn move_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
     } else {
         crate::spawn_imap(s, info, app, crate::ImapAction::Move { from, uids, to });
     }
+}
+
+/// Home > Copy to: the selected (or the open) messages of an IMAP account copied into the local folder `to`.
+fn copy_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
+    let Some(from) = s.folder.clone() else {
+        return;
+    };
+    let uids = action_uids(s);
+    if uids.is_empty() {
+        s.notice = t("azmail-notice-select-first");
+        return;
+    }
+    crate::spawn_imap(s, info, app, crate::ImapAction::CopyTo { from, uids, to });
 }
 
 /// Archive, Junk: into the account's folder of `role` (Archive, Junk E-mail).
@@ -810,11 +830,13 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
 struct MoveRef {
     app: RefAny,
     to: String,
+    /// Copy the messages there (Home > Copy to) instead of moving them.
+    copy: bool,
 }
 
 /// Home > Move: the account's folders (all but the shown one and the Outbox), each moving the
 /// selected messages there.
-fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
+fn move_menu(s: &MailApp, app: &RefAny, copy: bool) -> Vec<MenuItem> {
     let folders = s.current.and_then(|i| s.folders.get(i)).cloned().unwrap_or_default();
     folders
         .iter()
@@ -823,6 +845,7 @@ fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
             let data = RefAny::new(MoveRef {
                 app: app.clone(),
                 to: f.key.clone(),
+                copy,
             });
             let label = listing::label_of(f);
             MenuItem::String(StringMenuItem::create(label.as_str()).with_callback(data, on_move_to))
@@ -832,14 +855,18 @@ fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
 
 /// A folder picked in Home > Move.
 extern "C" fn on_move_to(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, to)) = data
+    let Some((mut app, to, copy)) = data
         .downcast_ref::<MoveRef>()
-        .map(|r| (r.app.clone(), r.to.clone()))
+        .map(|r| (r.app.clone(), r.to.clone(), r.copy))
     else {
         return Update::DoNothing;
     };
     with_app(&mut app, |s, app| {
-        move_to(s, &mut info, app, to);
+        if copy {
+            copy_to(s, &mut info, app, to);
+        } else {
+            move_to(s, &mut info, app, to);
+        }
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
@@ -929,6 +956,47 @@ pub(crate) fn imap_action_done(
     result: Result<u64, String>,
 ) -> Update {
     match (action, result) {
+        (crate::ImapAction::CreateFolder { .. }, result) => {
+            s.reload_folders();
+            s.notice = match result {
+                Ok(_) => t("azmail-notice-folder-made"),
+                Err(e) => t_args("azmail-notice-folder-not-made", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::RenameFolder { .. }, result) => {
+            s.reload_folders();
+            s.reload_messages();
+            s.notice = match result {
+                Ok(_) => t("azmail-notice-folder-renamed"),
+                Err(e) => t_args("azmail-notice-folder-not-renamed", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::DeleteFolder { .. }, result) => {
+            s.reload_folders();
+            s.reload_messages();
+            s.notice = match result {
+                Ok(_) => t("azmail-notice-folder-deleted"),
+                Err(e) => t_args("azmail-notice-folder-not-deleted", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::CopyTo { to, .. }, result) => {
+            let label = s
+                .current
+                .and_then(|i| s.folders.get(i))
+                .and_then(|list| list.iter().find(|f| f.key == to))
+                .map_or(to.clone(), listing::label_of);
+            s.notice = match result {
+                Ok(n) => t_args(
+                    "azmail-notice-copied",
+                    &[("count", Arg::from(n)), ("folder", Arg::from(label))],
+                ),
+                Err(e) => t_args(
+                    "azmail-notice-not-copied",
+                    &[("folder", Arg::from(label)), ("why", Arg::from(e))],
+                ),
+            };
+            s.reload_folders();
+        }
         (crate::ImapAction::LoadOlder { .. }, result) => {
             s.reload_folders();
             s.reload_messages();
@@ -1064,7 +1132,7 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
             Action::Junk => move_to_role(s, info, app, Role::Spam),
             Action::Move if can_change_folders(s) => {
-                open_menu_below(info, move_menu(s, &app));
+                open_menu_below(info, move_menu(s, &app, false));
                 return Update::DoNothing;
             }
             Action::Move => s.notice = t(READ_ONLY),
@@ -1136,6 +1204,15 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
                 remember(s, info, SET_RECENT_ONLY, on);
             }
             Action::LoadOlder => load_older(s, info, app),
+            Action::NewFolder => ui_ask::new_folder(s),
+            Action::RenameFolder => ui_ask::rename_folder(s),
+            Action::DeleteFolder => ui_ask::delete_folder(s),
+            Action::DeleteAll => ui_ask::delete_all(s),
+            Action::CopyMenu if can_change_folders(s) && !shows_azlin(s) => {
+                open_menu_below(info, move_menu(s, &app, true));
+                return Update::DoNothing;
+            }
+            Action::CopyMenu => s.notice = t(READ_ONLY),
             Action::ZoomOut | Action::ZoomIn => {
                 let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
                 let zoom = zoom_by(s.zoom, steps);
@@ -1439,6 +1516,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
         .with_group(
             RibbonGroup::create(label("azmail-group-move"))
                 .with_item(big_menu("drive_file_move", "azmail-cmd-move", Action::Move))
+                .with_item(big_menu("file_copy", "azmail-cmd-copy-to", Action::CopyMenu))
                 .with_item(big_menu("rule", "azmail-cmd-rules", Action::Notice(READ_ONLY))),
         )
         .with_group(
@@ -1497,19 +1575,15 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
         .with_icon("folder_open")
         .with_group(
             RibbonGroup::create(label("azmail-group-new"))
-                .with_item(RibbonItem::LargeButton(off("create_new_folder", "azmail-cmd-new-folder", READ_ONLY)))
+                .with_item(big("create_new_folder", "azmail-cmd-new-folder", Action::NewFolder))
                 .with_item(RibbonItem::LargeButton(off("saved_search", "azmail-cmd-new-search-folder", READ_ONLY))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-actions"))
-                .with_item(RibbonItem::LargeButton(off(
-                    "drive_file_rename_outline",
-                    "azmail-cmd-rename-folder",
-                    READ_ONLY,
-                )))
+                .with_item(big("drive_file_rename_outline", "azmail-cmd-rename-folder", Action::RenameFolder))
                 .with_item(RibbonItem::SmallButton(off("file_copy", "azmail-cmd-copy-folder", READ_ONLY)))
                 .with_item(RibbonItem::SmallButton(off("drive_file_move", "azmail-cmd-move-folder", READ_ONLY)))
-                .with_item(RibbonItem::SmallButton(off("folder_delete", "azmail-cmd-delete-folder", READ_ONLY))),
+                .with_item(small("folder_delete", "azmail-cmd-delete-folder", Action::DeleteFolder)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-clean-up"))
@@ -1518,7 +1592,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
                 .with_item(RibbonItem::LargeButton(
                     off("cleaning_services", "azmail-cmd-clean-up-folder", READ_ONLY).with_arrow(RibbonArrow::Menu),
                 ))
-                .with_item(RibbonItem::LargeButton(off("delete_sweep", "azmail-cmd-delete-all", READ_ONLY))),
+                .with_item(big("delete_sweep", "azmail-cmd-delete-all", Action::DeleteAll)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-properties"))
