@@ -166,3 +166,31 @@ fn a_command_that_never_answers_is_given_up_after_the_limit() {
     clock.finished();
     assert!(matches!(clock.plan(start + COMMAND_LIMIT * 3, false, &accounts), Tick::SendReceive { .. }));
 }
+
+#[test]
+fn a_change_the_watch_saw_is_brought_up_to_date_once_when_nothing_else_runs() {
+    let start = Instant::now();
+    let mut clock = Clock::new(start, false);
+    let accounts = [account("a", true)];
+    clock.folder_changed("a", "inbox");
+    clock.folder_changed("a", "inbox");
+    clock.folder_changed("a", "work");
+    clock.started(start);
+    assert_eq!(clock.plan(start, false, &accounts), Tick::Nothing, "a command runs");
+    clock.finished();
+    assert_eq!(
+        clock.plan(start, false, &accounts),
+        Tick::Refresh {
+            account: String::from("a"),
+            folder: String::from("inbox")
+        },
+        "three changes of two folders, two refreshes"
+    );
+    assert!(matches!(clock.plan(start, false, &accounts), Tick::Refresh { .. }));
+    assert_eq!(clock.plan(start, false, &accounts), Tick::Nothing);
+    // Marks first: what the user did goes before what the server did.
+    clock.marked(start, "a", "inbox");
+    clock.folder_changed("a", "inbox");
+    assert!(matches!(clock.plan(start + MARKS_DELAY, false, &accounts), Tick::PushMarks { .. }));
+    assert!(matches!(clock.plan(start + MARKS_DELAY, false, &accounts), Tick::Refresh { .. }));
+}

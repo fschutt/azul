@@ -895,6 +895,13 @@ pub(crate) fn imap_action_done(
     result: Result<u64, String>,
 ) -> Update {
     match (action, result) {
+        (crate::ImapAction::Refresh { .. }, Ok(_)) => {
+            // New mail the watch saw: the list shows it.
+            s.reload_folders();
+            s.reload_messages();
+        }
+        // The next poll says what is wrong; a refresh is no command the user gave.
+        (crate::ImapAction::Refresh { .. }, Err(_)) => {}
         (crate::ImapAction::PushMarks { .. }, Ok(_)) => {
             // The marks are the server's now: the index says so, flags.json keeps none.
             s.reload_folders();

@@ -118,6 +118,12 @@ pub trait MailSource {
         Err(read_only())
     }
 
+    /// Waits at most `slice` for the server to say that the selected folder changed (a new message, an
+    /// expunge, a flag): IDLE, RFC 2177. A source that cannot wait answers [`IdleEvent::Unsupported`].
+    fn idle_wait(&mut self, _slice: std::time::Duration) -> Result<IdleEvent, SyncError> {
+        Ok(IdleEvent::Unsupported)
+    }
+
     /// Files `bytes` as a new message of the folder `server_name` with `flags` (`\Seen`) and the
     /// date `internal_date` (seconds since 1970).
     fn append(
@@ -129,6 +135,17 @@ pub trait MailSource {
     ) -> Result<(), SyncError> {
         Err(read_only())
     }
+}
+
+/// What waiting for the server's word ([`MailSource::idle_wait`]) came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEvent {
+    /// The folder changed on the server.
+    Changed,
+    /// Nothing happened during the wait.
+    Quiet,
+    /// The server has no IDLE.
+    Unsupported,
 }
 
 /// What a source that cannot change the server answers to a command that would.

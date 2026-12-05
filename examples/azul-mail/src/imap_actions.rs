@@ -30,6 +30,9 @@ pub enum ImapAction {
     Delete { folder: String, uids: Vec<u32> },
     /// The marks made here in the local folder `folder`, set on the server.
     PushMarks { folder: String },
+    /// The local folder `folder` brought up to date with the server: the new mail, the flags, what
+    /// is gone (the watch saw it change). Answers how many messages it fetched.
+    Refresh { folder: String },
 }
 
 impl ImapAction {
@@ -40,6 +43,7 @@ impl ImapAction {
             ImapAction::Move { from, to, .. } => format!("move {from} {to}"),
             ImapAction::Delete { folder, .. } => format!("delete {folder}"),
             ImapAction::PushMarks { folder } => format!("marks {folder}"),
+            ImapAction::Refresh { folder } => format!("refresh {folder}"),
         }
     }
 }
@@ -77,6 +81,11 @@ pub fn run(
                 Some(why) => Err(SyncError::Protocol(why)),
                 None => Ok(report.marks_pushed),
             }
+        }
+        ImapAction::Refresh { folder } => {
+            let mailbox = find(folder)?;
+            let report = sync::sync_folder(source, store, &mailbox, &options, &mut |_| true)?;
+            Ok(report.fetched)
         }
         ImapAction::Move { from, uids, to } => {
             let (src, dst) = (find(from)?, find(to)?);

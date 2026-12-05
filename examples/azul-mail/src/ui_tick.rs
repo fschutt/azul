@@ -35,6 +35,8 @@ pub(crate) enum Tick {
     Nothing,
     /// Set the marks of the folder `folder` of the account `account` on the server.
     PushMarks { account: String, folder: String },
+    /// Bring the folder `folder` of the account `account` up to date: the watch saw it change.
+    Refresh { account: String, folder: String },
     /// Run Send / Receive of the account.
     SendReceive { account: String },
 }
@@ -52,6 +54,8 @@ pub(crate) struct Clock {
     pub(crate) auto: bool,
     /// Folders with marks not set on the server yet: (account id, folder key), in the order made.
     dirty: Vec<(String, String)>,
+    /// Folders the watch saw change and that are not brought up to date yet, in the order seen.
+    changed: Vec<(String, String)>,
     marks_due: Option<Instant>,
     next_auto: Instant,
     next_account: usize,
@@ -73,6 +77,7 @@ impl Clock {
         Clock {
             auto,
             dirty: Vec::new(),
+            changed: Vec::new(),
             marks_due: None,
             next_auto: now + FIRST_SYNC,
             next_account: 0,
@@ -89,6 +94,15 @@ impl Clock {
             self.dirty.push(entry);
         }
         self.marks_due = Some(now + MARKS_DELAY);
+    }
+
+    /// The watch saw `folder` of `account` change: it is brought up to date at the next tick that has
+    /// nothing else on the server to wait for. Many changes of one folder make one refresh.
+    pub(crate) fn folder_changed(&mut self, account: &str, folder: &str) {
+        let entry = (account.to_string(), folder.to_string());
+        if !self.changed.contains(&entry) {
+            self.changed.push(entry);
+        }
     }
 
     /// A command on a server starts.
@@ -121,6 +135,10 @@ impl Clock {
                 return Tick::PushMarks { account, folder };
             }
             self.marks_due = None;
+        }
+        if !self.changed.is_empty() {
+            let (account, folder) = self.changed.remove(0);
+            return Tick::Refresh { account, folder };
         }
         if !self.auto || accounts.is_empty() || now < self.next_auto {
             return Tick::Nothing;
@@ -174,16 +192,21 @@ fn tick(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) -> bool {
         })
         .collect();
     let plan = s.clock.plan(Instant::now(), syncing, &candidates);
-    match plan {
+    let redraw = match plan {
         Tick::Nothing => false,
         Tick::PushMarks { account, folder } => {
-            crate::spawn_imap_for(s, info, app, &account, crate::ImapAction::PushMarks { folder })
+            crate::spawn_imap_for(s, info, app.clone(), &account, crate::ImapAction::PushMarks { folder })
+        }
+        Tick::Refresh { account, folder } => {
+            crate::spawn_imap_for(s, info, app.clone(), &account, crate::ImapAction::Refresh { folder })
         }
         Tick::SendReceive { account } => {
-            crate::start_sync_for(s, info, app, &account);
+            crate::start_sync_for(s, info, app.clone(), &account);
             true
         }
-    }
+    };
+    // The watch for the folder the window shows follows what the window shows.
+    crate::ui_watch::follow(s, info, &app) || redraw
 }
 
 #[cfg(test)]

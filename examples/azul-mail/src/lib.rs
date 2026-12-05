@@ -78,6 +78,7 @@ pub mod html;
 pub mod ids;
 pub mod imap_actions;
 pub mod imap_client;
+pub mod imap_watch;
 pub mod listing;
 pub mod pictures;
 pub mod sample;
@@ -115,6 +116,7 @@ mod ui_sheet;
 mod ui_share;
 mod ui_sidebar;
 mod ui_tick;
+mod ui_watch;
 
 // The tests' helpers (a temporary folder, the SMTP sink) are azul-mail-core's `testing` ones.
 #[cfg(test)]
@@ -293,6 +295,8 @@ pub(crate) struct MailApp {
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
     /// The window's clock: marks made here set on the server soon after, Send / Receive by itself.
     pub(crate) clock: ui_tick::Clock,
+    /// The IDLE watch of the shown folder (`ui_watch`).
+    pub(crate) watching: ui_watch::Watching,
 
     // -- compose windows --
     pub(crate) composes: Vec<ui_compose::Compose>,
@@ -527,6 +531,7 @@ impl MailApp {
             notice: pending_notice.unwrap_or_default(),
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
+            watching: ui_watch::Watching::default(),
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,

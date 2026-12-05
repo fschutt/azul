@@ -17,7 +17,7 @@ use crate::{
     account::{Account, Secret, Security},
     auth::{self, AuthMethod, ServerCaps},
     folders::ServerMailbox,
-    sync::{uid_set, MailSource, MessageMeta, Selected, SyncError, UidFlags},
+    sync::{uid_set, IdleEvent, MailSource, MessageMeta, Selected, SyncError, UidFlags},
 };
 
 /// How long connecting may take.
@@ -56,6 +56,16 @@ impl Write for Transport {
     }
 }
 
+impl imap::extensions::idle::SetReadTimeout for Transport {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> imap::error::Result<()> {
+        let tcp = match self {
+            Transport::Tls(stream) => &stream.sock,
+            Transport::Plain(tcp) => &*tcp,
+        };
+        tcp.set_read_timeout(timeout).map_err(imap::Error::Io)
+    }
+}
+
 /// A SASL response (`AUTHENTICATE PLAIN` / `XOAUTH2`) for the `imap` crate. It holds the
 /// secret: no `Debug`, and its bytes are overwritten when it is dropped.
 struct Sasl(Vec<u8>);
@@ -82,6 +92,8 @@ struct Features {
     move_: bool,
     /// RFC 4315: `UID EXPUNGE`, which expunges the named UIDs only.
     uidplus: bool,
+    /// RFC 2177: `IDLE`.
+    idle: bool,
 }
 
 /// A signed-in IMAP session.
@@ -167,6 +179,7 @@ impl ImapSource {
         let features = Features {
             move_: capabilities.has_str("MOVE"),
             uidplus: capabilities.has_str("UIDPLUS"),
+            idle: capabilities.has_str("IDLE"),
         };
         self.features = Some(features);
         Ok(features)
@@ -451,6 +464,27 @@ impl MailSource for ImapSource {
             self.session.expunge().map_err(protocol("EXPUNGE"))?;
         }
         Ok(())
+    }
+
+    fn idle_wait(&mut self, slice: Duration) -> Result<IdleEvent, SyncError> {
+        if !self.features()?.idle {
+            return Ok(IdleEvent::Unsupported);
+        }
+        use imap::types::UnsolicitedResponse as Said;
+        // The wait ends at a new message, an expunge or a flag; anything else the server says in
+        // between (a recent count, a status) keeps it waiting. No keep-alive: the caller looks at its
+        // own stop signal between two slices.
+        let outcome = self
+            .session
+            .idle()
+            .timeout(slice)
+            .keepalive(false)
+            .wait_while(|response| !matches!(response, Said::Exists(_) | Said::Expunge(_) | Said::Fetch { .. }))
+            .map_err(protocol("IDLE"))?;
+        Ok(match outcome {
+            imap::extensions::idle::WaitOutcome::MailboxChanged => IdleEvent::Changed,
+            imap::extensions::idle::WaitOutcome::TimedOut => IdleEvent::Quiet,
+        })
     }
 
     fn append(
