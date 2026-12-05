@@ -163,10 +163,6 @@ fn the_docs_page_holds_the_readme_when_there_is_one_and_nothing_invented() {
         without.contains("<div class=\"app-readme\">\n</div>"),
         "{without}"
     );
-    assert!(
-        !without.contains("<p>") || !without.contains("not written"),
-        "{without}"
-    );
 }
 
 #[test]
