@@ -91,7 +91,7 @@ fn the_products_have_the_names_and_the_order_of_the_navigation() {
             "Workspace",
             "UI Framework",
             "Storage Server",
-            "Storage SDK",
+            "Sync SDK",
             "WASM CI"
         ]
     );
@@ -116,9 +116,9 @@ fn each_product_has_its_own_accent() {
         [
             ("workspace", "green"),
             ("ui", "blue"),
-            ("storage-server", "pink"),
-            ("storage-sdk", "red"),
-            ("wasm-ci", "violet"),
+            ("storage", "pink"),
+            ("sdk", "red"),
+            ("ci", "violet"),
         ]
     );
 }
@@ -732,7 +732,7 @@ fn the_old_addresses_forward_to_pages_of_the_map() {
         .iter()
         .map(|r| (r.from.as_str(), r.to.as_str()))
         .collect();
-    assert_eq!(forwards, [("/os", "/storage-server"), ("/ws", "/")]);
+    assert_eq!(forwards, [("/ws", "/")]);
 }
 
 #[test]

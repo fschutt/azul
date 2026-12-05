@@ -2364,7 +2364,7 @@ fn main() -> anyhow::Result<()> {
             ) {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
-            // The old addresses (/os, /ws) forward to their new homes.
+            // The old address /ws forwards to its new home.
             for redirect in &site_map.redirects {
                 docgen::write_page_clean_url(
                     &root_dir,

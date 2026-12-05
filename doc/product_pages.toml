@@ -7,7 +7,7 @@
 # hardware numbers and internal names.
 
 [[page]]
-product = "wasm-ci"
+product = "ci"
 
 [[page.feature]]
 name = "Your own devices first"
@@ -46,7 +46,7 @@ status = "planned"
 
 # The content of the next two pages is written elsewhere. Until it lands, they show the title.
 [[page]]
-product = "storage-server"
+product = "storage"
 
 [[page]]
-product = "storage-sdk"
+product = "sdk"
