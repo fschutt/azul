@@ -108,6 +108,7 @@ mod ui_location;
 mod ui_main;
 mod ui_open;
 mod ui_options;
+mod ui_phone_home;
 mod ui_preview;
 mod ui_sheet;
 mod ui_share;

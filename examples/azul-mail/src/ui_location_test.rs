@@ -34,3 +34,9 @@ fn a_window_with_no_mailbox_is_azmail() {
     let calendar = place_of(2, "Contacts", None, None);
     assert_eq!(calendar.name, "Contacts");
 }
+
+#[test]
+fn the_context_line_is_the_mailbox_then_the_folder() {
+    assert_eq!(context_line(Some("ada@example.org"), "Inbox"), "ada@example.org / Inbox");
+    assert_eq!(context_line(None, "AzMail"), "AzMail");
+}

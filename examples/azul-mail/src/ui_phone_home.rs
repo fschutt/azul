@@ -1,0 +1,171 @@
+//! A phone's Home tab: tiny rows instead of the Outlook ribbon, and no footer under the list.
+//!
+//! ```text
+//! +------------------------------------+------+
+//! | ada@example.org / Inbox            |[Re]  |  a small line for the context
+//! | Offer for Q4                  [pen]|  [Fw]|  one big line: the open message's subject
+//! | [ Search Inbox ........... ]       |[Ar]  |  (the folder's name while none is open),
+//! +------------------------------------+[De]--+  the pen writes a new message
+//! ```
+//!
+//! At the right the four commands used most, two over two: Reply, Forward, Archive, Delete. At the
+//! bottom of the band the search of the folder. The sync and the unread mail are the rail's status
+//! slot, so nothing stands under the list that says them again; what the last command had to say
+//! ([`notice`]) is one quiet line over the list while it holds.
+//!
+//! The band is the tab's location block (`RibbonTab::with_location`), so it is as tall as every
+//! tab's band and the chevron folds it away with the others.
+
+use azul::{
+    callbacks::{TextInputOnTextInputCallbackType, ToolbarOnEventCallbackType},
+    prelude::*,
+    str::String as AzString,
+    widgets::{OnTextInputReturn, TextInput, TextInputState, TextInputValid, Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
+};
+use azul_appkit::l10n::{label, t_args, Arg};
+
+use crate::{
+    ids, ui_location,
+    ui_main::{self, Action},
+    with_app, MailApp,
+};
+
+/// The ids of the tools, what a `ToolbarEvent` carries back.
+const TOOL_NEW: &str = "new";
+const TOOL_REPLY: &str = "reply";
+const TOOL_FORWARD: &str = "forward";
+const TOOL_ARCHIVE: &str = "archive";
+const TOOL_DELETE: &str = "delete";
+
+/// The command a tool runs; `None` for an id that is none of them.
+#[must_use]
+pub(crate) fn action_of(tool: &str) -> Option<Action> {
+    Some(match tool {
+        TOOL_NEW => Action::NewMail,
+        TOOL_REPLY => Action::Reply,
+        TOOL_FORWARD => Action::Forward,
+        TOOL_ARCHIVE => Action::Archive,
+        TOOL_DELETE => Action::Delete,
+        _ => return None,
+    })
+}
+
+/// What the big line says: the subject of the open message, else the name of the shown folder.
+#[must_use]
+pub(crate) fn big_line(subject: Option<&str>, folder: &str) -> String {
+    match subject.map(str::trim) {
+        Some(subject) if !subject.is_empty() => subject.to_string(),
+        _ => folder.to_string(),
+    }
+}
+
+/// The band: the context line, the big line with its pen, the search and the four commands.
+pub(crate) fn band(s: &MailApp, app: &RefAny) -> Dom {
+    let place = ui_location::context(s);
+    let folder = ui_location::folder_name(s);
+    let subject = s.open.as_ref().and_then(|o| o.view.as_ref()).map(|v| v.subject.as_str());
+    let big = big_line(subject, &folder);
+
+    let context = Dom::create_span_with_text(place).with_css(
+        "font-family: monospace; font-size: 0.6875rem; color: system:secondary-text; white-space: nowrap; \
+         overflow: hidden; text-overflow: ellipsis; min-height: 1rem;",
+    );
+    let line = Dom::create_span_with_text(big).with_css(
+        "flex-grow: 1; min-width: 0px; font-size: 1.125rem; font-weight: bold; white-space: nowrap; \
+         overflow: hidden; text-overflow: ellipsis;",
+    );
+    let pen = Toolbar::create(label("azmail-cmd-new-mail"))
+        .with_item(ToolbarItem::create_button(
+            AzString::from(TOOL_NEW),
+            label("azmail-cmd-new-mail"),
+            AzString::from("edit"),
+        ))
+        .with_on_event(app.clone(), on_tool as ToolbarOnEventCallbackType)
+        .dom();
+    let title = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; min-width: 0px;")
+        .with_child(line)
+        .with_child(pen);
+    let search = TextInput::create_search()
+        .with_text(s.search.as_str())
+        .with_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
+        .with_on_text_input(app.clone(), on_search as TextInputOnTextInputCallbackType)
+        .dom()
+        .with_id(ids::SEARCH);
+    let left = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; justify-content: space-between; flex-grow: 1; min-width: 0px;")
+        .with_child(context)
+        .with_child(title)
+        .with_child(search);
+    Dom::create_div()
+        .with_css(
+            "display: flex; flex-direction: row; align-items: center; width: 100%; height: 100%; min-height: 0px; \
+             box-sizing: border-box; padding: 4px 4px 4px 12px; gap: 8px;",
+        )
+        .with_child(left)
+        .with_child(grid(app))
+}
+
+/// The four commands, two over two: each row one toolbar of two tools, so the tools of a row are
+/// as tall as each other.
+fn grid(app: &RefAny) -> Dom {
+    let tools = |first: (&str, &str, &str), second: (&str, &str, &str)| {
+        let item = |(id, name, icon): (&str, &str, &str)| {
+            ToolbarItem::create_button(AzString::from(id), label(name), AzString::from(icon))
+        };
+        Toolbar::create(label("azmail-phone-commands"))
+            .with_item(item(first))
+            .with_item(item(second))
+            .with_on_event(app.clone(), on_tool as ToolbarOnEventCallbackType)
+            .dom()
+    };
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-shrink: 0; justify-content: center;")
+        .with_child(tools(
+            (TOOL_REPLY, "azmail-cmd-reply", "reply"),
+            (TOOL_FORWARD, "azmail-cmd-forward", "forward"),
+        ))
+        .with_child(tools(
+            (TOOL_ARCHIVE, "azmail-cmd-archive", "archive"),
+            (TOOL_DELETE, "azmail-cmd-delete", "delete"),
+        ))
+}
+
+/// What the last command had to say, as one quiet line over the list: `None` while it has nothing.
+pub(crate) fn notice(s: &MailApp) -> Option<Dom> {
+    (!s.notice.is_empty()).then(|| {
+        Dom::create_span_with_text(s.notice.as_str())
+            .with_css("padding: 4px 12px; font-size: 0.75rem; color: system:secondary-text; flex-shrink: 0;")
+    })
+}
+
+/// A tool of the band: the command runs on the open message.
+extern "C" fn on_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEvent) -> Update {
+    if event.kind != ToolbarEventKind::Activate {
+        return Update::DoNothing;
+    }
+    match action_of(event.id.as_str()) {
+        Some(action) => ui_main::run_action(&mut data, &mut info, action),
+        None => Update::DoNothing,
+    }
+}
+
+/// The search field changed: the folder's list is searched, from its top.
+extern "C" fn on_search(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let update = with_app(&mut data, |s, _| {
+        s.search = state.get_text().as_str().to_string();
+        s.first_row = 0;
+        s.selection = azul::widgets::ListSelection::create();
+        s.rebuild_view();
+        Update::RefreshDom
+    })
+    .unwrap_or(Update::DoNothing);
+    OnTextInputReturn {
+        update,
+        valid: TextInputValid::Yes,
+    }
+}
+
+#[cfg(test)]
+#[path = "ui_phone_home_test.rs"]
+mod ui_phone_home_test;

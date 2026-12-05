@@ -64,6 +64,29 @@ fn place(s: &MailApp) -> Place {
     )
 }
 
+/// The mailbox and the folder as one line, "ada@example.org / Inbox"; the name alone without a
+/// mailbox.
+#[must_use]
+pub(crate) fn context_line(mailbox: Option<&str>, name: &str) -> String {
+    match mailbox {
+        Some(mailbox) => format!("{mailbox} / {name}"),
+        None => name.to_string(),
+    }
+}
+
+/// The window's place as one line (the phone's Home band).
+#[must_use]
+pub(crate) fn context(s: &MailApp) -> String {
+    let place = place(s);
+    context_line(place.mailbox.as_ref().map(|(_, name)| name.as_str()), &place.name)
+}
+
+/// The name of the folder (or the module) the window shows.
+#[must_use]
+pub(crate) fn folder_name(s: &MailApp) -> String {
+    place(s).name
+}
+
 /// The location block of the File tab.
 pub(crate) fn location(s: &MailApp, app: &RefAny) -> Dom {
     let place = place(s);

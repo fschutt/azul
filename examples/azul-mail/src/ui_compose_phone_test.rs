@@ -9,6 +9,7 @@ fn every_tool_of_the_two_bars_stands_for_one_action() {
         (TOOL_ATTACH, ComposeAction::AttachFile),
         (TOOL_SAVE, ComposeAction::Save),
         (TOOL_DISCARD, ComposeAction::Discard),
+        (TOOL_SEND, ComposeAction::Send),
         (TOOL_BOLD, ComposeAction::Bold),
         (TOOL_ITALIC, ComposeAction::Italic),
         (TOOL_UNDERLINE, ComposeAction::Underline),
@@ -25,7 +26,7 @@ fn every_tool_of_the_two_bars_stands_for_one_action() {
 #[test]
 fn an_id_that_is_no_tool_does_nothing() {
     assert_eq!(action_of(""), None);
-    assert_eq!(action_of("send"), None, "Send is a button of its own, not a tool");
+    assert_eq!(action_of("Send"), None, "ids are case sensitive");
     assert_eq!(action_of("Bold"), None, "ids are case sensitive");
 }
 
@@ -36,6 +37,7 @@ fn the_tool_ids_are_all_different() {
         TOOL_ATTACH,
         TOOL_SAVE,
         TOOL_DISCARD,
+        TOOL_SEND,
         TOOL_BOLD,
         TOOL_ITALIC,
         TOOL_UNDERLINE,

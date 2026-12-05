@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! +----------------------------------+
-//! | <-            [+] [S] [x]  [Send] |  Close, then Attach, Save draft, Discard, and Send
+//! | <-               [+] [S] [x] [>]  |  Close, then Attach, Save draft, Discard and Send
 //! | info bar (no account, Azlin)     |
 //! | To       [ token field      ] [v]|  [v] shows Cc and Bcc
 //! | Cc       [ token field          ]|
@@ -18,23 +18,21 @@
 //!
 //! There is no title bar and no ribbon: the subject is the title, and the system's BACK (or the
 //! arrow) is the window's close request, which asks "Save changes?" when the mail was edited.
-//! Every tool is one `Toolbar` tool of at least 48 px, named for a screen reader; Send is the one
-//! button with its word, as on the desktop (`#__azmail_compose_send`). What a tool does is the
-//! desktop window's own action (`ComposeAction`), so there is one place that sends, saves and
-//! formats.
+//! Every tool is one `Toolbar` tool, so the tools of a row are as tall as each other and each is
+//! named for a screen reader. What a tool does is the desktop window's own action
+//! (`ComposeAction`), so there is one place that sends, saves and formats.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, ToolbarOnEventCallbackType},
+    callbacks::ToolbarOnEventCallbackType,
     prelude::*,
     str::String as AzString,
-    widgets::{Button, ButtonType, RichBlockKind, RichFormat, Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
+    widgets::{RichBlockKind, RichFormat, Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
 };
 use azul_appkit::l10n::label;
 
 use super::{
-    action_ref, address_input, attachments_row, azlin_bar, compose_ref, editor_dom, field_input, link_bar, local_bar,
-    on_compose_action, run_compose_action, status_bar, target_of, with_compose, Compose, ComposeAction, ComposeField,
-    ComposeStatus,
+    address_input, attachments_row, azlin_bar, compose_ref, editor_dom, field_input, link_bar, local_bar,
+    run_compose_action, status_bar, target_of, with_compose, Compose, ComposeAction, ComposeField, ComposeStatus,
 };
 use crate::ids;
 
@@ -46,6 +44,7 @@ const TOOL_BACK: &str = "back";
 const TOOL_ATTACH: &str = "attach";
 const TOOL_SAVE: &str = "save";
 const TOOL_DISCARD: &str = "discard";
+const TOOL_SEND: &str = "send";
 const TOOL_BOLD: &str = "bold";
 const TOOL_ITALIC: &str = "italic";
 const TOOL_UNDERLINE: &str = "underline";
@@ -62,6 +61,7 @@ pub(crate) fn action_of(tool: &str) -> Option<ComposeAction> {
         TOOL_ATTACH => ComposeAction::AttachFile,
         TOOL_SAVE => ComposeAction::Save,
         TOOL_DISCARD => ComposeAction::Discard,
+        TOOL_SEND => ComposeAction::Send,
         TOOL_BOLD => ComposeAction::Bold,
         TOOL_ITALIC => ComposeAction::Italic,
         TOOL_UNDERLINE => ComposeAction::Underline,
@@ -107,8 +107,14 @@ pub(crate) fn column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
     column
 }
 
-/// Close at the left, Attach, Save draft and Discard at the right, then the Send button.
+/// Close at the left; Attach, Save draft, Discard and Send at the right (Send never goes into the
+/// "more" menu).
 fn top_tools(c: &Compose, app: &RefAny) -> Dom {
+    let send_label = match &c.status {
+        ComposeStatus::Sending => "azmail-compose-sending",
+        ComposeStatus::Queued(_) => "azmail-compose-queued",
+        _ => "azmail-compose-send",
+    };
     let items = vec![
         ToolbarItem::create_button(AzString::from(TOOL_BACK), label("azmail-compose-close"), AzString::from("arrow_back")),
         ToolbarItem::create_spacer(),
@@ -127,34 +133,18 @@ fn top_tools(c: &Compose, app: &RefAny) -> Dom {
             label("azmail-compose-discard"),
             AzString::from("delete"),
         ),
+        ToolbarItem::create_button(AzString::from(TOOL_SEND), label(send_label), AzString::from("send"))
+            .with_never_overflow(true),
     ];
     let toolbar = c
         .fit_top
         .apply(Toolbar::create(label("azmail-compose-tools")).with_items(items))
         .with_on_event(compose_ref(app, c.id), on_top_tool as ToolbarOnEventCallbackType)
         .dom()
-        .with_id(ids::COMPOSE_TOOLS)
-        .with_css("flex-grow: 1; min-width: 0px;");
-    let send_label = match &c.status {
-        ComposeStatus::Sending => "azmail-compose-sending",
-        ComposeStatus::Queued(_) => "azmail-compose-queued",
-        _ => "azmail-compose-send",
-    };
-    let send = Button::with_type(label(send_label), ButtonType::Primary)
-        .with_on_click(
-            action_ref(app, c.id, ComposeAction::Send),
-            on_compose_action as ButtonOnClickCallbackType,
-        )
-        .dom()
-        .with_id(ids::COMPOSE_SEND)
-        .with_css("flex-shrink: 0; min-height: 40px; margin: 0px 8px;");
+        .with_id(ids::COMPOSE_TOOLS);
     Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; min-width: 0px; \
-             padding: 0px 4px; border-bottom: 1px solid system:separator;",
-        )
+        .with_css("flex-shrink: 0; min-width: 0px; padding: 0px 4px; border-bottom: 1px solid system:separator;")
         .with_child(toolbar)
-        .with_child(send)
 }
 
 /// The formatting of the text at the caret: Bold, Italic, Underline, Bullets, Numbering, Link.

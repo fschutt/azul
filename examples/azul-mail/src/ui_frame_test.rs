@@ -70,12 +70,6 @@ fn choosing_a_folder_closes_a_phones_drawer_and_nothing_else() {
 }
 
 #[test]
-fn a_phone_starts_on_the_location_and_a_desktop_on_home() {
-    assert_eq!(start_tab(true), 0, "File is the location");
-    assert_eq!(start_tab(false), 1, "Home has the commands");
-}
-
-#[test]
 fn the_todo_bar_needs_a_wide_window_the_mail_and_its_switch() {
     assert!(shows_todo(true, 0, false, 1280.0), "a desktop window");
     assert!(!shows_todo(false, 0, false, 1280.0), "switched off");

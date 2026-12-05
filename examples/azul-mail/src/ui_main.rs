@@ -32,8 +32,7 @@ use azul::{
         ModalOnCloseCallbackType, SummaryListOnEventCallbackType,
         ResumeCallbackType, RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType,
         SliderOnValueChangeCallbackType,
-        StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType, ToDoBarOnEventCallbackType,
-        WriteBackCallbackType,
+        StandardDialogOnEventCallbackType, ToDoBarOnEventCallbackType, WriteBackCallbackType,
     },
     dom::VirtualKeyCode,
     error::ResultRawImageDecodeImageError,
@@ -52,8 +51,7 @@ use azul::{
         Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonGallery,
         RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
         StatusBar, SliderState, StatusBarSegment, StatusBarSync, StatusBarSyncKind, StatusBarZoom,
-        OnTextInputReturn, TabStyle, TextInput, TextInputState, TextInputValid, ToDoBar, ToDoBarEvent,
-        ToDoBarEventKind, ToDoTask,
+        SummaryListMark, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
     },
 };
 
@@ -147,6 +145,9 @@ const LIST_WINDOW: usize = 200;
 /// mailbox of thousands stands and name the row at the top edge exactly. 64 holds a row's two lines
 /// and its padding in both themes at every text scale.
 const ROW_HEIGHT: usize = 64;
+/// A phone's rows are denser: two lines in 44 pt, a finger's size, with the strip 20 pt.
+const ROW_HEIGHT_PHONE: usize = 44;
+const GROUP_HEIGHT_PHONE: usize = 20;
 /// A date group's strip height in the list, px at text scale 1.0 (1.5 rem).
 const GROUP_HEIGHT: usize = 24;
 
@@ -194,9 +195,7 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
         let s = &mut *s;
         s.phone = ui_frame::phone_of(s.form);
         let rail = s.nav_collapsed || ui_frame::touch_platform();
-        if ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, rail) {
-            s.ribbon_tab = ui_frame::start_tab(s.phone);
-        }
+        ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, rail);
     }
     let Some(guard) = data.downcast_ref::<MailApp>() else {
         return Dom::create_body();
@@ -1389,6 +1388,15 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
             RibbonGroup::create(label("azmail-group-message"))
                 .with_item(toggle("notes", "azmail-cmd-plain-text", Action::PlainText, s.plain_text)),
         );
+    // A phone's Home is tiny rows, not the Outlook ribbon (`ui_phone_home`): the context, one big line,
+    // the four commands used most and the search; the band is as tall as every tab's.
+    let home = if strip.phone {
+        RibbonTab::create(label("azmail-tab-home"))
+            .with_icon("home")
+            .with_location(crate::ui_phone_home::band(s, app))
+    } else {
+        home
+    };
     let phone = strip.phone;
     // The options every heavy app sets (the kit's `dress_ribbon`): the tab row is the window's title bar,
     // icon squares on a phone and words on a desktop, a button shows its words OR its icon (the label is
@@ -1475,8 +1483,10 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
 // ==== The status bar ====
 
 pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
+    // A phone has no status bar and no footer: the sync and the unread mail are the rail's status slot,
+    // the search is in the Home band (`ui_phone_home`).
     if phone {
-        return phone_footer(s, app);
+        return Dom::create_div();
     }
     let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
     let mut segments = Vec::new();
@@ -1502,59 +1512,12 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         on_action as ButtonOnClickCallbackType,
     ));
     // Outlook's zoom at the right end: the reading pane's, `-` / `+` by ten, the slider over the
-    // buttons' whole range. A phone has another footer (`phone_footer`); its zoom is the View tab's.
+    // buttons' whole range.
     let zoom = StatusBarZoom::create(s.zoom, ZOOM_MIN, ZOOM_MAX)
         .with_on_zoom_out(action_ref(app, Action::ZoomOut), on_action as ButtonOnClickCallbackType)
         .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
         .with_on_slider_change(app.clone(), on_zoom_slider as SliderOnValueChangeCallbackType);
     bar.with_zoom(zoom).dom()
-}
-
-/// The phone's footer, the wireframe's command line: the search of the shown folder, with how
-/// many messages it lists at its right, and over it - only while there is one - the notice the last
-/// command left (what a status bar's segment said on a desktop). The sync and the unread mail are
-/// the rail's status slot; the list has no search row of its own on a phone.
-fn phone_footer(s: &MailApp, app: &RefAny) -> Dom {
-    let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-module-mail"));
-    let field = TextInput::create_search()
-        .with_text(s.search.as_str())
-        .with_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
-        .with_on_text_input(app.clone(), on_footer_search as TextInputOnTextInputCallbackType)
-        .dom()
-        .with_id(ids::SEARCH)
-        .with_css("flex-grow: 1; min-width: 0px;");
-    let count = Dom::create_span_with_text(t_args("azmail-status-items", &[("count", Arg::from(s.view.len()))]))
-        .with_css("flex-shrink: 0; margin-left: 8px; font-size: 0.75rem; color: system:secondary-text; white-space: nowrap;");
-    let mut footer = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 0px;");
-    if !s.notice.is_empty() {
-        footer.add_child(
-            Dom::create_span_with_text(s.notice.as_str())
-                .with_css("padding: 4px 12px 0px 12px; font-size: 0.75rem; color: system:secondary-text;"),
-        );
-    }
-    footer.with_child(
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: row; align-items: center; min-width: 0px; padding: 4px 12px;")
-            .with_child(field)
-            .with_child(count),
-    )
-}
-
-/// The footer's search field changed: the folder's list is searched, from its top.
-extern "C" fn on_footer_search(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let update = with_app(&mut data, |s, _| {
-        s.search = state.get_text().as_str().to_string();
-        s.first_row = 0;
-        s.selection = azul::widgets::ListSelection::create();
-        s.rebuild_view();
-        Update::RefreshDom
-    })
-    .unwrap_or(Update::DoNothing);
-    OnTextInputReturn {
-        update,
-        valid: TextInputValid::Yes,
-    }
 }
 
 /// The status bar's sync line: a running Send / Receive's step, else what the last one came
@@ -1773,6 +1736,7 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                 let read = s.flags.is_read(entry);
                 let icon = match role {
                     _ if outbox => "outbox",
+                    _ if s.phone && s.flags.is_flagged(entry) => "flag",
                     Role::Drafts => "drafts",
                     Role::Sent => "send",
                     _ if read => "drafts",
@@ -1802,8 +1766,10 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
     let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-module-mail"));
     SummaryList::create(rows)
         .with_window(first, total)
-        .with_row_height(ROW_HEIGHT)
-        .with_group_height(GROUP_HEIGHT)
+        .with_row_height(if s.phone { ROW_HEIGHT_PHONE } else { ROW_HEIGHT })
+        .with_group_height(if s.phone { GROUP_HEIGHT_PHONE } else { GROUP_HEIGHT })
+        // a phone's row has no boxed flag button: a flagged message wears the flag as its icon
+        .with_mark(if s.phone { SummaryListMark::None } else { SummaryListMark::Flag })
         .with_group_slots(crate::nav::group_slots(&s.rows))
         .with_fixed_heights(true)
         // a phone's search is the footer's field, its order a command of the View tab

@@ -111,7 +111,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Items: 1"
+        "text": "Garden plan for October"
       },
       {
         "op": "assert_response",
@@ -145,7 +145,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Items: 16"
+        "text": "Offer for Q4"
       },
       {
         "op": "assert_response",

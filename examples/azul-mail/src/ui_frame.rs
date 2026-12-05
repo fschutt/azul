@@ -10,7 +10,7 @@
 //! |bar | date groups)         | itself     |      |i+------------------------+
 //! |    |                      | (?) banner |      |l| Preview (bottom pane)  |
 //! |    +----------------------+------------+      +-+------------------------+
-//! |    | status bar: items, unread, sync   |      | search of the folder     |
+//! |    | status bar: items, unread, sync   |      | (no footer)              |
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
@@ -24,9 +24,9 @@
 //!   (headers, attachments and the people are behind (?) buttons, held-back pictures are the
 //!   banner), docked at the right of the list, on a phone as a bottom pane that follows the
 //!   message at the TOP EDGE of the list while it scrolls.
-//! - The footer is the status bar on a desktop and the search of the folder on a phone (the
-//!   wireframe's command line, `ui_main::phone_footer`). A phone's quick-action sheet
-//!   (`ui_sheet`) lies over it all.
+//! - The footer is the status bar on a desktop; a phone has none (the sync and the unread mail are
+//!   the rail's status slot, the search is in the Home band, `ui_phone_home`). A phone's
+//!   quick-action sheet (`ui_sheet`) lies over it all.
 //! - File's old pages (Info, Print, Help, Options, Exit) are the backstage: `...` of the location
 //!   opens it under the tab strip ([`backstage_frame`]).
 
@@ -41,7 +41,7 @@ use azul_appkit::{
     shell::{self, Shell, Strip},
 };
 
-use crate::{ids, ui_backstage, ui_main, ui_preview, ui_sheet, ui_sidebar, MailApp};
+use crate::{ids, ui_backstage, ui_main, ui_phone_home, ui_preview, ui_sheet, ui_sidebar, MailApp};
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's
 /// (`desktop`) whatever the window is: what the scenarios and the pictures of a desktop window
@@ -152,18 +152,6 @@ pub(crate) fn follow_form(
     true
 }
 
-/// The tab the window shows when it is decided for a form: a phone starts on File, which is the
-/// location (the band with the mailbox and the folder, as the wireframe has it and AzDrive
-/// starts), a desktop on Home, where the ribbon's commands are.
-#[must_use]
-pub(crate) const fn start_tab(phone: bool) -> usize {
-    if phone {
-        0
-    } else {
-        1
-    }
-}
-
 /// The main window's DOM below the body element: the frame of the mail view, or File's backstage
 /// under the tab strip; the About box over either.
 pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
@@ -218,6 +206,10 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;");
     if let Some(bar) = ui_main::ban_bar(s) {
         body.add_child(bar);
+    }
+    // a phone has no status bar: what the last command had to say is one quiet line over the list
+    if let Some(line) = phone.then(|| ui_phone_home::notice(s)).flatten() {
+        body.add_child(line);
     }
     body.add_child(list);
 

@@ -1,0 +1,1375 @@
+[
+  {
+    "name": "azmail_phone_pixel8_the_window_has_the_frame_of_the_wireframe",
+    "description": "Pixel 8 preset, no AZMAIL_FORM: the engine's rule makes it a phone. The rail, one chevron, five icon pills, the Home band of tiny rows with the search in it, the list in rows of 44 pt without its search row or flag buttons, the bottom pane and no footer.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame-phone"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-rail",
+        "property": "width",
+        "expected": 18.0,
+        "tolerance": 0.6
+      },
+      {
+        "op": "assert_node_count",
+        "selector": ".__azul-tab-content-toggle",
+        "expected": 1
+      },
+      {
+        "op": "assert_node_count",
+        "selector": ".__azul-native-tabs-icon-pill",
+        "expected": 5
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_search"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-bottom"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-preview-right"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-summary-list-toolbar"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-summary-list-sort"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Items:"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "ada@example.org / Inbox"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Today"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Yesterday"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Offer for Q4"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row",
+        "property": "height",
+        "expected": 44.0,
+        "tolerance": 1.0
+      },
+      {
+        "op": "print",
+        "text": "SHOT a phone starts on Home: the context, the big line, four commands, the search; the list; the pane; no footer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_every_tab_has_one_band_height_and_the_chevron_folds_it",
+    "description": "The five pills, the band under each of them as high as the others, the one chevron.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "x": 60,
+        "y": 70
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "print",
+        "text": "SHOT tab 0, File: the band is as high as the other tabs' bands"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 108,
+        "y": 70
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "print",
+        "text": "SHOT tab 1, Home: the band is as high as the other tabs' bands"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 156,
+        "y": 70
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "print",
+        "text": "SHOT tab 2, Send / Receive: the band is as high as the other tabs' bands"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 204,
+        "y": 70
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "print",
+        "text": "SHOT tab 3, Folder: the band is as high as the other tabs' bands"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 252,
+        "y": 70
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "print",
+        "text": "SHOT tab 4, View: the band is as high as the other tabs' bands"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the chevron folded the band: the list has the room"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":false"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_a_swipe_on_the_band_flips_the_tab",
+    "description": "A vertical swipe on the tab's content, not on the pills, moves to the next tab.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "x": 108,
+        "y": 70
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "touch_start",
+        "id": 0,
+        "x": 200.0,
+        "y": 170.0
+      },
+      {
+        "op": "tick_ms",
+        "ms": 40
+      },
+      {
+        "op": "touch_move",
+        "id": 0,
+        "x": 200.0,
+        "y": 150.0
+      },
+      {
+        "op": "tick_ms",
+        "ms": 40
+      },
+      {
+        "op": "touch_move",
+        "id": 0,
+        "x": 200.0,
+        "y": 125.0
+      },
+      {
+        "op": "tick_ms",
+        "ms": 40
+      },
+      {
+        "op": "touch_move",
+        "id": 0,
+        "x": 200.0,
+        "y": 100.0
+      },
+      {
+        "op": "tick_ms",
+        "ms": 300
+      },
+      {
+        "op": "touch_end",
+        "id": 0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "tick_ms",
+        "ms": 400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Download"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a swipe up on the band moved to the next tab: Send / Receive"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_the_drawer_pushes_the_content_and_a_tap_beside_it_closes_it",
+    "description": "The toggle opens the drawer, it pushes the main view, a tap on what is left of the view closes it.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame-catcher"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "ada@example.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Inbox"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Drafts"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the drawer: mailboxes, folders and counts; it pushes the content aside"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "x": 400,
+        "y": 500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-app-frame-catcher"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_a_tap_shows_the_message_in_the_bottom_pane",
+    "description": "A tap on a row opens the message in the pane; a tap on the grip raises it.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "text": "Offer for Q4"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-bottom"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-grip"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "the press slot today"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a message tapped: the message itself in the bottom pane, its details behind (?)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-preview-grip"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT a tap on the grip raises the pane"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_a_long_press_opens_the_sheet_and_escape_closes_it",
+    "description": "A long press on a row: the sheet; BACK closes it.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "mouse_move",
+        "x": 200,
+        "y": 246
+      },
+      {
+        "op": "long_press",
+        "x": 200,
+        "y": 246,
+        "duration_ms": 600
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-action-sheet"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Reply all"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Delete"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a long press on a row opens the sheet; Delete is last and in red"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-action-sheet"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_the_pane_follows_the_row_at_the_top_edge",
+    "description": "After a wheel scroll the selection and the Preview are the row at the top edge.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "text": "Offer for Q4"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": -172
+      },
+      {
+        "op": "tick_ms",
+        "ms": 250
+      },
+      {
+        "op": "tick_ms",
+        "ms": 250
+      },
+      {
+        "op": "tick_ms",
+        "ms": 250
+      },
+      {
+        "op": "tick_ms",
+        "ms": 250
+      },
+      {
+        "op": "tick_ms",
+        "ms": 250
+      },
+      {
+        "op": "tick_ms",
+        "ms": 250
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "I would go for the matt paper"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the list scrolled: the message at the top edge is the one in the pane"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_dark",
+    "description": "The phone frame in dark mode.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT dark: the inbox"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Offer for Q4"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT dark: a message"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT dark: the drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_pixel8_text_scale_2_0",
+    "description": "The system text size doubled: the frame keeps its places.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "set_system_accessibility",
+        "text_scale": 2.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame-phone"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-rail",
+        "property": "width",
+        "expected": 18.0,
+        "tolerance": 0.6
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_search"
+      },
+      {
+        "op": "print",
+        "text": "SHOT text 2.0: the inbox"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Offer for Q4"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT text 2.0: a message"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "print",
+        "text": "SHOT text 2.0: the drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_system_accessibility",
+        "reset": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      }
+    ]
+  }
+]
