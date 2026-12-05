@@ -932,7 +932,7 @@ mod tests {
             let out = resample_rgba(&src, w, h);
             assert_eq!(out.len(), w as usize * h as usize * 4);
             for chunk in out.as_chunks::<4>().0 {
-                assert_eq!(chunk, px, "solid colour changed at {w}x{h}");
+                assert_eq!(*chunk, px, "solid colour changed at {w}x{h}");
             }
         }
     }
