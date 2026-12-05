@@ -340,6 +340,8 @@ pub enum Command {
     ExportPdf,
     ExportMarkdown,
     ExportWord,
+    /// Asks where to put a Word copy of the shown document (the system's save dialog).
+    SaveCopyWord,
     /// Exports open document `index` (the document's row of the sidebar: it is shown first, the pages are laid out for the shown one).
     ExportOf(usize, Export),
     /// Deletes the shown document's file (the document closes).

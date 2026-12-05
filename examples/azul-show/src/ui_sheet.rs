@@ -22,6 +22,7 @@ const COLLAB: usize = 2;
 const CLOSE: usize = 3;
 const EXPORT_PDF: usize = 4;
 const EXPORT_DECK: usize = 5;
+const EXPORT_PPTX: usize = 6;
 
 /// What a row of the sheet asks for deck `index`, whose collaboration is `collab` now.
 #[must_use]
@@ -31,6 +32,7 @@ pub(crate) fn command_of(tag: usize, index: usize, collab: bool) -> Option<Comma
         COLLAB => Some(Command::Collab(index, !collab)),
         EXPORT_PDF => Some(Command::ExportOf(index, Export::Pdf)),
         EXPORT_DECK => Some(Command::ExportOf(index, Export::Deck)),
+        EXPORT_PPTX => Some(Command::ExportOf(index, Export::Pptx)),
         CLOSE => Some(Command::CloseDeckAt(index)),
         _ => None,
     }
@@ -59,6 +61,7 @@ pub(crate) fn sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
         .with_item(ActionSheetItem::create(label("azshow-sheet-show"), "slideshow", SHOW))
         .with_item(ActionSheetItem::create(label(collab_key(d.collab)), "group_add", COLLAB))
         .with_item(ActionSheetItem::create(label("azshow-sheet-export-pdf"), "picture_as_pdf", EXPORT_PDF))
+        .with_item(ActionSheetItem::create(label("azshow-sheet-export-pptx"), "slideshow", EXPORT_PPTX))
         .with_item(ActionSheetItem::create(label("azshow-sheet-export-deck"), "file_download", EXPORT_DECK))
         .with_item(ActionSheetItem::create(label("azshow-sheet-close"), "close", CLOSE));
     Some(sheet.dom())

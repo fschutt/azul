@@ -17,6 +17,10 @@ publish = false
 # The package container. Deflate only, the same features IronCalc and azul-doc use (one zip in the lock file).
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 
+# Reads Word, Excel and PowerPoint files into a typed intermediate representation: MIT or Apache-2.0, on crates.io, bounded by limits (see the spike in
+# tools/office_io_spike for how it fared on 2 100 real files and 160 hostile ones).
+office_oxide = { version = "=0.1.17", default-features = false }
+
 [lib]
 name = "azoffice"
 path = "src/lib.rs"

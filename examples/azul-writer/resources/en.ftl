@@ -63,6 +63,7 @@ azwriter-export-what = A PDF keeps the A4 layout. Word and Markdown keep the tex
 azwriter-exports-go-to = Exports go to { $folder }
 azwriter-export-markdown = Export as Markdown
 azwriter-export-word = Export as Word
+azwriter-save-copy-word = Save a Word file...
 azwriter-word-failed = The Word file could not be made: { $why }
 azwriter-empty = No document is open
 azwriter-empty-what = Start a blank document, or open one from File.

@@ -32,6 +32,7 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
             id: format!("book-{tag}"),
             title: format!("Book {tag}"),
             dirty: tag % 2 == 1,
+            origin: None,
         },
         name_box: Some(format!("name{tag}")),
         renaming: Some((tag, format!("sheet{tag}"))),

@@ -63,6 +63,7 @@ azwriter-export-what = Ein PDF behält das A4-Layout. Word und Markdown behalten
 azwriter-exports-go-to = Exporte kommen nach { $folder }
 azwriter-export-markdown = Als Markdown exportieren
 azwriter-export-word = Als Word exportieren
+azwriter-save-copy-word = Word-Datei speichern...
 azwriter-word-failed = Das Word-Dokument konnte nicht erstellt werden: { $why }
 azwriter-empty = Kein Dokument ist geöffnet
 azwriter-empty-what = Beginne ein leeres Dokument, oder öffne eines über „Datei“.

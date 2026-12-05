@@ -160,6 +160,9 @@ pub enum Job {
     /// Writes the `.show` file of `deck` (`name` with its extension) to `show/exports/`: the deck's JSON and the pictures it uses,
     /// read from the deck's folder, so that the file is the whole deck.
     ExportDeck { name: String, deck: Box<Deck> },
+    /// Writes the `.pptx` file of `deck` (`name` with its extension) to `show/exports/`: the shapes, the notes, the pictures read from the
+    /// deck's folder.
+    ExportPptx { name: String, deck: Box<Deck> },
     /// Reads a `.show` file from outside the data tree as a deck of its own, with the id `id`
     /// (the file's own id may be one of a deck that is open already); the pictures inside the file are written to the new deck's folder.
     ImportDeck { path: PathBuf, id: String },
@@ -208,6 +211,21 @@ fn import_deck(drive: &dyn Drive, path: &Path, id: String) -> Result<LoadedDeck,
     }
     drive.put(&deck_key(&deck.id), deck.to_json().as_bytes()).map_err(why)?;
     Ok((Box::new(deck), pictures))
+}
+
+/// The deck as a `.pptx` file: its pictures read from the deck's folder, the deck mapped (`office::to_office`), the file written.
+///
+/// # Errors
+/// The words of the failure, English (a worker has no language).
+pub fn pptx_file(drive: &dyn Drive, deck: &Deck) -> Result<Vec<u8>, String> {
+    let mut pictures = std::collections::HashMap::new();
+    for key in media_of(deck) {
+        if let Ok(bytes) = drive.get(&media_key(&deck.id, &key)) {
+            pictures.insert(key, bytes);
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    azoffice::pptx::write(&crate::office::to_office(deck, now, &|key| pictures.get(key).cloned()))
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).
@@ -322,6 +340,10 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 show_file(drive, &deck, limits::MAX_FILE_PICTURE_BYTES)
                     .and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)),
             )
+        }
+        Job::ExportPptx { name, deck } => {
+            let key = export_key(&name);
+            Outcome::Exported(pptx_file(drive, &deck).and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)))
         }
         Job::PutMedia { deck, name, bytes } => {
             let media = format!("media/{name}");

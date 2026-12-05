@@ -405,6 +405,7 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
         Command::ExportPdf => export(st, info, &handle, Export::Pdf),
         Command::ExportMarkdown => export(st, info, &handle, Export::Markdown),
         Command::ExportWord => export(st, info, &handle, Export::Word),
+        Command::SaveCopyWord => save_copy_word(st, info, &handle),
         Command::ExportOf(index, kind) => {
             if matches!(switch_to(st, info, &handle, index), Update::DoNothing) {
                 return Update::DoNothing;
@@ -488,6 +489,37 @@ fn word_bytes(doc: &DocumentModel) -> Result<Vec<u8>, String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let word = crate::office::to_office(doc.doc(), &doc.title(), now, &|_| None);
     azoffice::docx::write(&word).map_err(|why| azul_appkit::l10n::t_args("azwriter-word-failed", &[("why", azul_appkit::l10n::Arg::from(why))]))
+}
+
+/// The MIME type of a Word document.
+const DOCX_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// The person answered the "Save a copy" dialog (a cancel says nothing).
+extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let Some(answer) = azul_appkit::share::copy_answer(result) else {
+        return Update::DoNothing;
+    };
+    let Some(mut st) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    st.notice = azul_appkit::share::copy_sentence(&answer);
+    Update::RefreshDom
+}
+
+/// File > Export > "Save a Word file...": the shown document as a Word file, where the person chooses.
+fn save_copy_word(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) -> Update {
+    sync_doc(st, info);
+    let Some(doc) = st.doc() else {
+        return Update::DoNothing;
+    };
+    match word_bytes(doc) {
+        Ok(bytes) => {
+            let name = format!("{}.docx", storage::safe_file_name(&doc.title()));
+            azul_appkit::share::save_copy(&name, DOCX_MIME, bytes, app.clone(), on_copy_saved);
+        }
+        Err(sentence) => st.notice = sentence,
+    }
+    Update::RefreshDom
 }
 
 /// Writes the shown document as PDF, Markdown or Word into the data

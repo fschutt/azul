@@ -231,6 +231,8 @@ pub struct DocInfo {
     pub title: String,
     /// Changed since the last save.
     pub dirty: bool,
+    /// The file it was opened from on a desktop, which a save writes back to ([`Sidecar::origin`]).
+    pub origin: Option<String>,
 }
 
 /// The snapshot the grid draws from, indexed: (row, column), 1-based, to
@@ -408,6 +410,7 @@ impl AppState {
                 id: id.clone(),
                 title: model::next_book_title(&[]),
                 dirty: false,
+                origin: None,
             },
             screen: Screen::Workbook,
             backstage_pane: 0,
@@ -747,6 +750,16 @@ fn failed(key: &str, why: &dyn std::fmt::Display) -> Text {
     Text::from(Phrase::new(key).arg("why", why.to_string()))
 }
 
+/// The file the workbook was opened from, written with the workbook's new version (nothing for a workbook made here).
+fn write_back(sidecar: &Sidecar, bytes: &[u8]) -> Result<(), Text> {
+    let Some(origin) = &sidecar.origin else {
+        return Ok(());
+    };
+    azul_storage::durable::replace(std::path::Path::new(origin), bytes, azul_storage::durable::Mode::Shared).map_err(|e| {
+        Text::from(Phrase::new("azsheets-write-origin-failed").arg("path", origin.clone()).arg("why", e.to_string()))
+    })
+}
+
 /// The post step of a reply.
 fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
     match post {
@@ -755,8 +768,9 @@ fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
             let bytes = reply.saved.as_ref()?;
             Some(
                 storage::save(&*drive, &id, bytes, &sidecar)
-                    .map(|()| id)
-                    .map_err(|e| failed("azsheets-save-failed", &e)),
+                    .map_err(|e| failed("azsheets-save-failed", &e))
+                    .and_then(|()| write_back(&sidecar, bytes))
+                    .map(|()| id),
             )
         }
         Post::Csv { drive, name } => {
@@ -1086,7 +1100,7 @@ enum Job {
     Load { drive: Arc<dyn Drive>, id: String },
     /// An `.xlsx` the user picked from anywhere on disk (outside the data
     /// tree: read once, saved into the tree like any workbook).
-    Import { path: PathBuf },
+    Import { path: PathBuf, in_place: bool },
     /// A CSV file the user picked from anywhere on disk: read, its delimiter found, turned into the table the engine pastes.
     ImportCsv { path: PathBuf },
     /// Bytes to `key` in the data tree (the PDF export).
@@ -1121,7 +1135,7 @@ fn run_job(job: Job) -> JobDone {
                 .map_err(|e| failed("azsheets-open-failed", &e))
                 .and_then(|(bytes, sidecar)| checked_xlsx(&bytes).map(|_| (id.clone(), bytes, sidecar, false, None))),
         ),
-        Job::Import { path } => JobDone::Loaded(
+        Job::Import { path, in_place } => JobDone::Loaded(
             std::fs::read(&path)
                 .map_err(|e| {
                     Text::from(
@@ -1135,7 +1149,10 @@ fn run_job(job: Job) -> JobDone {
                     let title = path
                         .file_stem()
                         .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
-                    Ok((storage::new_id(), bytes, Sidecar::titled(&title), true, Some(lost)))
+                    let mut sidecar = Sidecar::titled(&title);
+                    // a desktop's file is saved back to where it came from; a phone's is the system's working copy
+                    sidecar.origin = in_place.then(|| path.display().to_string());
+                    Ok((storage::new_id(), bytes, sidecar, true, Some(lost)))
                 }),
         ),
         Job::ImportCsv { path } => JobDone::LoadedCsv(
@@ -1285,6 +1302,7 @@ fn open_bytes(
             sidecar.title.clone()
         },
         dirty: imported,
+        origin: sidecar.origin.clone(),
     };
     said_opened(s);
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
@@ -1319,6 +1337,7 @@ fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String,
         id,
         title: title.clone(),
         dirty: true,
+        origin: None,
     };
     said_opened(s);
     s.sheet = 0;
@@ -1357,6 +1376,7 @@ fn sidecar_of(s: &AppState) -> Sidecar {
             i32::try_from(s.view.left_column).unwrap_or(0) + 1,
         ),
         modified: storage::now_secs(),
+        origin: s.doc.origin.clone(),
     }
 }
 
@@ -1417,13 +1437,18 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     s.screen = Screen::Workbook;
 }
 
+/// Whether a save writes the file the workbook was opened from: a desktop's own file, never a phone's working copy.
+const fn writes_back() -> bool {
+    cfg!(not(any(target_os = "android", target_os = "ios")))
+}
+
 /// The biggest `.xlsx` AzSheets reads to open it: the file is a zip of XML, which unpacks to many times its size.
 const OPEN_CAP_BYTES: u64 = 32 << 20;
 
 /// The ONE function of AzSheets for a file that comes from outside the data tree (the Open dialog's pick, the command line; the file
 /// the system hands to the app, when that API is on master): refused with a sentence above the cap, else read on a worker thread and
 /// saved into the tree like any workbook.
-fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: PathBuf) {
+fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: PathBuf, in_place: bool) {
     if let Some(sentence) = azul_appkit::share::open_refusal_at(&path, OPEN_CAP_BYTES) {
         s.message = sentence;
         return;
@@ -1433,7 +1458,7 @@ fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: 
     let job = if csv_tsv::is_csv(&path) {
         Job::ImportCsv { path }
     } else {
-        Job::Import { path }
+        Job::Import { path, in_place: in_place && writes_back() }
     };
     spawn_job(info, app, job);
 }
@@ -2452,6 +2477,9 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
                 "azsheets-save-pane",
                 &[("title", Arg::from(&s.doc.title)), ("file", Arg::from(format!("sheets/{}.xlsx", s.doc.id)))],
             )));
+            if let Some(origin) = &s.doc.origin {
+                pane.add_child(line(&t_args("azsheets-save-origin", &[("path", Arg::from(origin.as_str()))])));
+            }
             pane.add_child(button("azsheets-save", Action::Save));
         }
         "Save As" => {
@@ -3683,6 +3711,7 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
         id,
         title: title.clone(),
         dirty: sample,
+        origin: None,
     };
     s.sheet = 0;
     s.view = CellGridView::create();
@@ -3714,6 +3743,8 @@ extern "C" fn on_new_sample(mut data: RefAny, mut info: CallbackInfo) -> Update 
 extern "C" fn on_save_as(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| {
         s.rename_shown(&storage::new_id());
+        // the copy is a workbook of its own: a save does not write over the file the first one came from
+        s.doc.origin = None;
         s.doc.title = t_args("azsheets-copy-title", &[("title", Arg::from(&s.doc.title))]);
         save(info, app, s);
         s.screen = Screen::Workbook;
@@ -3763,7 +3794,7 @@ extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing; // cancelled
     };
     let path = PathBuf::from(path.as_string().as_str());
-    with_app(&mut data, &mut info, |info, app, s| open_external(info, app, s, path))
+    with_app(&mut data, &mut info, |info, app, s| open_external(info, app, s, path, true))
 }
 
 /// The shortcuts no widget takes (the grid has its own keys).
@@ -3861,7 +3892,7 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, move |info, app, s| {
         for file in arrived {
             match file {
-                azul_appkit::share::Arrived::File { path, .. } => open_external(info, app, s, path),
+                azul_appkit::share::Arrived::File { path, .. } => open_external(info, app, s, path, false),
                 azul_appkit::share::Arrived::Failed { sentence } => s.message = sentence,
             }
         }
@@ -3880,7 +3911,7 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         // what the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked
         info.set_open_handler(app.clone(), on_open);
         if let Some(path) = args.open.clone() {
-            open_external(info, app, s, path);
+            open_external(info, app, s, path, true);
         } else if args.sample() {
             new_workbook(info, app, s, true);
         } else {
