@@ -799,7 +799,7 @@ impl Backlog {
     fn try_add(&self, cap: usize) -> bool {
         use core::sync::atomic::Ordering;
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < cap).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < cap).then_some(n + 1))
             .is_ok()
     }
 
@@ -808,7 +808,7 @@ impl Backlog {
         use core::sync::atomic::Ordering;
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
     }
 
     /// How many chunks wait.

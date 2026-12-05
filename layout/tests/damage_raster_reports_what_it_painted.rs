@@ -86,7 +86,7 @@ fn paint(requested: &[LogicalRect]) -> (usize, usize, Vec<LogicalRect>) {
     let mut written_outside_reported = 0usize;
     let mut written_outside_requested = 0usize;
     for (i, px) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
-        if px == MARK {
+        if *px == MARK {
             continue;
         }
         let (x, y) = (i as u32 % w, i as u32 / w);

@@ -5890,12 +5890,9 @@ impl LayoutWindow {
         let mut path_rev: Vec<u32> = Vec::new();
         while cur != anc {
             path_rev.push(sibling_index(&hierarchy, cur));
-            {
-                let p = hierarchy
+            cur = hierarchy
                 .get(cur)
                 .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id)?;
-                cur = p
-            }
         }
         path_rev.reverse();
         Some(path_rev)
