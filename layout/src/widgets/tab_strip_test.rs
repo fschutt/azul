@@ -303,9 +303,10 @@ fn a_phones_strip_has_the_proportions_of_the_wireframe_not_its_pixels() {
     assert!((share(ICON_PILL_MAX, phone) - share(30.0, drawing)).abs() < 0.005, "the pill");
     // the pill and 7 px above and below it make the band
     assert!(near(ICON_PILL_MAX + 14.0, PHONE_ROW));
-    // a pill is never smaller than the touch target of a finger less 8
-    assert!(ICON_PILL_MIN >= 40.0 && ICON_PILL_MIN < ICON_PILL_MAX);
 }
+
+// a pill is never smaller than the touch target of a finger less 8: checked when this compiles
+const _: () = assert!(ICON_PILL_MIN >= 40.0 && ICON_PILL_MIN < ICON_PILL_MAX);
 
 #[test]
 fn six_icon_pills_on_a_pixel_8_stand_three_and_three_around_the_camera() {
