@@ -7,7 +7,8 @@
 # <slug>/screens.json per app. The site generator reads those files and nothing else.
 #
 # To give another app screenshots, add an [[app]] block here. Its package must be in scripts/demo_apps.toml
-# with e2e = true. `python3 scripts/site_screens.py check-data` tells what is missing.
+# and be built for linux, where the pictures are taken. `python3 scripts/site_screens.py check-data` tells what
+# is missing. The library of the job has the engine's E2E scripting, so the app needs no scripted build of its own.
 #
 # Texts: `name` and `alt` are the only words this file adds to the site. Keep them plain and short.
 # The content of the pictures is the sample content of the apps (`--sample`). It is fake: no real names,
@@ -16,14 +17,15 @@
 schema = 1
 
 # The window of a platform, in logical points. `scale` is the device pixels per point (1 or 2).
-# A phone window is made to look like a phone (`preset`): the apps then use their phone layout. The preset keeps
+# A phone window is the size of a current phone (390 x 844 points, the aspect of an iPhone, at 2x). It is made to
+# look like a phone (`preset`): the apps then use their phone layout. The preset keeps
 # the status bar and the gesture bar clear, and the engine leaves those two bands empty because the system draws
 # them. `crop_top` and `crop_bottom` cut them from the picture. They are the insets of the preset
 # (ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs); a test holds them to it.
 # `quality` is the lossy WebP quality; `max_bytes` is the budget of one picture.
 [platform.mobile]
-width = 412
-height = 915
+width = 390
+height = 844
 scale = 2
 preset = "pixel8"
 crop_top = 48

@@ -27,7 +27,7 @@ SMALL = textwrap.dedent("""
     schema = 1
     [platform.mobile]
     width = 40
-    height = 90
+    height = 88
     scale = 2
     preset = "pixel8"
     crop_top = 6
@@ -111,9 +111,9 @@ class Data(unittest.TestCase):
         self.assertEqual([s["id"] for s in scenes], ["mobile-1", "desktop-1", "desktop-2"])
         self.assertEqual([s["file"] for s in scenes], ["mobile-1.webp", "desktop-1.webp", "desktop-2.webp"])
         # the picture is the window without the bands of the preset
-        self.assertEqual((scenes[0]["window_width"], scenes[0]["window_height"]), (40, 90))
-        self.assertEqual((scenes[0]["width"], scenes[0]["height"]), (40, 80))
-        self.assertEqual((scenes[0]["pixel_width"], scenes[0]["pixel_height"]), (80, 160))
+        self.assertEqual((scenes[0]["window_width"], scenes[0]["window_height"]), (40, 88))
+        self.assertEqual((scenes[0]["width"], scenes[0]["height"]), (40, 78))
+        self.assertEqual((scenes[0]["pixel_width"], scenes[0]["pixel_height"]), (80, 156))
         self.assertEqual((scenes[1]["pixel_width"], scenes[1]["pixel_height"]), (120, 70))
 
     def assert_refused(self, text, message):
@@ -133,6 +133,15 @@ class Data(unittest.TestCase):
 
     def test_a_slug_is_lowercase_words(self):
         self.assert_refused(broken('slug = "docs"', 'slug = "Docs_1"'), "is not lowercase words")
+
+    def test_a_phone_that_is_taller_than_a_phone_is_refused(self):
+        self.assert_refused(broken("height = 88", "height = 200"), "a phone is 1.78 to 2.22")
+
+    def test_the_phone_of_the_repository_has_a_real_proportion(self):
+        mobile = ss.load()["platform"]["mobile"]
+        window = mobile["height"] / mobile["width"]
+        picture = (mobile["height"] - mobile["crop_top"] - mobile["crop_bottom"]) / mobile["width"]
+        self.assertTrue(ss.MOBILE_ASPECT[0] <= picture <= window <= ss.MOBILE_ASPECT[1], (picture, window))
 
     def test_a_preset_the_engine_does_not_know_is_refused(self):
         self.assert_refused(broken('preset = "pixel8"', 'preset = "pixel9"'), "preset is one of")
@@ -166,7 +175,7 @@ class Scenarios(unittest.TestCase):
         app = m["app"][0]
         steps = ss.scenario(m, app, app["scene"][0])[0]["steps"]
         self.assertEqual(steps[0], {"op": "set_display_preset", "preset": "pixel8"})
-        self.assertEqual(steps[1], {"op": "resize", "width": 40, "height": 90})
+        self.assertEqual(steps[1], {"op": "resize", "width": 40, "height": 88})
         self.assertEqual(steps[2], {"op": "dpi_changed", "dpi": 192})
         self.assertEqual(steps[-1], {"op": "take_screenshot"})
         self.assertEqual([s["op"] for s in steps].count("take_screenshot"), 1)
@@ -185,7 +194,7 @@ class Scenarios(unittest.TestCase):
     def test_the_command_line_names_the_window_and_the_look(self):
         m = small()
         app = m["app"][0]
-        self.assertEqual(ss.app_args(m, app, app["scene"][0]), ["--sample", "--size", "40x90", "--theme", "flora", "--mode", "light"])
+        self.assertEqual(ss.app_args(m, app, app["scene"][0]), ["--sample", "--size", "40x88", "--theme", "flora", "--mode", "light"])
         self.assertEqual(ss.app_args(m, app, app["scene"][2])[-2:], ["--screen", "normal"])
 
     def test_the_scenario_files_and_the_plan_are_written(self):
@@ -214,7 +223,7 @@ class Pictures(unittest.TestCase):
         img.save(folder / name)
 
     def put_all(self):
-        self.put("mobile-1", picture(80, 180))
+        self.put("mobile-1", picture(80, 176))
         self.put("desktop-1", picture(120, 70))
         self.put("desktop-2", picture(120, 70))
 
@@ -236,7 +245,7 @@ class Pictures(unittest.TestCase):
         self.assertEqual(code, 0, err)
         manifest = json.loads((self.out / "docs" / "screens.json").read_text())
         self.assertEqual([s["id"] for s in manifest["screens"]], ["mobile-1", "desktop-1", "desktop-2"])
-        self.assertEqual((manifest["screens"][0]["pixel_width"], manifest["screens"][0]["pixel_height"]), (80, 160))
+        self.assertEqual((manifest["screens"][0]["pixel_width"], manifest["screens"][0]["pixel_height"]), (80, 156))
         for s in manifest["screens"]:
             self.assertEqual(s["bytes"], (self.out / "docs" / s["file"]).stat().st_size)
             with Image.open(self.out / "docs" / s["file"]) as img:
@@ -246,10 +255,10 @@ class Pictures(unittest.TestCase):
 
     def test_a_picture_of_the_wrong_size_names_its_scene(self):
         self.put_all()
-        self.put("mobile-1", picture(40, 90), "shot-000.png")
+        self.put("mobile-1", picture(40, 88), "shot-000.png")
         code, _, err = self.pack()
         self.assertEqual(code, 1)
-        self.assertIn("docs mobile-1 (Document): the picture is 40x90 pixels, the window of the scene is 80x180", err)
+        self.assertIn("docs mobile-1 (Document): the picture is 40x88 pixels, the window of the scene is 80x176", err)
 
     def test_a_blank_picture_names_its_scene(self):
         self.put_all()
@@ -268,7 +277,7 @@ class Pictures(unittest.TestCase):
         self.assertIn("docs desktop-1 (Document): the picture is blank", err)
 
     def test_a_missing_picture_and_a_second_picture_name_their_scene(self):
-        self.put("mobile-1", picture(80, 180))
+        self.put("mobile-1", picture(80, 176))
         self.put("desktop-1", picture(120, 70))
         self.put("desktop-1", picture(120, 70), "shot-001.png")
         code, _, err = self.pack()
@@ -326,16 +335,16 @@ class Pictures(unittest.TestCase):
         self.assertIn("docs mobile-1 (Document): no picture", err)
 
     def test_the_bands_of_the_preset_are_cut_from_the_picture(self):
-        window = picture(80, 180)
+        window = picture(80, 176)
         draw = ImageDraw.Draw(window)
         draw.rectangle([0, 0, 79, 11], fill=(255, 0, 0))       # the status bar band: 6 points at 2x
-        draw.rectangle([0, 172, 79, 179], fill=(0, 0, 255))    # the gesture bar band: 4 points at 2x
+        draw.rectangle([0, 168, 79, 175], fill=(0, 0, 255))    # the gesture bar band: 4 points at 2x
         scene = self.m["app"][0]["scene"][0]
         cropped = ss.crop_bands(window, scene)
-        self.assertEqual(cropped.size, (80, 160))
+        self.assertEqual(cropped.size, (80, 156))
         self.assertNotIn((255, 0, 0), [cropped.getpixel((x, 0)) for x in range(80)])
-        self.assertNotIn((0, 0, 255), [cropped.getpixel((x, 159)) for x in range(80)])
-        self.assertIsNone(ss.crop_bands(picture(80, 160), scene))
+        self.assertNotIn((0, 0, 255), [cropped.getpixel((x, 155)) for x in range(80)])
+        self.assertIsNone(ss.crop_bands(picture(80, 156), scene))
 
     def test_the_contact_sheet_has_every_picture_of_an_app_in_a_row(self):
         self.put_all()

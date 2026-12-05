@@ -49,6 +49,8 @@ SCENE_TIMEOUT = 240
 # background, so the bar is low: some structure beyond the main colour is all it asks for.
 MIN_COLORS = 16
 MIN_STRUCTURE = 0.02
+# The height of a phone over its width, from the shortest to the tallest current one (16:9 and 20:9).
+MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The ops a scene must not use: the scenario ends with the one picture of the scene.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # Per-scene keys a scene may set.
@@ -92,6 +94,12 @@ def load(path=SCENES):
             errors.append("[platform.%s] crops the bands of a preset, and it has none" % p)
         if isinstance(spec.get("height"), int) and spec.get("crop_top", 0) + spec.get("crop_bottom", 0) >= spec["height"]:
             errors.append("[platform.%s] crops the whole window" % p)
+        elif p == "mobile" and all(isinstance(spec.get(k), int) for k in ("width", "height")):
+            # A phone picture has the proportion of a phone: from 16:9 to 20:9 (a current iPhone is 19.5:9), whole window or cropped.
+            for what, high in (("window", spec["height"]), ("picture", spec["height"] - spec.get("crop_top", 0) - spec.get("crop_bottom", 0))):
+                if not MOBILE_ASPECT[0] <= high / spec["width"] <= MOBILE_ASPECT[1]:
+                    errors.append("[platform.mobile] the %s is %d x %d points, %.2f tall for its width; a phone is %.2f to %.2f" % (
+                        what, spec["width"], high, high / spec["width"], MOBILE_ASPECT[0], MOBILE_ASPECT[1]))
     look = raw.get("look", {})
     if look.get("theme", "") == "" or look.get("mode") not in ("light", "dark"):
         errors.append("[look] needs a theme and a mode (light or dark)")
@@ -184,8 +192,6 @@ def check_data(m):
         entry = listed.get(app["package"])
         if entry is None:
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
-        elif not entry.get("e2e"):
-            errors.append("%s has no e2e = true in scripts/demo_apps.toml: the pictures need the scripted build" % app["package"])
         elif "linux" not in entry.get("platforms", []):
             errors.append("%s is not built for linux, where the pictures are taken" % app["package"])
     return errors
