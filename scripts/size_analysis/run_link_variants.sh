@@ -10,6 +10,7 @@ mkdir -p "$OUT"
 sudo apt-get update -qq || true
 sudo apt-get install -y -qq clang libgl1-mesa-dev libx11-dev libv4l-dev binutils >/dev/null 2>&1 || true
 
+chmod +x scripts/size_analysis/linkwrap.sh
 export CARGO_PROFILE_PROD_RELEASE_STRIP=none
 export LINK_STASH="$PWD/link-stash"
 start=$(date +%s)
