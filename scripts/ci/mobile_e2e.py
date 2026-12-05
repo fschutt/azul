@@ -726,12 +726,13 @@ def e2e_session(args):
             state["focus_note"] = str(e)[:80]
         return state
 
-    def find_named(name, role=None):
-        """The centre (device pixels) of the first node the ENGINE's accessibility tree names `name` (role optional), or None. Not uiautomator: it
-        waits for an idle app and finds nothing in one that redraws all the time."""
+    def find_named(name, role=None, min_y=None):
+        """The centre (device pixels) of the first node the ENGINE's accessibility tree names `name` (role optional; `min_y`: only below that line, so that
+        a tab pill of the same name in the strip is not the one), or None. Not uiautomator: it waits for an idle app and finds nothing in one that redraws all
+        the time."""
         for n in la.a11y_nodes(srv.op("get_accessibility_tree", timeout=90)):
             b = n.get("bounds")
-            if n.get("name") == name and b and (role is None or n.get("role") == role):
+            if n.get("name") == name and b and (role is None or n.get("role") == role) and (min_y is None or b[1] >= min_y):
                 return int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2)
         return None
 
@@ -1308,10 +1309,11 @@ def e2e_session(args):
         up = dev.ime_shown()
         device_shot(s, "notes-keyboard-up")
         s.check("a real tap into the page raises the soft keyboard", up, "the window system says " + ("shown" if up else "hidden"))
-        footer = srv.op("get_node_layout", selector="#__aznotes_footer", timeout=30)
+        # a phone has no standing status line: the page's own box is what ends where the keyboard begins
+        footer = srv.op("get_node_layout", selector=".__azul-native-app-frame-body", timeout=30)
         box = find_key(footer, "screen_rect") or find_key(footer, "rect")
         bottom = (box["y"] + box["height"]) if isinstance(box, dict) else None
-        s.check("the status line stands above the keyboard (the frame ends where the keyboard begins)",
+        s.check("the page stands above the keyboard (the frame ends where the keyboard begins)",
                 bottom is not None and bool(height0) and bottom < height0 * 0.75, f"its bottom is at {bottom} dp, the window is {height0} dp high")
         dev.sh("input text hello")
         dev.settle(2.0)
@@ -1332,14 +1334,15 @@ def e2e_session(args):
         s.check("the server names the sidebar's toggle with a box", bool(toggle), str(toggle))
         dev.settle(2.0)
         device_shot(s, "notes-drawer")
-        s.check("the drawer shows the notebooks", tree_says("Notebooks"), "")
+        s.check("the drawer shows the library", tree_says("All pages") and tree_says("Collapse the sidebar"), "")
         row = find_named("Packing list")
         s.check("the pages section names the page 'Packing list'", bool(row), str(row))
         if row:
             dev.tap(*row)
             dev.settle(2.0)
         device_shot(s, "notes-page-chosen")
-        s.check("choosing a page closes the drawer", not tree_says("Notebooks"), "")
+        # the rail keeps its own label, so the drawer is the state that has the toggle's "Collapse the sidebar"
+        s.check("choosing a page closes the drawer", not tree_says("Collapse the sidebar"), "")
         # the page leaves the app: File's "..." -> Export as Markdown writes it into the app's folder and hands it to the system's share sheet
         mark = dev.now_mark()
         srv.op("toggle_tab_content", hidden=False)         # a writing app's phone starts with the ribbon folded
@@ -1459,7 +1462,8 @@ def e2e_session(args):
         s.note(f"the sheet op answered {json.dumps(opened)[:160]}")
         dev.settle(2.0)
         device_shot(s, "contacts-sheet")
-        share = find_named("Share", role="PushButton") or find_named("Share")
+        # the ribbon has a tab named Share too: the sheet's row is below the strip
+        share = find_named("Share", role="PushButton", min_y=400) or find_named("Share", min_y=400)
         s.check("the contact's sheet has a Share row (the platform has a share sheet)", bool(share), str(share))
         if share:
             dev.tap(*share)

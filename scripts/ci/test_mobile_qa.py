@@ -1894,7 +1894,7 @@ class NotesScriptTests(unittest.TestCase):
     def test_the_script_loads_the_sample_through_the_apps_op_and_uses_the_apps_ids(self):
         body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index("def s_script_tasks(s):")]
         self.assertIn('srv.op("aznotes_load_sample"', body)
-        for selector in ("#__aznotes_note-body", "#__aznotes_footer", ".__azul-native-sidebar-quick-button:last-child", ".__azul-native-sidebar-toggle"):
+        for selector in ("#__aznotes_note-body", ".__azul-native-app-frame-body", ".__azul-native-sidebar-quick-button:last-child", ".__azul-native-sidebar-toggle"):
             self.assertIn(selector, body, selector)
 
     def test_the_keyboard_and_the_typing_use_the_device_not_the_server(self):
