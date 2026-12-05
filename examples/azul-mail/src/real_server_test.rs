@@ -19,9 +19,10 @@ use crate::{
     account::{Account, AuthKind, Secret, Security, Server},
     imap_actions::{self, ImapAction},
     imap_client::ImapSource,
+    imap_watch,
     message,
     store::{index_from_jsonl, index_key, IndexEntry, MailStore},
-    sync::{self, MailSource, SyncError, SyncOptions, SyncReport},
+    sync::{self, IdleEvent, MailSource, SyncError, SyncOptions, SyncReport},
     testutil::{MailFolder, TempDir},
 };
 
@@ -470,6 +471,80 @@ fn a_sent_copy_is_filed_in_the_servers_sent_folder_and_comes_back_as_the_servers
     other.select("Sent").unwrap();
     assert_eq!(other.search_from(1).unwrap().len(), before + 1);
     other.logout();
+}
+
+/// IDLE: the wait ends at once when another program files a message, and not before.
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn idle_tells_of_a_new_message_and_of_nothing_when_nothing_comes() {
+    let mut watcher = connect("t08");
+    watcher.select("INBOX").unwrap();
+    let started = Instant::now();
+    assert_eq!(watcher.idle_wait(Duration::from_secs(2)).unwrap(), IdleEvent::Quiet);
+    assert!(started.elapsed() >= Duration::from_secs(2), "the wait was kept");
+    let mut other = connect("t08");
+    let letter = b"Message-ID: <idle@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ben <ben@example.net>\r\nTo: ada@example.org\r\nSubject: Told by IDLE\r\n\r\nHello.\r\n";
+    let started = Instant::now();
+    let seen = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            other.append("INBOX", letter, &[], None).expect("append");
+            other.logout();
+        });
+        watcher.idle_wait(Duration::from_secs(25)).unwrap()
+    });
+    assert_eq!(seen, IdleEvent::Changed);
+    assert!(started.elapsed() < Duration::from_secs(15), "told within seconds, not at the end of the wait: {:?}", started.elapsed());
+    watcher.logout();
+}
+
+/// The watch loop and the refresh it asks for: a message another program files is told, and the
+/// refresh brings it into the folder here.
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn the_watch_tells_of_new_mail_and_a_refresh_brings_it() {
+    let dir = TempDir::new("real-watch");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t09");
+    sync_all(&mut source, &store);
+    let before = index(&store, "inbox").len();
+    let mut other = connect("t09");
+    let letter = b"Message-ID: <watched@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ben <ben@example.net>\r\nTo: ada@example.org\r\nSubject: Seen by the watch\r\n\r\nHello.\r\n";
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut told = 0;
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            other.append("INBOX", letter, &[], None).expect("append");
+            other.logout();
+        });
+        imap_watch::watch(
+            &mut source,
+            "INBOX",
+            Duration::from_secs(5),
+            &mut || Instant::now() > deadline,
+            &mut || {
+                told += 1;
+                false
+            },
+        )
+    });
+    assert_eq!(ended, Ok(imap_watch::Ended::Stopped));
+    assert!(told >= 1, "the watch told of the new message");
+    let fetched = imap_actions::run(
+        &mut source,
+        &store,
+        &ImapAction::Refresh {
+            folder: String::from("inbox"),
+        },
+        now(),
+    )
+    .expect("refresh");
+    assert_eq!(fetched, 1);
+    assert_eq!(index(&store, "inbox").len(), before + 1);
+    source.logout();
 }
 
 #[test]

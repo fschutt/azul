@@ -62,6 +62,7 @@ pub const OPTION_NAVIGATION_PANE: AzString =
     AzString::from_const_str("__azmail_option_navigation_pane");
 pub const OPTION_NEWEST_FIRST: AzString = AzString::from_const_str("__azmail_option_newest_first");
 pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_option_plain_text");
+pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
 
 // ==== File > Info > Add Account / Account Settings ====
 

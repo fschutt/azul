@@ -593,3 +593,19 @@ azmail-imap-problem = The server did not take a change in { $folder }: { $why }
 azmail-cmd-save-attachment = Save as...
 azmail-notice-attachment-saved = Saved { $name }.
 azmail-notice-attachment-not-saved = The attachment was not saved.
+azmail-option-recent-only = Download only recent mail at first (a year, 5000 messages a folder)
+azmail-cmd-load-older = Load older mail
+azmail-status-not-downloaded = { $count ->
+    [one] 1 older message is not downloaded
+   *[other] { $count } older messages are not downloaded
+ }
+azmail-notice-nothing-older = Every message of this folder is downloaded.
+azmail-notice-loaded-older = { $count ->
+    [one] 1 older message loaded; { $left } are still on the server.
+   *[other] { $count } older messages loaded; { $left } are still on the server.
+ }
+azmail-notice-loaded-older-all = { $count ->
+    [one] 1 older message loaded: all mail of this folder is here.
+   *[other] { $count } older messages loaded: all mail of this folder is here.
+ }
+azmail-notice-not-loaded-older = Could not load older mail: { $why }

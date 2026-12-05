@@ -297,6 +297,10 @@ pub(crate) struct MailApp {
     pub(crate) clock: ui_tick::Clock,
     /// The IDLE watch of the shown folder (`ui_watch`).
     pub(crate) watching: ui_watch::Watching,
+    /// How much of a folder its first Send/Receive downloads (the Mail options); `None`: all of it.
+    pub(crate) window: Option<sync::Window>,
+    /// How many messages the shown folder has on the server that are not downloaded (its state file).
+    pub(crate) not_downloaded: u64,
 
     // -- compose windows --
     pub(crate) composes: Vec<ui_compose::Compose>,
@@ -532,6 +536,8 @@ impl MailApp {
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
             watching: ui_watch::Watching::default(),
+            window: Some(sync::Window::RECENT),
+            not_downloaded: 0,
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,
@@ -717,6 +723,16 @@ impl MailApp {
         };
         self.entries = entries;
         self.flags = flags;
+        // What the folder's first Send/Receive left on the server (its state file says).
+        self.not_downloaded = match (self.store(), self.folder.as_ref()) {
+            (Some(store), Some(folder)) if !outbox => store
+                .get(&store::state_key(folder))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|text| FolderState::from_json(&text))
+                .map_or(0, |state| state.not_downloaded),
+            _ => 0,
+        };
         self.rebuild_view();
         let open_uid = self.open.as_ref().map(|o| (o.folder.clone(), o.entry.uid));
         if let Some((folder, uid)) = open_uid {
@@ -1320,6 +1336,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         endpoints: s.endpoints.clone(),
         keyring: s.shared_keyring.clone(),
         store_first,
+        window: s.window,
     };
     info.add_thread(thread, Thread::create(RefAny::new(init), app, sync_thread));
 }
@@ -1354,6 +1371,8 @@ struct SyncInit {
     keyring: azcloud_kit::SharedKeyring,
     /// An Azlin account's `secret` is new (typed, a new drive's): kept in the keyring first.
     store_first: bool,
+    /// How much of a folder the first Send/Receive downloads.
+    window: Option<sync::Window>,
 }
 
 /// What the thread reports.
@@ -1750,6 +1769,7 @@ fn run_sync(
     let store = MailStore::new(job.mail_root.clone());
     let options = SyncOptions {
         now: now_unix(),
+        window: job.window,
         ..SyncOptions::default()
     };
     let account = job.account.id.clone();

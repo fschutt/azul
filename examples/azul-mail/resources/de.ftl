@@ -593,3 +593,19 @@ azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenom
 azmail-cmd-save-attachment = Speichern unter...
 azmail-notice-attachment-saved = „{ $name }“ gespeichert.
 azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.
+azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
+azmail-cmd-load-older = Ältere Post laden
+azmail-status-not-downloaded = { $count ->
+    [one] 1 ältere Nachricht ist nicht geladen
+   *[other] { $count } ältere Nachrichten sind nicht geladen
+ }
+azmail-notice-nothing-older = Alle Nachrichten dieses Ordners sind geladen.
+azmail-notice-loaded-older = { $count ->
+    [one] 1 ältere Nachricht geladen; { $left } liegen noch auf dem Server.
+   *[other] { $count } ältere Nachrichten geladen; { $left } liegen noch auf dem Server.
+ }
+azmail-notice-loaded-older-all = { $count ->
+    [one] 1 ältere Nachricht geladen: die ganze Post dieses Ordners ist hier.
+   *[other] { $count } ältere Nachrichten geladen: die ganze Post dieses Ordners ist hier.
+ }
+azmail-notice-not-loaded-older = Ältere Post konnte nicht geladen werden: { $why }

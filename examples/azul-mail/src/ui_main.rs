@@ -86,6 +86,11 @@ pub(crate) const SET_TODO_BAR: &str = "todo_bar";
 pub(crate) const SET_NAVIGATION_COLLAPSED: &str = "navigation_collapsed";
 pub(crate) const SET_PLAIN_TEXT: &str = "plain_text";
 pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
+/// Download only recent mail at the first Send/Receive of a folder (default on), how many months and how
+/// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
+pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
+pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
+pub(crate) const SET_WINDOW_MAX: &str = "window_max";
 pub(crate) const SET_ZOOM: &str = "zoom";
 
 /// The reading pane's zoom: the status bar's range in percent, and one click of `-` / `+`.
@@ -102,6 +107,25 @@ pub(crate) fn zoom_setting(value: Option<&str>) -> f32 {
         .map_or(100.0, |z| z.clamp(ZOOM_MIN, ZOOM_MAX))
 }
 
+/// The window of the first Send/Receive of a folder as the settings say it: `recent_only` off is none
+/// (everything is downloaded); months and messages are numbers, a limit of 0 is left out, and a number that
+/// is no number is the default.
+pub(crate) fn window_setting(
+    recent_only: bool,
+    months: Option<&str>,
+    max_messages: Option<&str>,
+) -> Option<crate::sync::Window> {
+    let number = |value: Option<&str>, default: u32, most: u32| {
+        value
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(default, |n| n.min(most))
+    };
+    recent_only.then(|| crate::sync::Window {
+        months: number(months, crate::sync::Window::RECENT.months, 1200),
+        max_messages: number(max_messages, crate::sync::Window::RECENT.max_messages, 1_000_000),
+    })
+}
+
 /// The View tab's switches and the reading pane's zoom as `settings` (the kit's settings.json
 /// values) have them: read at the start, and again after File > Options' Cancel put the
 /// settings back (the Options window's reload, `ui_options.rs`).
@@ -112,6 +136,11 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.show_reading = view(SET_READING_PANE, true);
     s.show_todo = view(SET_TODO_BAR, true);
     s.plain_text = view(SET_PLAIN_TEXT, false);
+    s.window = window_setting(
+        view(SET_RECENT_ONLY, true),
+        settings.get(SET_WINDOW_MONTHS),
+        settings.get(SET_WINDOW_MAX),
+    );
     s.zoom = zoom_setting(settings.get(SET_ZOOM));
     let newest_first = view(SET_NEWEST_FIRST, true);
     if newest_first != s.newest_first {
@@ -394,6 +423,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 ),
                 check("azmail-newest-on-top", s.newest_first, Action::ReverseSort, ids::OPTION_NEWEST_FIRST),
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
+                check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
@@ -498,6 +528,10 @@ pub(crate) enum Action {
     NavigationPaneMenu,
     ReadingPaneMenu,
     TodoBarMenu,
+    /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
+    RecentOnly,
+    /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
+    LoadOlder,
     /// Show (`true`) or hide the navigation pane, the reading pane, the To-Do bar.
     ShowNavigation(bool),
     ShowReading(bool),
@@ -895,6 +929,20 @@ pub(crate) fn imap_action_done(
     result: Result<u64, String>,
 ) -> Update {
     match (action, result) {
+        (crate::ImapAction::LoadOlder { .. }, result) => {
+            s.reload_folders();
+            s.reload_messages();
+            s.notice = match result {
+                Ok(n) if s.not_downloaded == 0 => {
+                    t_args("azmail-notice-loaded-older-all", &[("count", Arg::from(n))])
+                }
+                Ok(n) => t_args(
+                    "azmail-notice-loaded-older",
+                    &[("count", Arg::from(n)), ("left", Arg::from(s.not_downloaded))],
+                ),
+                Err(e) => t_args("azmail-notice-not-loaded-older", &[("why", Arg::from(e))]),
+            };
+        }
         (crate::ImapAction::Refresh { .. }, Ok(_)) => {
             // New mail the watch saw: the list shows it.
             s.reload_folders();
@@ -941,6 +989,21 @@ pub(crate) fn imap_action_done(
         }
     }
     Update::RefreshDom
+}
+
+/// Folder > Load older mail: the next messages of the shown folder that the first Send/Receive left on the
+/// server (as many as the window's limit, 5000 where it has none).
+fn load_older(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    let Some(folder) = s.folder.clone().filter(|_| s.not_downloaded > 0 && !shows_azlin(s)) else {
+        s.notice = t("azmail-notice-nothing-older");
+        return;
+    };
+    let count = s
+        .window
+        .map(|window| window.max_messages as usize)
+        .filter(|count| *count > 0)
+        .unwrap_or(5000);
+    crate::spawn_imap(s, info, app, crate::ImapAction::LoadOlder { folder, count });
 }
 
 /// Sets AzMail's read mark of `uids` (all read, or all unread) and saves the folder's marks.
@@ -1067,6 +1130,12 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
                 s.plain_text = !s.plain_text;
                 remember(s, info, SET_PLAIN_TEXT, s.plain_text);
             }
+            Action::RecentOnly => {
+                let on = s.window.is_none();
+                s.window = window_setting(on, None, None);
+                remember(s, info, SET_RECENT_ONLY, on);
+            }
+            Action::LoadOlder => load_older(s, info, app),
             Action::ZoomOut | Action::ZoomIn => {
                 let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
                 let zoom = zoom_by(s.zoom, steps);
@@ -1453,7 +1522,8 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-properties"))
-                .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties)),
+                .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties))
+                .with_item(big("download", "azmail-cmd-load-older", Action::LoadOlder)),
         );
 
     // View: Arrangement | Layout | Message.
@@ -1586,6 +1656,12 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         "azmail-status-items",
         &[("count", Arg::from(s.view.len()))],
     )));
+    if s.not_downloaded > 0 {
+        segments.push(StatusBarSegment::create(t_args(
+            "azmail-status-not-downloaded",
+            &[("count", Arg::from(s.not_downloaded))],
+        )));
+    }
     if unread > 0 {
         segments.push(StatusBarSegment::create(t_args(
             "azmail-status-unread",
@@ -2904,3 +2980,7 @@ mod tests {
         assert_eq!((done.removed, done.busy), (1, false));
     }
 }
+
+#[cfg(test)]
+#[path = "ui_window_setting_test.rs"]
+mod ui_window_setting_test;

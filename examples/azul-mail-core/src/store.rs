@@ -698,6 +698,13 @@ pub struct FolderState {
     /// When the folder was last synced; RFC 3339, UTC.
     #[serde(default)]
     pub synced_at: String,
+    /// The first Send/Receive of a folder downloads recent mail only: the messages of the server below
+    /// this UID are not downloaded (0: none is left out). "Load older mail" lowers it.
+    #[serde(default)]
+    pub floor_uid: u32,
+    /// How many messages the server has below [`FolderState::floor_uid`].
+    #[serde(default)]
+    pub not_downloaded: u64,
 }
 
 impl FolderState {
@@ -711,6 +718,8 @@ impl FolderState {
             last_uid: 0,
             messages: 0,
             synced_at: String::new(),
+            floor_uid: 0,
+            not_downloaded: 0,
         }
     }
 

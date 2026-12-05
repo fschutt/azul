@@ -466,6 +466,14 @@ impl MailSource for ImapSource {
         Ok(())
     }
 
+    fn search_since(&mut self, since: &str) -> Result<Option<Vec<u32>>, SyncError> {
+        let found = self
+            .session
+            .uid_search(format!("SINCE {since}"))
+            .map_err(protocol("UID SEARCH"))?;
+        Ok(Some(found.into_iter().collect()))
+    }
+
     fn idle_wait(&mut self, slice: Duration) -> Result<IdleEvent, SyncError> {
         if !self.features()?.idle {
             return Ok(IdleEvent::Unsupported);
