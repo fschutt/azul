@@ -149,7 +149,9 @@ deploy_log="$(mktemp)"
 trap 'rm -f "$deploy_log"' EXIT
 echo "  + (cd doc/workers/notify && ${WR[*]} deploy --var PRODUCTS:$PRODUCTS --var ALLOWED_ORIGINS:$ORIGINS)"
 if [ "$dry" -eq 0 ]; then
-  (cd "$WORKER_DIR" && "${WR[@]}" deploy --var "PRODUCTS:$PRODUCTS" --var "ALLOWED_ORIGINS:$ORIGINS") 2>&1 | tee "$deploy_log"
+  # Wrangler keeps the terminal for its questions (the first deploy of an account asks for a workers.dev name).
+  # It writes what it deployed to the file named by WRANGLER_OUTPUT_FILE_PATH.
+  (cd "$WORKER_DIR" && WRANGLER_OUTPUT_FILE_PATH="$deploy_log" "${WR[@]}" deploy --var "PRODUCTS:$PRODUCTS" --var "ALLOWED_ORIGINS:$ORIGINS")
 fi
 if [ -z "$worker_url" ]; then
   if [ "$dry" -eq 1 ]; then
@@ -158,7 +160,7 @@ if [ -z "$worker_url" ]; then
     worker_url="$(grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' "$deploy_log" | head -1 || true)"
   fi
 fi
-[ -n "$worker_url" ] || die "the deploy did not print a workers.dev address. Run again with --url <address>"
+[ -n "$worker_url" ] || die "the deploy wrote no workers.dev address. It may have worked. Run again with --url <address>"
 printf '%s' "$worker_url" | grep -Eq '^https://[A-Za-z0-9.-]+$' || die "the Worker address is not an https origin: $worker_url"
 
 say "Secrets of the Worker"

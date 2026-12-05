@@ -41,7 +41,10 @@ echo "wrangler $*" >> "$STATE/calls.log"
 case "$1" in
   --version) echo " wrangler 4.50.0" ;;
   whoami) [ -f "$STATE/no-cf-login" ] && exit 1 || echo "logged in" ;;
-  deploy) echo "Deployed azul-notify triggers"; echo "  https://azul-notify.test.workers.dev" ;;
+  deploy) echo "Deployed azul-notify triggers"
+    if [ -n "${WRANGLER_OUTPUT_FILE_PATH:-}" ]; then
+      echo '{"type":"deploy","version":1,"worker_name":"azul-notify","targets":["https://azul-notify.test.workers.dev"]}' > "$WRANGLER_OUTPUT_FILE_PATH"
+    fi ;;
   secret) case "$2" in
       list) if [ -f "$STATE/token-set" ]; then echo '[{"name":"TURSO_AUTH_TOKEN","type":"secret_text"}]'; else echo '[]'; fi ;;
       put) printf '%s=%s\n' "$3" "$(cat)" >> "$STATE/secrets.log"; if [ "$3" = "TURSO_AUTH_TOKEN" ]; then touch "$STATE/token-set"; fi ;;
