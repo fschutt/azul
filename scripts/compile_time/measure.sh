@@ -112,7 +112,8 @@ case "$mode" in
   *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac
 
-if [ "$mode" != doc ] && [ ! -f target/codegen/dll_api_internal.rs ]; then
+case "$mode" in doc|devtest|custom) need_codegen=0 ;; *) need_codegen=1 ;; esac
+if [ "$need_codegen" = 1 ] && [ ! -f target/codegen/dll_api_internal.rs ]; then
   echo "target/codegen is missing: dispatch with --codegen" >&2; exit 2
 fi
 if [ -d target/codegen ]; then
