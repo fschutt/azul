@@ -8760,23 +8760,8 @@ impl CallbackInfo {
     ///
     /// The requested node selection ranges as `SelectionRangeVec` (passed as `SelectionRangeVec`).
     #[must_use]
-    pub fn get_node_selection_ranges(&self, _target: DomNodeId) -> SelectionRangeVec {
-        let layout_window = self.get_layout_window();
-        let ranges: Vec<SelectionRange> = layout_window
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map(|mc| {
-                mc.selections
-                    .iter()
-                    .filter_map(|s| match &s.selection {
-                        Selection::Range(r) => Some(*r),
-                        Selection::Cursor(_) => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        ranges.into()
+    pub fn get_node_selection_ranges(&self, target: DomNodeId) -> SelectionRangeVec {
+        self.get_layout_window().node_selection_ranges(target).into()
     }
 
     /// Returns whether `target` currently has an active text selection (see `has_selection` to check an entire DOM).
