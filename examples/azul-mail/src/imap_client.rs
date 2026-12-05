@@ -17,7 +17,7 @@ use crate::{
     account::{Account, Secret, Security},
     auth::{self, AuthMethod, ServerCaps},
     folders::ServerMailbox,
-    sync::{uid_set, MailSource, MessageMeta, Selected, SyncError},
+    sync::{uid_set, MailSource, MessageMeta, Selected, SyncError, UidFlags},
 };
 
 /// How long connecting may take.
@@ -75,9 +75,19 @@ impl Drop for Sasl {
     }
 }
 
+/// What the server offers beyond the base protocol, asked once per session.
+#[derive(Debug, Clone, Copy)]
+struct Features {
+    /// RFC 6851: `UID MOVE`.
+    move_: bool,
+    /// RFC 4315: `UID EXPUNGE`, which expunges the named UIDs only.
+    uidplus: bool,
+}
+
 /// A signed-in IMAP session.
 pub struct ImapSource {
     session: imap::Session<Transport>,
+    features: Option<Features>,
 }
 
 impl ImapSource {
@@ -101,15 +111,25 @@ impl ImapSource {
         let transport = match account.security {
             Security::Tls => Transport::Tls(Box::new(tls_stream(host, tcp, roots, extra_ca)?)),
             Security::Plain => Transport::Plain(tcp),
+            Security::StartTls => {
+                Transport::Tls(Box::new(starttls_stream(tcp, host, roots, extra_ca)?))
+            }
         };
         let mut client = imap::Client::new(transport);
-        // With TLS, the handshake happens here, on the first read.
-        client
-            .read_greeting()
-            .map_err(|e| SyncError::Connect(format!("{host}:{}: {e}", account.imap.port)))?;
-        let capabilities = client
-            .capabilities()
-            .map_err(|e| SyncError::Protocol(format!("CAPABILITY: {e}")))?;
+        // With TLS, the handshake happens here, on the first read. STARTTLS has read the greeting.
+        if account.security != Security::StartTls {
+            client
+                .read_greeting()
+                .map_err(|e| SyncError::Connect(format!("{host}:{}: {e}", account.imap.port)))?;
+        }
+        let capabilities = client.capabilities().map_err(|e| {
+            if account.security == Security::StartTls {
+                // The handshake of the upgraded connection happens on this first read.
+                SyncError::Connect(format!("TLS to {host}: {e}"))
+            } else {
+                SyncError::Protocol(format!("CAPABILITY: {e}"))
+            }
+        })?;
         let caps = ServerCaps {
             auth_plain: capabilities.has_str("AUTH=PLAIN"),
             auth_xoauth2: capabilities.has_str("AUTH=XOAUTH2"),
@@ -129,13 +149,106 @@ impl ImapSource {
             AuthMethod::Login => client.login(user, secret.expose()),
         }
         .map_err(|(e, _client)| SyncError::Auth(e.to_string()))?;
-        Ok(ImapSource { session })
+        Ok(ImapSource {
+            session,
+            features: None,
+        })
+    }
+
+    /// What the signed-in server offers (asked on first use).
+    fn features(&mut self) -> Result<Features, SyncError> {
+        if let Some(features) = self.features {
+            return Ok(features);
+        }
+        let capabilities = self
+            .session
+            .capabilities()
+            .map_err(protocol("CAPABILITY"))?;
+        let features = Features {
+            move_: capabilities.has_str("MOVE"),
+            uidplus: capabilities.has_str("UIDPLUS"),
+        };
+        self.features = Some(features);
+        Ok(features)
     }
 
     /// Says goodbye to the server (errors do not matter any more).
     pub fn logout(mut self) {
         let _ = self.session.logout();
     }
+}
+
+/// One line the server sent on `tcp` (its end, `\r\n`, included). One byte at a time: the answers
+/// before `STARTTLS` are a few lines, and nothing of the encrypted conversation may be read ahead.
+fn plain_line(tcp: &mut TcpStream) -> std::io::Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !line.ends_with(b"\n") {
+        if line.len() > 8192 {
+            return Err(std::io::Error::other("the server's line is longer than 8 KiB"));
+        }
+        if tcp.read(&mut byte)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        line.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+/// Sends the tagged command `tag command` on `tcp` and returns the untagged lines the server
+/// answered and its tagged answer (`OK`, `NO` or `BAD` with its text).
+fn plain_command(
+    tcp: &mut TcpStream,
+    tag: &str,
+    command: &str,
+) -> std::io::Result<(Vec<String>, String)> {
+    tcp.write_all(format!("{tag} {command}\r\n").as_bytes())?;
+    tcp.flush()?;
+    let mut untagged = Vec::new();
+    loop {
+        let line = plain_line(tcp)?;
+        match line.strip_prefix(&format!("{tag} ")) {
+            Some(done) => return Ok((untagged, done.trim_end().to_string())),
+            None => untagged.push(line),
+        }
+    }
+}
+
+/// The TLS stream of a connection that starts in the clear and is encrypted by `STARTTLS` (RFC
+/// 2595): the greeting and the capabilities are read here, `STARTTLS` is asked for, and the
+/// handshake follows. A server that does not offer it is no connection - the password never goes
+/// over the open wire. The server says nothing new on the encrypted connection: the next word is
+/// the client's.
+fn starttls_stream(
+    mut tcp: TcpStream,
+    host: &str,
+    roots: Option<&[String]>,
+    extra_ca: Option<&Path>,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, SyncError> {
+    let connect = |e: std::io::Error| SyncError::Connect(format!("{host}: {e}"));
+    let greeting = plain_line(&mut tcp).map_err(connect)?;
+    if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
+        return Err(SyncError::Connect(format!(
+            "{host}: not an IMAP server (it greeted with {:?})",
+            greeting.trim_end()
+        )));
+    }
+    let (untagged, answer) = plain_command(&mut tcp, "az1", "CAPABILITY").map_err(connect)?;
+    let offered = untagged.iter().any(|line| {
+        line.to_ascii_uppercase()
+            .split_whitespace()
+            .any(|word| word == "STARTTLS")
+    });
+    if !answer.starts_with("OK") || !offered {
+        return Err(SyncError::Connect(format!(
+            "{host} does not offer STARTTLS: AzMail signs in only over an encrypted connection"
+        )));
+    }
+    let (_, answer) = plain_command(&mut tcp, "az2", "STARTTLS").map_err(connect)?;
+    if !answer.starts_with("OK") {
+        return Err(SyncError::Connect(format!("{host}: STARTTLS refused: {answer}")));
+    }
+    tls_stream(host, tcp, roots, extra_ca)
 }
 
 /// A TCP connection to `host:port`, trying each address in turn.
@@ -222,11 +335,15 @@ impl MailSource for ImapSource {
             .session
             .examine(server_name)
             .map_err(protocol("EXAMINE"))?;
-        Ok(Selected {
-            uidvalidity: mailbox.uid_validity.unwrap_or(0),
-            uid_next: mailbox.uid_next,
-            exists: mailbox.exists,
-        })
+        Ok(selected_of(&mailbox))
+    }
+
+    fn select_rw(&mut self, server_name: &str) -> Result<Selected, SyncError> {
+        let mailbox = self
+            .session
+            .select(server_name)
+            .map_err(protocol("SELECT"))?;
+        Ok(selected_of(&mailbox))
     }
 
     fn search_from(&mut self, first: u32) -> Result<Vec<u32>, SyncError> {
@@ -271,4 +388,113 @@ impl MailSource for ImapSource {
             .filter_map(|fetch| Some((fetch.uid?, fetch.body()?.to_vec())))
             .collect())
     }
+
+    fn all_flags(&mut self, exists: u32) -> Result<Option<UidFlags>, SyncError> {
+        // An empty folder has no message to ask about (and a server may not like the question).
+        if exists == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let fetches = self
+            .session
+            .uid_fetch("1:*", "(UID FLAGS)")
+            .map_err(protocol("UID FETCH"))?;
+        Ok(Some(
+            fetches
+                .iter()
+                .filter_map(|fetch| Some((fetch.uid?, visible_flags(fetch.flags()))))
+                .collect(),
+        ))
+    }
+
+    fn store_flags(&mut self, uids: &[u32], flag: &str, on: bool) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let sign = if on { '+' } else { '-' };
+        self.session
+            .uid_store(uid_set(uids), format!("{sign}FLAGS.SILENT ({flag})"))
+            .map_err(protocol("UID STORE"))?;
+        Ok(())
+    }
+
+    fn move_messages(&mut self, uids: &[u32], to_server_name: &str) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let set = uid_set(uids);
+        let features = self.features()?;
+        if features.move_ {
+            return self
+                .session
+                .uid_mv(&set, to_server_name)
+                .map_err(protocol("UID MOVE"));
+        }
+        self.session
+            .uid_copy(&set, quoted(to_server_name))
+            .map_err(protocol("UID COPY"))?;
+        self.delete_messages(uids)
+    }
+
+    fn delete_messages(&mut self, uids: &[u32]) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let set = uid_set(uids);
+        self.session
+            .uid_store(&set, "+FLAGS.SILENT (\\Deleted)")
+            .map_err(protocol("UID STORE"))?;
+        if self.features()?.uidplus {
+            self.session
+                .uid_expunge(&set)
+                .map_err(protocol("UID EXPUNGE"))?;
+        } else {
+            self.session.expunge().map_err(protocol("EXPUNGE"))?;
+        }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        server_name: &str,
+        bytes: &[u8],
+        flags: &[&str],
+        internal_date: Option<i64>,
+    ) -> Result<(), SyncError> {
+        // The imap crate writes the name between quotes as it is.
+        if server_name.contains(['"', '\\', '\r', '\n']) {
+            return Err(SyncError::Protocol(format!(
+                "APPEND: the folder name {server_name:?} cannot be sent"
+            )));
+        }
+        let mut command = self.session.append(server_name, bytes);
+        command.flags(flags.iter().map(|flag| imap::types::Flag::from(*flag)));
+        if let Some(date) = internal_date.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)) {
+            command.internal_date(date.fixed_offset());
+        }
+        command.finish().map_err(protocol("APPEND"))?;
+        Ok(())
+    }
+}
+
+/// What `SELECT` and `EXAMINE` told.
+fn selected_of(mailbox: &imap::types::Mailbox) -> Selected {
+    Selected {
+        uidvalidity: mailbox.uid_validity.unwrap_or(0),
+        uid_next: mailbox.uid_next,
+        exists: mailbox.exists,
+    }
+}
+
+/// The flags a message carries for good: every one but `\Recent`, which is the session's.
+fn visible_flags(flags: &[imap::types::Flag<'_>]) -> Vec<String> {
+    flags
+        .iter()
+        .filter(|flag| !matches!(flag, imap::types::Flag::Recent))
+        .map(|flag| flag.to_string())
+        .collect()
+}
+
+/// A mailbox name as an IMAP quoted string.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
