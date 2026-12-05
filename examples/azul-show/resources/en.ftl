@@ -344,5 +344,3 @@ azshow-search-name = Search the slides
 azshow-unknown-command = There is no command "/{ $name }".
 azshow-page-info = File pages
 azshow-deck-title = Presentation title
-azshow-next-layout = Next layout
-azshow-play = Play the show

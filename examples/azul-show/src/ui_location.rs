@@ -108,8 +108,8 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     let grid = button_grid(
         vec![
             band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), phone),
-            band_icon(app, "dashboard", "azshow-next-layout", Command::NextLayout, phone),
-            band_icon(app, "slideshow", "azshow-play", Command::StartShow { from_current: false }, phone),
+            band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, phone),
+            band_icon(app, "play_arrow", "azshow-quick-play", Command::StartShow { from_current: false }, phone),
             band_icon(app, "undo", "azshow-undo", Command::Undo, phone),
         ],
         phone,

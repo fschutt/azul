@@ -344,5 +344,3 @@ azshow-search-name = In den Folien suchen
 azshow-unknown-command = Es gibt keinen Befehl „/{ $name }“.
 azshow-page-info = Dateiseiten
 azshow-deck-title = Titel der Präsentation
-azshow-next-layout = Nächstes Layout
-azshow-play = Präsentation starten
