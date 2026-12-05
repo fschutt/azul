@@ -35,8 +35,8 @@ use azul_css::{
     props::{
         basic::pixel::PixelValue,
         layout::{
-            LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink,
-            LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutWidth,
+            LayoutAlignContent, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
+            LayoutFlexShrink, LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutWidth,
         },
         property::CssProperty,
         basic::length::FloatValue,
@@ -313,9 +313,16 @@ fn gallery(tiles: Vec<Dom>, look: &ShellLook) -> Dom {
         .into_iter()
         .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_percent(share)), true, look))
         .collect();
+    // The rows keep their tile's height and the block sits in the middle. With the default
+    // `align-content: stretch` every row takes an equal share of the grid's height: a 16:9 tile
+    // stood at the top of a tall empty cell, and the rows were far apart on a phone.
+    let mut grid: Vec<CssPropertyWithConditions> = WRAP_ROW_BASE.to_vec();
+    grid.push(CssPropertyWithConditions::simple(CssProperty::const_align_content(
+        LayoutAlignContent::Center,
+    )));
     Dom::create_div()
         .with_class(AzString::from_const_str(GRID_CLASS))
-        .with_css_props(part(WRAP_ROW_BASE, &look.tiles_grid))
+        .with_css_props(part(&grid, &look.tiles_grid))
         .with_children(DomVec::from_vec(cells))
 }
 
@@ -533,6 +540,22 @@ mod call_shell_tests {
             assert!(
                 !matches!(own, Some(CssProperty::BoxSizing(ref b)) if b.get_property() == Some(&LayoutBoxSizing::BorderBox)),
                 "{theme:?}: the filmstrip keeps the tile's own width: {own:?}"
+            );
+        }
+    }
+
+    /// The gallery's rows keep their tile's height and sit in the middle of the grid: the default
+    /// `align-content: stretch` gave each row an equal share of a tall grid, with the tile at the top of
+    /// its share and the rows far apart.
+    #[test]
+    fn the_gallery_rows_are_centered_and_not_stretched() {
+        for theme in [UiTheme::Flat, UiTheme::Flora] {
+            let gallery = full(5).with_theme(theme).dom();
+            let grid = tc::find(&gallery, GRID_CLASS).expect("the grid");
+            let align = tc::resolve(grid, azul_css::props::property::CssPropertyType::AlignContent, false, None);
+            assert!(
+                matches!(align, Some(CssProperty::AlignContent(ref a)) if a.get_property() == Some(&LayoutAlignContent::Center)),
+                "{theme:?}: {align:?}"
             );
         }
     }

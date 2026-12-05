@@ -1391,6 +1391,14 @@ def e2e_session(args):
             # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
             # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
             short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
+            # a page that fits the screen has nothing to scroll (AzMeet's start page, AzCalendar's day): the swipe checks are for pages that scroll
+            try:
+                page_scrolls = any(x.get("max_scroll_y", 0) > 100 for x in la.scroll_states(st0))
+            except Exception:  # noqa: BLE001
+                page_scrolls = True
+            if not page_scrolls:
+                s.note("the page has nothing to scroll (no scroller with more than 100 px of range): the swipe checks are informational")
+                short_sample = True
             sx = w * 0.04
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
