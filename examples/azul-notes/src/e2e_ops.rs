@@ -10,6 +10,10 @@ use crate::{jobs, store::Job, AppState};
 /// The op that fills the library with the sample notes.
 pub const OP_NAME: &str = "aznotes_load_sample";
 
+/// The op that writes `count` generated notes (at most `sample::MANY_MAX`) into the library, for the scenarios
+/// that look at thousands of notes.
+pub const MANY_OP_NAME: &str = "aznotes_load_many";
+
 /// The op that delivers three files to the app as the system would (`sample::ARRIVALS`: a Markdown
 /// note, a text list, a picture named like a note), through the same function the drop, File's
 /// "Import a file" and the system's open handler use.
@@ -27,6 +31,12 @@ pub fn register_ops(config: &mut AppConfig) {
             "write the sample notes into the library and read it",
             "Writes the notes of the sample library that do not exist yet (the same files --sample writes) and loads the library: the first page opens.",
             "[]",
+        ),
+        (
+            MANY_OP_NAME,
+            "write a library of generated notes and read it",
+            "Writes `count` generated notes (at most 20000) in eight notebooks, one in twenty pinned, and loads the library.",
+            "[{\"name\":\"count\",\"type\":\"integer\"}]",
         ),
         (
             ARRIVE_OP_NAME,
@@ -70,6 +80,17 @@ fn text_of(args: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The number argument `key` of an op (none: 0).
+fn number_of(args: &str, key: &str) -> usize {
+    Json::parse(AzString::from(args))
+        .into_result()
+        .ok()
+        .and_then(|json| json.get_key(key).into_option())
+        .and_then(|value| value.as_int().into_option())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
+}
+
 /// `aznotes_stage_files`: the sample files, written into the folder the scenario names.
 fn stage_files(args: &str) -> CustomE2eOpResult {
     let folder = text_of(args, "folder");
@@ -86,7 +107,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     if name.as_str() == STAGE_OP_NAME {
         return stage_files(args.as_str());
     }
-    if name.as_str() != OP_NAME && name.as_str() != ARRIVE_OP_NAME {
+    if name.as_str() != OP_NAME && name.as_str() != ARRIVE_OP_NAME && name.as_str() != MANY_OP_NAME {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
     let app = data.clone();
@@ -103,6 +124,19 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             }
             Err(e) => answer(&format!("{{\"success\":false,\"error\":{:?}}}", e.to_string())),
         };
+    }
+    if name.as_str() == MANY_OP_NAME {
+        let asked = number_of(args.as_str(), "count");
+        let count = asked.min(crate::sample::MANY_MAX);
+        jobs::spawn(
+            &mut info,
+            &app,
+            state,
+            Job::Seed {
+                files: crate::sample::many_files(azul_storage::time::now_unix(), count),
+            },
+        );
+        return answer(&format!("{{\"success\":true,\"count\":{count},\"capped\":{}}}", asked > count));
     }
     jobs::spawn(
         &mut info,

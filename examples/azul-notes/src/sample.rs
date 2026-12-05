@@ -131,6 +131,55 @@ pub fn sample_files(now: u64) -> Vec<(String, String)> {
     files
 }
 
+/// The most notes the QA op `aznotes_load_many` writes in one call.
+pub const MANY_MAX: usize = 20_000;
+
+/// The notebooks and topics the generated notes cycle through.
+static MANY_NOTEBOOKS: [&str; 8] = [
+    "Work/Meetings",
+    "Work/Offsite",
+    "Personal",
+    "Personal/Recipes",
+    "Reading",
+    "Garden",
+    "Travel/Trips",
+    "Archive/2025",
+];
+static MANY_TOPICS: [&str; 10] = [
+    "Standup", "Packing list", "Recipe", "Book notes", "Plan", "Ideas", "Checklist", "Agenda", "Draft", "Reminder",
+];
+static MANY_TAGS: [&str; 6] = ["planning", "daily", "travel", "reading", "ideas", "work"];
+
+/// `count` generated notes (at most [`MANY_MAX`]) as `(key, file text)` pairs, for the scenarios that
+/// look at a library of thousands: titles that sort and search, a checklist and two paragraphs each,
+/// ages from a minute to years, one note in twenty pinned. The ids are fixed (from 1000), so a script
+/// can name a note.
+#[must_use]
+pub fn many_files(now: u64, count: usize) -> Vec<(String, String)> {
+    (0..count.min(MANY_MAX))
+        .map(|i| {
+            let notebook = MANY_NOTEBOOKS[i % MANY_NOTEBOOKS.len()];
+            let title = format!("{} {}", MANY_TOPICS[i % MANY_TOPICS.len()], i + 1);
+            let tag = MANY_TAGS[i % MANY_TAGS.len()];
+            let modified = now.saturating_sub(60 + (i as u64) * 7_919);
+            let meta = Meta {
+                title: title.clone(),
+                tags: vec![tag.to_string()],
+                pinned: i % 20 == 0,
+                created: modified.saturating_sub(DAY),
+                modified,
+                extra: Vec::new(),
+            };
+            let body = format!(
+                "# {title}\n\nNumber {n} of the generated library: a paragraph the search can find.\n\n- [x] first step\n- [ ] second step\n\nThe last paragraph of note {n}.\n\n#{tag}\n",
+                n = i + 1
+            );
+            let doc = azul::widgets::RichTextDoc::create_from_markdown(body.as_str());
+            (model::note_key(notebook, &sample_id(1000 + i as u32)), markdown::note_to_file(&meta, &doc))
+        })
+        .collect()
+}
+
 /// The folder of the data root the QA op `aznotes_arrive_files` puts its files in.
 pub const ARRIVALS_FOLDER: &str = "arrivals";
 

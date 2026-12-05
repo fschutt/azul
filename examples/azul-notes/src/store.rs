@@ -6,7 +6,10 @@
 //! thread's write-back. Nothing here knows azul; the tests run the jobs on
 //! a `LocalDrive` in a temporary folder.
 
-use std::path::PathBuf;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use azul_storage::{Drive, DriveError, ObjectInfo};
 
@@ -131,7 +134,48 @@ pub enum Outcome {
 /// Every object under `prefix`, all pages.
 pub use azul_storage::ops::list_all;
 
+/// The most bytes one note file may hold. A page is kilobytes and a long one a few megabytes; a
+/// bigger file is left unread and named, never read into memory.
+pub const MAX_NOTE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The most notes one load reads. The rest stays on the drive, untouched, and the diagnostic says
+/// how many were left out.
+pub const MAX_NOTES: usize = 20_000;
+
+/// The most problems a load names one by one; the others are counted in one more line.
+const MAX_PROBLEMS: usize = 3;
+
+/// `problems` as at most [`MAX_PROBLEMS`] lines and a count of the rest, so that a drive full of
+/// unreadable files cannot fill the status line.
+#[must_use]
+pub fn summarize_problems(mut problems: Vec<String>) -> Vec<String> {
+    if problems.len() > MAX_PROBLEMS {
+        let more = problems.len() - MAX_PROBLEMS;
+        problems.truncate(MAX_PROBLEMS);
+        problems.push(format!("and {more} more problems"));
+    }
+    problems
+}
+
+/// The notes a load reads, at most [`MAX_NOTES`], and the diagnostic when some were left out.
+fn capped(mut notes: Vec<&ObjectInfo>) -> (Vec<&ObjectInfo>, Option<String>) {
+    if notes.len() <= MAX_NOTES {
+        return (notes, None);
+    }
+    let left = notes.len() - MAX_NOTES;
+    notes.truncate(MAX_NOTES);
+    (notes, Some(format!("{left} notes past the first {MAX_NOTES} were not loaded")))
+}
+
 fn read_text(drive: &dyn Drive, info: &ObjectInfo) -> Result<FileText, String> {
+    if info.size > MAX_NOTE_BYTES {
+        return Err(format!(
+            "{}: {} MiB is too large, left unread (the limit is {} MiB)",
+            info.name(),
+            info.size / (1024 * 1024),
+            MAX_NOTE_BYTES / (1024 * 1024)
+        ));
+    }
     drive
         .get(&info.key)
         .map(|bytes| FileText {
@@ -181,6 +225,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Load => match list_all(drive, model::NOTES_ROOT) {
             Ok(objects) => {
                 let (notes, markers) = classify(&objects);
+                let (notes, left_out) = capped(notes);
                 let mut files = Vec::new();
                 let mut errors = Vec::new();
                 for info in notes {
@@ -189,10 +234,11 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                         Err(e) => errors.push(e),
                     }
                 }
+                errors.extend(left_out);
                 Outcome::Loaded {
                     files,
                     markers,
-                    errors,
+                    errors: summarize_problems(errors),
                 }
             }
             Err(e) => Outcome::Loaded {
@@ -204,13 +250,13 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Rescan { known } => match list_all(drive, model::NOTES_ROOT) {
             Ok(objects) => {
                 let (notes, markers) = classify(&objects);
+                let (notes, left_out) = capped(notes);
+                let known_at: HashMap<&str, u64> = known.iter().map(|(k, m)| (k.as_str(), *m)).collect();
+                let present: HashSet<&str> = notes.iter().map(|i| i.key.as_str()).collect();
                 let mut changed = Vec::new();
                 let mut errors = Vec::new();
                 for info in &notes {
-                    let same = known
-                        .iter()
-                        .any(|(k, m)| *k == info.key && Some(*m) == info.modified);
-                    if same {
+                    if known_at.get(info.key.as_str()).is_some_and(|m| Some(*m) == info.modified) {
                         continue;
                     }
                     match read_text(drive, info) {
@@ -218,9 +264,11 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                         Err(e) => errors.push(e),
                     }
                 }
+                errors.extend(left_out);
+                let errors = summarize_problems(errors);
                 let removed = known
                     .iter()
-                    .filter(|(k, _)| !notes.iter().any(|i| i.key == *k))
+                    .filter(|(k, _)| !present.contains(k.as_str()))
                     .map(|(k, _)| k.clone())
                     .collect();
                 Outcome::Rescanned {
@@ -365,7 +413,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                     Outcome::Loaded {
                         files,
                         markers,
-                        errors,
+                        errors: summarize_problems(errors),
                     }
                 }
                 other => other,
@@ -493,6 +541,47 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].key, "notes/Work/a.md");
         assert_eq!(markers, vec!["Archive".to_string()]);
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_left_unread_and_named_and_the_others_load() {
+        let temp = Temp::new();
+        let drive = LocalDrive::new(&temp.0);
+        let _ = run_job(&drive, save("a", "notes/Work/a.md", "small"));
+        let big = vec![b'x'; usize::try_from(MAX_NOTE_BYTES).expect("fits") + 1];
+        drive.put("notes/Work/big.md", &big).expect("a big file");
+        let Outcome::Loaded { files, errors, .. } = run_job(&drive, Job::Load) else {
+            panic!("a load answers Loaded");
+        };
+        assert_eq!(files.len(), 1, "only the small note is read");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("big.md: 8 MiB is too large"), "{errors:?}");
+        assert!(errors[0].ends_with("(the limit is 8 MiB)"), "{errors:?}");
+    }
+
+    #[test]
+    fn many_problems_are_three_lines_and_a_count() {
+        let few = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(summarize_problems(few.clone()), few);
+        let many: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
+        let lines = summarize_problems(many);
+        assert_eq!(lines, vec!["p0", "p1", "p2", "and 7 more problems"]);
+    }
+
+    #[test]
+    fn a_load_reads_at_most_the_most_notes_and_says_how_many_it_left_out() {
+        let info = |n: usize| ObjectInfo {
+            key: format!("notes/Work/{n}.md"),
+            size: 10,
+            modified: Some(1),
+            etag: None,
+        };
+        let objects: Vec<ObjectInfo> = (0..MAX_NOTES + 5).map(info).collect();
+        let (kept, left_out) = capped(objects.iter().collect());
+        assert_eq!(kept.len(), MAX_NOTES);
+        assert_eq!(left_out.as_deref(), Some("5 notes past the first 20000 were not loaded"));
+        let (kept, left_out) = capped(objects.iter().take(MAX_NOTES).collect());
+        assert_eq!((kept.len(), left_out), (MAX_NOTES, None));
     }
 
     #[test]
