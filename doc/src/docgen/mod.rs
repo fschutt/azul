@@ -4,6 +4,7 @@ pub mod blog;
 pub mod donate;
 pub mod guide;
 mod search;
+pub mod site_map;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
@@ -1037,7 +1038,12 @@ pub fn get_search_init(kind: PageKind<'_>) -> String {
             // found nothing wherever the CLI was absent, and pairing it with
             // the api index meant it found the wrong corpus. The guide text
             // is in the generator, so it indexes itself.
-            format!("{{ type: 'api-index', url: '{UI_PATH}/guide/search.json' }}"),
+            // The pages of the site map ride along, so a reader finds the
+            // product pages from here too.
+            format!(
+                "[{{ type: 'api-index', url: '{UI_PATH}/guide/search.json' }}, \
+                 {{ type: 'api-index', url: '/site.search.json' }}]"
+            ),
             "Search guide",
         ),
         // Individual guide page: search the API index and open new tabs so a
