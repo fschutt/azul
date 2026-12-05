@@ -34,8 +34,10 @@ wc -l "$OUT/roots.rsp"
 echo "prune exit ${PIPESTATUS[0]} after $(( $(date +%s) - start )) s"
 ls -l "$OUT/azul_pruned.o"
 rm -f "$OUT/libazul.pruned.a"
-ar rcs "$OUT/libazul.pruned.a" "$OUT/azul_pruned.o" 2>&1 | tail -n 2
-ranlib "$OUT/libazul.pruned.a"
+rustup component add llvm-tools >/dev/null 2>&1 || true
+LLVM_AR="$SYSROOT/lib/rustlib/$HOST/bin/llvm-ar"
+ls -l "$LLVM_AR"
+"$LLVM_AR" rcs "$OUT/libazul.pruned.a" "$OUT/azul_pruned.o" 2>&1 | tail -n 2
 ls -l "$OUT/libazul.pruned.a" | tee -a "$OUT/sizes.txt"
 nm --defined-only -g "$A" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print $3}' | sort -u > "$OUT/az_syms_shipped.txt"
 nm --defined-only -g "$OUT/libazul.pruned.a" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print $3}' | sort -u > "$OUT/az_syms_pruned.txt"
@@ -56,9 +58,10 @@ int main(void) {
 CEOF
 for lib in libazul.shipped.a libazul.pruned.a; do
   echo "--- link $lib"
-  clang -std=c99 -I target/codegen "$OUT/t.c" "$OUT/$lib" -lpthread -ldl -lm -lstdc++ -lgcc_s -o "$OUT/t_$lib" 2>&1 | tail -n 8
+  clang -std=c99 -I target/codegen "$OUT/t.c" "$OUT/$lib" -lpthread -ldl -lm -lstdc++ -lgcc_s -Wl,--gc-sections -o "$OUT/t_$lib" 2>&1 | tail -n 8
   "$OUT/t_$lib" 2>&1 | tail -n 3
   ls -l "$OUT/t_$lib" 2>/dev/null
+  clang -std=c99 -I target/codegen "$OUT/t.c" "$OUT/$lib" -lpthread -ldl -lm -lstdc++ -lgcc_s -fuse-ld=lld -Wl,--gc-sections -o "$OUT/t2_$lib" 2>&1 | tail -n 4 && "$OUT/t2_$lib" 2>&1 | tail -n 1
 done
 rm -f "$OUT/libazul.shipped.a" "$OUT/azul_pruned.o" "$OUT/libazul.pruned.a"
 echo "=== END ==="
