@@ -127,3 +127,36 @@ fn the_font_and_size_of_the_body_are_not_repeated_in_every_run() {
     let last = doc.blocks.last().unwrap();
     assert_eq!((last.runs[0].family.as_deref(), last.runs[0].half_points), (Some("Georgia"), 40));
 }
+
+/// A deterministic stream of numbers (xorshift): the same flips on every run.
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn flipped_and_cut_files_never_panic() {
+    let file = write(&written()).unwrap();
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let (mut read_ok, mut refused) = (0, 0);
+    for round in 0..400_usize {
+        let mut bytes = file.clone();
+        for _ in 0..=(round % 5) {
+            let at = usize::try_from(next(&mut seed) % bytes.len() as u64).unwrap_or(0);
+            bytes[at] ^= 1 << (next(&mut seed) % 8);
+        }
+        if round % 7 == 0 {
+            let to = usize::try_from(next(&mut seed) % bytes.len() as u64).unwrap_or(0);
+            bytes.truncate(to);
+        }
+        // `read` turns a panic of the reader into this refusal where the build unwinds: here it is a failure
+        match read(&bytes, &STANDARD) {
+            Ok(_) => read_ok += 1,
+            Err(Refusal::Unreadable(why)) if why.contains("stopped on this file") => panic!("the reader panicked on round {round}"),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(read_ok > 0 && refused > 0, "some flips are harmless and some are refused: {read_ok} read, {refused} refused");
+}

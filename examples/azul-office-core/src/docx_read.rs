@@ -50,8 +50,15 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     options.include_hidden_text = false;
     // the limit names are the library's own; a name it does not know is an error that costs nothing here
     let _ = options.set_option("memory_bytes", MEMORY_BYTES);
-    let opened = OfficeDocument::from_reader_with(Cursor::new(bytes.to_vec()), DocumentFormat::Docx, &options).map_err(|e| Refusal::Unreadable(e.to_string()))?;
-    let ir = opened.to_ir();
+    // A panic of the reader on a file it did not expect is a refusal where the build unwinds (tests, the e2e profile). The shipped
+    // profile aborts on a panic: there the reader is only as safe as it is tested (`flipped_and_cut_files_never_panic`).
+    let ir = std::panic::catch_unwind(|| {
+        OfficeDocument::from_reader_with(Cursor::new(bytes.to_vec()), DocumentFormat::Docx, &options)
+            .map(|opened| opened.to_ir())
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
+    .map_err(Refusal::Unreadable)?;
     Ok(Read { document: convert(&ir), report })
 }
 
