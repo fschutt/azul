@@ -9,7 +9,7 @@ SRC="$(cd "$HERE/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-SECRET="tok_SECRET_VALUE_0123456789"
+FAKE_TOKEN="tok_VALUE_0123456789_abcdef"
 failures=0
 check() { # check <description> <command...>
   local what="$1"; shift
@@ -32,7 +32,7 @@ case "$1 $2" in
   "db shell") if [ -n "${4:-}" ]; then
       case "$4" in SELECT*) printf 'COUNT(*)\n1\n' ;; esac
     else cat > /dev/null; fi ;;
-  "db tokens") echo "$SECRET" ;;
+  "db tokens") echo "$FAKE_TOKEN" ;;
 esac
 STUB
 cat > "$WORK/bin/wrangler" <<'STUB'
@@ -55,16 +55,16 @@ case " $* " in *" OPTIONS "*) printf 204 ;; *) printf 200 ;; esac
 STUB
 chmod +x "$WORK/bin/"*
 
-export STATE="$WORK/state" SECRET
+export STATE="$WORK/state" FAKE_TOKEN
 run_setup() { PATH="$WORK/bin:$PATH" "$WORK/root/scripts/notify_setup.sh" "$@" > "$WORK/out.log" 2>&1; }
 
 # 1. the first run
 check "the first run succeeds" run_setup
 check "the address of the Worker lands in notify.toml" grep -q '^worker_url = "https://azul-notify.test.workers.dev"$' "$WORK/root/doc/notify.toml"
-check "the token reaches the secret through stdin" grep -q "^TURSO_AUTH_TOKEN=$SECRET$" "$WORK/state/secrets.log"
+check "the token reaches the secret through stdin" grep -q "^TURSO_AUTH_TOKEN=$FAKE_TOKEN$" "$WORK/state/secrets.log"
 check "the database address reaches the secret" grep -q '^TURSO_URL=libsql://azul-notify-test.turso.io$' "$WORK/state/secrets.log"
-check "the token is not in an argument" bash -c "! grep -q '$SECRET' '$WORK/state/calls.log'"
-check "the token is not in the output" bash -c "! grep -q '$SECRET' '$WORK/out.log'"
+check "the token is not in an argument" bash -c "! grep -q '$FAKE_TOKEN' '$WORK/state/calls.log'"
+check "the token is not in the output" bash -c "! grep -q '$FAKE_TOKEN' '$WORK/out.log'"
 check "the token is limited to the table" grep -q 'tokens create azul-notify -p subscribers:data_read,data_add' "$WORK/state/calls.log"
 check "the products come from the site map" grep -q -- '--var PRODUCTS:workspace,ui,storage-server,storage-sdk,wasm-ci' "$WORK/state/calls.log"
 check "the test signup is deleted" grep -q "DELETE FROM subscribers WHERE email = 'setup-check@example.invalid'" "$WORK/state/calls.log"
