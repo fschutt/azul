@@ -398,6 +398,8 @@ pub struct AppState {
     pub sheet_deck: Option<usize>,
     /// The name of the deck is a text field in the location now.
     pub renaming: bool,
+    /// What the band's search line holds and where its last find was (the find pane has its own, `find`).
+    pub search: crate::find::FindState,
     /// What the field holds.
     pub rename_text: String,
     /// The snap guides of the drag in flight, handed back to the adorner.
@@ -464,6 +466,7 @@ impl AppState {
             phone: false,
             sheet_deck: None,
             renaming: false,
+            search: crate::find::FindState::default(),
             rename_text: String::new(),
             guides: Vec::new(),
             marquee: None,

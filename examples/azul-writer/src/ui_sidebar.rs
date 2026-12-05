@@ -12,8 +12,8 @@
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
     widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarState,
-        SidebarStatus, SidebarSurface,
+        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
+        SidebarState, SidebarStatus, SidebarSurface,
     },
 };
 use azul_appkit::{
@@ -41,6 +41,23 @@ pub static RAIL: [Quick; 7] = [
     Quick::Bold,
 ];
 
+/// The tag of the rail's view switch: the first of the app's own tags, above the kit's formatting tags.
+pub(crate) const VIEW_TAG: usize = flow::TAG_LIMIT;
+
+/// The rail's view switch, the top button of the rail (the formatting keys stand under it, the most used nearest the thumb). A phone has no
+/// status bar to switch the view in: one tap here goes between the flowing text and the pages, the pages lit while they are shown. It
+/// stands for the page layout (or the flow) that the next tap goes to.
+#[must_use]
+pub(crate) fn view_switch(st: &AppState) -> SidebarQuickAction {
+    let (name, icon) = match st.view {
+        View::Flow => ("azwriter-page-layout", View::Pages.icon()),
+        View::Pages => ("azwriter-flow-layout", View::Flow.icon()),
+    };
+    SidebarQuickAction::create(label(name), icon)
+        .with_tag(VIEW_TAG)
+        .with_state(if st.view == View::Pages { SidebarQuickState::On } else { SidebarQuickState::Off })
+}
+
 /// The icon of an open document's row: azul's Haiku pack draws a page of text for it under flora.
 const DOC_ICON: &str = "description";
 
@@ -50,7 +67,7 @@ const DOC_ICON: &str = "description";
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     let mut sidebar = Sidebar::create()
         .with_section(docs_ui::documents_section(&st.doc_rows(), DOC_ICON, model::UNTITLED))
-        .with_quick_access(flow::quick_access(st.doc().map(|d| &d.editor), &RAIL))
+        .with_quick_access(quick_access(st))
         .with_label(label("azwriter-sidebar-label"))
         .with_state(st.sidebar)
         .with_surface(SidebarSurface::Theme)
@@ -69,6 +86,13 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
         }
     }
     sidebar
+}
+
+/// The rail's buttons: the view switch, then the formatting.
+fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
+    let mut quick = vec![view_switch(st)];
+    quick.extend(flow::quick_access(st.doc().map(|d| &d.editor), &RAIL));
+    quick
 }
 
 /// The sidebar of the window now, with the window's width and the room of its controls.
@@ -244,6 +268,13 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
 /// a style, an outline row, the toggle, a quick-access button.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if event.kind == SidebarEventKind::QuickAction {
+        if event.tag == VIEW_TAG {
+            let to = match data.downcast_ref::<AppState>().map(|st| st.view) {
+                Some(View::Flow) => View::Pages,
+                _ => View::Flow,
+            };
+            return commands::run(&mut data, Command::View(to), &mut info);
+        }
         return match Quick::of_tag(event.tag) {
             Some(quick) => commands::run(&mut data, Command::Quick(quick), &mut info),
             None => Update::DoNothing,

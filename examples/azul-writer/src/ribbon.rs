@@ -490,7 +490,7 @@ pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
     let editor = st.doc().map(|d| &d.editor);
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
-        .with_location(ui_location::location(app, st));
+        .with_location(ui_location::band(app, st, strip.phone));
     let tabs = vec![
         file,
         home_tab(app, editor),

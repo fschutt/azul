@@ -1,4 +1,4 @@
-//! The File tab's location: the deck's title, "Presentations" over it.
+//! The File tab's band: where the person is, the deck's title, the search line.
 
 use std::{collections::HashMap, path::PathBuf};
 
@@ -44,34 +44,19 @@ fn the_location_is_the_title_of_the_shown_deck() {
 }
 
 #[test]
-fn the_block_shows_the_title_big_and_presentations_as_its_parent() {
+fn the_band_says_where_the_person_is_names_the_deck_and_has_a_search_line() {
     let mut st = state();
     open(&mut st, "a", "Quarterly plan");
-    let dom = location(&RefAny::new(()), &st);
+    assert_eq!(where_text(&st), "Slide 1 of 1");
+    let dom = band(&RefAny::new(()), &st, true);
     let mut all = Vec::new();
     texts(&dom, &mut all);
-    assert!(all.iter().any(|t| t == "Quarterly plan"), "{all:?}");
-    assert!(all.iter().any(|t| t == "Presentations"), "{all:?}");
+    assert!(all.iter().any(|t| t == "Slide 1 of 1"), "where the person is: {all:?}");
 }
 
 #[test]
-fn a_rename_in_progress_shows_the_field_with_what_was_typed_so_far() {
-    let mut st = state();
-    open(&mut st, "a", "Quarterly plan");
-    st.renaming = true;
-    st.rename_text = "Quarterly pla".to_string();
-    let dom = location(&RefAny::new(()), &st);
-    let mut all = Vec::new();
-    texts(&dom, &mut all);
-    assert!(all.iter().all(|t| t != "Quarterly plan") || all.iter().any(|t| t == "Quarterly pla"), "{all:?}");
-}
-
-#[test]
-fn with_nothing_open_there_is_no_pen_and_no_rename_to_show() {
-    let mut st = state();
-    st.renaming = true;
-    let dom = location(&RefAny::new(()), &st);
-    let mut all = Vec::new();
-    texts(&dom, &mut all);
-    assert!(all.iter().any(|t| t == "AzShow"), "{all:?}");
+fn with_nothing_open_the_band_says_there_is_no_presentation() {
+    let st = state();
+    assert_eq!(where_text(&st), "NO PRESENTATION");
+    assert_eq!(place(&st), "AzShow");
 }

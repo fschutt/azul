@@ -324,10 +324,18 @@ extern "C" fn on_zoom_slider(mut data: RefAny, _info: CallbackInfo, slider: Slid
     Update::RefreshDom
 }
 
-/// The status bar, the frame's footer: the caret's page, the words, the notice; the views and
-/// the zoom on a desktop.
+/// The status bar, the frame's footer: the caret's page, the words, the notice; the views and the zoom on a desktop. A phone has none: where
+/// the person is stands in the File band, the view switch is the rail's, and the zoom is the system's text size. What the app has to say (a
+/// notice) is still said, in a bar that exists only while there is something to say.
 #[must_use]
 pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
+    if phone {
+        return if st.notice.is_empty() {
+            Dom::create_div()
+        } else {
+            StatusBar::create(vec![StatusBarSegment::create(s(&st.notice))]).dom()
+        };
+    }
     let (page_label, words) = match st.doc() {
         Some(doc) => {
             let pages = doc.pages.starts_for(doc.doc().block_count()).len();
@@ -362,20 +370,6 @@ pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     }
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.notice)));
-    }
-    // A phone has no zoom, because the system's text size does that, and no view keys, which are 20 px controls.
-    // One segment at the right end switches the view. Its words name the view a tap goes to.
-    if phone {
-        let to = match st.view {
-            View::Flow => View::Pages,
-            View::Pages => View::Flow,
-        };
-        segments.push(
-            StatusBarSegment::create(s(to.status_key()))
-                .with_icon(s(to.icon()))
-                .with_on_click(command(app, Command::View(to)), on_command as ButtonOnClickCallbackType),
-        );
-        return StatusBar::create(segments).dom();
     }
     let views: Vec<StatusBarView> = VIEWS
         .iter()

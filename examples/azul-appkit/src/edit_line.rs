@@ -234,3 +234,59 @@ pub fn search_line(
         .with_child(field)
 }
 
+/// A small line of words that says where the person is (the page of a document, the slide of a deck, the address of a selection): the
+/// accent color, the small size of the edit line, no box and no pencil. It is text, not a field.
+#[must_use]
+pub fn where_line(text: &str, phone: bool) -> Dom {
+    let m = metrics(EditLineSize::Small, phone);
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-height: {}px; min-width: 0px; padding: 0px 2px; \
+             overflow: hidden; white-space: nowrap;",
+            m.min_height_px
+        ))
+        .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(format!(
+            "margin: 0px; font-size: {}px; font-weight: 600; color: system:accent; white-space: nowrap;",
+            m.font_px
+        )))
+}
+
+/// The big line of a band that only shows what it is about (a document's title): the size and the weight of [`EditLineSize::Big`], no box,
+/// no pencil. It is text, not a field.
+#[must_use]
+pub fn headline(text: &str, phone: bool) -> Dom {
+    let m = metrics(EditLineSize::Big, phone);
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-height: {}px; min-width: 0px; padding: 0px 2px; \
+             overflow: hidden;",
+            m.min_height_px
+        ))
+        .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(format!(
+            "margin: 0px; font-size: {}px; font-weight: 700; color: system:text; white-space: nowrap; overflow: hidden;",
+            m.font_px
+        )))
+}
+
+/// The band of the first tab, the same in every document app: two rows of text on the left (where am I, then the thing to edit) with
+/// the buttons of the band at their side, and the search line under them all. The tab strip gives the band its height.
+#[must_use]
+pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom) -> Dom {
+    let mut texts = Dom::create_div().with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;");
+    for row in rows {
+        texts.add_child(row);
+    }
+    let top = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
+        .with_child(texts)
+        .with_child(side);
+    Dom::create_div()
+        .with_id(AzString::from(id))
+        .with_css(
+            "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; padding: 4px 12px; \
+             box-sizing: border-box;",
+        )
+        .with_child(top)
+        .with_child(search)
+}
+

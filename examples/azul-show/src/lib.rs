@@ -53,6 +53,7 @@ pub mod themes;
 mod ui_frame;
 mod ui_location;
 mod ui_notes;
+mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
 pub mod views;

@@ -2024,14 +2024,6 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         .with_child(band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone))
         .with_child(band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone))
         .with_child(band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone));
-    let texts = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
-        .with_child(address)
-        .with_child(content);
-    let top = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
-        .with_child(texts)
-        .with_child(grid);
     let search = azul_appkit::edit_line::search_line(
         ids::SEARCH.as_str(),
         &s.find,
@@ -2040,14 +2032,7 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         (reporting(Field::Search), on_field_text as TextInputOnTextInputCallbackType),
         (reporting(Field::Search), on_field_key as TextInputOnVirtualKeyDownCallbackType),
     );
-    Dom::create_div()
-        .with_id(ids::FORMULA_ROW)
-        .with_css(
-            "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; \
-             padding: 4px 12px; box-sizing: border-box;",
-        )
-        .with_child(top)
-        .with_child(search)
+    azul_appkit::edit_line::home_band(ids::FORMULA_ROW.as_str(), vec![address, content], grid, search)
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`

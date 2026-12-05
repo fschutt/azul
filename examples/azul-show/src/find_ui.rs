@@ -38,6 +38,21 @@ fn go(s: &mut AppState, backwards: bool) {
     let (Some(f), Some(ed)) = (s.find.as_mut(), s.open.get_mut(s.active).map(|d| &mut d.editor)) else {
         return;
     };
+    go_in(f, ed, backwards);
+}
+
+/// The next match of what the band's search line holds: its slide, its element selected. The line keeps its own state, so the find pane is
+/// not opened by it. Returns the words that say what came of it when nothing was found.
+pub fn go_from_line(s: &mut AppState) -> Option<String> {
+    let Some(ed) = s.open.get_mut(s.active).map(|d| &mut d.editor) else {
+        return None;
+    };
+    go_in(&mut s.search, ed, false);
+    s.search.last.is_none().then(|| s.search.status.clone())
+}
+
+/// [`go`] on the state `f` and the editor `ed`.
+fn go_in(f: &mut FindState, ed: &mut crate::editor::Editor, backwards: bool) {
     match find::find_next(&ed.deck, f.last, &f.text, f.how, backwards) {
         Some(place) => {
             ed.go_to(place.slide);

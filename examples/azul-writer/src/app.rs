@@ -89,15 +89,6 @@ impl View {
         }
     }
 
-    /// The key of the view's short name in the status bar. A phone's one-tap switch names the view it goes to.
-    #[must_use]
-    pub const fn status_key(self) -> &'static str {
-        match self {
-            View::Flow => "azwriter-status-view-reflow",
-            View::Pages => "azwriter-status-view-pages",
-        }
-    }
-
     #[must_use]
     pub fn index(self) -> usize {
         VIEWS.iter().position(|v| *v == self).unwrap_or(0)
@@ -143,6 +134,10 @@ pub struct AppState {
     pub listed: bool,
     /// The window's fonts, for the pagination thread (taken in `layout`).
     pub fonts: Option<FontCacheSnapshot>,
+    /// What is typed in the band's search line.
+    pub find: String,
+    /// The block the next search starts at: the one after the last find.
+    pub find_from: usize,
     /// The block to scroll to the top of the text once the next layout stands.
     /// A switch between the flow and the page layout sets it (`place::reveal_later`), and the timer of the switch takes it.
     pub reveal_block: Option<usize>,
@@ -197,6 +192,8 @@ impl AppState {
             docs: Vec::new(),
             listed: false,
             fonts: None,
+            find: String::new(),
+            find_from: 0,
             reveal_block: None,
             quiet_ticks: 0,
             zoom_percent: 100.0,

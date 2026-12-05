@@ -39,6 +39,7 @@ mod ribbon;
 pub mod storage;
 mod ui_frame;
 mod ui_location;
+mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
 

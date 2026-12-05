@@ -1,4 +1,4 @@
-//! The File tab's location: the document's title, "Documents" over it.
+//! The File tab's band: where the person is, the document's title, the search line.
 
 use std::path::PathBuf;
 
@@ -35,13 +35,25 @@ fn the_location_is_the_title_of_the_shown_document() {
 }
 
 #[test]
-fn the_block_shows_the_title_big_and_documents_as_its_parent() {
+fn the_band_says_where_the_person_is_names_the_document_and_has_a_search_line() {
     crate::l10n::in_english();
     let mut st = state();
-    st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n"));
-    let dom = location(&RefAny::new(()), &st);
+    st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n\nSome words here.\n"));
+    let dom = band(&RefAny::new(()), &st, true);
     let mut all = Vec::new();
     texts(&dom, &mut all);
-    assert!(all.iter().any(|t| t == "Quarterly report"), "{all:?}");
-    assert!(all.iter().any(|t| t == "Documents"), "{all:?}");
+    assert!(all.iter().any(|t| t == "Quarterly report"), "the title, big: {all:?}");
+    assert!(all.iter().any(|t| t.starts_with("Page 1 of 1")), "where the person is: {all:?}");
+}
+
+#[test]
+fn the_other_button_goes_to_the_view_that_is_not_shown() {
+    assert_eq!(other_view(View::Flow), View::Pages);
+    assert_eq!(other_view(View::Pages), View::Flow);
+}
+
+#[test]
+fn with_nothing_open_the_band_says_there_is_no_document() {
+    crate::l10n::in_english();
+    assert_eq!(where_text(&state()), "NO DOCUMENT");
 }
