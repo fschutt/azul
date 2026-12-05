@@ -170,6 +170,20 @@ fn check_a_slice_is_lent_in_and_copied_out(out: &str) {
     assert!(!out.contains("py_slice"), "a slice is not a value that crosses");
 }
 
+/// `None` for no value would also be the value of an inner option: the two could not be told apart.
+#[test]
+fn an_option_never_holds_an_option() {
+    let ir = ir();
+    let nested: Vec<String> = collections()
+        .into_iter()
+        .filter(|(_, kind)| *kind == NativeKind::Option)
+        .filter_map(|(name, _)| option_payload_name(&name, ir).map(|p| (name.clone(), p)))
+        .filter(|(_, payload)| native_kind(payload, ir) == Some(NativeKind::Option))
+        .map(|(name, payload)| format!("{name} holds {payload}"))
+        .collect();
+    assert!(nested.is_empty(), "{nested:#?}");
+}
+
 #[test]
 fn the_exception_names_are_unique_and_do_not_shadow_a_class() {
     let ir = ir();

@@ -23,13 +23,13 @@ These classes are now plain Python values. This note says what the values are an
 | `Result<(), E>` | `None`, or a raised `<E>Exception` |
 | `String` | `str` (unchanged) |
 
-Both directions follow the same table. The one exception is `Result`: it only goes out. No API function takes one.
+Both directions follow the same table. A `Result` only goes out: no API function takes one.
 
 ## Option
 
 - `None` is `None`. Any other value is `Some`.
 - A parameter takes `None` or the value. A return value and a field give `None` or the value.
-- An option of an option does not exist in the API. The generator test checks that it stays so.
+- An option of an option cannot be told apart from an option, so the API has none. A generator test keeps it so.
 
 ## Vec and Slice
 
@@ -38,6 +38,7 @@ Both directions follow the same table. The one exception is `Result`: it only go
 - `U8Vec` reads as `bytes`. It writes from `bytes`, `bytearray`, `memoryview` or an iterable of ints.
 - An element of the wrong type raises `TypeError`. The message names the index of the element.
 - An integer that does not fit raises `OverflowError`. A float where an int is expected raises `TypeError`.
+- A Python float is rounded to the nearest `f32` where one is asked for. A float out of its range becomes infinity, as in IEEE 754.
 - A slice argument is lent to the callee for the length of the call. Nothing of it survives the call.
 - A slice return value is copied into a `list` before the owner of the memory can go away.
 
@@ -63,6 +64,15 @@ Both directions follow the same table. The one exception is `Result`: it only go
 - The same holds for the elements of the list. Each one is a copy.
 - Passing a list copies its elements too. Changing your objects afterwards does not reach the callee.
 - The write-back of nested struct fields stays as it is. `opts.window_state.title = "x"` still reaches `opts`. A list gets no such link.
+
+## What is no longer reachable
+
+Fourteen accessors of the API are not generated. None of them did more than return or take an opaque object before.
+
+- The setter of a `Result` field: `HttpGetResult.result` and six more. A `Result` goes out only.
+- The accessors of an option of a bare callback: `WindowCreateOptions.create_callback`, `AppConfig.global_hotkeys_callback`
+  and `NodeData.get_merge_callback`. Python passes a callable to the method that registers it.
+- The accessors of an option of a raw pointer: `LinuxWindowOptions.x11_visual`.
 
 ## How it is generated
 
