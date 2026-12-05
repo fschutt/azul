@@ -1,0 +1,58 @@
+{
+  "_source_hash": "8873641169dda2dd",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_direction_override_one_layout_pass_paragraph_88736411",
+  "description": "Mount a paragraph of selectable text in a flex container, change its flex-direction from row to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event-processing passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"wrap\">",
+        "  <p id=\"para\">Selectable paragraph text in a flex container</p>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#wrap { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 14px; width: 150px; margin: 0; user-select: text; }",
+        "#side { width: 60px; height: 40px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#wrap",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

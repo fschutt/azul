@@ -1,0 +1,64 @@
+{
+  "_source_hash": "72c9fc46042bddf4",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "justify_content_override_one_layout_pass_zstacked_flex_row_72c9fc46",
+  "description": "Mount two z-index stacked translucent boxes in a flex row, change justify-content from flex-start to space-between via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"row\">",
+        "    <div class=\"box\" id=\"a\"></div>",
+        "    <div class=\"box\" id=\"b\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#row { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 100px; }",
+        ".box { position: relative; width: 100px; height: 80px; flex-shrink: 0; }",
+        "#a { z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#b { z-index: 2; margin-left: -40px; background: rgba(0, 0, 255, 0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}
