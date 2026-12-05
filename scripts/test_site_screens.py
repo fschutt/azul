@@ -53,14 +53,17 @@ SMALL = textwrap.dedent("""
     [[app.scene]]
     platform = "mobile"
     name = "Document"
+    key = "document"
     alt = "A document on a phone."
     [[app.scene]]
     platform = "desktop"
     name = "Document"
+    key = "document"
     alt = "A document."
     [[app.scene]]
     platform = "desktop"
     name = "Insert"
+    key = "insert-tab"
     alt = "The Insert tab."
     steps = [ { op = "click", text = "INSERT" } ]
     args = ["--screen", "normal"]
@@ -152,15 +155,14 @@ class Data(unittest.TestCase):
         text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_mobile = [ { op = "take_screenshot" } ]')
         self.assert_refused(text, "the scenario takes the picture")
 
-    def test_a_key_is_a_lowercase_word_and_unique_on_its_platform(self):
-        self.assert_refused(broken('name = "Insert"', 'name = "Insert"\nkey = "Chart Pane"'), "is not lowercase words")
-        twice = broken('name = "Insert"', 'name = "Insert"\nkey = "x"').replace('name = "Document"\nalt = "A document."', 'name = "Document"\nkey = "x"\nalt = "A document."')
-        self.assert_refused(twice, "the key x is used twice on desktop")
+    def test_a_key_is_needed_lowercase_and_unique_on_its_platform(self):
+        self.assert_refused(broken('key = "insert-tab"', 'key = "Chart Pane"'), "needs a key of lowercase words")
+        self.assert_refused(broken('key = "insert-tab"\n', ""), "needs a key of lowercase words joined by dashes, not None")
+        self.assert_refused(broken('key = "insert-tab"', 'key = "document"'), "the key document is used twice on desktop")
 
-    def test_the_same_key_may_stand_on_both_platforms(self):
-        text = broken('name = "Insert"', 'name = "Insert"\nkey = "x"').replace('name = "Document"\nalt = "A document on a phone."', 'name = "Document"\nkey = "x"\nalt = "A document on a phone."')
-        m = small(text)
-        self.assertEqual([s.get("key") for s in m["app"][0]["scene"]], ["x", None, "x"])
+    def test_the_same_key_stands_on_both_platforms(self):
+        m = small()
+        self.assertEqual([s["key"] for s in m["app"][0]["scene"]], ["document", "document", "insert-tab"])
 
     def test_strip_is_true_unless_the_scene_says_otherwise(self):
         m = small(broken('name = "Insert"', 'name = "Insert"\nstrip = false'))
@@ -171,7 +173,7 @@ class Data(unittest.TestCase):
         self.assert_refused(broken('{ op = "click", text = "INSERT" }', '{ op = "take_screenshot" }'), "the scenario's own")
 
     def test_an_app_needs_both_platforms(self):
-        text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nalt = "A document on a phone."\n', "")
+        text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nkey = "document"\nalt = "A document on a phone."\n', "")
         self.assert_refused(text, "has no mobile scene")
 
     def test_a_slug_is_lowercase_words(self):
@@ -475,19 +477,19 @@ class Pictures(unittest.TestCase):
         self.assertIn("docs desktop-2 (Insert)", err.getvalue())
 
     def test_the_manifest_carries_the_key_and_the_strip_flag(self):
-        self.m = small(broken('name = "Insert"', 'name = "Insert"\nkey = "insert-tab"\nstrip = false'))
+        self.m = small(broken('name = "Insert"', 'name = "Insert"\nstrip = false'))
         self.put_all()
         self.assertEqual(self.pack()[0], 0)
         screens = json.loads((self.out / "docs" / "screens.json").read_text())["screens"]
         self.assertEqual([e["strip"] for e in screens], [True, True, False])
-        self.assertEqual([e.get("key") for e in screens], [None, None, "insert-tab"])
+        self.assertEqual([e["key"] for e in screens], ["document", "document", "insert-tab"])
         screens[2]["key"] = "other"
         screens[0]["key"] = "extra"
         (self.out / "docs" / "screens.json").write_text(json.dumps({**json.loads((self.out / "docs" / "screens.json").read_text()), "screens": screens}))
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("docs desktop-2 (Insert): screens.json says key = 'other', the data says 'insert-tab'", err)
-        self.assertIn("docs mobile-1 (Document): screens.json has the key 'extra', the data has none", err)
+        self.assertIn("docs mobile-1 (Document): screens.json says key = 'extra', the data says 'document'", err)
 
     def test_the_gate_names_what_the_manifest_gets_wrong(self):
         self.put_all()

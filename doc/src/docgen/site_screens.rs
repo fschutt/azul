@@ -66,9 +66,8 @@ pub struct Screen {
     /// The alt text of the image.
     pub alt: String,
     /// A stable word for a feature section of a page, such as `chart`. It is unique on its platform.
-    /// A screen has none unless a page asks for it by name.
-    #[serde(default)]
-    pub key: Option<String>,
+    /// The file names are positional and change when scenes are inserted. A page names a screen by its key.
+    pub key: String,
     /// Whether the strip of the app shows the picture. A picture made only for a feature section says `false`.
     #[serde(default = "yes")]
     pub strip: bool,
@@ -123,7 +122,7 @@ impl AppScreens {
     pub fn by_key(&self, platform: Platform, key: &str) -> Option<&Screen> {
         self.screens
             .iter()
-            .find(|s| s.platform == platform && s.key.as_deref() == Some(key))
+            .find(|s| s.platform == platform && s.key == key)
     }
 
     /// The URL of a screen's image on the site, root-relative: `/apps/docs/mobile-1.webp`.
@@ -185,8 +184,7 @@ struct SceneData {
     platform: Platform,
     name: String,
     alt: String,
-    #[serde(default)]
-    key: Option<String>,
+    key: String,
     #[serde(default = "yes")]
     strip: bool,
 }

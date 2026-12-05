@@ -36,11 +36,13 @@ name = "Azlin Docs"
 [[app.scene]]
 platform = "mobile"
 name = "Document"
+key = "document"
 alt = "A document on a phone."
 
 [[app.scene]]
 platform = "desktop"
 name = "Document"
+key = "document"
 alt = "A document with its sidebar."
 
 [[app.scene]]
@@ -74,9 +76,9 @@ fn manifest() -> String {
     r#"{
  "schema": 1, "slug": "docs", "name": "Azlin Docs", "package": "AzWriter",
  "screens": [
-  {"id": "mobile-1", "platform": "mobile", "name": "Document", "alt": "A document on a phone.", "file": "mobile-1.webp",
+  {"id": "mobile-1", "platform": "mobile", "name": "Document", "alt": "A document on a phone.", "key": "document", "file": "mobile-1.webp",
    "width": 412, "height": 843, "scale": 2, "pixel_width": 824, "pixel_height": 1686, "bytes": 800},
-  {"id": "desktop-1", "platform": "desktop", "name": "Document", "alt": "A document with its sidebar.", "file": "desktop-1.webp",
+  {"id": "desktop-1", "platform": "desktop", "name": "Document", "alt": "A document with its sidebar.", "key": "document", "file": "desktop-1.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 900},
   {"id": "desktop-2", "platform": "desktop", "name": "Insert", "alt": "The Insert tab.", "key": "insert-tab", "strip": false, "file": "desktop-2.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 700}
@@ -151,6 +153,19 @@ fn the_scene_data_of_the_repository_reads() {
         }
         for scene in &app.scenes {
             assert!(!scene.name.trim().is_empty() && !scene.alt.trim().is_empty(), "{}: a scene has no name or no alt", app.slug);
+            assert!(
+                !scene.key.is_empty() && scene.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{}: the key {:?} is not lowercase words",
+                app.slug,
+                scene.key
+            );
+        }
+        for platform in [Platform::Mobile, Platform::Desktop] {
+            let mut keys: Vec<&str> = app.scenes.iter().filter(|s| s.platform == platform).map(|s| s.key.as_str()).collect();
+            keys.sort_unstable();
+            let before = keys.len();
+            keys.dedup();
+            assert_eq!(keys.len(), before, "{}: a key is used twice on {}", app.slug, platform.word());
         }
     }
     for p in ["mobile", "desktop"] {
@@ -187,6 +202,8 @@ fn the_strip_leaves_out_a_picture_made_for_a_feature_section() {
     assert_eq!(strip, ["mobile-1", "desktop-1"]);
     assert_eq!(app.by_key(Platform::Desktop, "insert-tab").map(|s| s.id.as_str()), Some("desktop-2"));
     assert_eq!(app.by_key(Platform::Mobile, "insert-tab"), None, "a key belongs to its platform");
+    assert_eq!(app.by_key(Platform::Mobile, "document").map(|s| s.id.as_str()), Some("mobile-1"));
+    assert_eq!(app.by_key(Platform::Desktop, "document").map(|s| s.id.as_str()), Some("desktop-1"));
     assert_eq!(app.by_key(Platform::Desktop, "nothing"), None);
 }
 
@@ -194,7 +211,7 @@ fn the_strip_leaves_out_a_picture_made_for_a_feature_section() {
 fn a_key_or_a_strip_flag_that_differs_from_the_data_is_named() {
     let root = tempfile::tempdir().unwrap();
     let dir = folder(root.path());
-    fs::write(dir.join("screens.json"), manifest().replace("\"key\": \"insert-tab\", ", "")).unwrap();
+    fs::write(dir.join("screens.json"), manifest().replace("\"key\": \"insert-tab\"", "\"key\": \"other\"")).unwrap();
     let p = problems_of(&dir);
     assert!(p.contains("docs desktop-2 (Insert): the key or the strip flag differs from the data"), "{p}");
     fs::write(dir.join("screens.json"), manifest().replace("\"strip\": false", "\"strip\": true")).unwrap();
@@ -318,8 +335,8 @@ fn publishing_copies_the_images_to_the_apps_folder() {
             let (pw, ph) = (width * spec.scale, height * spec.scale);
             fs::write(dir.join(&file), lossy_file(pw as u16, ph as u16, 400)).unwrap();
             screens.push(format!(
-                r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
-                scene.platform.word(), scene.name, scene.alt, width, height, spec.scale
+                r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"key":{:?},"strip":{},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
+                scene.platform.word(), scene.name, scene.alt, scene.key, scene.strip, width, height, spec.scale
             ));
         }
         fs::write(

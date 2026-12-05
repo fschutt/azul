@@ -9,8 +9,9 @@
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
     site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
 
-A scene may have a `key` (a stable word for a feature section of a page: unique on its platform, kept in screens.json) and
-`strip = false` (the picture is for a feature section only: the front strip of the app leaves it out).
+A scene has a `key`: a stable word that a feature section of a page names. The key is unique on its platform and goes
+into screens.json. The file names are positional and can change when scenes are inserted, so a page uses the key.
+A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
 
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
@@ -167,12 +168,12 @@ def load(path=SCENES):
             for key in ("name", "alt"):
                 if not scene.get(key):
                     errors.append("%s needs a %s" % (at, key))
-            if "key" in scene:
-                if not isinstance(scene["key"], str) or not SLUG.match(scene["key"]):
-                    errors.append("%s: the key %r is not lowercase words joined by dashes" % (at, scene["key"]))
-                elif (platform, scene["key"]) in seen_keys:
-                    errors.append("%s: the key %s is used twice on %s" % (at, scene["key"], platform))
-                seen_keys.add((platform, scene.get("key")))
+            if not isinstance(scene.get("key"), str) or not SLUG.match(scene["key"]):
+                errors.append("%s: needs a key of lowercase words joined by dashes, not %r" % (at, scene.get("key")))
+            elif (platform, scene["key"]) in seen_keys:
+                errors.append("%s: the key %s is used twice on %s" % (at, scene["key"], platform))
+            else:
+                seen_keys.add((platform, scene["key"]))
             if not isinstance(scene.get("strip", True), bool):
                 errors.append("%s: strip is true or false" % at)
             for step in scene.get("steps", []):
@@ -554,6 +555,7 @@ def manifest_entry(scene, size):
         "id": scene["id"],
         "platform": scene["platform"],
         "name": scene["name"],
+        "key": scene["key"],
         "alt": scene["alt"],
         "strip": scene["strip"],
         "file": scene["file"],
@@ -564,8 +566,6 @@ def manifest_entry(scene, size):
         "pixel_height": scene["pixel_height"],
         "bytes": size,
     }
-    if "key" in scene:
-        entry["key"] = scene["key"]
     return entry
 
 
@@ -689,8 +689,6 @@ def cmd_check(m, out, only=None):
             size = path.stat().st_size
             app_bytes += size
             if entry is not None:
-                if "key" in entry and "key" not in scene:
-                    errors.append("%s: screens.json has the key %r, the data has none" % (who, entry["key"]))
                 for key, want in manifest_entry(scene, size).items():
                     if key == "bytes":
                         if entry.get(key) != size:
