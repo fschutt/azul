@@ -392,7 +392,7 @@ fn make_sample(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     st.sample_done = true;
-    for (index, markdown) in storage::SAMPLES.iter().enumerate() {
+    for (index, markdown) in storage::SAMPLES.iter().copied().enumerate() {
         let doc = DocumentModel::from_doc(
             model::new_document_id(),
             azul::widgets::RichTextDoc::create_from_markdown(markdown),

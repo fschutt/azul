@@ -170,6 +170,7 @@ mod tests {
     fn the_samples_are_three_documents_and_the_first_has_a_table_and_two_pages() {
         let titles: Vec<String> = SAMPLES
             .iter()
+            .copied()
             .map(|md| crate::model::title_of(&azul::widgets::RichTextDoc::create_from_markdown(md)))
             .collect();
         assert_eq!(titles, ["Lake Sorrel weekend", "Packing list", "Notes from the planning call"]);

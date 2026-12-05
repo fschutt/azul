@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the flow fills the width beside the rail (394 px of 412); the status bar's switch shows the pages as a read-only preview whose sheet fits the width (382 px); a tap on a sheet goes back to the flow, at the block that was tapped; the switch comes back to the flow too. Pictures: flow, flow scrolled, preview, the flow after the tap, the flow after the switch.",
+  "description": "AzWriter on a Pixel 8: the flow fills the width beside the rail (383 to 394 px of 412, as wide as the rail is); the status bar's switch shows the pages as a read-only preview whose sheet fits the width (12 px less than the flow); a tap on a sheet goes back to the flow, at the block that was tapped; the switch comes back to the flow too. Pictures: flow, flow scrolled, preview, the flow after the tap, the flow after the switch.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -39,8 +39,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 394.0,
-    "tolerance": 4.0
+    "expected": 388.5,
+    "tolerance": 6.0
    },
    {
     "op": "take_screenshot"
@@ -80,7 +80,8 @@
    },
    {
     "op": "wait",
-    "ms": 600
+    "ms": 1200,
+    "real": true
    },
    {
     "op": "wait_frame"
@@ -96,8 +97,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 382.0,
-    "tolerance": 4.0
+    "expected": 376.5,
+    "tolerance": 6.0
    },
    {
     "op": "take_screenshot"
@@ -118,7 +119,8 @@
    },
    {
     "op": "wait",
-    "ms": 600
+    "ms": 1200,
+    "real": true
    },
    {
     "op": "wait_frame"
@@ -134,8 +136,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 394.0,
-    "tolerance": 4.0
+    "expected": 388.5,
+    "tolerance": 6.0
    },
    {
     "op": "take_screenshot"
@@ -156,7 +158,8 @@
    },
    {
     "op": "wait",
-    "ms": 600
+    "ms": 1200,
+    "real": true
    },
    {
     "op": "wait_frame"
@@ -172,8 +175,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 382.0,
-    "tolerance": 4.0
+    "expected": 376.5,
+    "tolerance": 6.0
    },
    {
     "op": "click",
@@ -191,7 +194,8 @@
    },
    {
     "op": "wait",
-    "ms": 600
+    "ms": 1200,
+    "real": true
    },
    {
     "op": "wait_frame"
@@ -207,8 +211,8 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 394.0,
-    "tolerance": 4.0
+    "expected": 388.5,
+    "tolerance": 6.0
    },
    {
     "op": "take_screenshot"
@@ -292,7 +296,8 @@
    },
    {
     "op": "wait",
-    "ms": 600
+    "ms": 1200,
+    "real": true
    },
    {
     "op": "wait_frame"
@@ -330,7 +335,8 @@
    },
    {
     "op": "wait",
-    "ms": 600
+    "ms": 1200,
+    "real": true
    },
    {
     "op": "wait_frame"

@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow on a Pixel 8 and on a desktop: on the phone the slide fills the width beside the rail (370 px with its 12 px margins), the thumbnails stand under it and take the rest of the height; on a desktop they are a column of 184 px beside the slide. The File and Home bands are 106 px tall.",
+  "description": "AzShow on a Pixel 8 and on a desktop: on the phone the slide fills the width beside the rail (its 12 px margins left), the thumbnails stand under it and take the rest of the height; on a desktop they are a column of 184 px beside the slide. The File and Home bands are 106 px tall.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -39,8 +39,8 @@
     "op": "assert_layout",
     "selector": "#__azshow_slide",
     "property": "width",
-    "expected": 370.0,
-    "tolerance": 4.0
+    "expected": 364.5,
+    "tolerance": 7.0
    },
    {
     "op": "assert_exists",

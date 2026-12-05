@@ -792,6 +792,11 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::ToggleNotes => {
             s.notes_open = !s.notes_open;
+            // A phone's pane opens at 40 % of the window's height the first time: the notes are what it is opened for, and the default
+            // (the peek) shows a line or two of them. A size the person dragged it to is kept.
+            if s.notes_open && s.phone && s.notes_size <= 0.0 {
+                s.notes_size = (info.get_current_window_state().size.dimensions.height * 0.4).round();
+            }
             return Update::RefreshDom;
         }
         C::ClosePane => {
