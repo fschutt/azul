@@ -30,6 +30,24 @@ pub enum ImapAction {
     Delete { folder: String, uids: Vec<u32> },
     /// The marks made here in the local folder `folder`, set on the server.
     PushMarks { folder: String },
+    /// A new folder, `name` (the hierarchy written with `/`: `Work/2027`), on the server.
+    CreateFolder { name: String },
+    /// The folder `folder` (its local key) under a new name, the hierarchy written with `/`.
+    RenameFolder { folder: String, name: String },
+    /// The folder `folder` and its messages, from the server. The copy here is held 90 days.
+    DeleteFolder { folder: String },
+    /// The messages `uids` of `from` copied into `to`; they stay where they are.
+    CopyTo {
+        from: String,
+        uids: Vec<u32>,
+        to: String,
+    },
+    /// Up to `count` of the messages the folder's first Send/Receive left on the server (the newest of
+    /// them), downloaded. Answers how many came.
+    LoadOlder { folder: String, count: usize },
+    /// The local folder `folder` brought up to date with the server: the new mail, the flags, what
+    /// is gone (the watch saw it change). Answers how many messages it fetched.
+    Refresh { folder: String },
 }
 
 impl ImapAction {
@@ -40,6 +58,12 @@ impl ImapAction {
             ImapAction::Move { from, to, .. } => format!("move {from} {to}"),
             ImapAction::Delete { folder, .. } => format!("delete {folder}"),
             ImapAction::PushMarks { folder } => format!("marks {folder}"),
+            ImapAction::Refresh { folder } => format!("refresh {folder}"),
+            ImapAction::LoadOlder { folder, .. } => format!("older {folder}"),
+            ImapAction::CreateFolder { name } => format!("create {name}"),
+            ImapAction::RenameFolder { folder, name } => format!("rename {folder} {name}"),
+            ImapAction::DeleteFolder { folder } => format!("delete-folder {folder}"),
+            ImapAction::CopyTo { from, to, .. } => format!("copy {from} {to}"),
         }
     }
 }
@@ -57,17 +81,34 @@ pub fn run(
     action: &ImapAction,
     now: i64,
 ) -> Result<u64, SyncError> {
-    let boxes = folders::local_mailboxes(&source.list()?);
+    let options = SyncOptions {
+        now,
+        ..SyncOptions::default()
+    };
+    run_with(source, store, action, &options)
+}
+
+/// [`run`] with the sync options of the window (what the first Send/Receive of a folder downloads).
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_with(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    action: &ImapAction,
+    base: &SyncOptions,
+) -> Result<u64, SyncError> {
+    let options = *base;
+    let now = base.now;
+    let listed = source.list()?;
+    let boxes = folders::local_mailboxes(&listed);
     let find = |key: &str| {
         boxes
             .iter()
             .find(|mailbox| mailbox.key == key)
             .cloned()
             .ok_or_else(|| SyncError::Protocol(format!("the server has no folder {key}")))
-    };
-    let options = SyncOptions {
-        now,
-        ..SyncOptions::default()
     };
     match action {
         ImapAction::PushMarks { folder } => {
@@ -77,6 +118,83 @@ pub fn run(
                 Some(why) => Err(SyncError::Protocol(why)),
                 None => Ok(report.marks_pushed),
             }
+        }
+        ImapAction::CreateFolder { name } => {
+            let delimiter = hierarchy_delimiter(&listed);
+            let server_name = server_folder_name(name, &delimiter)?;
+            source.create_folder(&server_name)?;
+            show_new_folder(source, store, &server_name, &options)?;
+            Ok(1)
+        }
+        ImapAction::RenameFolder { folder, name } => {
+            let from = find(folder)?;
+            if from.role != Role::Other {
+                return Err(SyncError::Protocol(String::from(
+                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
+                )));
+            }
+            let delimiter = hierarchy_delimiter(&listed);
+            let to = server_folder_name(name, &delimiter)?;
+            source.rename_folder(&from.server_name, &to)?;
+            // The folder's files and marks follow its name; the next look at it records the new one.
+            let renamed = folders::local_mailboxes(&source.list()?)
+                .into_iter()
+                .find(|mailbox| mailbox.server_name == to)
+                .ok_or_else(|| SyncError::Protocol(String::from("the server lists no folder of that name")))?;
+            if renamed.key != from.key {
+                store
+                    .move_prefix(&store::folder_prefix(&from.key), &store::folder_prefix(&renamed.key))
+                    .map_err(|e| SyncError::Storage(e.to_string()))?;
+            }
+            sync::sync_folder(source, store, &renamed, &options, &mut |_| true)?;
+            Ok(1)
+        }
+        ImapAction::DeleteFolder { folder } => {
+            let gone = find(folder)?;
+            if gone.role != Role::Other {
+                return Err(SyncError::Protocol(String::from(
+                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
+                )));
+            }
+            // The copy here is held before the server is asked: a clock that cannot date the hold, or
+            // a disk that cannot take it, stops the delete with nothing changed on the server.
+            let clocks = store::Clocks::of(store, None);
+            let at = clocks
+                .hold_time(now)
+                .map_err(|refusal| SyncError::Protocol(refusal.to_string()))?;
+            source.delete_folder(&gone.server_name)?;
+            store
+                .move_prefix(&store::folder_prefix(&gone.key), &at.prefix(&gone.key))
+                .map_err(|e| SyncError::Storage(e.to_string()))?;
+            Ok(1)
+        }
+        ImapAction::CopyTo { from, uids, to } => {
+            let (src, dst) = (find(from)?, find(to)?);
+            let on_server = server_uids(uids);
+            if on_server.is_empty() {
+                return Err(SyncError::Protocol(String::from(
+                    "these messages are only on this computer: the server has none to copy",
+                )));
+            }
+            open_checked(source, store, &src)?;
+            source.copy_messages(&on_server, &dst.server_name)?;
+            // collapse-ok: the copy is done; a failed look at the target is the next sync's.
+            let _ = sync::sync_folder(source, store, &dst, &options, &mut |_| true);
+            Ok(on_server.len() as u64)
+        }
+        ImapAction::LoadOlder { folder, count } => {
+            let mailbox = find(folder)?;
+            let older = SyncOptions {
+                older: Some(*count),
+                ..options
+            };
+            let report = sync::sync_folder(source, store, &mailbox, &older, &mut |_| true)?;
+            Ok(report.fetched)
+        }
+        ImapAction::Refresh { folder } => {
+            let mailbox = find(folder)?;
+            let report = sync::sync_folder(source, store, &mailbox, &options, &mut |_| true)?;
+            Ok(report.fetched)
         }
         ImapAction::Move { from, uids, to } => {
             let (src, dst) = (find(from)?, find(to)?);
@@ -120,6 +238,26 @@ pub fn run(
                 drop_local(store, &src.key, &local_only)?;
             }
             Ok((on_server.len() + local_only.len()) as u64)
+        }
+    }
+}
+
+/// Runs `work` and gives its answer; a panic in it is an `Err` with a plain sentence instead, so that the
+/// window always gets an answer and never waits for one that does not come. Only a build that unwinds
+/// can catch it: the shipped build aborts on a panic, as every azul app does.
+pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(answer) => answer,
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            eprintln!("[azmail] a command on the server stopped unexpectedly: {detail}");
+            Err(String::from(
+                "AzMail stopped this command unexpectedly. Run Send/Receive to see where the mail stands",
+            ))
         }
     }
 }
@@ -180,7 +318,32 @@ pub fn upload_sent_copies(
     source: &mut dyn MailSource,
     store: &MailStore,
 ) -> Result<u64, SyncError> {
-    let local: Vec<store::IndexEntry> = sync::read_index(store, Role::Sent.key().unwrap_or("sent"))?
+    upload_local_copies(source, store, Role::Sent, &["\\Seen"])
+}
+
+/// Files the drafts written here (their UID is from `send::LOCAL_UID_FLOOR` up) in the server's Drafts folder,
+/// with `\Draft`, and takes them out of the folder here: the next sync brings the server's copy, which is the
+/// draft every other program of the user sees too. Returns how many went.
+///
+/// # Errors
+///
+/// As [`upload_sent_copies`].
+pub fn upload_local_drafts(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+) -> Result<u64, SyncError> {
+    upload_local_copies(source, store, Role::Drafts, &["\\Draft", "\\Seen"])
+}
+
+/// The messages of the local folder of `role` that were written here, filed on the server in its folder of that
+/// role with `flags`, and taken out of the folder here.
+fn upload_local_copies(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    role: Role,
+    flags: &[&str],
+) -> Result<u64, SyncError> {
+    let local: Vec<store::IndexEntry> = sync::read_index(store, role.key().unwrap_or("sent"))?
         .into_values()
         .filter(|entry| entry.uid >= LOCAL_UID_FLOOR)
         .collect();
@@ -188,7 +351,7 @@ pub fn upload_sent_copies(
         return Ok(0);
     }
     let boxes = folders::local_mailboxes(&source.list()?);
-    let Some(sent) = boxes.iter().find(|mailbox| mailbox.role == Role::Sent) else {
+    let Some(sent) = boxes.iter().find(|mailbox| mailbox.role == role) else {
         return Ok(0);
     };
     let mut sent_uids = Vec::new();
@@ -199,12 +362,89 @@ pub fn upload_sent_copies(
         let date = chrono::DateTime::parse_from_rfc3339(&entry.date)
             .ok()
             .map(|date| date.timestamp());
-        source.append(&sent.server_name, &bytes, &["\\Seen"], date)?;
+        source.append(&sent.server_name, &bytes, flags, date)?;
         sent_uids.push(entry.uid);
         // The copy is on the server: this one goes at once, so that a stop here never files it twice.
         drop_local(store, &sent.key, &[entry.uid])?;
     }
     Ok(sent_uids.len() as u64)
+}
+
+/// The file in the local Drafts folder that lists the server's drafts to delete at the next Send/Receive.
+const DRAFT_DELETES: &str = "server-deletes.json";
+
+/// The server drafts a saved or sent draft replaced: their UIDs, and the UIDVALIDITY they are the UIDs of.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DraftDeletes {
+    uidvalidity: u32,
+    uids: Vec<u32>,
+}
+
+fn draft_deletes_key() -> String {
+    format!("{}/{DRAFT_DELETES}", store::folder_prefix(Role::Drafts.key().unwrap_or("drafts")))
+}
+
+fn read_draft_deletes(store: &MailStore) -> std::io::Result<DraftDeletes> {
+    match store.get(&draft_deletes_key()) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DraftDeletes::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A draft that is the server's (its UID is the server's) was replaced by a new one or sent: the server's copy
+/// is deleted at the next Send/Receive ([`apply_draft_deletes`]). Written before the draft is let go of here.
+///
+/// # Errors
+///
+/// The list cannot be read or written; nothing is noted then.
+pub fn note_server_delete(store: &MailStore, uid: u32) -> std::io::Result<()> {
+    let mut deletes = read_draft_deletes(store)?;
+    if deletes.uids.is_empty() {
+        deletes.uidvalidity = store
+            .get(&store::state_key(Role::Drafts.key().unwrap_or("drafts")))
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| FolderState::from_json(&text))
+            .map_or(0, |state| state.uidvalidity);
+    }
+    if !deletes.uids.contains(&uid) {
+        deletes.uids.push(uid);
+    }
+    let text = serde_json::to_string(&deletes).map_err(std::io::Error::other)?;
+    store.put(&draft_deletes_key(), text.as_bytes())
+}
+
+/// Deletes on the server the drafts that replaced ones ([`note_server_delete`]) took the place of, and clears
+/// the list. A server that has no Drafts folder, or renumbered it since, deletes nothing (a renumbered folder's
+/// UIDs name other messages; the list is dropped then). Returns how many were deleted.
+///
+/// # Errors
+///
+/// The list cannot be read or cleared, or the server refused: the list stays for the next Send/Receive.
+pub fn apply_draft_deletes(source: &mut dyn MailSource, store: &MailStore) -> Result<u64, SyncError> {
+    let storage = |e: std::io::Error| SyncError::Storage(e.to_string());
+    let deletes = read_draft_deletes(store).map_err(storage)?;
+    if deletes.uids.is_empty() {
+        return Ok(0);
+    }
+    let boxes = folders::local_mailboxes(&source.list()?);
+    let Some(drafts) = boxes.iter().find(|mailbox| mailbox.role == Role::Drafts) else {
+        return Ok(0);
+    };
+    let selected = source.select_rw(&drafts.server_name)?;
+    let cleared = DraftDeletes::default();
+    let clear = |store: &MailStore| {
+        let text = serde_json::to_string(&cleared).map_err(std::io::Error::other)?;
+        store.put(&draft_deletes_key(), text.as_bytes())
+    };
+    if deletes.uidvalidity != 0 && deletes.uidvalidity != selected.uidvalidity {
+        clear(store).map_err(storage)?;
+        return Ok(0);
+    }
+    source.delete_messages(&deletes.uids)?;
+    clear(store).map_err(storage)?;
+    Ok(deletes.uids.len() as u64)
 }
 
 /// Takes the mail written here out of `folder` when the server has the same message (its
@@ -234,6 +474,96 @@ pub fn drop_twins(store: &MailStore, folder: &str) -> Result<u64, SyncError> {
     }
     drop_local(store, folder, &twins)?;
     Ok(twins.len() as u64)
+}
+
+/// The messages of the folder `folder` that match `query` on the server and are not downloaded (below the
+/// folder's floor, `FolderState::floor_uid`): what the search here cannot see ([`crate::search::needs_the_server`]).
+/// Every word of the query must be in the message's header or text (`UID SEARCH TEXT`); a word with a control
+/// character is left out, and at most 8 words are asked. Empty for a folder that is whole here.
+///
+/// # Errors
+///
+/// The server refused the search or the connection broke.
+pub fn server_search(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    folder: &str,
+    query: &str,
+) -> Result<Vec<u32>, SyncError> {
+    let state = match store.get(&store::state_key(folder)) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| FolderState::from_json(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(SyncError::Storage(e.to_string())),
+    };
+    let Some(state) = state.filter(|state| state.floor_uid > 0 && !state.server_name.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|word| !word.chars().any(char::is_control))
+        .take(8)
+        .collect();
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    source.select(&state.server_name)?;
+    let found = source.search_text(&words)?.unwrap_or_default();
+    let mut left_out: Vec<u32> = found.into_iter().filter(|uid| *uid < state.floor_uid).collect();
+    left_out.sort_unstable();
+    Ok(left_out)
+}
+
+/// The hierarchy delimiter of the server's folders (`/` or `.`), from its listing; `/` for a flat server.
+fn hierarchy_delimiter(listed: &[folders::ServerMailbox]) -> String {
+    listed
+        .iter()
+        .find_map(|mailbox| mailbox.delimiter.clone())
+        .filter(|delimiter| !delimiter.is_empty())
+        .unwrap_or_else(|| String::from("/"))
+}
+
+/// The server's name (modified UTF-7) for the folder a person named `typed`, the hierarchy written with `/`.
+///
+/// # Errors
+///
+/// An empty name, a control character, a wildcard (`*`, `%`), or a name over 200 characters.
+pub fn server_folder_name(typed: &str, delimiter: &str) -> Result<String, SyncError> {
+    let parts: Vec<&str> = typed
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let bad = |why: &str| SyncError::Protocol(format!("{why}: {typed:?}"));
+    if parts.is_empty() {
+        return Err(bad("the folder needs a name"));
+    }
+    if typed.chars().any(|c| c.is_control() || matches!(c, '*' | '%')) {
+        return Err(bad("a folder name has no control character, `*` or `%`"));
+    }
+    if parts.iter().any(|part| part.contains(delimiter)) {
+        return Err(bad(&format!("a folder name has no `{delimiter}` in it (that writes a sub-folder)")));
+    }
+    let joined = parts.join(delimiter);
+    if joined.chars().count() > 200 {
+        return Err(bad("the folder name is longer than 200 characters"));
+    }
+    Ok(crate::mutf7::encode(&joined))
+}
+
+/// Shows the folder just made: it is synced once, which gives it its place in the folder pane.
+fn show_new_folder(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    server_name: &str,
+    options: &SyncOptions,
+) -> Result<(), SyncError> {
+    let made = folders::local_mailboxes(&source.list()?)
+        .into_iter()
+        .find(|mailbox| mailbox.server_name == server_name)
+        .ok_or_else(|| SyncError::Protocol(String::from("the server lists no folder of that name")))?;
+    sync::sync_folder(source, store, &made, options, &mut |_| true).map(|_| ())
 }
 
 /// The UIDs of `uids` the server has: the others are mail written here.

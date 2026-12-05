@@ -155,6 +155,9 @@ pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     if s.about_open {
         column.add_child(ui_main::about_dialog(app));
     }
+    if let Some(question) = crate::ui_ask::dialog(s, app) {
+        column.add_child(question);
+    }
     ShellThemeScope::create(column)
         .with_accent(ShellThemeAccent::Blue)
         .dom()

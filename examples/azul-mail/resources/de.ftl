@@ -593,3 +593,52 @@ azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenom
 azmail-cmd-save-attachment = Speichern unter...
 azmail-notice-attachment-saved = „{ $name }“ gespeichert.
 azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.
+azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
+azmail-cmd-load-older = Ältere Post laden
+azmail-status-not-downloaded = { $count ->
+    [one] 1 ältere Nachricht ist nicht geladen
+   *[other] { $count } ältere Nachrichten sind nicht geladen
+ }
+azmail-notice-nothing-older = Alle Nachrichten dieses Ordners sind geladen.
+azmail-notice-loaded-older = { $count ->
+    [one] 1 ältere Nachricht geladen; { $left } liegen noch auf dem Server.
+   *[other] { $count } ältere Nachrichten geladen; { $left } liegen noch auf dem Server.
+ }
+azmail-notice-loaded-older-all = { $count ->
+    [one] 1 ältere Nachricht geladen: die ganze Post dieses Ordners ist hier.
+   *[other] { $count } ältere Nachrichten geladen: die ganze Post dieses Ordners ist hier.
+ }
+azmail-notice-not-loaded-older = Ältere Post konnte nicht geladen werden: { $why }
+azmail-ask-delete-folder = Den Ordner „{ $folder }“ löschen?
+azmail-ask-delete-folder-detail = Der Ordner und die Post darin werden auch auf dem Server gelöscht.
+azmail-ask-delete-all = { $count ->
+    [one] Die eine Nachricht in „{ $folder }“ löschen?
+   *[other] Alle { $count } Nachrichten in „{ $folder }“ löschen?
+ }
+azmail-ask-delete-all-to-trash = Sie wandern in den Papierkorb.
+azmail-ask-delete-all-for-good = Sie werden endgültig gelöscht.
+azmail-ask-button-delete = Löschen
+azmail-ask-folder-name = Name (Work/2027 schreiben für einen Ordner in Work):
+azmail-ask-new-folder = Neuer Ordner
+azmail-ask-rename-folder = Ordner umbenennen
+azmail-cmd-copy-to = Kopieren nach
+azmail-notice-select-folder-first = Zuerst einen Ordner öffnen.
+azmail-notice-folder-has-a-task = Posteingang, Gesendet, Entwürfe, Papierkorb, Spam und Archiv behalten ihren Namen und bleiben.
+azmail-notice-folder-is-empty = Der Ordner ist leer.
+azmail-notice-folder-made = Ordner angelegt.
+azmail-notice-folder-not-made = Der Ordner konnte nicht angelegt werden: { $why }
+azmail-notice-folder-renamed = Ordner umbenannt.
+azmail-notice-folder-not-renamed = Der Ordner konnte nicht umbenannt werden: { $why }
+azmail-notice-folder-deleted = Ordner gelöscht.
+azmail-notice-folder-not-deleted = Der Ordner konnte nicht gelöscht werden: { $why }
+azmail-notice-copied = { $count ->
+    [one] 1 Nachricht nach { $folder } kopiert.
+   *[other] { $count } Nachrichten nach { $folder } kopiert.
+ }
+azmail-notice-not-copied = Kopieren nach { $folder } ist fehlgeschlagen: { $why }
+azmail-option-threads = Nachrichten nach Unterhaltung gruppieren
+azmail-cmd-conversation = Unterhaltung öffnen
+azmail-list-conversation = { $who } ({ $count })
+azmail-acct-signature = Signatur
+azmail-acct-signature-hint = Unter jeder neuen Nachricht, Antwort und Weiterleitung (reiner Text)
+azmail-option-isp-database = Für eine neue Adresse, die sonst niemand kennt, Mozillas Datenbank der Mailanbieter fragen (sie erfährt die Domain)

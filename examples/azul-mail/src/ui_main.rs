@@ -62,8 +62,8 @@ use crate::{
     folders::Role,
     html, ids,
     listing::{self, ListRow},
-    message, pictures, ui_account, ui_backstage, ui_compose, ui_frame, ui_location, ui_options,
-    ui_share, with_app, MailApp, SyncState,
+    message, pictures, ui_account, ui_ask, ui_backstage, ui_compose, ui_frame, ui_location,
+    ui_options, ui_share, with_app, MailApp, SyncState,
 };
 
 /// The libraries AzMail is built on and their licences (the About box, File > Help): the icon
@@ -86,6 +86,13 @@ pub(crate) const SET_TODO_BAR: &str = "todo_bar";
 pub(crate) const SET_NAVIGATION_COLLAPSED: &str = "navigation_collapsed";
 pub(crate) const SET_PLAIN_TEXT: &str = "plain_text";
 pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
+/// Download only recent mail at the first Send/Receive of a folder (default on), how many months and how
+/// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
+pub(crate) const SET_THREADS: &str = "threads";
+pub(crate) const SET_ISP_DATABASE: &str = "isp_database";
+pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
+pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
+pub(crate) const SET_WINDOW_MAX: &str = "window_max";
 pub(crate) const SET_ZOOM: &str = "zoom";
 
 /// The reading pane's zoom: the status bar's range in percent, and one click of `-` / `+`.
@@ -102,6 +109,25 @@ pub(crate) fn zoom_setting(value: Option<&str>) -> f32 {
         .map_or(100.0, |z| z.clamp(ZOOM_MIN, ZOOM_MAX))
 }
 
+/// The window of the first Send/Receive of a folder as the settings say it: `recent_only` off is none
+/// (everything is downloaded); months and messages are numbers, a limit of 0 is left out, and a number that
+/// is no number is the default.
+pub(crate) fn window_setting(
+    recent_only: bool,
+    months: Option<&str>,
+    max_messages: Option<&str>,
+) -> Option<crate::sync::Window> {
+    let number = |value: Option<&str>, default: u32, most: u32| {
+        value
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(default, |n| n.min(most))
+    };
+    recent_only.then(|| crate::sync::Window {
+        months: number(months, crate::sync::Window::RECENT.months, 1200),
+        max_messages: number(max_messages, crate::sync::Window::RECENT.max_messages, 1_000_000),
+    })
+}
+
 /// The View tab's switches and the reading pane's zoom as `settings` (the kit's settings.json
 /// values) have them: read at the start, and again after File > Options' Cancel put the
 /// settings back (the Options window's reload, `ui_options.rs`).
@@ -112,6 +138,13 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.show_reading = view(SET_READING_PANE, true);
     s.show_todo = view(SET_TODO_BAR, true);
     s.plain_text = view(SET_PLAIN_TEXT, false);
+    s.threads = view(SET_THREADS, true);
+    s.isp_database = view(SET_ISP_DATABASE, false);
+    s.window = window_setting(
+        view(SET_RECENT_ONLY, true),
+        settings.get(SET_WINDOW_MONTHS),
+        settings.get(SET_WINDOW_MAX),
+    );
     s.zoom = zoom_setting(settings.get(SET_ZOOM));
     let newest_first = view(SET_NEWEST_FIRST, true);
     if newest_first != s.newest_first {
@@ -394,6 +427,9 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 ),
                 check("azmail-newest-on-top", s.newest_first, Action::ReverseSort, ids::OPTION_NEWEST_FIRST),
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
+                check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
+                check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
+                check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
@@ -498,6 +534,24 @@ pub(crate) enum Action {
     NavigationPaneMenu,
     ReadingPaneMenu,
     TodoBarMenu,
+    /// Folder > New Folder / Rename Folder / Delete Folder / Delete All: a question first (`ui_ask.rs`).
+    NewFolder,
+    RenameFolder,
+    DeleteFolder,
+    DeleteAll,
+    /// Home > Copy to: the menu of the folders to copy the selected messages into.
+    CopyMenu,
+    /// Ask Mozilla's database of mail providers when nothing else knows a domain (the Mail options' switch).
+    IspDatabase,
+    /// Group the messages of a folder by conversation (the Mail options' switch).
+    ToggleThreads,
+    /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
+    /// are folded to the newest again.
+    ToggleConversation,
+    /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
+    RecentOnly,
+    /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
+    LoadOlder,
     /// Show (`true`) or hide the navigation pane, the reading pane, the To-Do bar.
     ShowNavigation(bool),
     ShowReading(bool),
@@ -611,6 +665,19 @@ fn move_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
     } else {
         crate::spawn_imap(s, info, app, crate::ImapAction::Move { from, uids, to });
     }
+}
+
+/// Home > Copy to: the selected (or the open) messages of an IMAP account copied into the local folder `to`.
+fn copy_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
+    let Some(from) = s.folder.clone() else {
+        return;
+    };
+    let uids = action_uids(s);
+    if uids.is_empty() {
+        s.notice = t("azmail-notice-select-first");
+        return;
+    }
+    crate::spawn_imap(s, info, app, crate::ImapAction::CopyTo { from, uids, to });
 }
 
 /// Archive, Junk: into the account's folder of `role` (Archive, Junk E-mail).
@@ -776,11 +843,13 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
 struct MoveRef {
     app: RefAny,
     to: String,
+    /// Copy the messages there (Home > Copy to) instead of moving them.
+    copy: bool,
 }
 
 /// Home > Move: the account's folders (all but the shown one and the Outbox), each moving the
 /// selected messages there.
-fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
+fn move_menu(s: &MailApp, app: &RefAny, copy: bool) -> Vec<MenuItem> {
     let folders = s.current.and_then(|i| s.folders.get(i)).cloned().unwrap_or_default();
     folders
         .iter()
@@ -789,6 +858,7 @@ fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
             let data = RefAny::new(MoveRef {
                 app: app.clone(),
                 to: f.key.clone(),
+                copy,
             });
             let label = listing::label_of(f);
             MenuItem::String(StringMenuItem::create(label.as_str()).with_callback(data, on_move_to))
@@ -798,14 +868,18 @@ fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
 
 /// A folder picked in Home > Move.
 extern "C" fn on_move_to(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, to)) = data
+    let Some((mut app, to, copy)) = data
         .downcast_ref::<MoveRef>()
-        .map(|r| (r.app.clone(), r.to.clone()))
+        .map(|r| (r.app.clone(), r.to.clone(), r.copy))
     else {
         return Update::DoNothing;
     };
     with_app(&mut app, |s, app| {
-        move_to(s, &mut info, app, to);
+        if copy {
+            copy_to(s, &mut info, app, to);
+        } else {
+            move_to(s, &mut info, app, to);
+        }
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
@@ -895,6 +969,68 @@ pub(crate) fn imap_action_done(
     result: Result<u64, String>,
 ) -> Update {
     match (action, result) {
+        (crate::ImapAction::CreateFolder { .. }, result) => {
+            s.reload_folders();
+            s.notice = match result {
+                Ok(_) => t("azmail-notice-folder-made"),
+                Err(e) => t_args("azmail-notice-folder-not-made", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::RenameFolder { .. }, result) => {
+            s.reload_folders();
+            s.reload_messages();
+            s.notice = match result {
+                Ok(_) => t("azmail-notice-folder-renamed"),
+                Err(e) => t_args("azmail-notice-folder-not-renamed", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::DeleteFolder { .. }, result) => {
+            s.reload_folders();
+            s.reload_messages();
+            s.notice = match result {
+                Ok(_) => t("azmail-notice-folder-deleted"),
+                Err(e) => t_args("azmail-notice-folder-not-deleted", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::CopyTo { to, .. }, result) => {
+            let label = s
+                .current
+                .and_then(|i| s.folders.get(i))
+                .and_then(|list| list.iter().find(|f| f.key == to))
+                .map_or(to.clone(), listing::label_of);
+            s.notice = match result {
+                Ok(n) => t_args(
+                    "azmail-notice-copied",
+                    &[("count", Arg::from(n)), ("folder", Arg::from(label))],
+                ),
+                Err(e) => t_args(
+                    "azmail-notice-not-copied",
+                    &[("folder", Arg::from(label)), ("why", Arg::from(e))],
+                ),
+            };
+            s.reload_folders();
+        }
+        (crate::ImapAction::LoadOlder { .. }, result) => {
+            s.reload_folders();
+            s.reload_messages();
+            s.notice = match result {
+                Ok(n) if s.not_downloaded == 0 => {
+                    t_args("azmail-notice-loaded-older-all", &[("count", Arg::from(n))])
+                }
+                Ok(n) => t_args(
+                    "azmail-notice-loaded-older",
+                    &[("count", Arg::from(n)), ("left", Arg::from(s.not_downloaded))],
+                ),
+                Err(e) => t_args("azmail-notice-not-loaded-older", &[("why", Arg::from(e))]),
+            };
+        }
+        (crate::ImapAction::Refresh { .. }, Ok(_)) => {
+            // New mail the watch saw: the list shows it.
+            s.reload_folders();
+            s.reload_messages();
+        }
+        // The next poll says what is wrong; a refresh is no command the user gave.
+        (crate::ImapAction::Refresh { .. }, Err(_)) => {}
         (crate::ImapAction::PushMarks { .. }, Ok(_)) => {
             // The marks are the server's now: the index says so, flags.json keeps none.
             s.reload_folders();
@@ -934,6 +1070,21 @@ pub(crate) fn imap_action_done(
         }
     }
     Update::RefreshDom
+}
+
+/// Folder > Load older mail: the next messages of the shown folder that the first Send/Receive left on the
+/// server (as many as the window's limit, 5000 where it has none).
+fn load_older(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    let Some(folder) = s.folder.clone().filter(|_| s.not_downloaded > 0 && !shows_azlin(s)) else {
+        s.notice = t("azmail-notice-nothing-older");
+        return;
+    };
+    let count = s
+        .window
+        .map(|window| window.max_messages as usize)
+        .filter(|count| *count > 0)
+        .unwrap_or(5000);
+    crate::spawn_imap(s, info, app, crate::ImapAction::LoadOlder { folder, count });
 }
 
 /// Sets AzMail's read mark of `uids` (all read, or all unread) and saves the folder's marks.
@@ -994,7 +1145,7 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
             Action::Junk => move_to_role(s, info, app, Role::Spam),
             Action::Move if can_change_folders(s) => {
-                open_menu_below(info, move_menu(s, &app));
+                open_menu_below(info, move_menu(s, &app, false));
                 return Update::DoNothing;
             }
             Action::Move => s.notice = t(READ_ONLY),
@@ -1060,6 +1211,44 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
                 s.plain_text = !s.plain_text;
                 remember(s, info, SET_PLAIN_TEXT, s.plain_text);
             }
+            Action::IspDatabase => {
+                s.isp_database = !s.isp_database;
+                remember(s, info, SET_ISP_DATABASE, s.isp_database);
+            }
+            Action::ToggleThreads => {
+                s.threads = !s.threads;
+                s.thread_open = None;
+                s.selection = azul::widgets::ListSelection::create();
+                s.first_row = 0;
+                s.rebuild_view();
+                remember(s, info, SET_THREADS, s.threads);
+            }
+            Action::ToggleConversation => {
+                let uid = selected_uids(s).first().copied().or_else(|| s.open.as_ref().map(|o| o.entry.uid));
+                match uid.and_then(|uid| s.conversation_of(uid)) {
+                    Some(key) => {
+                        s.thread_open = if s.thread_open == Some(key) { None } else { Some(key) };
+                        s.selection = azul::widgets::ListSelection::create();
+                        s.rebuild_view();
+                    }
+                    None => s.notice = t("azmail-notice-select-first"),
+                }
+            }
+            Action::RecentOnly => {
+                let on = s.window.is_none();
+                s.window = window_setting(on, None, None);
+                remember(s, info, SET_RECENT_ONLY, on);
+            }
+            Action::LoadOlder => load_older(s, info, app),
+            Action::NewFolder => ui_ask::new_folder(s),
+            Action::RenameFolder => ui_ask::rename_folder(s),
+            Action::DeleteFolder => ui_ask::delete_folder(s),
+            Action::DeleteAll => ui_ask::delete_all(s),
+            Action::CopyMenu if can_change_folders(s) && !shows_azlin(s) => {
+                open_menu_below(info, move_menu(s, &app, true));
+                return Update::DoNothing;
+            }
+            Action::CopyMenu => s.notice = t(READ_ONLY),
             Action::ZoomOut | Action::ZoomIn => {
                 let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
                 let zoom = zoom_by(s.zoom, steps);
@@ -1363,6 +1552,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
         .with_group(
             RibbonGroup::create(label("azmail-group-move"))
                 .with_item(big_menu("drive_file_move", "azmail-cmd-move", Action::Move))
+                .with_item(big_menu("file_copy", "azmail-cmd-copy-to", Action::CopyMenu))
                 .with_item(big_menu("rule", "azmail-cmd-rules", Action::Notice(READ_ONLY))),
         )
         .with_group(
@@ -1421,19 +1611,15 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
         .with_icon("folder_open")
         .with_group(
             RibbonGroup::create(label("azmail-group-new"))
-                .with_item(RibbonItem::LargeButton(off("create_new_folder", "azmail-cmd-new-folder", READ_ONLY)))
+                .with_item(big("create_new_folder", "azmail-cmd-new-folder", Action::NewFolder))
                 .with_item(RibbonItem::LargeButton(off("saved_search", "azmail-cmd-new-search-folder", READ_ONLY))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-actions"))
-                .with_item(RibbonItem::LargeButton(off(
-                    "drive_file_rename_outline",
-                    "azmail-cmd-rename-folder",
-                    READ_ONLY,
-                )))
+                .with_item(big("drive_file_rename_outline", "azmail-cmd-rename-folder", Action::RenameFolder))
                 .with_item(RibbonItem::SmallButton(off("file_copy", "azmail-cmd-copy-folder", READ_ONLY)))
                 .with_item(RibbonItem::SmallButton(off("drive_file_move", "azmail-cmd-move-folder", READ_ONLY)))
-                .with_item(RibbonItem::SmallButton(off("folder_delete", "azmail-cmd-delete-folder", READ_ONLY))),
+                .with_item(small("folder_delete", "azmail-cmd-delete-folder", Action::DeleteFolder)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-clean-up"))
@@ -1442,11 +1628,13 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
                 .with_item(RibbonItem::LargeButton(
                     off("cleaning_services", "azmail-cmd-clean-up-folder", READ_ONLY).with_arrow(RibbonArrow::Menu),
                 ))
-                .with_item(RibbonItem::LargeButton(off("delete_sweep", "azmail-cmd-delete-all", READ_ONLY))),
+                .with_item(big("delete_sweep", "azmail-cmd-delete-all", Action::DeleteAll)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-properties"))
-                .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties)),
+                .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties))
+                .with_item(big("download", "azmail-cmd-load-older", Action::LoadOlder))
+                .with_item(big("unfold_more", "azmail-cmd-conversation", Action::ToggleConversation)),
         );
 
     // View: Arrangement | Layout | Message.
@@ -1579,6 +1767,12 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         "azmail-status-items",
         &[("count", Arg::from(s.view.len()))],
     )));
+    if s.not_downloaded > 0 {
+        segments.push(StatusBarSegment::create(t_args(
+            "azmail-status-not-downloaded",
+            &[("count", Arg::from(s.not_downloaded))],
+        )));
+    }
     if unread > 0 {
         segments.push(StatusBarSegment::create(t_args(
             "azmail-status-unread",
@@ -1818,6 +2012,11 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                     t("azmail-no-subject")
                 } else {
                     entry.subject.clone()
+                };
+                // A folded conversation says how many messages it holds.
+                let who = match s.thread_counts.get(uid) {
+                    Some(count) => t_args("azmail-list-conversation", &[("who", Arg::from(who)), ("count", Arg::from(*count))]),
+                    None => who,
                 };
                 let read = s.flags.is_read(entry);
                 let icon = match role {
@@ -2897,3 +3096,7 @@ mod tests {
         assert_eq!((done.removed, done.busy), (1, false));
     }
 }
+
+#[cfg(test)]
+#[path = "ui_window_setting_test.rs"]
+mod ui_window_setting_test;

@@ -108,6 +108,8 @@ pub struct SendingForm {
     pub dkim_domain: String,
     /// The selector as typed; empty: the saved one, else `dkim::default_selector`.
     pub dkim_selector: String,
+    /// The account's signature as typed.
+    pub signature: String,
 }
 
 impl SendingForm {
@@ -131,6 +133,7 @@ impl SendingForm {
                 ..SendingForm::default()
             },
         };
+        form.signature = settings.signature.clone();
         if let Some(dkim) = &settings.dkim {
             form.dkim = true;
             form.dkim_domain = dkim.domain.clone();
@@ -210,6 +213,7 @@ impl SendingForm {
     /// what is wrong with the form.
     pub fn apply(&self, settings: &SendSettings) -> Result<SendSettings, String> {
         let mut applied = settings.clone();
+        applied.signature = crate::compose::clean_signature(&self.signature);
         applied.tls = match (self.starttls, settings.tls) {
             (false, _) => TlsPolicy::Off,
             // Ticked: STARTTLS, required.

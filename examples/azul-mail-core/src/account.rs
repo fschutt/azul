@@ -641,6 +641,9 @@ pub struct AccountForm {
     pub token_default: String,
     /// An Azlin account's drive id.
     pub drive_id: String,
+    /// What discovery found for an address (`autoconfig`): the empty fields stand for these servers while
+    /// `email` is still that address. Not typed.
+    pub discovered: Option<(String, crate::autoconfig::Found)>,
 }
 
 impl Account {
@@ -759,6 +762,23 @@ impl AccountForm {
 
     /// What the empty fields stand for, from the address.
     pub fn defaults(&self) -> FormDefaults {
+        if let Some((email, found)) = &self.discovered {
+            if email.trim().eq_ignore_ascii_case(self.email.trim()) {
+                let address = self.email.trim().to_string();
+                let local = address.split('@').next().unwrap_or_default().to_string();
+                return FormDefaults {
+                    username: match found.login {
+                        crate::autoconfig::LoginName::Address => address,
+                        crate::autoconfig::LoginName::LocalPart => local,
+                    },
+                    imap_host: found.imap.host.clone(),
+                    imap_port: found.imap.port.to_string(),
+                    smtp_host: found.smtp.host.clone(),
+                    smtp_port: found.smtp.port.to_string(),
+                    note: provider_for(&self.email).map(|p| p.note.to_string()).unwrap_or_default(),
+                };
+            }
+        }
         let Some((imap, smtp)) = guess_servers(&self.email) else {
             return FormDefaults {
                 imap_port: IMAPS_PORT.to_string(),
@@ -961,6 +981,38 @@ mod tests {
         assert!(!saves_sent_copy(&account("ada@fastmail.com")));
         assert!(!saves_sent_copy(&account("ada@icloud.com")));
         assert!(!saves_sent_copy(&account("ada@example.org")));
+    }
+
+    /// What discovery found stands for the empty fields, for the address it was found for only.
+    #[test]
+    fn discovered_servers_are_the_defaults_for_their_address() {
+        use crate::autoconfig::{Found, LoginName, Source};
+        let found = Found {
+            imap: Server { host: String::from("mail.example.org"), port: 143 },
+            imap_security: Security::StartTls,
+            smtp: Server { host: String::from("send.example.org"), port: 587 },
+            login: LoginName::LocalPart,
+            source: Source::Autoconfig,
+        };
+        let mut form = AccountForm {
+            email: String::from("ada@example.org"),
+            discovered: Some((String::from("ada@example.org"), found)),
+            ..AccountForm::default()
+        };
+        let defaults = form.defaults();
+        assert_eq!(
+            (defaults.imap_host.as_str(), defaults.imap_port.as_str(), defaults.smtp_host.as_str(), defaults.username.as_str()),
+            ("mail.example.org", "143", "send.example.org", "ada")
+        );
+        let account = form.to_account().unwrap();
+        assert_eq!((account.imap.port, account.security, account.username.as_str()), (143, Security::StartTls, "ada"));
+        // Another address: the guess again.
+        form.email = String::from("ben@example.net");
+        assert_eq!(form.defaults().imap_host, "imap.example.net");
+        // Typed fields win, as always.
+        form.email = String::from("ada@example.org");
+        form.imap_host = String::from("typed.example.org");
+        assert_eq!(form.to_account().unwrap().imap.host, "typed.example.org");
     }
 
     #[test]

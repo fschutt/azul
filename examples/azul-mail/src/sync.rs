@@ -86,6 +86,12 @@ pub trait MailSource {
     /// The bodies of `uids` that still exist, with their UIDs.
     fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError>;
 
+    /// The UIDs of the folder's messages that arrived on or after `since` (`UID SEARCH SINCE`, a date as
+    /// `5-Dec-2025`). `None`: this source cannot say, and the sync leaves the date out of its choice.
+    fn search_since(&mut self, _since: &str) -> Result<Option<Vec<u32>>, SyncError> {
+        Ok(None)
+    }
+
     /// Opens the folder for changes (`SELECT`). A source that cannot change the server opens it as
     /// [`MailSource::select`] does.
     fn select_rw(&mut self, server_name: &str) -> Result<Selected, SyncError> {
@@ -118,6 +124,39 @@ pub trait MailSource {
         Err(read_only())
     }
 
+    /// The UIDs of the selected folder's messages that have every one of `words` in their header or text
+    /// (`UID SEARCH TEXT`, UTF-8). `None`: this source cannot search.
+    fn search_text(&mut self, _words: &[&str]) -> Result<Option<Vec<u32>>, SyncError> {
+        Ok(None)
+    }
+
+    /// Makes the folder `server_name` (modified UTF-7) on the server.
+    fn create_folder(&mut self, _server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Renames the folder `from` to `to` on the server (both modified UTF-7).
+    fn rename_folder(&mut self, _from: &str, _to: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Deletes the folder `server_name` and its messages on the server.
+    fn delete_folder(&mut self, _server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Copies `uids` of the folder opened with [`MailSource::select_rw`] into the folder
+    /// `to_server_name`; the originals stay.
+    fn copy_messages(&mut self, _uids: &[u32], _to_server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Waits at most `slice` for the server to say that the selected folder changed (a new message, an
+    /// expunge, a flag): IDLE, RFC 2177. A source that cannot wait answers [`IdleEvent::Unsupported`].
+    fn idle_wait(&mut self, _slice: std::time::Duration) -> Result<IdleEvent, SyncError> {
+        Ok(IdleEvent::Unsupported)
+    }
+
     /// Files `bytes` as a new message of the folder `server_name` with `flags` (`\Seen`) and the
     /// date `internal_date` (seconds since 1970).
     fn append(
@@ -129,6 +168,17 @@ pub trait MailSource {
     ) -> Result<(), SyncError> {
         Err(read_only())
     }
+}
+
+/// What waiting for the server's word ([`MailSource::idle_wait`]) came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEvent {
+    /// The folder changed on the server.
+    Changed,
+    /// Nothing happened during the wait.
+    Quiet,
+    /// The server has no IDLE.
+    Unsupported,
 }
 
 /// What a source that cannot change the server answers to a command that would.
@@ -203,6 +253,9 @@ pub struct FolderReport {
     /// An IMAP account's: why messages the server lost stayed in the folder (the clock of this
     /// computer could not date their hold, [`Clocks::hold_time`]). `None`: none stayed.
     pub clock_refused: Option<String>,
+    /// An IMAP account's: how many messages the server has below the folder's floor, not downloaded
+    /// ([`Window`]); 0: all of the folder is here.
+    pub not_downloaded: u64,
 }
 
 /// The whole sync's outcome.
@@ -275,6 +328,28 @@ pub struct SyncOptions {
     pub meta_chunk: usize,
     /// Now, seconds since 1970, for `synced_at`.
     pub now: i64,
+    /// How much of a folder the first Send/Receive downloads; `None`: all of it.
+    pub window: Option<Window>,
+    /// Load older mail: this many of the messages below the folder's floor, instead of looking for new
+    /// mail ([`sync_folder`]).
+    pub older: Option<usize>,
+}
+
+/// How much of a folder the first Send/Receive downloads: the mail of the last `months` months, and at
+/// most `max_messages` of it, the newest. 0 leaves that limit out. The rest stays on the server and is
+/// loaded on demand ([`SyncOptions::older`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub months: u32,
+    pub max_messages: u32,
+}
+
+impl Window {
+    /// The window of a new account: a year, 5000 messages.
+    pub const RECENT: Window = Window {
+        months: 12,
+        max_messages: 5000,
+    };
 }
 
 impl Default for SyncOptions {
@@ -284,6 +359,8 @@ impl Default for SyncOptions {
             batch_bytes: 8 * 1024 * 1024,
             meta_chunk: 500,
             now: 0,
+            window: Some(Window::RECENT),
+            older: None,
         }
     }
 }
@@ -530,6 +607,13 @@ fn sync_folder_with(
     let mut state =
         FolderState::create(&mailbox.server_name, &mailbox.display, selected.uidvalidity);
     state.last_uid = plan.last_uid;
+    if plan.renumbered.is_none() {
+        if let Some(old) = &old_state {
+            // What the folder's first Send/Receive left on the server stays there until it is asked for.
+            state.floor_uid = old.floor_uid;
+            state.not_downloaded = old.not_downloaded;
+        }
+    }
     let mut report = FolderReport {
         key: key.to_string(),
         display: mailbox.display.clone(),
@@ -558,13 +642,25 @@ fn sync_folder_with(
     }
 
     let result = (|| -> Result<(), SyncError> {
-        let new = if plan.nothing_new {
-            Vec::new()
-        } else {
-            new_uids(
-                &source.search_from(plan.last_uid.saturating_add(1))?,
-                plan.last_uid,
-            )
+        let new = match options.older {
+            // Load older mail: the next messages below the floor, not the new ones.
+            Some(count) => older_uids(source, &mut state, count)?,
+            None => {
+                let new = if plan.nothing_new {
+                    Vec::new()
+                } else {
+                    new_uids(
+                        &source.search_from(plan.last_uid.saturating_add(1))?,
+                        plan.last_uid,
+                    )
+                };
+                // The first Send/Receive of a folder downloads its recent mail only.
+                if plan.last_uid == 0 {
+                    windowed(source, &mut state, new, options)?
+                } else {
+                    new
+                }
+            }
         };
         let mut metas = Vec::with_capacity(new.len());
         for chunk in new.chunks(options.meta_chunk.max(1)) {
@@ -633,7 +729,7 @@ fn sync_folder_with(
                 );
                 index_dirty = true;
             }
-            if let Some(last) = range.clone().last() {
+            if let Some(last) = range.clone().last().filter(|_| options.older.is_none()) {
                 state.last_uid = state.last_uid.max(metas[last].uid);
             }
             done += range.len() as u64;
@@ -673,7 +769,78 @@ fn sync_folder_with(
     result?;
     recorded?;
     report.messages = index.len() as u64;
+    report.not_downloaded = state.not_downloaded;
     Ok(report)
+}
+
+/// The part of `new` (a new folder's UIDs, ascending) that the first Send/Receive downloads: the messages of
+/// the last `months` months, and of those the newest `max_messages`. What is left out is counted in `state`
+/// (`floor_uid`: the lowest UID downloaded, or past the newest when nothing is). A source that cannot say
+/// which messages are recent leaves the date out and keeps to the count.
+fn windowed(
+    source: &mut dyn MailSource,
+    state: &mut FolderState,
+    new: Vec<u32>,
+    options: &SyncOptions,
+) -> Result<Vec<u32>, SyncError> {
+    let Some(window) = options.window else {
+        return Ok(new);
+    };
+    let mut keep = new.clone();
+    if window.months > 0 {
+        if let Some(since) = since_date(options.now, window.months) {
+            if let Some(recent) = source.search_since(&since)? {
+                let recent: std::collections::HashSet<u32> = recent.into_iter().collect();
+                keep.retain(|uid| recent.contains(uid));
+            }
+        }
+    }
+    let max = window.max_messages as usize;
+    if max > 0 && keep.len() > max {
+        keep.drain(..keep.len() - max);
+    }
+    let left_out = new.len() - keep.len();
+    if left_out > 0 {
+        let past_newest = new.last().map_or(0, |last| last.saturating_add(1));
+        state.floor_uid = keep.first().copied().unwrap_or(past_newest);
+        state.not_downloaded = left_out as u64;
+        if keep.is_empty() {
+            // Nothing to download now: the next Send/Receive looks only above what the server has today.
+            state.last_uid = new.last().copied().unwrap_or(0);
+        }
+    }
+    Ok(keep)
+}
+
+/// The date `months` months before `now`, as IMAP's SEARCH writes one (`5-Dec-2025`); 30 days a month.
+fn since_date(now: i64, months: u32) -> Option<String> {
+    let secs = now.checked_sub(i64::from(months) * 30 * 86_400)?;
+    chrono::DateTime::from_timestamp(secs, 0).map(|date| date.format("%-d-%b-%Y").to_string())
+}
+
+/// The next `count` messages below the folder's floor (the newest of them), for Load older mail; the floor
+/// and the count of what is left move down with them. None when the folder has no floor.
+fn older_uids(
+    source: &mut dyn MailSource,
+    state: &mut FolderState,
+    count: usize,
+) -> Result<Vec<u32>, SyncError> {
+    if state.floor_uid == 0 {
+        return Ok(Vec::new());
+    }
+    let below: Vec<u32> = new_uids(&source.search_from(1)?, 0)
+        .into_iter()
+        .filter(|uid| *uid < state.floor_uid)
+        .collect();
+    let take = below.len().min(count);
+    let taken = below[below.len() - take..].to_vec();
+    state.not_downloaded = (below.len() - take) as u64;
+    state.floor_uid = if state.not_downloaded == 0 {
+        0
+    } else {
+        taken.first().copied().unwrap_or(state.floor_uid)
+    };
+    Ok(taken)
 }
 
 fn storage(e: std::io::Error) -> SyncError {
@@ -956,6 +1123,8 @@ mod tests {
         refuse_store: bool,
         /// Answer the list of flags with nothing, whatever the folder holds.
         flags_answer_empty: bool,
+        /// The UIDs `search_since` answers (the recent mail); `None`: the server cannot say.
+        recent: Option<Vec<u32>>,
     }
 
     impl FakeServer {
@@ -1051,6 +1220,10 @@ mod tests {
                 .collect())
         }
 
+        fn search_since(&mut self, _since: &str) -> Result<Option<Vec<u32>>, SyncError> {
+            Ok(self.recent.clone())
+        }
+
         fn select_rw(&mut self, name: &str) -> Result<Selected, SyncError> {
             self.opened_rw.push(name.to_string());
             self.select(name)
@@ -1123,6 +1296,8 @@ mod tests {
             batch_bytes: 1 << 20,
             meta_chunk: 3,
             now: SEP_30,
+            window: None,
+            older: None,
         }
     }
 
@@ -1295,6 +1470,134 @@ mod tests {
             before,
             "the state was not started anew"
         );
+    }
+
+    fn windowed_options(months: u32, max_messages: u32) -> SyncOptions {
+        SyncOptions {
+            window: Some(Window {
+                months,
+                max_messages,
+            }),
+            ..options()
+        }
+    }
+
+    fn inbox_mailbox(server: &mut FakeServer) -> LocalMailbox {
+        folders::local_mailboxes(&server.list().unwrap()).remove(0)
+    }
+
+    fn uids_of(store: &MailStore, folder: &str) -> Vec<u32> {
+        index(store, folder).iter().map(|e| e.uid).collect()
+    }
+
+    /// RED before: the first sync downloaded the whole folder, whatever its size: a mailbox of 20 GB
+    /// was twenty hours of waiting. Now a new folder gets its newest messages, its recent mail, and the
+    /// rest is counted, not downloaded.
+    #[test]
+    fn the_first_sync_downloads_the_newest_messages_up_to_the_limit_and_counts_the_rest() {
+        let dir = TempDir::new("imap-window-count");
+        let store = MailStore::new(dir.folder());
+        let all: Vec<u32> = (1..=10).collect();
+        let mut server = FakeServer::default().with_folder("INBOX", &[], &all);
+        let report = sync_account(&mut server, &store, &windowed_options(0, 4), &mut |_| true).unwrap();
+        assert_eq!(uids_of(&store, "inbox"), vec![7, 8, 9, 10]);
+        assert_eq!(report.fetched(), 4);
+        assert_eq!(report.folders[0].not_downloaded, 6);
+        let kept = state(&store, "inbox");
+        assert_eq!((kept.floor_uid, kept.not_downloaded, kept.last_uid), (7, 6, 10));
+        // The next one fetches only what is new, and the left-out count stays.
+        server.folders.get_mut("INBOX").unwrap().messages.insert(11, message(11));
+        let again = sync_account(&mut server, &store, &windowed_options(0, 4), &mut |_| true).unwrap();
+        assert_eq!(again.fetched(), 1);
+        assert_eq!(uids_of(&store, "inbox"), vec![7, 8, 9, 10, 11]);
+        assert_eq!(again.folders[0].not_downloaded, 6);
+    }
+
+    #[test]
+    fn the_months_and_the_count_both_limit_and_the_fewer_wins() {
+        let all: Vec<u32> = (1..=10).collect();
+        for (recent, months, max, want) in [
+            (vec![8, 9, 10], 12, 5000, vec![8, 9, 10]),
+            ((2..=10).collect::<Vec<u32>>(), 12, 3, vec![8, 9, 10]),
+            ((1..=10).collect::<Vec<u32>>(), 12, 0, (1..=10).collect()),
+        ] {
+            let dir = TempDir::new("imap-window-both");
+            let store = MailStore::new(dir.folder());
+            let mut server = FakeServer {
+                recent: Some(recent),
+                ..FakeServer::default()
+            }
+            .with_folder("INBOX", &[], &all);
+            sync_account(&mut server, &store, &windowed_options(months, max), &mut |_| true).unwrap();
+            assert_eq!(uids_of(&store, "inbox"), want, "months {months}, max {max}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_old_mail_only_downloads_nothing_and_is_not_asked_again() {
+        let dir = TempDir::new("imap-window-old");
+        let store = MailStore::new(dir.folder());
+        let mut server = FakeServer {
+            recent: Some(Vec::new()),
+            ..FakeServer::default()
+        }
+        .with_folder("INBOX", &[], &[1, 2, 3]);
+        let report = sync_account(&mut server, &store, &windowed_options(12, 5000), &mut |_| true).unwrap();
+        assert_eq!(report.fetched(), 0);
+        assert_eq!(report.folders[0].not_downloaded, 3);
+        let kept = state(&store, "inbox");
+        assert_eq!((kept.floor_uid, kept.last_uid), (4, 3));
+        // Mail that arrives is fetched even though it is not "recent" to a server that lists none.
+        server.folders.get_mut("INBOX").unwrap().messages.insert(4, message(4));
+        let again = sync_account(&mut server, &store, &windowed_options(12, 5000), &mut |_| true).unwrap();
+        assert_eq!(again.fetched(), 1);
+        assert_eq!(uids_of(&store, "inbox"), vec![4]);
+    }
+
+    #[test]
+    fn load_older_mail_takes_the_next_newest_below_the_floor_until_none_is_left() {
+        let dir = TempDir::new("imap-window-older");
+        let store = MailStore::new(dir.folder());
+        let all: Vec<u32> = (1..=10).collect();
+        let mut server = FakeServer::default().with_folder("INBOX", &[], &all);
+        sync_account(&mut server, &store, &windowed_options(0, 4), &mut |_| true).unwrap();
+        let mailbox = inbox_mailbox(&mut server);
+        let older = |count: usize| SyncOptions {
+            older: Some(count),
+            ..windowed_options(0, 4)
+        };
+        let report = sync_folder(&mut server, &store, &mailbox, &older(3), &mut |_| true).unwrap();
+        assert_eq!(report.fetched, 3);
+        assert_eq!(report.not_downloaded, 3);
+        assert_eq!(uids_of(&store, "inbox"), vec![4, 5, 6, 7, 8, 9, 10]);
+        let kept = state(&store, "inbox");
+        assert_eq!((kept.floor_uid, kept.last_uid), (4, 10), "new mail is still looked for above the last UID");
+        let report = sync_folder(&mut server, &store, &mailbox, &older(10), &mut |_| true).unwrap();
+        assert_eq!((report.fetched, report.not_downloaded), (3, 0));
+        assert_eq!(uids_of(&store, "inbox"), all);
+        assert_eq!(state(&store, "inbox").floor_uid, 0, "everything is here");
+        // Nothing older is left: nothing is fetched.
+        let report = sync_folder(&mut server, &store, &mailbox, &older(10), &mut |_| true).unwrap();
+        assert_eq!(report.fetched, 0);
+    }
+
+    /// A folder that was synced whole before the window existed, and a folder with no window set, keep
+    /// downloading everything new.
+    #[test]
+    fn a_folder_without_a_floor_is_not_windowed_and_a_renumbered_one_is() {
+        let dir = TempDir::new("imap-window-old-state");
+        let store = MailStore::new(dir.folder());
+        let all: Vec<u32> = (1..=6).collect();
+        let mut server = FakeServer::default().with_folder("INBOX", &[], &[1, 2]);
+        run(&mut server, &store).unwrap();
+        for uid in 3..=6 {
+            server.folders.get_mut("INBOX").unwrap().messages.insert(uid, message(uid));
+        }
+        sync_account(&mut server, &store, &windowed_options(0, 2), &mut |_| true).unwrap();
+        assert_eq!(uids_of(&store, "inbox"), all, "a synced folder takes all that is new");
+        server.folders.get_mut("INBOX").unwrap().uidvalidity = 2;
+        sync_account(&mut server, &store, &windowed_options(0, 2), &mut |_| true).unwrap();
+        assert_eq!(uids_of(&store, "inbox"), vec![5, 6], "renumbered: a new folder, windowed");
     }
 
     /// A server that tells and takes flags, with these messages in its INBOX.
