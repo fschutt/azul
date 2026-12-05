@@ -9,7 +9,6 @@
 
 use azul::{
     callbacks::{CallbackInfo, RefAny},
-    prelude::*,
     widgets::SidebarState,
 };
 use azul_appkit::command_bar::{BarHost, BarState, Command as Row, Reply, SearchStatus};

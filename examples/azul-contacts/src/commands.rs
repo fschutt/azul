@@ -6,9 +6,8 @@
 //! run now is [`needs_contact`]: the bar lists them dimmed with the reason.
 
 use azul_appkit::command_bar::{Args, Command as Row};
-use azul_contacts_core::book::SortBy;
 
-use crate::actions::Action;
+use crate::{actions::Action, book::SortBy};
 
 /// The numbers the table runs. They are the app's own: the kit reserves the highest ones.
 pub(crate) mod id {
