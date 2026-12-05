@@ -24,6 +24,7 @@
 #   CT_SELF_PROFILE=1  add -Zself-profile to every rustc call
 #   CT_EXTRA_RUSTC_FLAGS  more -Z flags for every rustc call, e.g. "-Zthreads=4"
 #   CT_CARGO_EXTRA     more cargo arguments (word split)
+#   CT_PRE_CMD         a shell command run in the repository root before the build (it may edit the runner's checkout)
 #   CT_PATCH_RLIB      crates (names) whose [lib] crate-type is cut to rlib in a patched copy of the registry source:
 #                      cargo builds every crate-type a dependency lists, so a dependency that lists a cdylib is linked too
 #
@@ -66,6 +67,7 @@ if [ "${CT_CI_ENV:-0}" = 1 ]; then unset CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEB
 if [ "${CT_TIME_PASSES:-0}" = 1 ]; then export CT_TIME_PASSES_DIR="$work/time-passes"; mkdir -p "$CT_TIME_PASSES_DIR"; fi
 if [ "${CT_SELF_PROFILE:-0}" = 1 ]; then export CT_SELF_PROFILE_DIR="$work/self-profile"; mkdir -p "$CT_SELF_PROFILE_DIR"; fi
 
+if [ -n "${CT_PRE_CMD:-}" ]; then bash -c "$CT_PRE_CMD" || exit 2; fi
 patch_configs=()
 if [ -n "${CT_PATCH_RLIB:-}" ]; then
   $cargo fetch >/dev/null 2>&1 || $cargo fetch
