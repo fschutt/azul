@@ -76,6 +76,7 @@ pub mod azlin_sync;
 pub mod compose;
 pub mod html;
 pub mod ids;
+pub mod imap_actions;
 pub mod imap_client;
 pub mod listing;
 pub mod pictures;
@@ -111,6 +112,7 @@ mod ui_preview;
 mod ui_sheet;
 mod ui_share;
 mod ui_sidebar;
+mod ui_tick;
 
 // The tests' helpers (a temporary folder, the SMTP sink) are azul-mail-core's `testing` ones.
 #[cfg(test)]
@@ -142,6 +144,8 @@ use listing::{FolderInfo, ListRow, LocalFlags};
 use message::MessageView;
 use store::{DriveFolder, FolderState, IndexEntry, MailStore};
 use sync::{Progress, SyncError, SyncOptions, SyncReport};
+
+pub(crate) use imap_actions::ImapAction;
 
 /// The main window's id (the debug server addresses a window by it).
 pub(crate) const MAIN_WINDOW_ID: &str = "azmail-main";
@@ -285,6 +289,8 @@ pub(crate) struct MailApp {
     /// The Azlin accounts on a banned drive (ban contract v1), by account id: the banner over
     /// the account, and no sending from it.
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
+    /// The window's clock: marks made here set on the server soon after, Send / Receive by itself.
+    pub(crate) clock: ui_tick::Clock,
 
     // -- compose windows --
     pub(crate) composes: Vec<ui_compose::Compose>,
@@ -518,6 +524,7 @@ impl MailApp {
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
             azlin_bans: HashMap::new(),
+            clock: ui_tick::Clock::new(std::time::Instant::now(), false),
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,
@@ -1086,9 +1093,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                 s.secrets
                     .insert(account.clone(), Secret::new(secret.as_str().to_string()));
                 s.notice.clear();
-                if s.current_account().map(|a| a.id.as_str()) == Some(account.as_str()) {
-                    start_sync(s, &mut info, app);
-                }
+                start_sync_for(s, &mut info, app, &account);
             }
             (Some(KeyringOp::Get { account }), _) => {
                 s.sync = SyncState::Idle;
@@ -1115,9 +1120,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             (Some(KeyringOp::GetDkim { account }), KeyringResult::Retrieved(secret)) => {
                 s.dkim_keys
                     .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
-                if s.current_account().map(|a| a.id.as_str()) == Some(account.as_str()) {
-                    start_sync(s, &mut info, app);
-                }
+                start_sync_for(s, &mut info, app, &account);
             }
             (Some(KeyringOp::GetBridge), KeyringResult::Retrieved(secret)) => {
                 ui_bridge::copy_password(s, &mut info, secret.as_str());
@@ -1132,9 +1135,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                     "azmail-keyring-no-dkim",
                     &[("outcome", Arg::from(outcome_text(outcome)))],
                 );
-                if s.current_account().map(|a| a.id.as_str()) == Some(account.as_str()) {
-                    start_sync(s, &mut info, app);
-                }
+                start_sync_for(s, &mut info, app, &account);
             }
         }
         keyring_next(s, &mut info);
@@ -1222,10 +1223,18 @@ pub(crate) fn remember_dkim_key(s: &mut MailApp, info: &mut CallbackInfo, accoun
 /// Starts Send / Receive for the current account: with its secret the sync thread; without one
 /// a keyring read whose answer starts it (`on_keyring_result`).
 pub(crate) fn start_sync(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    if let Some(id) = s.current_account().map(|account| account.id.clone()) {
+        start_sync_for(s, info, app, &id);
+    }
+}
+
+/// Starts Send / Receive for the account `account_id` (the clock's turn of an account, or the
+/// keyring's answer for the account that asked): [`start_sync`] for any account, not the shown one.
+pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, account_id: &str) {
     if matches!(s.sync, SyncState::Running { .. }) {
         return;
     }
-    let Some(account) = s.current_account().cloned() else {
+    let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {
         return;
     };
     // The headless test password is an IMAP account's: an Azlin account's secret is its
@@ -1861,7 +1870,13 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
             };
             // Mail the drive no longer lists that stays here (a restored drive lacks it, or the
             // token server could not be asked whether it was restored): the user is told.
-            for sentence in azlin_sync::drive_sentences(&report) {
+            let imap = s.accounts.iter().any(|a| a.id == account && !a.is_azlin());
+            let sentences = if imap {
+                imap_actions::imap_sentences(&report)
+            } else {
+                azlin_sync::drive_sentences(&report)
+            };
+            for sentence in sentences {
                 text.push(' ');
                 text.push_str(&sentence);
             }
@@ -2185,6 +2200,92 @@ pub(crate) fn fetch_if_needed(s: &mut MailApp, info: &mut CallbackInfo, app: Ref
     }
 }
 
+// ==== An IMAP account's server: actions on an azul Thread ====
+
+/// What a Thread needs to change an IMAP account's mail on its server: the account, its secret
+/// and its local copy.
+#[derive(Clone)]
+pub(crate) struct ImapContext {
+    pub(crate) account: Account,
+    pub(crate) secret: Secret,
+    pub(crate) extra_ca: Option<PathBuf>,
+    pub(crate) store_root: DriveFolder,
+}
+
+impl ImapContext {
+    /// The IMAP account `account_id`'s, once its secret is in memory (Send / Receive reads it
+    /// from the keyring); `None` for an Azlin account and for an account never signed in.
+    pub(crate) fn of(s: &MailApp, account_id: &str) -> Option<ImapContext> {
+        let account = s
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id && !a.is_azlin())?
+            .clone();
+        let secret = s.secrets.get(account_id).cloned().or_else(test_secret)?;
+        Some(ImapContext {
+            store_root: account::mail_root(&s.root, &account),
+            account,
+            secret,
+            extra_ca: test_ca(),
+        })
+    }
+}
+
+/// Runs `action` on the account's server, then in the local copy. Blocking: on an azul Thread.
+/// `Ok`: how many messages moved, went or were marked.
+fn run_imap_action(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
+    let roots = azul_appkit::ui::trusted_roots_pem();
+    let mut source = imap_client::ImapSource::connect(
+        &context.account,
+        &context.secret,
+        Some(&roots),
+        context.extra_ca.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    let store = MailStore::new(context.store_root.clone());
+    let result = imap_actions::run(&mut source, &store, action, now_unix());
+    source.logout();
+    result.map_err(|e| e.to_string())
+}
+
+/// Runs `action` on the server of the IMAP account shown; `false` (and a line in the status bar)
+/// when it is no IMAP account, has not signed in yet, or Send / Receive is running (both write
+/// the same folders).
+pub(crate) fn spawn_imap(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, action: ImapAction) -> bool {
+    let Some(id) = s
+        .current_account()
+        .filter(|a| !a.is_azlin())
+        .map(|a| a.id.clone())
+    else {
+        return false;
+    };
+    if matches!(s.sync, SyncState::Running { .. }) {
+        s.notice = t("azmail-notice-sync-running");
+        return false;
+    }
+    if ImapContext::of(s, &id).is_none() {
+        s.notice = t("azmail-notice-imap-send-receive-first");
+        return false;
+    }
+    spawn_imap_for(s, info, app, &id, action)
+}
+
+/// [`spawn_imap`] for the account `account_id` and without a word when it cannot: the clock's.
+pub(crate) fn spawn_imap_for(
+    s: &mut MailApp,
+    info: &mut CallbackInfo,
+    app: RefAny,
+    account_id: &str,
+    action: ImapAction,
+) -> bool {
+    let Some(context) = ImapContext::of(s, account_id) else {
+        return false;
+    };
+    s.clock.in_flight(true);
+    spawn_io(info, app, IoJob::Imap { context, action });
+    true
+}
+
 // ==== Writing files: on an azul Thread, never in a callback ====
 
 /// A write the UI asks for.
@@ -2208,6 +2309,11 @@ pub(crate) enum IoJob {
     Azlin {
         context: AzlinContext,
         action: AzlinAction,
+    },
+    /// An IMAP account's action, on its server and here.
+    Imap {
+        context: ImapContext,
+        action: ImapAction,
     },
     /// The wizard's "Create a new drive": a drive at the token server `token_url`. `root` is the
     /// AzMail folder, where the marker of a recovery code that may not be shown is written first
@@ -2254,6 +2360,11 @@ pub(crate) enum IoDone {
     /// An Azlin account's action, and how it went.
     Azlin {
         action: AzlinAction,
+        result: Result<u64, String>,
+    },
+    /// An IMAP account's action, and how it went.
+    Imap {
+        action: ImapAction,
         result: Result<u64, String>,
     },
     /// The wizard's new drive (its session), or why there is none.
@@ -2330,6 +2441,10 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             let _cache = azlin_sync::lock_cache();
             let result = run_azlin_action(&context, &action);
             IoDone::Azlin { action, result }
+        }
+        IoJob::Imap { context, action } => {
+            let result = run_imap_action(&context, &action);
+            IoDone::Imap { action, result }
         }
         IoJob::CreateDrive {
             token_url,
@@ -2412,12 +2527,17 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
 
 /// Saves the shown folder's marks (after a message was opened or flagged). The Outbox keeps
 /// none: it is no folder of files.
-pub(crate) fn save_flags(s: &MailApp, info: &mut CallbackInfo, app: RefAny, flags: LocalFlags) {
+pub(crate) fn save_flags(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, flags: LocalFlags) {
     let (Some(store), Some(folder)) = (s.store(), s.folder.clone()) else {
         return;
     };
     if folder == listing::OUTBOX_KEY {
         return;
+    }
+    // An IMAP account's marks are set on its server a few seconds after the last one
+    // (`ui_tick`); they wait in flags.json until they are there.
+    if let Some(id) = s.current_account().filter(|a| !a.is_azlin()).map(|a| a.id.clone()) {
+        s.clock.marked(std::time::Instant::now(), &id, &folder);
     }
     // An Azlin account's marks go into its drive right after (they wait in flags.json until
     // they are there: Send/Receive writes what is left).
@@ -2472,6 +2592,14 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 Err(e) => println!("AZMAIL_AZLIN_FAILED {} {e}", action.describe()),
             }
             ui_main::azlin_action_done(s, &mut info, app, action, result)
+        }
+        IoDone::Imap { action, result } => {
+            s.clock.in_flight(false);
+            match &result {
+                Ok(n) => println!("AZMAIL_IMAP_DONE {} {n}", action.describe()),
+                Err(e) => println!("AZMAIL_IMAP_FAILED {} {e}", action.describe()),
+            }
+            ui_main::imap_action_done(s, &mut info, app, action, result)
         }
         IoDone::DriveCreated(result) => {
             // The page has the code now, but the marker that says it may not have been shown is the
@@ -2636,6 +2764,9 @@ pub fn start() {
     // of File > Options: its Cancel leaves it.
     kit::keep_on_cancel(&kit_ref, ui_compose::SET_LOCAL_FROM);
     let mut state = MailApp::create(root, kit_ref.clone(), screen, accounts, endpoints);
+    // Send / Receive by itself every few minutes, but not in a run that is a test or a picture
+    // (the sample account, a test password, another screen than the mail window).
+    state.clock.auto = !args.kit.sample && test_secret().is_none() && matches!(screen, Screen::Mail);
     if state.accounts.is_empty() {
         // Local Folders' tree (Drafts, Sent Items, Outbox), with nothing shown yet.
         state.reload_folders();

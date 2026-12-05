@@ -94,7 +94,7 @@ azmail-menu-minimized = Minimized
 azmail-menu-right = Right
 azmail-menu-off = Off
 azmail-find-contact = Find a Contact
-azmail-notice-read-only = AzMail keeps the server's folders as they are (it receives read-only); deleting, moving and filing come with two-way sync.
+azmail-notice-read-only = This command is not in AzMail yet.
 azmail-notice-quick-steps = AzMail's Quick Steps are fixed: Move to, Team E-mail, Reply & Delete, To Manager, Done.
 azmail-notice-whole-messages = AzMail downloads whole messages: there are no headers to mark.
 azmail-notice-meetings = Meetings are AzCalendar's: plan one there.
@@ -577,3 +577,16 @@ azmail-mailto-cut = The link asked for more than a message takes: the rest was l
 azmail-more-attachments = ({ $count } more attachments)
 azmail-sidebar-up-to-date = Up to date
 azmail-sidebar-failed = Failed
+
+azmail-notice-sync-running = Send/Receive is running: try again when it is done.
+azmail-notice-no-such-folder = The server has no such folder.
+azmail-notice-imap-send-receive-first = Send/Receive (F9) first: AzMail signs in to the mail server then.
+azmail-imap-removed-held = { $count ->
+    [one] 1 message of { $folder } is gone from the server; it stays on this computer for { $days } days, in { $where }.
+   *[other] { $count } messages of { $folder } are gone from the server; they stay on this computer for { $days } days, in { $where }.
+ }
+azmail-imap-hold-refused = { $count ->
+    [one] The server no longer has 1 message you have, and it was left in its folder because { $why }: a later Send/Receive that can date it takes it out of the folder.
+   *[other] The server no longer has { $count } messages you have, and they were left in their folders because { $why }: a later Send/Receive that can date them takes them out of the folders.
+ }
+azmail-imap-problem = The server did not take a change in { $folder }: { $why }

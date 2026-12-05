@@ -82,6 +82,54 @@ pub trait MailSource {
     fn fetch_meta(&mut self, uids: &[u32]) -> Result<Vec<MessageMeta>, SyncError>;
     /// The bodies of `uids` that still exist, with their UIDs.
     fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError>;
+
+    /// Opens the folder for changes (`SELECT`). A source that cannot change the server opens it as
+    /// [`MailSource::select`] does.
+    fn select_rw(&mut self, server_name: &str) -> Result<Selected, SyncError> {
+        self.select(server_name)
+    }
+
+    /// The UID and the flags of every message of the selected folder. `None`: this source cannot
+    /// tell, and the sync does not look for changes of flags or for messages that are gone.
+    fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+        Ok(None)
+    }
+
+    /// Sets (`on`) or clears the flag `flag` (`\Seen`, `\Flagged`, `\Deleted`) of `uids` in the
+    /// folder opened with [`MailSource::select_rw`].
+    fn store_flags(&mut self, _uids: &[u32], _flag: &str, _on: bool) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Moves `uids` of the folder opened with [`MailSource::select_rw`] into the folder
+    /// `to_server_name`: one `UID MOVE` where the server has it, else a copy, `\Deleted` and an
+    /// expunge of those UIDs.
+    fn move_messages(&mut self, _uids: &[u32], _to_server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Removes `uids` of the folder opened with [`MailSource::select_rw`] for good: `\Deleted`,
+    /// then an expunge of those UIDs.
+    fn delete_messages(&mut self, _uids: &[u32]) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Files `bytes` as a new message of the folder `server_name` with `flags` (`\Seen`) and the
+    /// date `internal_date` (seconds since 1970).
+    fn append(
+        &mut self,
+        _server_name: &str,
+        _bytes: &[u8],
+        _flags: &[&str],
+        _internal_date: Option<i64>,
+    ) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+}
+
+/// What a source that cannot change the server answers to a command that would.
+fn read_only() -> SyncError {
+    SyncError::Protocol(String::from("this connection cannot change the server's mail"))
 }
 
 /// What the sync reports while it runs.
@@ -141,6 +189,16 @@ pub struct FolderReport {
     /// metadata of, in seconds since 1970: a lower bound of the server's time that does not depend on this
     /// computer's clock. `None`: no new mail. The holding area is swept against it ([`sync_account`], X-APPS4B-3).
     pub server_time: Option<u64>,
+    /// An IMAP account's: read and flag marks made here that this sync set on the server.
+    pub marks_pushed: u64,
+    /// An IMAP account's: messages whose flags another program changed on the server.
+    pub flags_updated: u64,
+    /// An IMAP account's: why the folder's marks and flags could not be brought up to date (the
+    /// server refused a command). New mail was fetched all the same. `None`: nothing went wrong.
+    pub problem: Option<String>,
+    /// An IMAP account's: why messages the server lost stayed in the folder (the clock of this
+    /// computer could not date their hold, [`Clocks::hold_time`]). `None`: none stayed.
+    pub clock_refused: Option<String>,
 }
 
 /// The whole sync's outcome.
@@ -404,7 +462,13 @@ fn sync_folder_with(
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<FolderReport, SyncError> {
     let key = mailbox.key.as_str();
-    let selected = source.select(&mailbox.server_name)?;
+    // Marks made here wait in flags.json to be set on the server: the folder is opened for changes
+    // then, and read-only otherwise, as the sync always opened it.
+    let selected = if has_marks(store, key) {
+        source.select_rw(&mailbox.server_name)?
+    } else {
+        source.select(&mailbox.server_name)?
+    };
     // A state that is not there is a new folder. One that cannot be READ is an error: taken for
     // "new", the folder would be synced from UID 1 over the lines of another numbering
     // (X-DELTA-SYNC4-21).
@@ -468,6 +532,26 @@ fn sync_folder_with(
         renumbered: plan.renumbered,
         ..FolderReport::default()
     };
+
+    // What happened to the mail already here: flags another program changed, messages the server
+    // lost, marks made here to set on the server.
+    if plan.renumbered.is_none() && !index.is_empty() {
+        match reconcile_folder(
+            source,
+            store,
+            key,
+            &selected,
+            &mut index,
+            clocks,
+            options.now,
+            &mut report,
+        ) {
+            Ok(changed) => index_dirty |= changed,
+            // A refused command does not keep the new mail from coming; the window says why.
+            Err(SyncError::Protocol(why)) => report.problem = Some(why),
+            Err(e) => return Err(e),
+        }
+    }
 
     let result = (|| -> Result<(), SyncError> {
         let new = if plan.nothing_new {
@@ -592,6 +676,160 @@ fn storage(e: std::io::Error) -> SyncError {
     SyncError::Storage(e.to_string())
 }
 
+/// Whether the folder has read or flag marks made here that are not on the server yet. A marks
+/// file that cannot be read counts as none: it is left as it is.
+fn has_marks(store: &MailStore, folder: &str) -> bool {
+    crate::read_flags(store, folder)
+        .is_ok_and(|marks| !marks.read.is_empty() || !marks.flagged.is_empty())
+}
+
+/// Whether `flags` has `flag`, in any case.
+fn has_flag(flags: &[String], flag: &str) -> bool {
+    flags.iter().any(|f| f.eq_ignore_ascii_case(flag))
+}
+
+/// Whether two lists name the same flags, in any order and case.
+fn same_flags(a: &[String], b: &[String]) -> bool {
+    let norm = |flags: &[String]| {
+        let mut out: Vec<String> = flags.iter().map(|f| f.to_ascii_lowercase()).collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    norm(a) == norm(b)
+}
+
+/// Brings one folder's mail up to date with what the server says of it now. `selected` is the
+/// folder as `SELECT` found it, `index` its lines, by UID. In this order:
+///
+/// 1. The read and flag marks made here (`flags.json`) are set on the server where it says
+///    otherwise, and dropped; a mark of a message that is not here yet waits, and so does a mark
+///    of mail written here (a local UID), which the server does not have.
+/// 2. A message the server no longer lists is taken out of the folder and held under `removed/`
+///    for 90 days like every message a sync takes out ([`crate::azlin_sync::hold`]), unless the
+///    clock of this computer cannot date the hold (then it stays, and the report counts it). The
+///    answer must list at least as many messages as `SELECT` counted: a shorter one (a server
+///    that was changing) takes nothing out.
+/// 3. The flags another program changed on the server (read, starred, answered) replace the ones
+///    in the index.
+///
+/// Returns whether the index changed. A source that cannot list the flags changes nothing.
+#[allow(clippy::too_many_arguments)]
+fn reconcile_folder(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    key: &str,
+    selected: &Selected,
+    index: &mut BTreeMap<u32, IndexEntry>,
+    clocks: &Clocks,
+    now: i64,
+    report: &mut FolderReport,
+) -> Result<bool, SyncError> {
+    let floor = crate::send::LOCAL_UID_FLOOR;
+    let mut server: HashMap<u32, Vec<String>> = if selected.exists == 0 {
+        // Nothing to ask: every message the index has is gone.
+        HashMap::new()
+    } else {
+        match source.all_flags()? {
+            Some(listed) => listed.into_iter().collect(),
+            None => return Ok(false),
+        }
+    };
+    let mut changed = false;
+
+    // 1. The marks made here.
+    let mut marks = crate::read_flags(store, key).ok();
+    if let Some(marks) = marks.as_mut() {
+        for (flag, wanted) in [
+            ("\\Seen", marks.read.clone()),
+            ("\\Flagged", marks.flagged.clone()),
+        ] {
+            let (mut on, mut off) = (Vec::new(), Vec::new());
+            for (&uid, &want) in &wanted {
+                let Some(flags) = server.get(&uid) else {
+                    continue;
+                };
+                if uid >= floor || !index.contains_key(&uid) || has_flag(flags, flag) == want {
+                    continue;
+                }
+                let list = if want { &mut on } else { &mut off };
+                list.push(uid);
+            }
+            for (uids, want) in [(on, true), (off, false)] {
+                if uids.is_empty() {
+                    continue;
+                }
+                match source.store_flags(&uids, flag, want) {
+                    Ok(()) => {
+                        report.marks_pushed += uids.len() as u64;
+                        for uid in uids {
+                            if let Some(flags) = server.get_mut(&uid) {
+                                crate::azlin_sync::set_flag(flags, flag, want);
+                            }
+                        }
+                    }
+                    // The marks stay, and the next Send/Receive tries again.
+                    Err(SyncError::Protocol(why)) => report.problem = Some(why),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+
+    // 2. What the server no longer has.
+    let complete = server.len() as u64 >= u64::from(selected.exists);
+    let gone: Vec<IndexEntry> = if complete {
+        index
+            .values()
+            .filter(|entry| entry.uid < floor && !server.contains_key(&entry.uid))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !gone.is_empty() {
+        match clocks.hold_time(now) {
+            Ok(at) => {
+                crate::azlin_sync::hold(store, key, &gone, at, index, report)?;
+                changed = true;
+            }
+            Err(refusal) => {
+                report.kept_undated += gone.len() as u64;
+                report.clock_refused = Some(refusal.to_string());
+            }
+        }
+    }
+
+    // The marks the server has now are dropped, so are those of messages that are gone.
+    if let Some(marks) = marks.as_mut() {
+        let before = (marks.read.len(), marks.flagged.len());
+        let settled = |uid: u32, flag: &str, want: bool| match server.get(&uid) {
+            Some(flags) => uid < floor && index.contains_key(&uid) && has_flag(flags, flag) == want,
+            None => uid < floor && complete && !index.contains_key(&uid) && gone.iter().any(|g| g.uid == uid),
+        };
+        marks.read.retain(|&uid, &mut want| !settled(uid, "\\Seen", want));
+        marks.flagged.retain(|&uid, &mut want| !settled(uid, "\\Flagged", want));
+        if (marks.read.len(), marks.flagged.len()) != before {
+            store
+                .put(&crate::listing::flags_key(key), marks.to_json().as_bytes())
+                .map_err(storage)?;
+        }
+    }
+
+    // 3. The flags other programs changed.
+    for entry in index.values_mut() {
+        let Some(flags) = server.get(&entry.uid) else {
+            continue;
+        };
+        if entry.uid < floor && !same_flags(&entry.flags, flags) {
+            entry.flags = flags.clone();
+            report.flags_updated += 1;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// The `.eml` key of a message: the month the server received it.
 fn message_path(folder: &str, meta: &MessageMeta) -> String {
     let (year, month) = meta.internal_date.map_or((0, 0), message::year_month);
@@ -609,7 +847,10 @@ fn already_written(store: &MailStore, path: &str, size: Option<u64>) -> bool {
 /// The folder's index, by UID; empty when there is none (a file that is not there). A read that
 /// FAILED is an error, never an empty folder: the index written from the server's mail alone would
 /// drop every line it held (X-DELTA-SYNC4-21).
-fn read_index(store: &MailStore, folder: &str) -> Result<BTreeMap<u32, IndexEntry>, SyncError> {
+pub(crate) fn read_index(
+    store: &MailStore,
+    folder: &str,
+) -> Result<BTreeMap<u32, IndexEntry>, SyncError> {
     match store.get(&store::index_key(folder)) {
         Ok(bytes) => Ok(store::index_from_jsonl(&String::from_utf8_lossy(&bytes))
             .into_iter()
@@ -705,6 +946,17 @@ mod tests {
         hide_uid_next: bool,
         /// The INTERNALDATE every message answers: the server's clock (default SEP_30).
         internal: Option<i64>,
+        /// Answers flags and takes changes of them: the flags of a message by folder and UID (a
+        /// message without an entry has `\Seen`). `None`: the server cannot tell.
+        flags: Option<BTreeMap<(String, u32), Vec<String>>>,
+        /// Every `store_flags`: folder, UIDs, flag, on.
+        stored: Vec<(String, Vec<u32>, String, bool)>,
+        /// The folders opened for changes.
+        opened_rw: Vec<String>,
+        /// Refuse every change of flags.
+        refuse_store: bool,
+        /// Answer the list of flags with nothing, whatever the folder holds.
+        flags_answer_empty: bool,
     }
 
     impl FakeServer {
@@ -781,6 +1033,7 @@ mod tests {
 
         fn fetch_meta(&mut self, uids: &[u32]) -> Result<Vec<MessageMeta>, SyncError> {
             let internal = self.internal.unwrap_or(SEP_30);
+            let name = self.selected.clone().unwrap();
             let f = self.folder();
             Ok(uids
                 .iter()
@@ -788,11 +1041,60 @@ mod tests {
                     f.messages.get(u).map(|m| MessageMeta {
                         uid: *u,
                         size: Some(m.len() as u64),
-                        flags: vec![String::from("\\Seen")],
+                        flags: self
+                            .flags
+                            .as_ref()
+                            .and_then(|state| state.get(&(name.clone(), *u)).cloned())
+                            .unwrap_or_else(|| vec![String::from("\\Seen")]),
                         internal_date: Some(internal),
                     })
                 })
                 .collect())
+        }
+
+        fn select_rw(&mut self, name: &str) -> Result<Selected, SyncError> {
+            self.opened_rw.push(name.to_string());
+            self.select(name)
+        }
+
+        fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+            let Some(state) = &self.flags else {
+                return Ok(None);
+            };
+            if self.flags_answer_empty {
+                return Ok(Some(Vec::new()));
+            }
+            let name = self.selected.clone().unwrap();
+            Ok(Some(
+                self.folders[&name]
+                    .messages
+                    .keys()
+                    .map(|&u| {
+                        let flags = state
+                            .get(&(name.clone(), u))
+                            .cloned()
+                            .unwrap_or_else(|| vec![String::from("\\Seen")]);
+                        (u, flags)
+                    })
+                    .collect(),
+            ))
+        }
+
+        fn store_flags(&mut self, uids: &[u32], flag: &str, on: bool) -> Result<(), SyncError> {
+            if self.refuse_store {
+                return Err(SyncError::Protocol(String::from("UID STORE: no permission")));
+            }
+            let name = self.selected.clone().unwrap();
+            self.stored
+                .push((name.clone(), uids.to_vec(), flag.to_string(), on));
+            let state = self.flags.get_or_insert_with(BTreeMap::new);
+            for &uid in uids {
+                let flags = state
+                    .entry((name.clone(), uid))
+                    .or_insert_with(|| vec![String::from("\\Seen")]);
+                crate::azlin_sync::set_flag(flags, flag, on);
+            }
+            Ok(())
         }
 
         fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError> {
@@ -994,6 +1296,226 @@ mod tests {
             before,
             "the state was not started anew"
         );
+    }
+
+    /// A server that tells and takes flags, with these messages in its INBOX.
+    fn flag_server(uids: &[u32]) -> FakeServer {
+        FakeServer {
+            flags: Some(BTreeMap::new()),
+            ..FakeServer::default()
+        }
+        .with_folder("INBOX", &[], uids)
+    }
+
+    fn flags_of(store: &MailStore, folder: &str, uid: u32) -> Vec<String> {
+        index(store, folder)
+            .into_iter()
+            .find(|e| e.uid == uid)
+            .map(|e| e.flags)
+            .unwrap_or_default()
+    }
+
+    fn marks_file(store: &MailStore, folder: &str) -> crate::listing::LocalFlags {
+        crate::read_flags(store, folder).unwrap()
+    }
+
+    fn put_marks(store: &MailStore, folder: &str, read: &[(u32, bool)], flagged: &[(u32, bool)]) {
+        let mut marks = crate::listing::LocalFlags::create();
+        marks.read.extend(read.iter().copied());
+        marks.flagged.extend(flagged.iter().copied());
+        store
+            .put(&crate::listing::flags_key(folder), marks.to_json().as_bytes())
+            .unwrap();
+    }
+
+    /// RED before: the sync read the flags of a message once, when it fetched it. Read on the
+    /// phone or starred on the web, the message stayed as it was here for good.
+    #[test]
+    fn a_flag_another_program_changed_on_the_server_reaches_the_index() {
+        let dir = TempDir::new("imap-flags-in");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2, 3]);
+        run(&mut server, &store).unwrap();
+        let state = server.flags.as_mut().unwrap();
+        state.insert((String::from("INBOX"), 1), vec![]);
+        state.insert(
+            (String::from("INBOX"), 2),
+            vec![String::from("\\Seen"), String::from("\\Flagged")],
+        );
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.folders[0].flags_updated, 2);
+        assert_eq!(report.fetched(), 0);
+        assert_eq!(flags_of(&store, "inbox", 1), Vec::<String>::new());
+        assert_eq!(
+            flags_of(&store, "inbox", 2),
+            vec![String::from("\\Seen"), String::from("\\Flagged")]
+        );
+        assert_eq!(flags_of(&store, "inbox", 3), vec![String::from("\\Seen")]);
+        assert!(server.opened_rw.is_empty(), "no marks: the folder is only examined");
+    }
+
+    /// RED before: a message deleted on the server (by the webmail, by a filter, by the user on
+    /// another device) stayed in the folder here for ever.
+    #[test]
+    fn a_message_the_server_lost_is_held_under_removed_and_leaves_the_folder() {
+        let dir = TempDir::new("imap-gone");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2, 3]);
+        run(&mut server, &store).unwrap();
+        let path = index(&store, "inbox")[1].path.clone();
+        server.folders.get_mut("INBOX").unwrap().messages.remove(&2);
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.removed(), 1);
+        let uids: Vec<u32> = index(&store, "inbox").iter().map(|e| e.uid).collect();
+        assert_eq!(uids, vec![1, 3]);
+        assert_eq!(store.size_of(&path), None, "the file left the folder");
+        let held = store.keys(store::REMOVED_PREFIX);
+        assert!(
+            held.iter().any(|key| key.ends_with("/2.eml")),
+            "the copy is held, not deleted: {held:?}"
+        );
+        // A second run finds nothing more to do.
+        let again = run(&mut server, &store).unwrap();
+        assert_eq!(again.removed(), 0);
+    }
+
+    /// An answer that lists fewer messages than SELECT counted is a server that was changing, or
+    /// one that failed half way: it takes nothing out of the folder.
+    #[test]
+    fn a_short_answer_of_flags_takes_nothing_out_of_the_folder() {
+        let dir = TempDir::new("imap-short");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2, 3]);
+        run(&mut server, &store).unwrap();
+        server.flags_answer_empty = true;
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.removed(), 0);
+        assert_eq!(index(&store, "inbox").len(), 3);
+        assert!(store.keys(store::REMOVED_PREFIX).is_empty());
+    }
+
+    /// A folder the user emptied on the server is empty here too (after the 90 days' hold).
+    #[test]
+    fn an_emptied_folder_empties_the_index() {
+        let dir = TempDir::new("imap-emptied");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2]);
+        run(&mut server, &store).unwrap();
+        server.folders.get_mut("INBOX").unwrap().messages.clear();
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.removed(), 2);
+        assert!(index(&store, "inbox").is_empty());
+    }
+
+    /// A clock that cannot date the hold keeps the lines where they are and says how many.
+    #[test]
+    fn a_clock_that_cannot_date_the_hold_keeps_the_messages_the_server_lost() {
+        let dir = TempDir::new("imap-gone-clock");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2]);
+        run(&mut server, &store).unwrap();
+        server.folders.get_mut("INBOX").unwrap().messages.remove(&1);
+        let behind = SyncOptions {
+            now: SEP_30 - 365 * DAY,
+            ..options()
+        };
+        let report = sync_account(&mut server, &store, &behind, &mut |_| true).unwrap();
+        assert_eq!(report.removed(), 0);
+        assert_eq!(report.kept_undated(), 1);
+        assert_eq!(index(&store, "inbox").len(), 2);
+        // A right clock takes it out.
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.removed(), 1);
+    }
+
+    /// RED before: a mark made here (read, unread, starred) never left this computer.
+    #[test]
+    fn marks_made_here_are_set_on_the_server_and_dropped() {
+        let dir = TempDir::new("imap-marks-out");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2, 3]);
+        run(&mut server, &store).unwrap();
+        // The user marked message 1 unread, 2 starred, and 3 read (it is read already).
+        put_marks(&store, "inbox", &[(1, false), (3, true)], &[(2, true)]);
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.folders[0].marks_pushed, 2);
+        assert_eq!(server.opened_rw, vec![String::from("INBOX")]);
+        let mut stored = server.stored.clone();
+        stored.sort();
+        assert_eq!(
+            stored,
+            vec![
+                (String::from("INBOX"), vec![1], String::from("\\Seen"), false),
+                (String::from("INBOX"), vec![2], String::from("\\Flagged"), true),
+            ]
+        );
+        assert_eq!(flags_of(&store, "inbox", 1), Vec::<String>::new());
+        assert_eq!(
+            flags_of(&store, "inbox", 2),
+            vec![String::from("\\Seen"), String::from("\\Flagged")]
+        );
+        let marks = marks_file(&store, "inbox");
+        assert!(marks.read.is_empty() && marks.flagged.is_empty(), "{marks:?}");
+        // The next run has nothing to push and opens the folder read-only.
+        server.stored.clear();
+        server.opened_rw.clear();
+        run(&mut server, &store).unwrap();
+        assert!(server.stored.is_empty() && server.opened_rw.is_empty());
+    }
+
+    /// A server that refuses the change keeps the marks for the next try; the new mail comes.
+    #[test]
+    fn a_server_that_refuses_a_mark_keeps_it_and_the_new_mail_still_comes() {
+        let dir = TempDir::new("imap-marks-refused");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2]);
+        run(&mut server, &store).unwrap();
+        put_marks(&store, "inbox", &[(1, false)], &[]);
+        server.refuse_store = true;
+        server
+            .folders
+            .get_mut("INBOX")
+            .unwrap()
+            .messages
+            .insert(3, message(3));
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.fetched(), 1);
+        assert_eq!(report.folders[0].marks_pushed, 0);
+        assert!(
+            report.folders[0]
+                .problem
+                .as_deref()
+                .is_some_and(|why| why.contains("no permission")),
+            "{:?}",
+            report.folders[0].problem
+        );
+        assert_eq!(marks_file(&store, "inbox").read.get(&1), Some(&false));
+        // Allowed again: the mark goes.
+        server.refuse_store = false;
+        let report = run(&mut server, &store).unwrap();
+        assert_eq!(report.folders[0].marks_pushed, 1);
+        assert!(marks_file(&store, "inbox").read.is_empty());
+    }
+
+    /// The marks of a message the server lost are dropped with it; a mark of mail written here
+    /// (a local UID) and one of a message not fetched yet stay.
+    #[test]
+    fn marks_of_lost_messages_are_dropped_and_the_others_wait() {
+        let dir = TempDir::new("imap-marks-gone");
+        let store = MailStore::new(dir.folder());
+        let mut server = flag_server(&[1, 2]);
+        run(&mut server, &store).unwrap();
+        let local = crate::send::LOCAL_UID_FLOOR;
+        put_marks(&store, "inbox", &[(1, false), (7, true), (local, true)], &[]);
+        server.folders.get_mut("INBOX").unwrap().messages.remove(&1);
+        run(&mut server, &store).unwrap();
+        let marks = marks_file(&store, "inbox");
+        assert_eq!(
+            marks.read.keys().copied().collect::<Vec<u32>>(),
+            vec![7, local],
+            "{marks:?}"
+        );
+        assert!(server.stored.is_empty());
     }
 
     fn state(store: &MailStore, folder: &str) -> FolderState {

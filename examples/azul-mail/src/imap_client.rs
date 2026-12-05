@@ -75,9 +75,19 @@ impl Drop for Sasl {
     }
 }
 
+/// What the server offers beyond the base protocol, asked once per session.
+#[derive(Debug, Clone, Copy)]
+struct Features {
+    /// RFC 6851: `UID MOVE`.
+    move_: bool,
+    /// RFC 4315: `UID EXPUNGE`, which expunges the named UIDs only.
+    uidplus: bool,
+}
+
 /// A signed-in IMAP session.
 pub struct ImapSource {
     session: imap::Session<Transport>,
+    features: Option<Features>,
 }
 
 impl ImapSource {
@@ -129,7 +139,27 @@ impl ImapSource {
             AuthMethod::Login => client.login(user, secret.expose()),
         }
         .map_err(|(e, _client)| SyncError::Auth(e.to_string()))?;
-        Ok(ImapSource { session })
+        Ok(ImapSource {
+            session,
+            features: None,
+        })
+    }
+
+    /// What the signed-in server offers (asked on first use).
+    fn features(&mut self) -> Result<Features, SyncError> {
+        if let Some(features) = self.features {
+            return Ok(features);
+        }
+        let capabilities = self
+            .session
+            .capabilities()
+            .map_err(protocol("CAPABILITY"))?;
+        let features = Features {
+            move_: capabilities.has_str("MOVE"),
+            uidplus: capabilities.has_str("UIDPLUS"),
+        };
+        self.features = Some(features);
+        Ok(features)
     }
 
     /// Says goodbye to the server (errors do not matter any more).
@@ -222,11 +252,15 @@ impl MailSource for ImapSource {
             .session
             .examine(server_name)
             .map_err(protocol("EXAMINE"))?;
-        Ok(Selected {
-            uidvalidity: mailbox.uid_validity.unwrap_or(0),
-            uid_next: mailbox.uid_next,
-            exists: mailbox.exists,
-        })
+        Ok(selected_of(&mailbox))
+    }
+
+    fn select_rw(&mut self, server_name: &str) -> Result<Selected, SyncError> {
+        let mailbox = self
+            .session
+            .select(server_name)
+            .map_err(protocol("SELECT"))?;
+        Ok(selected_of(&mailbox))
     }
 
     fn search_from(&mut self, first: u32) -> Result<Vec<u32>, SyncError> {
@@ -271,4 +305,109 @@ impl MailSource for ImapSource {
             .filter_map(|fetch| Some((fetch.uid?, fetch.body()?.to_vec())))
             .collect())
     }
+
+    fn all_flags(&mut self) -> Result<Option<Vec<(u32, Vec<String>)>>, SyncError> {
+        let fetches = self
+            .session
+            .uid_fetch("1:*", "(UID FLAGS)")
+            .map_err(protocol("UID FETCH"))?;
+        Ok(Some(
+            fetches
+                .iter()
+                .filter_map(|fetch| Some((fetch.uid?, visible_flags(fetch.flags()))))
+                .collect(),
+        ))
+    }
+
+    fn store_flags(&mut self, uids: &[u32], flag: &str, on: bool) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let sign = if on { '+' } else { '-' };
+        self.session
+            .uid_store(uid_set(uids), format!("{sign}FLAGS.SILENT ({flag})"))
+            .map_err(protocol("UID STORE"))?;
+        Ok(())
+    }
+
+    fn move_messages(&mut self, uids: &[u32], to_server_name: &str) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let set = uid_set(uids);
+        let features = self.features()?;
+        if features.move_ {
+            return self
+                .session
+                .uid_mv(&set, to_server_name)
+                .map_err(protocol("UID MOVE"));
+        }
+        self.session
+            .uid_copy(&set, quoted(to_server_name))
+            .map_err(protocol("UID COPY"))?;
+        self.delete_messages(uids)
+    }
+
+    fn delete_messages(&mut self, uids: &[u32]) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let set = uid_set(uids);
+        self.session
+            .uid_store(&set, "+FLAGS.SILENT (\\Deleted)")
+            .map_err(protocol("UID STORE"))?;
+        if self.features()?.uidplus {
+            self.session
+                .uid_expunge(&set)
+                .map_err(protocol("UID EXPUNGE"))?;
+        } else {
+            self.session.expunge().map_err(protocol("EXPUNGE"))?;
+        }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        server_name: &str,
+        bytes: &[u8],
+        flags: &[&str],
+        internal_date: Option<i64>,
+    ) -> Result<(), SyncError> {
+        // The imap crate writes the name between quotes as it is.
+        if server_name.contains(['"', '\\', '\r', '\n']) {
+            return Err(SyncError::Protocol(format!(
+                "APPEND: the folder name {server_name:?} cannot be sent"
+            )));
+        }
+        let mut command = self.session.append(server_name, bytes);
+        command.flags(flags.iter().map(|flag| imap::types::Flag::from(*flag)));
+        if let Some(date) = internal_date.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)) {
+            command.internal_date(date.fixed_offset());
+        }
+        command.finish().map_err(protocol("APPEND"))?;
+        Ok(())
+    }
+}
+
+/// What `SELECT` and `EXAMINE` told.
+fn selected_of(mailbox: &imap::types::Mailbox) -> Selected {
+    Selected {
+        uidvalidity: mailbox.uid_validity.unwrap_or(0),
+        uid_next: mailbox.uid_next,
+        exists: mailbox.exists,
+    }
+}
+
+/// The flags a message carries for good: every one but `\Recent`, which is the session's.
+fn visible_flags(flags: &[imap::types::Flag<'_>]) -> Vec<String> {
+    flags
+        .iter()
+        .filter(|flag| !matches!(flag, imap::types::Flag::Recent))
+        .map(|flag| flag.to_string())
+        .collect()
+}
+
+/// A mailbox name as an IMAP quoted string.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
