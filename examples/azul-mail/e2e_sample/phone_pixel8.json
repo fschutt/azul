@@ -131,8 +131,22 @@
         "tolerance": 1.0
       },
       {
+        "op": "tick_ms",
+        "ms": 400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
         "op": "print",
-        "text": "SHOT a phone starts on Home: the context, the big line, four commands, the search; the list; the pane; no footer"
+        "text": "SHOT a phone starts on Home: the context, the big line, four commands, the search; the list; the pane with the first message; no footer"
       },
       {
         "op": "wait_frame"
@@ -146,6 +160,14 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "thanks for yesterday"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       }
     ]
   },
@@ -495,17 +517,7 @@
       {
         "op": "touch_start",
         "id": 0,
-        "x": 200.0,
-        "y": 170.0
-      },
-      {
-        "op": "tick_ms",
-        "ms": 40
-      },
-      {
-        "op": "touch_move",
-        "id": 0,
-        "x": 200.0,
+        "x": 250.0,
         "y": 150.0
       },
       {
@@ -515,8 +527,8 @@
       {
         "op": "touch_move",
         "id": 0,
-        "x": 200.0,
-        "y": 125.0
+        "x": 250.0,
+        "y": 128.0
       },
       {
         "op": "tick_ms",
@@ -525,8 +537,18 @@
       {
         "op": "touch_move",
         "id": 0,
-        "x": 200.0,
-        "y": 100.0
+        "x": 250.0,
+        "y": 104.0
+      },
+      {
+        "op": "tick_ms",
+        "ms": 40
+      },
+      {
+        "op": "touch_move",
+        "id": 0,
+        "x": 250.0,
+        "y": 80.0
       },
       {
         "op": "tick_ms",
@@ -561,14 +583,6 @@
         "timeout_ms": 8000
       },
       {
-        "op": "find_node_by_text",
-        "text": "Download"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
         "text": "SHOT a swipe up on the band moved to the next tab: Send / Receive"
       },
@@ -584,6 +598,14 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Download"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       }
     ]
   },
@@ -713,7 +735,7 @@
   },
   {
     "name": "azmail_phone_pixel8_the_pane_shows_the_message_at_the_top_edge_and_a_tap_changes_it",
-    "description": "The pane starts with the first message, a tap on another row shows that one, a tap on the grip raises the pane.",
+    "description": "A tap on the first row shows its message in the pane, a tap on another row shows that one, a tap on the grip raises the pane.",
     "only_on": [
       "linux",
       "macos",
@@ -756,16 +778,22 @@
         "selector": ".__azul-native-preview-grip"
       },
       {
-        "op": "find_node_by_text",
-        "text": "the press slot today"
+        "op": "click",
+        "text": "Mira Solberg"
       },
       {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
       },
       {
         "op": "print",
-        "text": "SHOT a phone starts with the message at the top edge in the pane: never an empty hint"
+        "text": "SHOT a tap on the first row: its message is in the bottom pane"
       },
       {
         "op": "wait_frame"
@@ -781,6 +809,14 @@
         "op": "take_screenshot"
       },
       {
+        "op": "find_node_by_text",
+        "text": "thanks for yesterday"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
         "op": "click",
         "text": "Your statement for November is ready"
       },
@@ -793,14 +829,6 @@
       {
         "op": "wait_settled",
         "timeout_ms": 8000
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "never send the statement itself by e-mail"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "print",
@@ -818,6 +846,14 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "never send the statement itself by e-mail"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       },
       {
         "op": "click",
@@ -1080,14 +1116,6 @@
         "timeout_ms": 8000
       },
       {
-        "op": "find_node_by_text",
-        "text": "I would go for the matt paper"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
         "text": "SHOT the list scrolled: the message at the top edge is the one in the pane"
       },
@@ -1103,6 +1131,14 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "I would go for the matt paper"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       }
     ]
   },
@@ -1260,6 +1296,10 @@
         "timeout_ms": 8000
       },
       {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
         "op": "set_system_accessibility",
         "text_scale": 2.0
       },
@@ -1272,21 +1312,6 @@
       {
         "op": "wait_settled",
         "timeout_ms": 8000
-      },
-      {
-        "op": "assert_exists",
-        "selector": ".__azul-native-app-frame-phone"
-      },
-      {
-        "op": "assert_layout",
-        "selector": ".__azul-native-sidebar-rail",
-        "property": "width",
-        "expected": 18.0,
-        "tolerance": 0.6
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azmail_search"
       },
       {
         "op": "print",
@@ -1304,6 +1329,21 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame-phone"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-rail",
+        "property": "width",
+        "expected": 18.0,
+        "tolerance": 0.6
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_search"
       },
       {
         "op": "click",
