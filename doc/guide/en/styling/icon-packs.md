@@ -199,8 +199,13 @@ artwork on the next frame.
 `register_svg_icon` is enough to use an SVG. `currentColor` in the
 document takes the `<icon>` node's cascaded `color`, like a font glyph
 does. A document whose only paint is `currentColor` follows the colour
-exactly, including a `color` it inherits from its container. A palette
-remap swaps literal paints as the document is drawn:
+exactly, including a `color` it inherits from its container.
+
+An SVG icon is as big as the glyph it stands in for. It is drawn at the
+font size its `<icon>` states inline. Where a stylesheet sets the size,
+it is as high as its text. The document's own size gives the proportions.
+
+A palette remap swaps literal paints as the document is drawn:
 
 ```rust,ignore
 let meta = IconMeta::create_for_image().with_recolor(IconRecolor::Palette(vec![
