@@ -5818,6 +5818,45 @@ impl LayoutWindow {
         out
     }
 
+    /// The selected ranges that lie in `node`: the ranges of the editing session when `node` means
+    /// its block ([`Self::names_session_block`]), and of a selection across blocks the range of
+    /// every block inside `node`, in document order. Each range indexes its own block.
+    #[must_use]
+    pub fn node_selection_ranges(&self, node: DomNodeId) -> Vec<SelectionRange> {
+        let Some(root) = node.node.into_crate_internal() else {
+            return Vec::new();
+        };
+        if let Some(cross) = self.text_edit_manager.get_cross_block_selection() {
+            return cross
+                .affected_blocks
+                .iter()
+                .filter(|(block, _)| {
+                    block.dom() == node.dom
+                        && block
+                            .element()
+                            .is_some_and(|element| self.node_is_self_or_descendant(node.dom, element, root))
+                })
+                .flat_map(|(_, ranges)| ranges.iter().copied())
+                .collect();
+        }
+        if !self.names_session_block(node) {
+            return Vec::new();
+        }
+        self.text_edit_manager
+            .multi_cursor
+            .as_ref()
+            .map(|mc| {
+                mc.selections
+                    .iter()
+                    .filter_map(|s| match &s.selection {
+                        Selection::Range(r) => Some(*r),
+                        Selection::Cursor(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The primary caret as an app-facing position, if an editing session
     /// is active (see `CallbackInfo::get_document_caret`). `None` in an
     /// anonymous block, which has no element whose text a byte could index.
@@ -20608,6 +20647,16 @@ impl LayoutWindow {
             dom: dom_id,
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         };
+        // The place the app named, as the engine names it: the end of a text is one place.
+        let new_cursor = self
+            .canonical_app_range(
+                named,
+                SelectionRange {
+                    start: new_cursor,
+                    end: new_cursor,
+                },
+            )
+            .start;
         if !self.names_session_block(named) {
             if let Some(block) = self.text_block_named_by(named) {
                 self.open_session(
@@ -29728,6 +29777,28 @@ impl LayoutWindow {
             changeset,
             revealed,
         }
+    }
+
+    /// The app's `InsertText` (`CallbackChange::InsertText`): `text` typed at the caret of the node,
+    /// recorded as programmatic input and landed at once, so that the next op reads the new text and
+    /// the next undo finds the edit. The one body the shells and the headless runner apply.
+    pub fn insert_text_from_app(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        text: &str,
+    ) -> LandedTextEdit {
+        use crate::managers::text_input::TextInputSource;
+
+        let node = DomNodeId {
+            dom: dom_id,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
+        };
+        let old_inline_content = self.get_text_before_textinput(dom_id, node_id);
+        let old_text = self.extract_text_from_inline_content(&old_inline_content);
+        self.text_input_manager
+            .record_input(node, text.to_string(), old_text, TextInputSource::Programmatic);
+        self.apply_pending_text_and_reveal()
     }
 
     /// One queued edit. The entry is ALREADY popped, so every early-out here
