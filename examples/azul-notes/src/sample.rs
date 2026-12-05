@@ -206,7 +206,7 @@ pub fn many_files(now: u64, count: usize) -> Vec<(String, String)> {
             let notebook = MANY_NOTEBOOKS[i % MANY_NOTEBOOKS.len()];
             let title = format!("{} {}", MANY_TOPICS[i % MANY_TOPICS.len()], i + 1);
             let tag = MANY_TAGS[i % MANY_TAGS.len()];
-            let modified = now.saturating_sub(60 + (i as u64) * 7_919);
+            let modified = now.saturating_sub(60 + u64::try_from(i).unwrap_or(0) * 7_919);
             let meta = Meta {
                 title: title.clone(),
                 tags: vec![tag.to_string()],
@@ -220,7 +220,7 @@ pub fn many_files(now: u64, count: usize) -> Vec<(String, String)> {
                 n = i + 1
             );
             let doc = azul::widgets::RichTextDoc::create_from_markdown(body.as_str());
-            (model::note_key(notebook, &sample_id(1000 + i as u32)), markdown::note_to_file(&meta, &doc))
+            (model::note_key(notebook, &sample_id(1000 + u32::try_from(i).unwrap_or(0))), markdown::note_to_file(&meta, &doc))
         })
         .collect()
 }
