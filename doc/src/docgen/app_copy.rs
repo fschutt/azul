@@ -70,13 +70,6 @@ static BRITISH: &[&str] = &[
 /// commit that adds the copy of an app takes the app off this list, and a test keeps the list
 /// honest. It is empty when every app has its text.
 pub static PENDING: &[&str] = &[
-    "AzMail",
-    "AzCalendar",
-    "AzMeet",
-    "AzNotes",
-    "AzContacts",
-    "AzTasks",
-    "AzDrive",
     "AzPdf",
     "AzReview",
     "AzCompanion",
