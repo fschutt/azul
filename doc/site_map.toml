@@ -30,7 +30,7 @@ href = "/"
 [[product.group.page]]
 id = "workspace-apps"
 title = "Apps"
-href = "/#apps"
+href = "/apps"
 
 [[product.group.page]]
 id = "workspace-faq"
@@ -158,3 +158,21 @@ to = "/storage-server"
 [[redirect]]
 from = "/ws"
 to = "/"
+
+# ---------------------------------------------------------------------------------------------
+# The apps with a card on the front page. `name` is the name on the card, `package` the app in
+# scripts/demo_apps.toml, `slug` the address under /apps.
+[[front_app]]
+name = "Azlin Docs"
+package = "AzWriter"
+slug = "docs"
+
+[[front_app]]
+name = "Azlin Sheets"
+package = "AzSheets"
+slug = "sheets"
+
+[[front_app]]
+name = "Azlin Present"
+package = "AzShow"
+slug = "present"

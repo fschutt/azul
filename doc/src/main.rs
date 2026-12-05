@@ -2337,12 +2337,31 @@ fn main() -> anyhow::Result<()> {
             // through docgen::azlin_nav.
             let site_map = docgen::site_map::SiteMap::embedded();
             let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
+                .replace(
+                    "<!-- APP_CARDS -->",
+                    &docgen::apps::front_cards_html(
+                        &docgen::apps::site_map(),
+                        &project_root.join("doc").join("target").join("site-screens"),
+                    ),
+                )
                 .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
                 .replace("<!-- FOOTER -->", &docgen::azlin_footer());
             fs::write(root_dir.join("index.html"), page)?;
             // The pages of the products that are not shipped, written from
             // doc/product_pages.toml.
             for (path, html) in docgen::product_page::pages(&site_map) {
+                docgen::write_page_clean_url(&root_dir, &path, &html)?;
+            }
+            // The apps of the demo list: /apps and a page, a releases page and a
+            // docs page for each app. The screenshots come from the screenshot
+            // job (doc/target/site-screens), and the pages leave the strip out
+            // when it has not run.
+            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
+            for (path, html) in docgen::apps::pages(
+                &latest,
+                &project_root,
+                &project_root.join("doc").join("target").join("site-screens"),
+            ) {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
             // The old addresses (/os, /ws) forward to their new homes.
@@ -2367,10 +2386,10 @@ fn main() -> anyhow::Result<()> {
             // index are written from it, and the finished tree is held against
             // it. A public page with no file, or a planned page that already
             // has one, fails the build here instead of shipping a dead link.
-            fs::write(
-                root_dir.join("sitemap.xml"),
-                site_map.sitemap_xml(&docgen::site_map::ui_pages_in(&output_dir)),
-            )?;
+            let site_map = docgen::apps::site_map();
+            let mut listed = docgen::site_map::ui_pages_in(&output_dir);
+            listed.extend(docgen::site_map::pages_in(&root_dir.join("apps"), "/apps"));
+            fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
             fs::write(
                 root_dir.join("robots.txt"),
                 docgen::site_map::SiteMap::robots_txt(),
