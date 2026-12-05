@@ -4143,9 +4143,7 @@ impl Ribbon {
         // lane's start, the chevron's room and the centring of the pills (`touch_row_style`),
         // and the title bar adds nothing to it.
         let tabs_in_titlebar = match tabs_in_titlebar.into_option() {
-            Some(chrome) if pills && touch => {
-                OptionTabsInTitlebar::Some(TabsInTitlebar { top: 0.0, left: 0.0, right: 0.0, ..chrome })
-            }
+            Some(_) if pills && touch => OptionTabsInTitlebar::Some(TabsInTitlebar::create(0.0, 0.0, 0.0)),
             Some(chrome) if pills => OptionTabsInTitlebar::Some(TabsInTitlebar { top: 0.0, ..chrome }),
             other => other.into(),
         };
