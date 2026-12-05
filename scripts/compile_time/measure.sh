@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# One cold, instrumented build on a CI runner (Linux; run it through scripts/remote.sh).
+#
+#   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/compile_time/measure.sh <mode> [name]' \
+#       [--codegen] --artifacts 'ct-out/**'
+#
+# Modes (the cargo command of the CI job in parentheses):
+#   prod        the shipped libazul        (build_lib:      --profile prod-release -p azul-dll --features dist)
+#   dbg         the azuldbg swap-in        (build_azuldbg:  --profile prod-release -p azul-dll --features build-dll,debug-server)
+#   pyext       the Python extension       (build_pyext:    --profile pyext -p azul-dll --lib --features python-extension)
+#   e2edll      the E2E dll                (build_dll_e2e)
+#   pyext-e2e   the E2E Python extension   (build_dll_e2e)
+#   devtest     the dev-profile test build (test_lib: cargo test --no-run, the same packages and features)
+#   doc         azul-doc, release          (codegen_*: cargo build -r -p azul-doc), then the codegen run
+#   custom      the cargo arguments in CT_CARGO_ARGS
+# Every mode except doc needs the generated bindings: pass --codegen to remote.sh.
+#
+# Knobs (environment):
+#   CT_TOOLCHAIN       rustup toolchain, default 1.91.0 (what CI pins); "nightly" is installed on demand
+#   CT_CONFIG          cargo --config values, one per line
+#   CT_RUSTFLAGS       RUSTFLAGS
+#   CT_CI_ENV=1        undo the remote workflow's CARGO_INCREMENTAL=0 and DEBUG=0, so a dev build is as rust.yml has it
+#   CT_TIME_PASSES=1   add -Ztime-passes to every rustc call (the compiler gets RUSTC_BOOTSTRAP for that call)
+#   CT_SELF_PROFILE=1  add -Zself-profile to every rustc call
+#   CT_EXTRA_RUSTC_FLAGS  more -Z flags for every rustc call, e.g. "-Zthreads=4"
+#   CT_CARGO_EXTRA     more cargo arguments (word split)
+#
+# Everything lands in ct-out/<name>/ at the repository root.
+set -uo pipefail
+
+mode="${1:?mode}"; name="${2:-$mode}"
+root="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$root"
+tc="${CT_TOOLCHAIN:-1.91.0}"
+out="$root/ct-out/$name"; mkdir -p "$out"
+work="${CT_WORK:-$HOME/ct-work}/$name"; mkdir -p "$work"
+
+{
+  echo "mode: $mode  name: $name  toolchain: $tc"
+  echo "commit: $(git rev-parse --short HEAD)"
+  echo "date: $(date -u +%FT%TZ)"
+  echo "nproc: $(nproc)"
+  free -m
+  df -h "$HOME" | tail -1
+  uname -srm
+  grep -m1 'model name' /proc/cpuinfo || true
+} > "$out/machine.txt"
+
+if ! command -v /usr/bin/time >/dev/null; then sudo apt-get install -y time >/dev/null; fi
+sudo apt-get update -qq || true
+sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev >/dev/null 2>&1 || true
+
+case "$tc" in
+  1.91.0) ;;
+  *) rustup toolchain install "$tc" --profile minimal >/dev/null 2>&1 || rustup toolchain install "$tc" --profile minimal ;;
+esac
+cargo="cargo +$tc"
+{ $cargo -V; rustc +"$tc" -vV; } >> "$out/machine.txt"
+
+export CARGO_TARGET_DIR="$work/target"
+export CT_LOG="$out/rustc.tsv"; : > "$CT_LOG"
+export RUSTC_WRAPPER="$root/scripts/compile_time/rustc_wrap.sh"
+if [ -n "${CT_RUSTFLAGS:-}" ]; then export RUSTFLAGS="$CT_RUSTFLAGS"; fi
+if [ "${CT_CI_ENV:-0}" = 1 ]; then unset CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG; fi
+if [ "${CT_TIME_PASSES:-0}" = 1 ]; then export CT_TIME_PASSES_DIR="$work/time-passes"; mkdir -p "$CT_TIME_PASSES_DIR"; fi
+if [ "${CT_SELF_PROFILE:-0}" = 1 ]; then export CT_SELF_PROFILE_DIR="$work/self-profile"; mkdir -p "$CT_SELF_PROFILE_DIR"; fi
+
+configs=()
+if [ -n "${CT_CONFIG:-}" ]; then
+  while IFS= read -r line; do [ -n "$line" ] && configs+=(--config "$line"); done <<< "$CT_CONFIG"
+fi
+# shellcheck disable=SC2206
+extra=(${CT_CARGO_EXTRA:-})
+
+features_devtest="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
+case "$mode" in
+  prod)      args=(build --timings --profile prod-release -p azul-dll --features dist) ;;
+  dbg)       args=(build --timings --profile prod-release -p azul-dll --features build-dll,debug-server) ;;
+  pyext)     args=(build --timings --profile pyext -p azul-dll --lib --features python-extension) ;;
+  e2edll)    args=(build --timings --profile e2e-dll -p azul-dll --features build-dll,debug-server,alloc-stats) ;;
+  pyext-e2e) args=(build --timings --profile pyext-e2e -p azul-dll --lib --features python-extension,debug-server) ;;
+  devtest)   args=(test --timings --no-run -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests --features "$features_devtest") ;;
+  doc)       args=(build --timings -r -p azul-doc) ;;
+  custom)    # shellcheck disable=SC2206
+             args=(${CT_CARGO_ARGS:?CT_CARGO_ARGS}) ;;
+  *) echo "unknown mode $mode" >&2; exit 2 ;;
+esac
+
+if [ "$mode" != doc ] && [ ! -f target/codegen/dll_api_internal.rs ]; then
+  echo "target/codegen is missing: dispatch with --codegen" >&2; exit 2
+fi
+if [ -d target/codegen ]; then
+  { echo "generated sources (lines):"; find target/codegen -name '*.rs' -size +0 -print0 | xargs -0 wc -l | sort -n | tail -15; } > "$out/generated-lines.txt" 2>/dev/null || true
+fi
+
+# memory and load every 10 s, to see what a runner's limit meant
+(
+  while sleep 10; do
+    echo "$(date +%T) $(free -m | awk 'NR==2{printf "used %s MB avail %s MB", $3, $7} NR==3{printf " swap %s MB", $3}') rustc-rss $(ps -axo rss=,comm= | awk '/rustc/ {s+=$1} END {print int(s/1024)}') MB load $(cut -d' ' -f1 /proc/loadavg)"
+  done
+) > "$out/resources.txt" 2>&1 &
+monitor=$!
+
+echo "=== ${args[*]} ${configs[*]:-} ${extra[*]:-}"
+start=$(date +%s)
+/usr/bin/time -v -o "$out/time-v.txt" $cargo "${args[@]}" ${configs[@]+"${configs[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee "$out/build.log" | tail -n 25
+status="${PIPESTATUS[0]}"
+end=$(date +%s)
+kill "$monitor" 2>/dev/null || true
+echo "cargo exit $status, wall $((end - start)) s" | tee -a "$out/summary.txt"
+
+cp "$CARGO_TARGET_DIR"/cargo-timings/cargo-timing.html "$out/cargo-timing.html" 2>/dev/null || true
+grep -E 'Elapsed|Maximum resident' "$out/time-v.txt" | tee -a "$out/summary.txt"
+awk '{for(i=1;i<=NF;i++) if($i=="used" && $(i+1)+0>m) m=$(i+1)+0} END{print "peak runner memory used: " m " MB"}' "$out/resources.txt" | tee -a "$out/summary.txt"
+
+python3 "$root/scripts/compile_time/timings_report.py" "$out/cargo-timing.html" --ncpu "$(nproc)" --rustc "$CT_LOG" --top 35 > "$out/report.txt" 2>&1 || true
+cat "$out/report.txt"
+if [ -n "${CT_TIME_PASSES_DIR:-}" ]; then
+  python3 "$root/scripts/compile_time/time_passes_report.py" "$CT_TIME_PASSES_DIR" --top 30 > "$out/time-passes.txt" 2>&1 || true
+  cat "$out/time-passes.txt"
+  tar czf "$out/time-passes.tgz" -C "$CT_TIME_PASSES_DIR" . 2>/dev/null || true
+fi
+
+# what was built
+for f in prod-release/libazul.so prod-release/libazul.a pyext/libazul.so pyext-e2e/libazul.so e2e-dll/libazul.so release/azul-doc; do
+  p="$CARGO_TARGET_DIR/$f"
+  [ -f "$p" ] || continue
+  ls -l "$p" | tee -a "$out/summary.txt"
+  sha256sum "$p" | tee -a "$out/summary.txt"
+  case "$p" in *.so) nm -D --defined-only "$p" | awk '{print $NF}' | LC_ALL=C sort > "$out/exports-$(echo "$f" | tr / _).txt" ;; esac
+done
+
+if [ "$mode" = doc ] && [ "$status" = 0 ]; then
+  s2=$(date +%s)
+  "$CARGO_TARGET_DIR/release/azul-doc" codegen all > "$out/codegen.log" 2>&1
+  e2=$(date +%s)
+  echo "azul-doc codegen all: $((e2 - s2)) s" | tee -a "$out/summary.txt"
+  { echo "generated sources (lines):"; find target/codegen -name '*.rs' -size +0 -print0 | xargs -0 wc -l | sort -n | tail -15; } > "$out/generated-lines.txt"
+  { echo "files by kind:"; find target/codegen -type f | sed 's/.*\.//' | sort | uniq -c | sort -rn | head; du -sh target/codegen; } >> "$out/generated-lines.txt"
+fi
+cat "$out/generated-lines.txt" 2>/dev/null || true
+exit 0
