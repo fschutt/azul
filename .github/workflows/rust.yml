@@ -4666,7 +4666,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/${{ matrix.target }}/release
+            target/${{ matrix.target }}/prod-release
           key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
           restore-keys: |
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-
@@ -4679,7 +4679,7 @@ jobs:
           if [ "${{ steps.build-cache.outputs.cache-hit }}" != "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          DIR="target/${{ matrix.target }}/release"
+          DIR="target/${{ matrix.target }}/prod-release"
           if compgen -G "$DIR/libazul.*" > /dev/null 2>&1; then
             echo "Cache valid - output artifacts present in $DIR"
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -4723,13 +4723,15 @@ jobs:
       - name: Build libazul (Android)
         if: steps.cache-valid.outputs.skip != 'true' && startsWith(matrix.label, 'android')
         run: |
-          cargo ndk -t ${{ matrix.abi }} --platform 24 build --release -p azul-dll \
+          # prod-release, as the desktop libraries: thin LTO drops what no C function reaches. The same
+          # arm64 libazul.so was 45 MB and its libazul.a 186 MB under `release` (2026-12-05).
+          cargo ndk -t ${{ matrix.abi }} --platform 24 build --profile prod-release -p azul-dll \
             --no-default-features --features "$MOBILE_FEATURES,android-activity"
 
       - name: Build libazul (iOS)
         if: steps.cache-valid.outputs.skip != 'true' && startsWith(matrix.label, 'ios')
         run: |
-          cargo build --release --target ${{ matrix.target }} -p azul-dll \
+          cargo build --profile prod-release --target ${{ matrix.target }} -p azul-dll \
             --no-default-features --features "$MOBILE_FEATURES"
 
       - name: Collect libazul + minimal link stubs
@@ -4738,7 +4740,7 @@ jobs:
           set -e
           OUT="mobile/${{ matrix.label }}"
           mkdir -p "$OUT/stubs"
-          T="target/${{ matrix.target }}/release"
+          T="target/${{ matrix.target }}/prod-release"
           [ -f "$T/libazul.a" ] && cp "$T/libazul.a" "$OUT/" || true
           for ext in so dylib; do [ -f "$T/libazul.$ext" ] && cp "$T/libazul.$ext" "$OUT/" || true; done
 
