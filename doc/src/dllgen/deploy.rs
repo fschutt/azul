@@ -3180,7 +3180,7 @@ mod tests {
             assert_eq!(asset_url("0.2.0", name), format!("{base}/{name}"));
         }
         for name in ["azul-rust-0.2.0.tar.gz", "azul-0.2.0.crate", "azul.lua", "azul.h", "api.json"] {
-            assert_eq!(asset_url("0.2.0", name), format!("{HTML_ROOT}/release/0.2.0/{name}"));
+            assert_eq!(asset_url("0.2.0", name), format!("{UI_PATH}/release/0.2.0/{name}"));
         }
         // a single-file binding in a sub directory is not collected, so it stays on Pages
         assert!(!is_large("lib/azul.cr") && !is_large("azul/azul.jl"));

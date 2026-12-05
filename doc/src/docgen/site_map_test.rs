@@ -595,3 +595,244 @@ fn the_pages_of_the_docs_tree_are_site_paths_with_each_page_once() {
         ]
     );
 }
+
+// ---- the colors of the products ---------------------------------------------------------------
+//
+// flora.css holds the color sets as `--site-accent-<name>*` tokens. These tests read the file, so
+// a product cannot be added without both color values, and no value can fall under WCAG AA.
+
+static FLORA: &str = include_str!("../../templates/flora.css");
+
+/// The declarations of one block of flora.css, name to value. A later declaration wins.
+fn tokens_of(block: &str) -> std::collections::BTreeMap<String, String> {
+    let re = regex::Regex::new(r"--([a-z0-9-]+):\s*([^;]+);").unwrap();
+    re.captures_iter(block)
+        .map(|c| (c[1].to_string(), c[2].trim().to_string()))
+        .collect()
+}
+
+/// The text between `open` and the first `close` after it.
+fn between<'a>(text: &'a str, open: &str, close: &str) -> &'a str {
+    let start = text
+        .find(open)
+        .unwrap_or_else(|| panic!("flora.css has no `{open}`"))
+        + open.len();
+    let end = text[start..]
+        .find(close)
+        .unwrap_or_else(|| panic!("`{open}` is never closed"))
+        + start;
+    &text[start..end]
+}
+
+struct Themes {
+    light: std::collections::BTreeMap<String, String>,
+    dark_system: std::collections::BTreeMap<String, String>,
+    dark_chosen: std::collections::BTreeMap<String, String>,
+}
+
+fn themes() -> Themes {
+    Themes {
+        light: tokens_of(between(FLORA, ":root {\n    color-scheme: light;", "\n}\n")),
+        dark_system: tokens_of(between(
+            FLORA,
+            "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {",
+            "\n    }\n}",
+        )),
+        dark_chosen: tokens_of(between(
+            FLORA,
+            ":root[data-theme=\"dark\"] {\n    color-scheme: dark;",
+            "\n}\n",
+        )),
+    }
+}
+
+/// The `#RRGGBB` colors of a value, in order.
+fn hexes(value: &str) -> Vec<[f64; 3]> {
+    let re = regex::Regex::new(r"#([0-9A-Fa-f]{6})\b").unwrap();
+    re.captures_iter(value)
+        .map(|c| {
+            let n = u32::from_str_radix(&c[1], 16).unwrap();
+            [
+                f64::from(n >> 16 & 255),
+                f64::from(n >> 8 & 255),
+                f64::from(n & 255),
+            ]
+        })
+        .collect()
+}
+
+fn luminance(c: [f64; 3]) -> f64 {
+    let lin = |v: f64| {
+        let v = v / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+/// The WCAG contrast ratio of two opaque colors.
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `rgba(r, g, b, a)` laid over an opaque color.
+fn over(rgba: &str, ground: [f64; 3]) -> [f64; 3] {
+    let inner = between(rgba, "rgba(", ")");
+    let n: Vec<f64> = inner
+        .split(',')
+        .map(|v| v.trim().parse().unwrap())
+        .collect();
+    let a = n[3];
+    [0, 1, 2].map(|i| n[i] * a + ground[i] * (1.0 - a))
+}
+
+fn one(value: &str) -> [f64; 3] {
+    hexes(value)[0]
+}
+
+#[test]
+fn every_accent_of_the_map_has_all_its_tokens_in_both_themes() {
+    let t = themes();
+    for accent in ACCENTS.iter() {
+        for suffix in ["", "-deep", "-glow", "-soft", "-band"] {
+            let name = format!("site-accent-{accent}{suffix}");
+            assert!(
+                t.light.contains_key(&name),
+                "the light theme lacks --{name}"
+            );
+        }
+        let band = format!("site-accent-{accent}-band");
+        let (light, system, chosen) = (
+            &t.light[&band],
+            &t.dark_system.get(&band),
+            &t.dark_chosen.get(&band),
+        );
+        assert_eq!(
+            *system, *chosen,
+            "the two dark blocks give --{band} different values"
+        );
+        let dark = system.unwrap_or_else(|| panic!("the dark theme lacks --{band}"));
+        assert_ne!(
+            light, dark,
+            "--{band} is the same in the light and the dark theme"
+        );
+        assert_eq!(hexes(light).len(), 3, "--{band} is three stops");
+        assert_eq!(hexes(dark).len(), 3, "--{band} is three stops at night");
+    }
+}
+
+#[test]
+fn every_accent_of_the_map_is_mapped_onto_the_stone() {
+    for accent in ACCENTS.iter().filter(|a| **a != "blue") {
+        let rule = format!(":root[data-accent=\"{accent}\"] {{");
+        let body = between(FLORA, &rule, "}");
+        for (token, source) in [
+            ("fl-acc", format!("var(--site-accent-{accent})")),
+            ("fl-deep", format!("var(--site-accent-{accent}-deep)")),
+            ("fl-glow", format!("var(--site-accent-{accent}-glow)")),
+            ("fl-soft", format!("var(--site-accent-{accent}-soft)")),
+            (
+                "fl-band",
+                format!("linear-gradient(180deg, var(--site-accent-{accent}-band))"),
+            ),
+        ] {
+            assert_eq!(
+                tokens_of(body).get(token),
+                Some(&source),
+                "{accent}: --{token}"
+            );
+        }
+        assert!(FLORA.contains(&format!(
+            "[data-accent=\"{accent}\"] {{ --tab-accent: var(--site-accent-{accent}); }}"
+        )));
+    }
+}
+
+#[test]
+fn the_default_accent_reads_the_blue_set() {
+    let t = themes();
+    assert_eq!(t.light["fl-acc"], "var(--site-accent-blue)");
+    assert_eq!(
+        t.light["fl-band"],
+        "linear-gradient(180deg, var(--site-accent-blue-band))"
+    );
+    assert_eq!(
+        t.dark_system["fl-band"],
+        "linear-gradient(180deg, var(--site-accent-blue-band))"
+    );
+}
+
+/// WCAG AA for normal text is 4.5. A ring or an edge that has to be seen needs 3.
+const AA_TEXT: f64 = 4.5;
+const AA_GRAPHIC: f64 = 3.0;
+
+#[test]
+fn the_label_on_the_stone_and_on_the_banner_reads_in_every_accent() {
+    let t = themes();
+    let ink = one(&t.light["fl-on-acc"]);
+    for accent in ACCENTS.iter() {
+        for suffix in ["", "-deep"] {
+            let stone = one(&t.light[&format!("site-accent-{accent}{suffix}")]);
+            let ratio = contrast(ink, stone);
+            assert!(
+                ratio >= AA_TEXT,
+                "{accent}{suffix}: the label on the stone is {ratio:.2}:1"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_text_on_the_band_reads_in_every_accent_and_theme() {
+    let t = themes();
+    let ink = one(&t.light["fl-band-ink"]);
+    let soft = t.light["fl-band-soft"].clone();
+    for accent in ACCENTS.iter() {
+        let band = format!("site-accent-{accent}-band");
+        for (theme, value) in [("light", &t.light[&band]), ("dark", &t.dark_system[&band])] {
+            for (i, stop) in hexes(value).into_iter().enumerate() {
+                let ratio = contrast(ink, stop);
+                assert!(
+                    ratio >= AA_TEXT,
+                    "{accent} {theme} stop {i}: the headline is {ratio:.2}:1"
+                );
+                let ratio = contrast(over(&soft, stop), stop);
+                assert!(
+                    ratio >= AA_TEXT,
+                    "{accent} {theme} stop {i}: the lede is {ratio:.2}:1"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_focus_ring_and_the_selection_hold_in_every_accent() {
+    let t = themes();
+    let (light_page, dark_page) = (one(&t.light["fl-pg"]), one(&t.dark_system["fl-pg"]));
+    for accent in ACCENTS.iter() {
+        let stone = one(&t.light[&format!("site-accent-{accent}")]);
+        let glow = one(&t.light[&format!("site-accent-{accent}-glow")]);
+        let deep = one(&t.light[&format!("site-accent-{accent}-deep")]);
+        let soft = one(&t.light[&format!("site-accent-{accent}-soft")]);
+        let ring = contrast(stone, light_page);
+        assert!(
+            ring >= AA_GRAPHIC,
+            "{accent}: the focus ring on the light page is {ring:.2}:1"
+        );
+        let ring = contrast(glow, dark_page);
+        assert!(
+            ring >= AA_GRAPHIC,
+            "{accent}: the focus ring on the dark page is {ring:.2}:1"
+        );
+        let selected = contrast(deep, soft);
+        assert!(
+            selected >= AA_TEXT,
+            "{accent}: selected text is {selected:.2}:1"
+        );
+    }
+}

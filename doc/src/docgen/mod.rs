@@ -5,6 +5,7 @@ pub mod donate;
 pub mod guide;
 mod search;
 pub mod site_map;
+pub mod site_nav;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
@@ -1098,29 +1099,6 @@ document.addEventListener('DOMContentLoaded', function () {{
     )
 }
 
-pub fn get_sidebar() -> String {
-    // A RAW string on purpose: rustfmt (`format_strings = true`) rewraps an
-    // ordinary multi-line literal with `\` continuations that swallow the
-    // following line, and did — the `<li>`s were being joined onto each other.
-    // Raw strings are never reformatted, and nothing here is interpolated.
-    String::from(
-        r"
-        <nav>
-        <ul class='nav-grid'>
-          <li><a href='https://azul.rs/ui'>overview</a></li>
-          <li><a href='https://azul.rs/ui/releases'>releases</a></li>
-          <li><a href='https://github.com/fschutt/azul'>code</a></li>
-          <li><a href='https://azul.rs/ui/guide'>guide</a></li>
-          <li><a href='https://azul.rs/ui/api'>api</a></li>
-          <li><a href='https://azul.rs/ui/reftest'>reftests</a></li>
-          <li><a href='https://azul.rs/ui/blog'>blog</a></li>
-          <li><a href='https://azul.rs/ui/donate'>donate</a></li>
-        </ul>
-      </nav>
-    ",
-    )
-}
-
 // ===========================================================================
 // Azlin docs shell (2026-07-04 CSS rearchitecture)
 //
@@ -1236,108 +1214,34 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
     )
 }
 
-/// The floating nav strip + mobile menu, identical to the /ui landing's
-/// (single source of truth for docs pages; the landing templates keep their
-/// static copies - keep the link list in sync with index.template.html and
-/// azlin-index.template.html).
-/// The corner assembly on the selected tab: the flare, the cove, the run-out
-/// and the foot, on each side. Order matters - the cove's outer antialias has
-/// to land over the flare, not under it. See `.fl-tab-flare` in flora.css.
-pub const AZLIN_TAB_SHOULDERS: &str =
-    "<span class=\"fl-tab-flare fl-tab-flare-l\" aria-hidden=\"true\"></span><span \
-     class=\"fl-tab-flare fl-tab-flare-r\" aria-hidden=\"true\"></span><span class=\"fl-tab-cove \
-     fl-tab-cove-l\" aria-hidden=\"true\"></span><span class=\"fl-tab-cove fl-tab-cove-r\" \
-     aria-hidden=\"true\"></span><span class=\"fl-tab-runout fl-tab-runout-l\" \
-     aria-hidden=\"true\"></span><span class=\"fl-tab-runout fl-tab-runout-r\" \
-     aria-hidden=\"true\"></span><span class=\"fl-tab-foot\" aria-hidden=\"true\"></span>";
-
-/// The docs strip: everything under /ui.
-pub fn azlin_nav(active: &str) -> String {
-    // `home` leads the strip and is never the active tab: from inside /ui
-    // there was no way back to the front page at all, and "overview" reads
-    // as the top of the DOCS, which is where the reader already is.
-    // `code` points off-site, so it sits last: between them the strip reads
-    // left to right as a path through the site, with the one exit at the end.
-    const LINKS: [(&str, &str); 9] = [
-        ("home", "https://azul.rs/"),
-        ("overview", "https://azul.rs/ui"),
-        ("releases", "https://azul.rs/ui/releases"),
-        ("guide", "https://azul.rs/ui/guide"),
-        ("api", "https://azul.rs/ui/api"),
-        ("reftests", "https://azul.rs/ui/reftest"),
-        ("blog", "https://azul.rs/ui/blog"),
-        ("donate", "https://azul.rs/ui/donate"),
-        ("code", "https://github.com/fschutt/azul"),
-    ];
-    render_nav(&LINKS, active)
-}
-
-/// The product strip: the marketing pages at the domain root.
+/// The navigation of every page: the strip with its tabs and flyovers, the beta banner, and the
+/// drawer the logo orb opens on a phone. All of it is drawn from the site map
+/// (`doc/site_map.toml`), so the pages of the site are listed in one place.
 ///
-/// There is no separate home page - the workspace IS the front page, so its
-/// tab points at `/`. The three root templates used to carry a hand-written
-/// copy of this each, which is how `/os` ended up still saying "/OS" after
-/// the labels were rewritten. One list, one renderer, no drift.
-pub fn azlin_root_nav(active: &str) -> String {
-    const LINKS: [(&str, &str); 3] = [
-        ("workspace", "/"),
-        ("ui toolkit", "/ui/"),
-        ("operating system", "/os"),
-    ];
-    render_nav(&LINKS, active)
-}
-
-/// Renders a nav strip and its drop panel from ONE ordered list, so a label
-/// or an order can never differ between the two.
-fn render_nav(links: &[(&str, &str)], active: &str) -> String {
-    let nav_links = links
-        .iter()
-        .map(|(name, href)| {
-            // The selected tab carries the shoulder elements: the cove
-            // fillets that flare it out to meet the strip's rule. They are
-            // decorative geometry, hence aria-hidden.
-            if *name == active {
-                format!(
-                    "<a href=\"{href}\" role=\"menuitem\" class=\"active\">{shoulders}{name}</a>",
-                    shoulders = AZLIN_TAB_SHOULDERS
-                )
-            } else {
-                format!("<a href=\"{href}\" role=\"menuitem\">{name}</a>")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n          ");
-    let panel = links
-        .iter()
-        .map(|(name, href)| {
-            let class = if *name == active {
-                " class=\"active\""
-            } else {
-                ""
-            };
-            format!("<a href=\"{href}\"{class}>{name}</a>")
-        })
-        .collect::<Vec<_>>()
-        .join("\n    ");
+/// `active` is the id of the page being built, as the site map names it (`"guide"`,
+/// `"workspace"`, ...). The tab of its product is lit and the page is marked in the flyover.
+pub fn azlin_nav(active: &str) -> String {
+    let map = site_map::SiteMap::embedded();
+    let tabs = site_nav::tabs_html(&map, active);
+    let banner = site_nav::banner_html(&map, active);
+    let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
     let orb = azlin_orb();
     format!(
         r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
-  <nav class="navbar" role="navigation" aria-label="Main navigation">
+  <nav class="navbar" aria-label="Main navigation">
     <div class="container">
-      <div class="nav-links" role="menu">
-        {nav_links}
-      </div>
+      {tabs}
       <div class="nav-right">
         {theme_toggle}
         {orb}
       </div>
     </div>
   </nav>
+  {banner}
   <div class="nav-overlay" aria-hidden="true" onclick="document.body.classList.remove('nav-open')"></div>
-  <aside class="mobile-menu" id="site-nav-panel" aria-label="Site navigation">
-    {panel}
-  </aside>"##
+  {drawer}
+  <script src="/site-nav.js" defer></script>"##
     )
 }
 
@@ -1389,8 +1293,10 @@ pub fn azlin_orb() -> &'static str {
 /// build fills in. It used to be copied by hand into five places, and a
 /// change to the wording reached three of them.
 pub fn azlin_footer() -> String {
+    let links = site_nav::footer_html(&site_map::SiteMap::embedded());
     r#"<footer role="contentinfo" class="docs-footer">
     <div class="container">
+      <!-- FOOTER_LINKS -->
       <p><a href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer">A.M.D.G.</a> - Azlin Project 2026</p>
     </div>
   </footer>
@@ -1421,7 +1327,7 @@ pub fn azlin_footer() -> String {
     });
   });
   </script>"#
-        .to_string()
+        .replace("<!-- FOOTER_LINKS -->", &links)
 }
 
 /// Assemble a complete docs page in the azlin shell.
@@ -1496,23 +1402,28 @@ mod stylesheet_contract {
         // tokens + the two dark blocks
         "--fl-pg:",
         "--fl-acc:",
-        "--fl-metal-turn:",
+        "--fl-rule-metal-bg:",
         "--fl-text:",
         ":root[data-theme=\"dark\"]",
         "prefers-color-scheme: dark",
         // chrome
         ".navbar {",
         ".navbar::after",
-        ".nav-links a {",
-        ".nav-links a.active {",
         ".fl-orb {",
         ".fl-orb-well",
         ".fl-lamp {",
-        // the tab corner assembly
-        ".fl-tab-flare",
-        ".fl-tab-cove",
-        ".fl-tab-runout",
-        ".fl-tab-foot",
+        // the tabs, the flyover, the drawer and the beta banner
+        ".fl-tab.btn {",
+        ".fl-fly {",
+        ".fl-fly-cols {",
+        ".fl-m-head",
+        ".fl-beta {",
+        ".fl-beta-x {",
+        ".docs-footer-nav ul",
+        // the colours of the products
+        "THE SITE ACCENTS",
+        ":root[data-accent=\"green\"]",
+        "--site-accent-violet-band:",
         // buttons - the section that keeps disappearing
         ".btn {",
         ".btn-primary {",
@@ -1640,7 +1551,7 @@ mod stylesheet_contract {
             assert!(
                 !html.contains("<nav class=\"navbar\""),
                 "{name} carries its own nav strip - use <!-- NAV --> and let                  \
-                 docgen::azlin_nav / azlin_root_nav render it"
+                 docgen::azlin_nav render it"
             );
             assert!(
                 !html.contains("class=\"docs-footer\""),
