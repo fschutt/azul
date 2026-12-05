@@ -24,6 +24,8 @@
 #   CT_SELF_PROFILE=1  add -Zself-profile to every rustc call
 #   CT_EXTRA_RUSTC_FLAGS  more -Z flags for every rustc call, e.g. "-Zthreads=4"
 #   CT_CARGO_EXTRA     more cargo arguments (word split)
+#   CT_PATCH_RLIB      crates (names) whose [lib] crate-type is cut to rlib in a patched copy of the registry source:
+#                      cargo builds every crate-type a dependency lists, so a dependency that lists a cdylib is linked too
 #
 # Everything lands in ct-out/<name>/ at the repository root.
 set -uo pipefail
@@ -64,10 +66,28 @@ if [ "${CT_CI_ENV:-0}" = 1 ]; then unset CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEB
 if [ "${CT_TIME_PASSES:-0}" = 1 ]; then export CT_TIME_PASSES_DIR="$work/time-passes"; mkdir -p "$CT_TIME_PASSES_DIR"; fi
 if [ "${CT_SELF_PROFILE:-0}" = 1 ]; then export CT_SELF_PROFILE_DIR="$work/self-profile"; mkdir -p "$CT_SELF_PROFILE_DIR"; fi
 
+patch_configs=()
+if [ -n "${CT_PATCH_RLIB:-}" ]; then
+  $cargo fetch >/dev/null 2>&1 || $cargo fetch
+  for c in $CT_PATCH_RLIB; do
+    src="$(ls -d "$HOME"/.cargo/registry/src/*/"$c"-[0-9]* | sort -V | tail -n 1)"
+    dest="$work/patched/$c"; rm -rf "$dest"; mkdir -p "$work/patched"; cp -r "$src" "$dest"
+    python3 - "$dest/Cargo.toml" <<'PY'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+new, n = re.subn(r'(\[lib\][^\[]*?)crate-type\s*=\s*\[[^\]]*\]', r'\1crate-type = ["rlib"]', t, count=1, flags=re.S)
+open(p, "w").write(new)
+print(p, "crate-type rewritten" if n else "NO crate-type FOUND")
+PY
+    patch_configs+=(--config "patch.crates-io.$c.path='$dest'")
+  done
+fi
 configs=()
 if [ -n "${CT_CONFIG:-}" ]; then
   while IFS= read -r line; do [ -n "$line" ] && configs+=(--config "$line"); done <<< "$CT_CONFIG"
 fi
+configs+=(${patch_configs[@]+"${patch_configs[@]}"})
 # shellcheck disable=SC2206
 extra=(${CT_CARGO_EXTRA:-})
 
