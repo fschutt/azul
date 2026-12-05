@@ -289,6 +289,11 @@ criteria = "safe-to-deploy"
 version = "2.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.atoi_simd]]
+version = "0.18.1"
+criteria = "safe-to-deploy"
+notes = "Integer parsing with SIMD, used by office_oxide (AzWriter's Word reader). Not read in full (2026-12-05): 3,500 lines, 44 unsafe lines for the vector loads; no build script, no filesystem, network, process or env use."
+
 [[exemptions.atomic-polyfill]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -883,6 +888,11 @@ criteria = "safe-to-deploy"
 version = "0.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.debug_unsafe]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+notes = "Unchecked slice and option access in release builds, checked in debug builds; used by atoi_simd. Read in full (2026-12-05): 81 lines, 4 unsafe, no build script, no I/O."
+
 [[exemptions.default-boxed]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
@@ -1101,6 +1111,11 @@ criteria = "safe-to-deploy"
 [[exemptions.fancy-regex]]
 version = "0.16.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.fast-float2]]
+version = "0.2.4"
+criteria = "safe-to-deploy"
+notes = "Float parsing, used by office_oxide. Not read in full (2026-12-05): 2,250 lines, 34 unsafe lines for pointer reads of the digits; no build script, no filesystem, network, process or env use."
 
 [[exemptions.fastbloom]]
 version = "0.14.1"
@@ -2624,6 +2639,11 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.office_oxide]]
+version = "0.1.17"
+criteria = "safe-to-deploy"
+notes = "Word reader of AzWriter (through azul-office-core, `from_reader_with` on bytes, no features turned on). Not read in full (2026-12-05): 120,000 lines; no build script; 128 of the 132 unsafe lines are its C interface (ffi.rs), which azul never calls; the filesystem use is in its path-taking open and save, which azul never calls; no network or process use. Measured instead on 335 real and 59 hostile files (ledger_wp_c section 38.2): no panic, 135 MB for the largest file."
+
 [[exemptions.once_cell]]
 version = "1.21.4"
 criteria = "safe-to-deploy"
@@ -4085,6 +4105,11 @@ criteria = "safe-to-deploy"
 version = "0.12.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.typed-path]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "Path types for any platform, a dependency of zip 9.1; 0.12.3 stays for zip 8.6. Not read in full (2026-12-05): 20,200 lines, the same 36 unsafe lines as 0.12.3; no build script, no I/O."
+
 [[exemptions.typeid]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -4654,9 +4679,9 @@ version = "8.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
-version = "9.0.5"
+version = "9.1.3"
 criteria = "safe-to-deploy"
-notes = "azul-doc's release zips (deflate only); the zip 9 line drops zstd 0.13 (RUSTSEC-2026-0391). Not read in full (2026-10-28): 13,700 changed lines from 8.6.0, mostly extraction hardening (symlinks, permissions, duplicate names) and ZIP64 fixes; no build script, the unsafe count goes from 35 to 28, the new std::fs use is in extraction, which azul never calls."
+notes = "The package container of azul-doc, IronCalc and azul-office-core (deflate only); the zip 9 line drops zstd 0.13 (RUSTSEC-2026-0391). Not read in full (2026-12-05): 22,000 lines, 2,800 more than 9.0.5, mostly extraction and stream-reader work; no build script, the unsafe count goes from 27 to 41; the filesystem use is in extraction and the path-taking writers, which azul never calls (it reads and writes bytes)."
 
 [[exemptions.zlib-rs]]
 version = "0.6.7"

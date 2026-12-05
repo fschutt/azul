@@ -2392,7 +2392,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.12.3:a0ff970def6f71587797070bf170f0e8f8883d70cc176283ba566f1dd3fdd9b2"]
+reviewed = ["0.12.3:a0ff970def6f71587797070bf170f0e8f8883d70cc176283ba566f1dd3fdd9b2", "0.13.0:f1c3ccf5c7d1030e0cb88e7e1f007f4083bd69e31d8e23fd7f6b4ecdfe8af5b2"]
 
 [crate."typeid"]  # build-script
 allow = true
@@ -2867,8 +2867,8 @@ reviewed = ["0.11.6:c166c041bac0af6852eea4f7a0665ae22035fe6d071b2d7557ab215d632a
 allow = true
 risk = "high"
 review = "audited"
-reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.0.5 has no build.rs at all (ironcalc's and azul-doc's runtime dependency, scanned by name)"
-reviewed = ["2.4.2:8af6cb53df7b829c83dee16d0d63dd604e0303529e4ea00eb935d2788beabb8f", "8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.0.5:af28308d9cbc239b0b499156cc4103610df7f10bb072f7397db16621c0bca36d"]
+reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.1.3 has no build.rs at all (the runtime dependency of ironcalc, azul-doc and azul-office-core, scanned by name)"
+reviewed = ["2.4.2:8af6cb53df7b829c83dee16d0d63dd604e0303529e4ea00eb935d2788beabb8f", "8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.1.3:bdf206c18016862442540f0c673770f12f3e011f44f7de7b291a8dc93fb8dd35"]
 
 [crate."zlib-rs"]  # build-dependency
 allow = true
