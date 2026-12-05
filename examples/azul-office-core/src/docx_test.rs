@@ -1,5 +1,5 @@
 use super::*;
-use crate::package::{open, read_part, Kind as PackageKind, Limits};
+use crate::package::{open, read_part, Kind as PackageKind, STANDARD};
 
 /// A 2 x 1 PNG header: the signature, the IHDR length and type, then width 2 and height 1 (the rest is not read).
 fn tiny_png() -> Vec<u8> {
@@ -52,7 +52,7 @@ fn part(file: &[u8], name: &str) -> String {
 #[test]
 fn the_written_file_is_a_package_of_well_formed_parts() {
     let file = write(&sample()).unwrap();
-    let package = open(&file, &Limits::STANDARD).unwrap();
+    let package = open(&file, &STANDARD).unwrap();
     assert_eq!(package.kind(), PackageKind::Docx);
     assert!(package.has("[Content_Types].xml") && package.has("word/media/image1.png"));
     for entry in &package.entries {

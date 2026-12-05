@@ -30,21 +30,19 @@ pub struct Limits {
     pub ratio_from_bytes: u64,
 }
 
-impl Limits {
-    /// The limits of the apps: 64 MiB of file (the kit's own cap), 10 000 entries, 128 MiB a part, 512 MiB together, 250 to one.
-    pub const STANDARD: Self = Self {
-        max_file_bytes: 64 << 20,
-        max_entries: 10_000,
-        max_part_bytes: 128 << 20,
-        max_total_bytes: 512 << 20,
-        max_ratio: 250,
-        ratio_from_bytes: 8 << 20,
-    };
-}
+/// The limits of the apps: 64 MiB of file (the kit's own cap), 10 000 entries, 128 MiB a part, 512 MiB together, 250 to one.
+pub static STANDARD: Limits = Limits {
+    max_file_bytes: 64 << 20,
+    max_entries: 10_000,
+    max_part_bytes: 128 << 20,
+    max_total_bytes: 512 << 20,
+    max_ratio: 250,
+    ratio_from_bytes: 8 << 20,
+};
 
 impl Default for Limits {
     fn default() -> Self {
-        Self::STANDARD
+        STANDARD
     }
 }
 

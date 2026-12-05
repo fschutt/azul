@@ -219,6 +219,8 @@ pub enum Pending {
     Saved,
     /// The CSV was written.
     Exported,
+    /// `Reply::saved` is the workbook as a file for the person to save where they choose, under this name.
+    Copy(String),
 }
 
 /// The workbook on screen.
@@ -1019,6 +1021,10 @@ fn apply_reply(
                 println!("AZSHEETS_OPENED {id}");
             }
         }
+        Pending::Copy(name) => match reply.saved.clone() {
+            Some(bytes) => azul_appkit::share::save_copy(name, XLSX_MIME, bytes, app.clone(), on_copy_saved),
+            None => s.message = t("azsheets-copy-failed"),
+        },
         Pending::Other | Pending::Saved | Pending::Exported => {}
     }
     if reply.seq >= s.applied {
@@ -1033,6 +1039,17 @@ fn apply_reply(
         announce(s);
     }
     fetch_if_needed(info, app, s);
+}
+
+/// The MIME type of an Excel workbook.
+const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/// The person answered the "Save a copy" dialog (a cancel says nothing).
+extern "C" fn on_copy_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(answer) = azul_appkit::share::copy_answer(result) else {
+        return Update::DoNothing;
+    };
+    with_app(&mut data, &mut info, |_info, _app, s| s.message = azul_appkit::share::copy_sentence(&answer))
 }
 
 /// The writeback of a reply.
@@ -1079,8 +1096,8 @@ enum Job {
 /// What a job answers (its failure as words the UI thread says: a worker has no language).
 enum JobDone {
     Listed(Result<Vec<(String, Sidecar)>, Text>),
-    /// (id, bytes, sidecar, imported?)
-    Loaded(Result<(String, Vec<u8>, Sidecar, bool), Text>),
+    /// (id, bytes, sidecar, imported?, what the file has that the app does not keep)
+    Loaded(Result<(String, Vec<u8>, Sidecar, bool, Option<azoffice::report::Report>), Text>),
     Wrote(Result<String, Text>),
     /// (id, the table, the title): a CSV file read.
     LoadedCsv(Result<(String, csv_tsv::Parsed, String), Text>),
@@ -1101,23 +1118,24 @@ fn run_job(job: Job) -> JobDone {
         ),
         Job::Load { drive, id } => JobDone::Loaded(
             storage::load(&*drive, &id)
-                .map(|(bytes, sidecar)| (id.clone(), bytes, sidecar, false))
-                .map_err(|e| failed("azsheets-open-failed", &e)),
+                .map_err(|e| failed("azsheets-open-failed", &e))
+                .and_then(|(bytes, sidecar)| checked_xlsx(&bytes).map(|_| (id.clone(), bytes, sidecar, false, None))),
         ),
         Job::Import { path } => JobDone::Loaded(
             std::fs::read(&path)
-                .map(|bytes| {
-                    let title = path
-                        .file_stem()
-                        .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
-                    (storage::new_id(), bytes, Sidecar::titled(&title), true)
-                })
                 .map_err(|e| {
                     Text::from(
                         Phrase::new("azsheets-read-failed")
                             .arg("path", path.display().to_string())
                             .arg("why", e.to_string()),
                     )
+                })
+                .and_then(|bytes| {
+                    let lost = checked_xlsx(&bytes)?;
+                    let title = path
+                        .file_stem()
+                        .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
+                    Ok((storage::new_id(), bytes, Sidecar::titled(&title), true, Some(lost)))
                 }),
         ),
         Job::ImportCsv { path } => JobDone::LoadedCsv(
@@ -1154,6 +1172,25 @@ fn run_job(job: Job) -> JobDone {
                 }),
         ),
     }
+}
+
+/// The workbook limits: a sheet of a million cells inflates to a few hundred MiB of XML, so a part may be bigger than a document's.
+static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
+    max_file_bytes: 64 << 20,
+    max_entries: 10_000,
+    max_part_bytes: 256 << 20,
+    max_total_bytes: 768 << 20,
+    max_ratio: 250,
+    ratio_from_bytes: 8 << 20,
+};
+
+/// A workbook file checked before the engine sees it: within the limits, no zip bomb, an Excel file; and what it has that the app does
+/// not keep (charts, pivot tables, notes, pictures on the sheet), for the status bar.
+fn checked_xlsx(bytes: &[u8]) -> Result<azoffice::report::Report, Text> {
+    let package = azoffice::package::open(bytes, &WORKBOOK_LIMITS)
+        .and_then(|p| p.expect(azoffice::package::Kind::Xlsx))
+        .map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
+    Ok(azoffice::report::xlsx(&package, &[]))
 }
 
 extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
@@ -1195,8 +1232,12 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
         }
-        JobDone::Loaded(Ok((id, bytes, sidecar, imported))) => {
+        JobDone::Loaded(Ok((id, bytes, sidecar, imported, lost))) => {
             open_bytes(&mut info, &handle, s, id, bytes, sidecar, imported);
+            // "Opened X." and, when the file has more than the app keeps, what it is
+            if let Some(sentence) = lost.as_ref().and_then(azul_appkit::office::lost) {
+                s.message = format!("{} {sentence}", s.message);
+            }
         }
     }
     Update::RefreshDom
@@ -1601,6 +1642,8 @@ pub enum Action {
     Save,
     ExportCsv,
     ExportPdf,
+    /// Save a copy as an Excel file where the person chooses (the system's save dialog).
+    SaveCopyFile,
     /// The tick of the File band: enter what is typed in the formula field.
     CommitEdit,
     /// The cross of the File band: give up what is typed.
@@ -2419,6 +2462,7 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
                     .dom()
                     .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
             );
+            pane.add_child(button("azsheets-save-copy-file", Action::SaveCopyFile));
         }
         "Export" => {
             pane.add_child(line("azsheets-export-pane"));
@@ -3133,6 +3177,10 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             send(info, app, s, Command::ExportCsv { sheet }, Pending::Exported, post);
         }
         Action::ExportPdf => export_pdf(info, app, s),
+        Action::SaveCopyFile => {
+            let name = format!("{}.xlsx", safe_name(&s.doc.title));
+            send(info, app, s, Command::Save, Pending::Copy(name), Post::None);
+        }
     }
 }
 

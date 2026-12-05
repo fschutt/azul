@@ -8,7 +8,16 @@ use azoffice::{
     report::{Dropped, Report},
 };
 
-use crate::l10n::{self, Arg};
+use crate::{
+    l10n::{self, Arg},
+    phrase::Phrase,
+};
+
+/// The sentence for a file the app does not open, as a phrase a worker thread hands to the window (the window says it in its language).
+#[must_use]
+pub fn refusal_phrase(refusal: &Refusal) -> Phrase {
+    refusal.args().into_iter().fold(Phrase::new(refusal.key()), |phrase, (name, value)| phrase.arg(name, value))
+}
 
 /// The sentence for a file the app does not open.
 #[must_use]

@@ -21,29 +21,29 @@ fn docx_of(body: &[u8]) -> Vec<u8> {
 #[test]
 fn a_small_package_opens_and_its_kind_is_found() {
     let file = docx_of(b"<w:document/>");
-    let package = open(&file, &Limits::STANDARD).unwrap();
+    let package = open(&file, &STANDARD).unwrap();
     assert_eq!(package.kind(), Kind::Docx);
     assert!(package.has("word/document.xml"));
     assert_eq!(package.entries.iter().find(|e| e.name == "word/document.xml").unwrap().bytes, 13);
     assert!(package.damaged.is_empty());
-    assert_eq!(open(&file, &Limits::STANDARD).unwrap().expect(Kind::Xlsx).unwrap_err(), Refusal::WrongKind { found: Kind::Docx });
+    assert_eq!(open(&file, &STANDARD).unwrap().expect(Kind::Xlsx).unwrap_err(), Refusal::WrongKind { found: Kind::Docx });
 }
 
 #[test]
 fn files_that_are_no_package_are_refused_with_their_own_reason() {
-    assert_eq!(open(b"", &Limits::STANDARD).unwrap_err(), Refusal::Empty);
-    assert_eq!(open(b"just some text, no zip", &Limits::STANDARD).unwrap_err(), Refusal::NotAZip);
+    assert_eq!(open(b"", &STANDARD).unwrap_err(), Refusal::Empty);
+    assert_eq!(open(b"just some text, no zip", &STANDARD).unwrap_err(), Refusal::NotAZip);
     let mut ole = OLE_MAGIC.to_vec();
     ole.extend_from_slice(&[0; 512]);
-    assert_eq!(open(&ole, &Limits::STANDARD).unwrap_err(), Refusal::OleContainer);
+    assert_eq!(open(&ole, &STANDARD).unwrap_err(), Refusal::OleContainer);
     // a zip cut in the middle has no central directory
     let file = docx_of(&[b'x'; 5000]);
-    assert!(matches!(open(&file[..file.len() / 2], &Limits::STANDARD).unwrap_err(), Refusal::NotAZip | Refusal::Unreadable(_)));
+    assert!(matches!(open(&file[..file.len() / 2], &STANDARD).unwrap_err(), Refusal::NotAZip | Refusal::Unreadable(_)));
 }
 
 #[test]
 fn a_file_over_the_size_limit_is_refused_before_it_is_read() {
-    let limits = Limits { max_file_bytes: 100, ..Limits::STANDARD };
+    let limits = Limits { max_file_bytes: 100, ..STANDARD };
     let file = docx_of(&[b'x'; 5000]);
     assert!(file.len() > 100);
     assert_eq!(open(&file, &limits).unwrap_err(), Refusal::FileTooLarge { bytes: file.len() as u64, max: 100 });
@@ -51,7 +51,7 @@ fn a_file_over_the_size_limit_is_refused_before_it_is_read() {
 
 #[test]
 fn a_part_over_the_limit_is_refused_though_it_is_small_in_the_file() {
-    let limits = Limits { max_part_bytes: 10_000, ..Limits::STANDARD };
+    let limits = Limits { max_part_bytes: 10_000, ..STANDARD };
     let file = docx_of(&vec![b' '; 50_000]);
     assert!(file.len() < 1000, "a few hundred bytes stored");
     assert_eq!(open(&file, &limits).unwrap_err(), Refusal::PartTooLarge { name: "word/document.xml".to_string(), max: 10_000 });
@@ -59,7 +59,7 @@ fn a_part_over_the_limit_is_refused_though_it_is_small_in_the_file() {
 
 #[test]
 fn a_bomb_is_refused_by_how_many_times_it_inflates() {
-    let limits = Limits { ratio_from_bytes: 1 << 10, max_ratio: 50, ..Limits::STANDARD };
+    let limits = Limits { ratio_from_bytes: 1 << 10, max_ratio: 50, ..STANDARD };
     let bomb = docx_of(&vec![0u8; 4 << 20]);
     assert_eq!(open(&bomb, &limits).unwrap_err(), Refusal::Bomb { name: "word/document.xml".to_string() });
     // real text of the same size is far below the ratio
@@ -69,14 +69,14 @@ fn a_bomb_is_refused_by_how_many_times_it_inflates() {
 
 #[test]
 fn all_parts_together_are_held_to_one_total() {
-    let limits = Limits { max_total_bytes: 5_000, ..Limits::STANDARD };
+    let limits = Limits { max_total_bytes: 5_000, ..STANDARD };
     let file = zip_of(&[("word/document.xml", &[b'a'; 3000]), ("word/styles.xml", &[b'b'; 3000])]);
     assert_eq!(open(&file, &limits).unwrap_err(), Refusal::TotalTooLarge { max: 5_000 });
 }
 
 #[test]
 fn a_package_with_too_many_entries_is_refused() {
-    let limits = Limits { max_entries: 3, ..Limits::STANDARD };
+    let limits = Limits { max_entries: 3, ..STANDARD };
     let names: Vec<String> = (0..10).map(|i| format!("word/media/{i}.bin")).collect();
     let parts: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
     assert_eq!(open(&zip_of(&parts), &limits).unwrap_err(), Refusal::TooManyEntries { entries: 10, max: 3 });

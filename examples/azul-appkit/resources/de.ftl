@@ -27,6 +27,8 @@ kit-doc-section = Offene Dokumente
 kit-doc-too-many = { $count } Dokumente sind geöffnet, mehr geht nicht. Schließe zuerst eines.
 kit-exported = Exportiert nach { $path }
 kit-open-too-big = Diese Datei ist { $size } MiB groß. Mehr als { $cap } MiB öffnet diese App nicht.
+kit-copy-saved = Kopie als { $name } gespeichert.
+kit-copy-failed = Die Kopie ließ sich nicht speichern: { $why }
 kit-share-failed = Die Datei liegt in { $path }, ließ sich aber nicht teilen: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 
