@@ -29,8 +29,8 @@ use crate::{
     ribbon::{current_style, style_commands, STYLES},
 };
 
-/// The formatting buttons of the collapsed rail, from the top: undo, the size, a list, the marker, the ink, italic, and bold LAST, the
-/// nearest to the thumb. The marker and the ink show the colour under the caret as a bar; every button is one icon of one style.
+/// The formatting buttons of the collapsed rail, from the top: undo, the size, a list, the marker, the ink, italic and bold.
+/// Bold comes last, nearest to the thumb. The marker and the ink show the color under the caret as a bar.
 pub static RAIL: [Quick; 7] = [
     Quick::Undo,
     Quick::SizeUp,

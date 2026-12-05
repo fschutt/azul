@@ -1945,8 +1945,8 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-/// A text field's part style (its box, its text) from inline CSS, the same in light and dark: the declarations as they stand, each
-/// again as its own dark twin, so that the theme adds no face of its own.
+/// A part style of a text field (its box or its text) from inline CSS. It is the same in light and dark.
+/// Each declaration is added again as its own dark twin, so the theme adds no face of its own.
 fn part_style(css: &str) -> CssPropertyWithConditionsVec {
     let parsed = Css::parse_inline(css);
     let mut out = Vec::new();
@@ -1961,9 +1961,13 @@ fn part_style(css: &str) -> CssPropertyWithConditionsVec {
     out.into()
 }
 
-/// The File tab's band (tab 0): the selected range small over the formula big, the way the wireframe sets them, with the editing buttons:
-/// `fx` opens the functions pane, the tick enters what is typed and the cross gives it up (only while a cell is being edited), the dots
-/// open the File pages. Both fields are bare text, no box: the band is the place, the text is what it says.
+/// The File tab's band (tab 0). The selected range stands small over the formula, which is big, as in the wireframe.
+///
+/// - `fx` opens the functions pane.
+/// - The tick enters what is typed and the cross gives it up. They show only while a cell is being edited.
+/// - The dots open the File pages.
+///
+/// Both fields are bare text with no box.
 fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     let at = s.active();
     let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
@@ -1973,7 +1977,7 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     } else {
         s.cache.input(at.row, at.column)
     };
-    // a quiet icon, no face: the band is not a row of keys
+    // A quiet icon without a face. The band is not a row of keys.
     let icon = |name: &str, key: &str, action: Action| {
         Button::with_type(AzString::from(""), azul::widgets::ButtonType::Link)
             .with_icon(AzString::from(name))
@@ -3110,8 +3114,7 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::ExportChartPdf => export_chart_pdf(info, app, s),
         Action::Chart => {
             s.panel = Panel::Chart;
-            // A phone's pane opens at 60 % of the window's height the first time: the chart is what it is opened for, and the default
-            // (the peek) shows the options and not the chart.
+            // A phone's pane opens at 60 % of the window height the first time. The default peek is too short to show the chart.
             if s.phone && s.pane_size <= 0.0 {
                 s.pane_size = (s.window.1 * 0.6).round();
             }

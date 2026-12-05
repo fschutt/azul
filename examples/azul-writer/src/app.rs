@@ -69,11 +69,11 @@ impl BackstagePage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {
     /// The text FLOWS: one continuous column as wide as is comfortable, like a mobile Markdown
-    /// editor. The default, and the only layout a phone has.
+    /// editor. The default, and where a phone always starts.
     #[default]
     Flow,
-    /// A4 sheets, as printed: the page layout (a View option; a window narrower than a sheet shows
-    /// the flow instead).
+    /// A4 sheets, as printed: the page layout (a View option). A phone shows them as a read-only
+    /// preview scaled to its width; another window narrower than a sheet shows the flow instead.
     Pages,
 }
 
@@ -89,7 +89,7 @@ impl View {
         }
     }
 
-    /// The key of the view's short name in the status bar (a phone's one-tap switch names the view it goes to).
+    /// The key of the view's short name in the status bar. A phone's one-tap switch names the view it goes to.
     #[must_use]
     pub const fn status_key(self) -> &'static str {
         match self {
@@ -143,10 +143,10 @@ pub struct AppState {
     pub listed: bool,
     /// The window's fonts, for the pagination thread (taken in `layout`).
     pub fonts: Option<FontCacheSnapshot>,
-    /// The block to scroll to the top of the text once the next layout stands: set by a switch between the flow and the page layout
-    /// (`place::reveal_later`), taken by its timer.
+    /// The block to scroll to the top of the text once the next layout stands.
+    /// A switch between the flow and the page layout sets it (`place::reveal_later`), and the timer of the switch takes it.
     pub reveal_block: Option<usize>,
-    /// Ticks of the pagination timer since the text last changed (`paginate::is_due`): while the text flows its pages wait for a rest.
+    /// Ticks of the pagination timer since the text last changed (`paginate::is_due`). While the text flows, its pages wait for a rest.
     pub quiet_ticks: u32,
     pub zoom_percent: f32,
     pub view: View,

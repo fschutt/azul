@@ -84,7 +84,7 @@ fn thumbs_column(app: &RefAny, d: &OpenDeck) -> Dom {
         .with_child(views::strip(app, d, ThumbnailStripLayout::Column, pane::THUMB_WIDTH).with_css("flex-grow: 1;"))
 }
 
-/// The thumbnails as a grid under the slide (a phone's): they take the room the slide leaves, three to a row.
+/// The thumbnails as a grid under the slide on a phone. They take the room the slide leaves, three to a row.
 fn thumbs_grid(app: &RefAny, d: &OpenDeck) -> Dom {
     Dom::create_div()
         .with_id(ids::THUMBS)
@@ -120,7 +120,7 @@ fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::
         (View::Normal, true) => {
             let canvas = views::canvas(app, st, d, scale, true);
             if st.thumbs {
-                // the slide at its own height at the top, the thumbnails under it take the rest
+                // The slide keeps its own height at the top. The thumbnails under it take the rest.
                 let top = Dom::create_div()
                     .with_css("display: flex; flex-direction: column; flex-shrink: 0; min-width: 0px;")
                     .with_child(canvas);

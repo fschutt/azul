@@ -86,8 +86,8 @@ pub(crate) fn chart_dom(kind: ChartKind, data: &chart_data::ChartData, width: f3
     chart.dom()
 }
 
-/// The size of the preview in the pane: a desktop's is the pane's default width, a phone's takes the width of the window beside the rail
-/// (the room the pane's padding leaves) at the proportions of a wide chart.
+/// The size of the preview in the pane. A desktop uses the default width of the pane.
+/// A phone uses the width of the window beside the rail, less the padding, at the proportions of a wide chart.
 fn preview_size(s: &AppState) -> (f32, f32) {
     if s.phone {
         let width = (s.window.0 - 2.0 * PANE_PADDING).clamp(240.0, 520.0);
@@ -97,11 +97,11 @@ fn preview_size(s: &AppState) -> (f32, f32) {
     }
 }
 
-/// The room the pane keeps round its content, px.
+/// The room the pane keeps around its content, in pixels.
 const PANE_PADDING: f32 = 8.0;
 
-/// The pane's content: the range, the type, the preview (or what is missing for one), the Insert button and why it is disabled. On a phone
-/// the preview stands first: the pane is a short sheet, and the chart is what it is opened for.
+/// The pane's content: the range, the type, the preview (or what it lacks), the Insert button and why it is disabled.
+/// On a phone the preview stands first. The pane is a short sheet, and the chart is what it was opened for.
 #[must_use]
 pub(crate) fn content(s: &AppState, app: &RefAny) -> Dom {
     let area = s.current_area();

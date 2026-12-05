@@ -444,7 +444,7 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
             Update::RefreshDom
         }
         Command::View(view) => {
-            // The block at the top of the text now: the layout of the other view stands there too (a switch keeps the place).
+            // The other view is scrolled to the block that is at the top of the text now, so a switch keeps the place.
             let top = if st.view == view {
                 None
             } else {

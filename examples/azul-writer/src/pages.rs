@@ -5,9 +5,10 @@
 //! The page layout is a View option: the A4 sheets on the canvas, each sheet ONE page of the
 //! shared editor (`RichTextEditor::page_doms_at`; a paragraph a page cuts shows its head on one
 //! sheet and its tail on the next) - every page edits the one document and its one history. A
-//! window narrower than a sheet shows the flow whatever the view says. The paper follows the mode
-//! (the mode's background and text colours, as the editor's own content colours do); the PDF is
-//! black on white.
+//! phone shows the same sheets as a read-only preview scaled to its width: a tap on a sheet
+//! goes back to the flow. Any other window narrower than a sheet shows the flow whatever the view
+//! says. The paper follows the mode (the mode's background and text colors, as the editor's own
+//! content colors do); the PDF is black on white.
 
 use azul::{
     callbacks::{
@@ -79,18 +80,18 @@ pub const fn flow_gutter(phone: bool) -> f32 {
 /// The canvas's room beside a sheet, both sides together, px.
 const CANVAS_SIDES: f32 = 48.0;
 
-/// Whether a window `window_width` wide holds an A4 sheet at `zoom` (a phone's 411 dp are narrower than the 794 px of a sheet: it
-/// ran out of the screen and its text with it).
+/// Whether a window `window_width` wide holds an A4 sheet at `zoom`. A phone's 411 dp do not: its page layout is the preview, which
+/// scales the sheet to the width.
 #[must_use]
 pub fn holds_a_sheet(window_width: f32, zoom: f32) -> bool {
     window_width >= paginate::A4_W * zoom + CANVAS_SIDES
 }
 
-/// The room beside a sheet in the page preview of a phone, each side, px.
+/// The room beside a sheet in the page preview of a phone, on each side, in pixels.
 pub const PREVIEW_SIDE: f32 = 6.0;
 
-/// The zoom at which an A4 sheet fills a window `width` px wide (the room beside it left): what the preview of a phone shows. Held
-/// to 20 % at the least (nothing is a sheet narrower than a thumbnail) and to 100 % at the most.
+/// The zoom at which an A4 sheet fills a window `width` pixels wide, keeping [`PREVIEW_SIDE`] free on each side.
+/// The preview of a phone uses it. The result stays between 20 % and 100 %.
 #[must_use]
 pub fn fit_zoom(width: f32) -> f32 {
     ((width - 2.0 * PREVIEW_SIDE) / paginate::A4_W).clamp(0.2, 1.0)
@@ -101,12 +102,12 @@ pub fn fit_zoom(width: f32) -> f32 {
 pub enum Layout {
     /// The text flows in one column.
     Flow,
-    /// A4 sheets at `zoom`. A `preview` is a phone's: the sheets fit the width and are read-only, a tap leaves it for the flow.
+    /// A4 sheets at `zoom`. A `preview` is a phone's. Its sheets fit the width and are read-only, and a tap leaves it for the flow.
     Sheets { zoom: f32, preview: bool },
 }
 
-/// The layout of the document area: the flow unless the page layout was chosen. A phone then gets the preview (the sheets fit its width,
-/// read-only), any other window the sheets at its own zoom when it holds one, else the flow.
+/// The layout of the document area. The text flows unless the page layout was chosen.
+/// A phone then gets the preview. Any other window gets the sheets at its own zoom when it holds one, else the flow.
 #[must_use]
 pub fn layout_for(view: View, phone: bool, width: f32, zoom: f32) -> Layout {
     if view != View::Pages {
@@ -121,7 +122,7 @@ pub fn layout_for(view: View, phone: bool, width: f32, zoom: f32) -> Layout {
 }
 
 /// The settings key of the view a person chose, kept per device: it is applied at the start, and written when a person chooses, only
-/// where the window holds a sheet (on a phone the two layouts are not a choice: the flow is all it can show).
+/// where the window holds a sheet. A phone's page layout is a preview, not a choice to keep: it always starts in the flow.
 pub const VIEW_KEY: &str = "writer.view";
 
 /// The settings value of a view.
@@ -154,9 +155,9 @@ pub struct Area {
     pub lift: f32,
 }
 
-/// The shared editor of the shown document at `scale` (1.0: the text at its size on a sheet of 794 px): `exact` keeps the size and the
-/// spacing as they come (the preview's sheets are the print layout scaled, a size rounded to whole pixels would break its lines elsewhere),
-/// else they are rounded to whole pixels.
+/// The shared editor of the shown document at `scale`, where 1.0 is the text at its size on a sheet of 794 pixels.
+/// The preview passes `exact`. Its sheets are the print layout scaled, and sizes rounded to whole pixels would break lines elsewhere.
+/// Without `exact` the font size and the paragraph spacing are rounded to whole pixels.
 fn editor_at(app: &RefAny, doc: &crate::model::DocumentModel, scale: f32, exact: bool) -> RichTextEditor {
     let px = |value: f32| if exact { value * scale } else { (value * scale).round() };
     RichTextEditor::create(doc.editor.clone())
@@ -169,21 +170,21 @@ fn editor_at(app: &RefAny, doc: &crate::model::DocumentModel, scale: f32, exact:
         .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
 }
 
-/// What a tap on a page of the preview needs: the app, and the blocks the page shows (the first, the last: a paragraph a page cuts is the
-/// last of one and the first of the next).
+/// What a tap on a page of the preview needs: the app, and the first and the last block the page shows.
+/// A paragraph that a page cuts is the last block of one page and the first block of the next.
 struct PageTap {
     app: RefAny,
     first: usize,
     last: usize,
 }
 
-/// A tap on a page of a phone's preview leaves it for the flow, at the block that was tapped.
+/// A tap on a page of a phone's preview leaves it for the flow, scrolled to the block that was tapped.
 extern "C" fn on_page_tap(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, first, last)) = data.downcast_ref::<PageTap>().map(|t| (t.app.clone(), t.first, t.last)) else {
         return Update::DoNothing;
     };
     let handle = app.clone();
-    // each block's top edge and height as the tapped page's box sees them
+    // The top edge and the height of each block, measured from the top of the tapped page.
     let tops: Vec<(f32, f32)> = info.get_hit_node_rect().into_option().map_or_else(Vec::new, |page| {
         (first..=last)
             .filter_map(|block| block_rect(&info, block).map(|r| (r.origin.y - page.origin.y, r.size.height)))
@@ -204,7 +205,7 @@ extern "C" fn on_page_tap(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-/// The rectangle of block `block` as the window lays it out.
+/// The rectangle of block `block` in the window.
 fn block_rect(info: &CallbackInfo, block: usize) -> Option<azul::svg::LogicalRect> {
     crate::place::block_node(info, block).and_then(|node| info.get_node_rect(node).into_option())
 }
@@ -216,11 +217,11 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         return empty_state(app);
     };
     let zoom = st.zoom_percent / 100.0;
-    // a desktop's text takes the keyboard when it opens; a phone's comes with the first tap
+    // A desktop's text takes the keyboard when it opens. A phone's keyboard comes with the first tap.
     let autofocus = !area.phone;
     if let Layout::Sheets { zoom: scale, preview } = layout_for(st.view, area.phone, area.width, zoom) {
         let editor = editor_at(app, doc, scale, preview);
-        // the preview is read-only: a tap on it is no edit, it leaves it
+        // The preview is read-only. A tap on it leaves it.
         let editor = if preview { editor.with_read_only(true) } else { editor };
         let starts = doc.pages.starts_for(doc.doc().block_count());
         let count = starts.len();
@@ -366,8 +367,8 @@ pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.notice)));
     }
-    // A phone has no zoom (it is the system's text size) and no view keys (20 px controls, none of them a finger's): one segment at the
-    // right end switches the view, and its words name the view a tap goes to.
+    // A phone has no zoom, because the system's text size does that, and no view keys, which are 20 px controls.
+    // One segment at the right end switches the view. Its words name the view a tap goes to.
     if phone {
         let to = match st.view {
             View::Flow => View::Pages,

@@ -385,8 +385,8 @@ extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
     TimerCallbackReturn::continue_unchanged()
 }
 
-/// The sample documents of `--sample`: made once, when the data folder has no document and the open one is the untouched blank one. The
-/// first is shown and the others stand beside it in the sidebar.
+/// Makes the sample documents of `--sample`, once, when the data folder has no document and the open one is the untouched blank one.
+/// The first is shown and the others stand beside it in the sidebar.
 fn make_sample(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if !st.sample || st.sample_done || !st.docs.is_empty() || st.is_dirty() {
         return;
