@@ -91,6 +91,25 @@ pub fn for_the_phone(mut window: WindowCreateOptions) -> WindowCreateOptions {
     window
 }
 
+/// A WRITING app's window that starts as a phone's (`phone`: the form asked for it, or a touch platform; `form::starts_as_phone`) starts with
+/// the ribbon's band folded away, so that the page has the whole window and the tab pills stay on the strip: the band is a quarter of a
+/// phone's height (150 dp of 640) and a person who writes needs it only for a moment. The chevron at the left of the strip unfolds it;
+/// the choice is the window's (`WindowFlags::tab_content_hidden`), so once a person unfolds or folds it, that holds for the session. Any
+/// other window, and any app that keeps its band open as its wireframe shows (a list app), is returned as it is.
+#[must_use]
+pub fn start_folded(mut window: WindowCreateOptions, phone: bool) -> WindowCreateOptions {
+    if folds_at_start(phone) {
+        window.window_state.flags.tab_content_hidden = true;
+    }
+    window
+}
+
+/// Whether a writing app's band starts folded: on a phone's window, never on a desktop's.
+#[must_use]
+pub const fn folds_at_start(phone: bool) -> bool {
+    phone
+}
+
 /// The status bar's band of the window now (its height and the lanes beside the camera), for a strip that takes the band's place - or
 /// `None` while the system still shows its status bar: a shell that does not hide the bar (the window asked for it in [`for_the_phone`])
 /// must not have a strip drawn over the clock. `None` on a desktop too (a window made narrow): the strip is an ordinary row at its top.

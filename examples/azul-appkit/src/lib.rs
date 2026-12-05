@@ -37,6 +37,18 @@
 //!   network); only the number may ever travel, never its parts.
 //! - [`files`]: file jobs (put / get / get-all / delete) on an azul-storage drive.
 //! - [`history`]: undo / redo of whole-state snapshots ([`UndoHistory`]).
+//! - [`arrive`]: what every app asks of a file that arrives (dropped, picked, sent by the system): is it a kind
+//!   it means, is it there, small enough, text - and the words for a refusal (`kit-arrive-*`), plain data; and
+//!   `arrive::opened` (feature `azul`), the one reading of the engine's open request as files, texts and links.
+//! - `handover` (feature `azul`): a file handed to the system's share sheet (a phone's Export ends there) and what
+//!   became of it - shown, no sheet on this platform, or why it could not be shown.
+//! - [`follow`]: the top-edge rule of a list with a Preview (the selection and the Preview follow the row at
+//!   the list's top edge while it scrolls; a tap holds them until it scrolls on), plain data.
+//! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
+//!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
+//! - `form` (feature `azul`): whether a window is a phone's or a desktop's, how the sidebar starts, what a
+//!   choice does to a phone's drawer, the tab strip's offsets.
+//! - `list` (feature `azul`): the rows of an app's own scroll box that are in view.
 //! - [`insets`]: the room a phone's system keeps for itself (status bar, cutout, home indicator,
 //!   keyboard), as cleaned px for a layout.
 //! - [`migrate`]: the one-time move of an app's folder from the data folders
@@ -92,6 +104,7 @@
 pub mod about;
 pub mod anchors;
 pub mod args;
+pub mod arrive;
 pub mod azlin_config;
 pub mod client_health;
 pub mod css;
@@ -101,6 +114,7 @@ pub mod docs;
 pub mod files;
 pub mod find;
 pub mod flow_rules;
+pub mod follow;
 pub mod history;
 pub mod insets;
 pub mod l10n_check;
@@ -132,9 +146,17 @@ pub mod docs_ui;
 #[cfg(feature = "azul")]
 pub mod flow;
 #[cfg(feature = "azul")]
+pub mod form;
+#[cfg(feature = "azul")]
 pub mod frame;
 #[cfg(feature = "azul")]
+pub mod handover;
+#[cfg(feature = "azul")]
+pub mod list;
+#[cfg(feature = "azul")]
 pub mod phone;
+#[cfg(feature = "azul")]
+pub mod scrub;
 #[cfg(feature = "look")]
 pub mod l10n;
 #[cfg(feature = "look")]
