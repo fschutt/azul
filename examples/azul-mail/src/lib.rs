@@ -223,9 +223,12 @@ pub(crate) struct MailApp {
     /// The sidebar's state: the 18 px rail, the expanded sidebar (a phone's drawer), or the 16 px
     /// handle.
     pub(crate) sidebar: azul::widgets::SidebarState,
-    /// The window's width at the last layout: what an event handler asks whether the window is
-    /// a phone's (`ui_frame::phone_now`).
-    pub(crate) window_width: f32,
+    /// Whether the last layout was a phone's (the engine's rule, or `AZMAIL_FORM`): what an event
+    /// handler asks (`ui_frame::phone_now`).
+    pub(crate) phone: bool,
+    /// The form the sidebar's state was last decided for (`ui_frame::follow_form`); `None` before
+    /// the first layout.
+    pub(crate) form_seen: Option<bool>,
     /// The Preview's size as a drag left it (0: the widget's default).
     pub(crate) preview_size: f32,
     /// The list's scroll: the rows in view as the list last reported them, the choice that holds
@@ -490,7 +493,8 @@ impl MailApp {
             closed_folders: std::collections::BTreeSet::new(),
             form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
             sidebar: azul::widgets::SidebarState::Rail,
-            window_width: 0.0,
+            phone: false,
+            form_seen: None,
             preview_size: 0.0,
             scroll: nav::ListScroll::new(),
             sheet: None,

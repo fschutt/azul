@@ -120,6 +120,10 @@ pub const COMPOSE_SUBJECT: AzString = AzString::from_const_str("__azmail_compose
 pub const COMPOSE_LINK: AzString = AzString::from_const_str("__azmail_compose_link");
 /// The big Send button.
 pub const COMPOSE_SEND: AzString = AzString::from_const_str("__azmail_compose_send");
+/// A phone's message window: the tools at the top (Close, Attach, Save draft, Discard, Send).
+pub const COMPOSE_TOOLS: AzString = AzString::from_const_str("__azmail_compose_tools");
+/// A phone's message window: the formatting tools at the foot.
+pub const COMPOSE_FORMAT: AzString = AzString::from_const_str("__azmail_compose_format");
 /// The rich-text editor's host; its blocks are `__azmail_compose_body-<index>`.
 pub const COMPOSE_BODY: AzString = AzString::from_const_str("__azmail_compose_body");
 

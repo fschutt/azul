@@ -43,9 +43,6 @@ use crate::{ids, ui_backstage, ui_main, ui_preview, ui_sheet, ui_sidebar, MailAp
 /// use for the phone preset.
 pub(crate) const FORM_VAR: &str = "AZMAIL_FORM";
 
-/// The widest a window is that is a phone's, px: the line the widgets draw (`Auto`'s).
-pub(crate) const PHONE_MAX_WIDTH: f32 = 600.0;
-
 /// The width of a To-Do bar beside the list on a desktop, px.
 pub(crate) const TODO_WIDTH: f32 = 252.0;
 
@@ -65,23 +62,20 @@ pub(crate) const fn touch_platform() -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
 }
 
-/// Whether a window `width` wide is built as a phone's: `Phone` always, `Desktop` never, `Auto`
-/// where the platform is a touch one and the window is narrower than [`PHONE_MAX_WIDTH`] (a
-/// desktop window narrowed stays a desktop's, a tablet at 600 dp and more is a desktop's).
+/// Whether the window being built is a phone's: `Phone` and `Desktop` as `AZMAIL_FORM` asked, and
+/// `Auto` by the engine's one rule (a touch platform or a window that simulates a phone, narrower
+/// than 600 dp), the rule every widget of the frame follows. Asked while the DOM is built: a
+/// resize across the line builds it again. An event handler asks [`phone_now`].
 #[must_use]
-pub(crate) fn is_phone(form: FormFactor, width: f32, touch: bool) -> bool {
-    match form {
-        FormFactor::Phone => true,
-        FormFactor::Desktop => false,
-        FormFactor::Auto => touch && width > 0.0 && width < PHONE_MAX_WIDTH,
-    }
+pub(crate) fn phone_of(form: FormFactor) -> bool {
+    form.resolved() == FormFactor::Phone
 }
 
-/// Whether the window is a phone's now (what an event handler asks: the width is the last
-/// layout's).
+/// Whether the window is a phone's now (what an event handler asks: the answer of the last
+/// layout).
 #[must_use]
-pub(crate) fn phone_now(s: &MailApp) -> bool {
-    is_phone(s.form, s.window_width, touch_platform())
+pub(crate) const fn phone_now(s: &MailApp) -> bool {
+    s.phone
 }
 
 /// The sidebar's state at the start: a phone starts with the drawer shut (the rail), a desktop as
@@ -115,6 +109,29 @@ pub(crate) const fn after_choice(state: SidebarState, phone: bool) -> SidebarSta
         (SidebarState::Expanded, true) => SidebarState::Rail,
         (other, _) => other,
     }
+}
+
+/// Settles the sidebar for the layout being built: decided anew at the first layout and whenever the
+/// window crosses between a phone's layout and a desktop's, so a drawer left open on a desktop does
+/// not push a phone's list off its screen, and a window that was widened has its sidebar as it was
+/// left (`nav_collapsed`). Inside one form the person's own choice stays. Returns whether it decided
+/// anew. `seen` is the form it last decided for, `None` before the first layout.
+pub(crate) fn follow_form(
+    seen: &mut Option<bool>,
+    sidebar: &mut SidebarState,
+    phone: bool,
+    nav_collapsed: bool,
+) -> bool {
+    if *seen == Some(phone) {
+        return false;
+    }
+    *seen = Some(phone);
+    *sidebar = if phone || nav_collapsed {
+        SidebarState::Rail
+    } else {
+        SidebarState::Expanded
+    };
+    true
 }
 
 /// The room the tab strip keeps at the window's edges for the OS's window controls the sidebar
@@ -164,7 +181,7 @@ pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Do
 fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let width = info.get_window_width();
     let insets = azul_appkit::ui::title_insets(info);
-    let phone = is_phone(s.form, width, touch_platform());
+    let phone = s.phone;
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
     // window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
@@ -227,7 +244,7 @@ fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: u
         left: insets.left,
         right: insets.right,
         width: width.max(1.0),
-        phone: is_phone(s.form, width, touch_platform()),
+        phone: s.phone,
         content_inset: 0.0,
     };
     let header = ui_main::ribbon(s, app, true, &strip);

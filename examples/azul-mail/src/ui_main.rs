@@ -186,9 +186,12 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
     let _mode = info.get_mode();
     azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
-    // The width the window is laid out in: what an event handler asks whether it is a phone's.
+    // Whether this window is a phone's (the engine's rule, asked while the DOM is built): what an
+    // event handler asks, and the form the sidebar's state follows.
     if let Some(mut s) = data.downcast_mut::<MailApp>() {
-        s.window_width = info.get_window_width();
+        let s = &mut *s;
+        s.phone = ui_frame::phone_of(s.form);
+        ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, s.nav_collapsed);
     }
     let Some(guard) = data.downcast_ref::<MailApp>() else {
         return Dom::create_body();
