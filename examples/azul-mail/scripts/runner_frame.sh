@@ -38,8 +38,9 @@ bin=$PWD/target/debug/AzMail
 export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 
-# 1. the scenario files: <file>:<form>:<window size>
-for scenario in e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860; do
+# 1. the scenario files: <file>:<form>:<window size>; AZMAIL_SCENARIOS names others (space separated) and skips the harness
+scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860}"
+for scenario in $scenarios; do
   IFS=: read -r path form size <<< "$scenario"
   file=$(basename "$path")
   # the long mailbox: 2000 synthetic messages (a test build only), the others have the sample's four
@@ -57,8 +58,8 @@ done
 # the harness runs the sample's four messages: the long mailbox must not stay set for it
 unset AZMAIL_SAMPLE_MESSAGES
 
-# 2. the harness
-for form in desktop phone; do
+# 2. the harness (not when AZMAIL_SCENARIOS asks for other scenario files only)
+for form in $([ -z "${AZMAIL_SCENARIOS:-}" ] && echo desktop phone); do
   python3 scripts/azmail_e2e.py --bin "$bin" --phase frame --form "$form" --keep-logs --timeout 240 \
     > "$out/frame-$form.log" 2>&1
   code=$?
