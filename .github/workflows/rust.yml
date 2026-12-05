@@ -77,6 +77,15 @@ env:
   KOTLIN_VERSION: "2.3.21"
   # Prefix for cache keys. When cache_bust is true, run_id forces a clean rebuild.
   CACHE_BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}
+  # Every build here starts cold. The 10 GB cache limit of the repository evicts a target directory
+  # before the next run restores it. Incremental compilation then only adds work: 29 percent in a cold
+  # dev test build. Cargo 1.99 and later turn it off in CI by themselves. Cargo 1.91 does not.
+  CARGO_INCREMENTAL: "0"
+  # Dev and test builds keep line tables, so a backtrace still names file and line. The debug info
+  # of variables cost 16 percent of a cold test build, and nothing in CI reads it.
+  # Release builds keep the setting of Cargo.toml.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
   # Run mode `demos`: the apps of scripts/demo_apps.toml built for every platform against ONE prebuilt libazul
