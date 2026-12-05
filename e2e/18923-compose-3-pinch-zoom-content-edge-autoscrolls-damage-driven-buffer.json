@@ -2,7 +2,7 @@
   "_source_hash": "958de8612c262968",
   "_source": "[compose/3] in one timeline, pinch-zoom the content, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "pinch_thumb_drag_autoscroll_damage_identical_scroller_958de861",
-  "description": "Pinch-zoom the content, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Pinch-zoom the content, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -276,6 +276,5 @@
       "vs": "f2",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

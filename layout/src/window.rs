@@ -26244,6 +26244,27 @@ impl LayoutWindow {
         self.perform_pending_reveal(false)
     }
 
+    /// The reveal that `SystemChange::ScrollSelectionIntoView` asks for: the selection of the
+    /// local user when it is a range, else the caret, shown now. The one body the shells and
+    /// the headless runner apply. `false` when no node has the focus: a selection over static
+    /// text moves no view.
+    pub fn reveal_selection_for_input(&mut self) -> bool {
+        use crate::managers::scroll_state::RevealRequest;
+        if self.focus_manager.focused_node.is_none() {
+            return false;
+        }
+        let has_range = self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
+            mc.local_selections()
+                .any(|s| matches!(s.selection, Selection::Range(_)))
+        });
+        self.reveal_for_input(if has_range {
+            RevealRequest::Selection
+        } else {
+            RevealRequest::Caret
+        });
+        true
+    }
+
     /// Ask for the editing session to be revealed - its selection when the
     /// primary selection is a range, else its caret. For the input sites
     /// that change the LOCAL caret (a click, a caret or selection op, a
