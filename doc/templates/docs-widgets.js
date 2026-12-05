@@ -1,4 +1,4 @@
-/* The widgets page: the style toggle, the filter, and the code of every card.
+/* The widgets page: the style toggle and the code of every card.
    The language is the global one of the site (AzulLangPicker, localStorage "azul-lang"). */
 (function () {
   'use strict';
@@ -35,21 +35,7 @@
     b.addEventListener('click', function () { setStyle(b.getAttribute('data-style'), true); });
   });
 
-  /* ---- the filter ---- */
   var cards = Array.prototype.slice.call(root.querySelectorAll('.wg-card'));
-  var filter = document.getElementById('wg-filter');
-  var count = document.getElementById('wg-count');
-  function applyFilter() {
-    var q = (filter.value || '').trim().toLowerCase();
-    var shown = 0;
-    cards.forEach(function (c) {
-      var hit = !q || c.getAttribute('data-name').toLowerCase().indexOf(q) !== -1;
-      c.hidden = !hit;
-      if (hit) shown += 1;
-    });
-    count.textContent = shown + (shown === 1 ? ' widget' : ' widgets');
-  }
-  if (filter) filter.addEventListener('input', applyFilter);
 
   /* ---- the code ---- */
   function normalize(id) {

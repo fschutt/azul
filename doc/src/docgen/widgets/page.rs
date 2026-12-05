@@ -198,7 +198,6 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
     for c in cards {
         body.push_str(&card_html(c, version));
     }
-    let n = cards.len();
     let css = crate::live_templates::get(
         "docs-widgets.css",
         include_str!("../../../templates/docs-widgets.css"),
@@ -215,15 +214,11 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
     </section>
     <section class="docs-body">
       <div class="container">
-        <div class="wg-toolbar" role="group" aria-label="Page options">
-          <span class="wg-label" id="wg-style-label">Style</span>
-          <div class="wg-style" role="group" aria-labelledby="wg-style-label">
+        <div class="wg-toolbar">
+          <div class="wg-style" role="group" aria-label="Style">
             <button type="button" data-style="flora" aria-pressed="true">Flora</button>
             <button type="button" data-style="flat" aria-pressed="false">Flat</button>
           </div>
-          <label for="wg-filter">Filter</label>
-          <input id="wg-filter" type="search" placeholder="Name of a widget" autocomplete="off">
-          <span id="wg-count" role="status">{n} widgets</span>
         </div>
         <div class="wg-grid" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}        </div>

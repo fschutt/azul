@@ -2,7 +2,7 @@
    the page follows the light and dark switch of the site without a rule of its own. */
 
 
-/* ---- toolbar: style toggle, filter, count ---- */
+/* ---- toolbar: the style toggle ---- */
 .wg-toolbar {
     position: sticky;
     top: calc(var(--fl-nav-h, 64px) + 8px);
@@ -16,11 +16,6 @@
     background: var(--fl-sur);
     border: 1px solid var(--fl-bd);
     border-radius: var(--fl-r);
-}
-.wg-toolbar label,
-.wg-toolbar .wg-label {
-    font-size: 14px;
-    color: var(--fl-ink);
 }
 .wg-style {
     display: inline-flex;
@@ -45,20 +40,7 @@
     background: var(--fl-acc);
     color: var(--fl-on-acc);
 }
-#wg-filter {
-    font: inherit;
-    font-size: 14px;
-    padding: 6px 10px;
-    min-width: 12em;
-    color: var(--fl-ink);
-    background: var(--fl-fld, var(--fl-sur));
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r);
-}
-#wg-count { font-size: 14px; color: var(--fl-ink); margin-left: auto; }
-
 .wg-toolbar button:focus-visible,
-#wg-filter:focus-visible,
 .wg-card a:focus-visible,
 .wg-tabs button:focus-visible,
 .wg-copy:focus-visible,
@@ -192,7 +174,6 @@
 
 @media (max-width: 640px) {
     .wg-toolbar { position: static; }
-    #wg-count { margin-left: 0; }
     .wg-grid { grid-template-columns: minmax(0, 1fr); }
     .wg-card { padding: 14px 12px; }
 }
