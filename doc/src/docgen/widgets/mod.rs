@@ -136,6 +136,24 @@ fn build_widget(
     let snippets = serde_json::to_string(&serde_json::Value::Object(code))
         .map_err(|e| format!("snippets: {e}"))?;
 
+    // A widget that reads a camera, a microphone, the screen, a video or the network is never
+    // built into a picture: the page prints its code and starts nothing.
+    if let Some(reason) = &widget.live {
+        return Ok(Built {
+            card: page::Card {
+                class: widget.class.clone(),
+                summary: widget.summary.clone(),
+                xml: widget.documented_xml(),
+                fields: widget.fields.len(),
+                shots: Vec::new(),
+                gap: None,
+                blank: Some(reason.clone()),
+            },
+            snippets,
+            images: Vec::new(),
+        });
+    }
+
     let stem = catalog::file_stem(&widget.class);
     let mut images = Vec::new();
     let mut shots = Vec::new();

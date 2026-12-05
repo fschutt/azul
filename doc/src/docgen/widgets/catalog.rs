@@ -34,6 +34,10 @@ use crate::api::{ClassData, FunctionData, VersionData};
 /// The name of the component library the widgets live in (`<widgets:button/>`).
 pub const LIBRARY: &str = "widgets";
 
+// `VALUE_MODULES`, `VALUE_CLASSES` and `is_value_class`: the structs the page builds from XML.
+// `doc/build.rs` includes the same file, so the evaluator and the catalog agree.
+include!("value_classes.rs");
+
 /// How a field is written in the XML and which value it takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldType {
@@ -48,6 +52,8 @@ pub enum FieldType {
         name: String,
         variants: Vec<String>,
     },
+    /// A text that may be left out: an `OptionString`.
+    OptionText,
     /// Texts separated by `|`.
     TextList,
     /// Numbers separated by `|`.
@@ -74,7 +80,10 @@ impl FieldType {
         match ty {
             "String" => Some(Self::Text),
             "bool" => Some(Self::Bool),
-            "u32" | "u64" | "usize" | "i32" | "i64" => Some(Self::Int(ty.to_string())),
+            "u8" | "u16" | "u32" | "u64" | "usize" | "i32" | "i64" => {
+                Some(Self::Int(ty.to_string()))
+            }
+            "OptionString" => Some(Self::OptionText),
             "f32" | "f64" => Some(Self::Float(ty.to_string())),
             "StringVec" => Some(Self::TextList),
             "F32Vec" => Some(Self::FloatList),
@@ -97,11 +106,11 @@ impl FieldType {
                     .functions
                     .as_ref()
                     .is_some_and(|f| f.contains_key("dom"));
-                (module == "widgets" && !is_widget && item_class_ok(other, version)).then(|| {
-                    Self::Struct {
+                (is_value_class(module, other) && !is_widget && item_class_ok(other, version)).then(
+                    || Self::Struct {
                         class: other.to_string(),
-                    }
-                })
+                    },
+                )
             }
         }
     }
@@ -120,6 +129,7 @@ impl FieldType {
     pub fn word(&self) -> String {
         match self {
             Self::Text => "text".to_string(),
+            Self::OptionText => "text, optional".to_string(),
             Self::Bool => "bool".to_string(),
             Self::Int(_) => "integer".to_string(),
             Self::Float(_) => "number".to_string(),
@@ -137,9 +147,14 @@ impl FieldType {
     fn component_type(&self) -> ComponentFieldType {
         match self {
             Self::Text => ComponentFieldType::String,
+            Self::OptionText => ComponentFieldType::OptionType(ComponentFieldTypeBox::new(
+                ComponentFieldType::String,
+            )),
             Self::Bool => ComponentFieldType::Bool,
+            // The component model has no integer narrower than 32 bits: `u8` and `u16` are
+            // written as `u32` (the literal is spelled the same).
             Self::Int(t) => match t.as_str() {
-                "u32" => ComponentFieldType::U32,
+                "u8" | "u16" | "u32" => ComponentFieldType::U32,
                 "u64" => ComponentFieldType::U64,
                 "usize" => ComponentFieldType::Usize,
                 "i32" => ComponentFieldType::I32,
@@ -172,7 +187,7 @@ impl FieldType {
         match self {
             Self::Bool => ComponentDefaultValue::Bool(number == "true"),
             Self::Int(t) => match t.as_str() {
-                "u32" => number
+                "u8" | "u16" | "u32" => number
                     .parse()
                     .map_or(ComponentDefaultValue::None, ComponentDefaultValue::U32),
                 "u64" => number
@@ -194,9 +209,12 @@ impl FieldType {
             Self::Float(_) => number
                 .parse()
                 .map_or(ComponentDefaultValue::None, ComponentDefaultValue::F32),
-            Self::Text | Self::Enum { .. } | Self::TextList | Self::FloatList | Self::Color => {
-                ComponentDefaultValue::String(AzString::from(text))
-            }
+            Self::Text
+            | Self::OptionText
+            | Self::Enum { .. }
+            | Self::TextList
+            | Self::FloatList
+            | Self::Color => ComponentDefaultValue::String(AzString::from(text)),
             Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
                 ComponentDefaultValue::None
             }
@@ -207,7 +225,7 @@ impl FieldType {
     fn check(&self, text: &str) -> Result<(), String> {
         let t = text.trim();
         match self {
-            Self::Text | Self::TextList => Ok(()),
+            Self::Text | Self::OptionText | Self::TextList => Ok(()),
             Self::FloatList => t
                 .split('|')
                 .filter(|p| !p.trim().is_empty())
@@ -222,6 +240,8 @@ impl FieldType {
             Self::Bool => Err(format!("`{text}` is not true or false")),
             Self::Int(ty) => {
                 let parsed: Result<(), String> = match ty.as_str() {
+                    "u8" => t.parse::<u8>().map(drop).map_err(|e| e.to_string()),
+                    "u16" => t.parse::<u16>().map(drop).map_err(|e| e.to_string()),
                     "u32" => t.parse::<u32>().map(drop).map_err(|e| e.to_string()),
                     "u64" => t.parse::<u64>().map(drop).map_err(|e| e.to_string()),
                     "usize" => t.parse::<usize>().map(drop).map_err(|e| e.to_string()),
@@ -248,6 +268,7 @@ impl FieldType {
         let t = text.trim();
         Ok(match self {
             Self::Text => Value::Text(text.to_string()),
+            Self::OptionText => Value::Some(Box::new(Value::Text(text.to_string()))),
             Self::Bool => Value::Bool(t == "true"),
             Self::Int(_) => Value::Int(t.parse::<i128>().map_err(|e| e.to_string())?),
             Self::Float(_) => Value::Float(t.parse::<f64>().map_err(|e| e.to_string())?),
@@ -397,6 +418,8 @@ pub struct Widget {
     pub gap: Option<String>,
     /// `Some(reason)`: the widget draws nothing in the page, so the card has no picture.
     pub blank: Option<String>,
+    /// `Some(reason)`: the widget reads live input, so the page makes no picture of it.
+    pub live: Option<String>,
     pub stage: (u32, u32),
     /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
@@ -755,6 +778,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
         omits: Vec::new(),
         gap: None,
         blank: None,
+        live: None,
         stage: (0, 0),
         code_only,
     })
@@ -793,6 +817,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             omits: Vec::new(),
             gap: Some(reason.clone()),
             blank: None,
+            live: None,
             stage: (0, 0),
             code_only: 0,
         });
@@ -975,6 +1000,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         omits: def.omits.clone(),
         gap: None,
         blank: def.blank.clone(),
+        live: def.live.clone(),
         stage: def.stage,
         code_only,
     })
@@ -1358,7 +1384,7 @@ fn decode_debug(ty: &FieldType, raw: &str) -> Option<Option<String>> {
         .and_then(|r| r.strip_suffix(')'))
         .unwrap_or(raw);
     let text = match ty {
-        FieldType::Text => unquote(inner),
+        FieldType::Text | FieldType::OptionText => unquote(inner),
         FieldType::Bool => matches!(inner, "true" | "false").then(|| inner.to_string()),
         FieldType::Int(_) => inner.parse::<i128>().ok().map(|n| n.to_string()),
         FieldType::Float(_) => inner.parse::<f64>().ok().map(|n| n.to_string()),

@@ -20,6 +20,9 @@ use std::{
 
 use serde_json::Value as Json;
 
+// `VALUE_MODULES`, `VALUE_CLASSES` and `is_value_class`: the classes the page builds from XML.
+include!("src/docgen/widgets/value_classes.rs");
+
 /// Argument words that cannot be a local variable name.
 const KEYWORDS: &[&str] = &[
     "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for",
@@ -38,6 +41,8 @@ enum Kind {
     Int(String),
     /// A float of this Rust type.
     Float(String),
+    /// An `OptionString`: a text or none.
+    OptionText,
     /// An enum without payload, by api.json name.
     Enum(String),
     TextList,
@@ -56,6 +61,7 @@ enum Kind {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../api.json");
+    println!("cargo:rerun-if-changed=src/docgen/widgets/value_classes.rs");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let text = fs::read_to_string(manifest.join("..").join("api.json")).expect("read api.json");
     let root: Json = serde_json::from_str(&text).expect("parse api.json");
@@ -280,7 +286,8 @@ fn vec_element(class: &Json) -> Option<String> {
 }
 
 /// `true` for a struct the evaluator builds with a constructor: `Dom`, `ColorU` and the structs
-/// of the `widgets` module that are no enum, no vec and no callback wrapper.
+/// of the modules in `VALUE_MODULES` (and the classes of `VALUE_CLASSES`) that are no enum, no
+/// vec and no callback wrapper.
 fn is_item(name: &str, ctx: &Ctx<'_>) -> bool {
     if name == "Dom" || name == "ColorU" {
         return true;
@@ -288,7 +295,9 @@ fn is_item(name: &str, ctx: &Ctx<'_>) -> bool {
     let Some(class) = ctx.types.get(name) else {
         return false;
     };
-    ctx.modules.get(name) == Some(&"widgets")
+    ctx.modules
+        .get(name)
+        .is_some_and(|module| is_value_class(module, name))
         && class.json["enum_fields"].is_null()
         && class.json["struct_fields"].is_array()
         && class.json["callback_typedef"].is_null()
@@ -305,6 +314,7 @@ fn kind_of(ty: &str, ctx: &Ctx<'_>) -> Option<Kind> {
             Kind::Int(ty.to_string())
         }
         "f32" | "f64" => Kind::Float(ty.to_string()),
+        "OptionString" => Kind::OptionText,
         "StringVec" => Kind::TextList,
         "F32Vec" => Kind::FloatList,
         "Dom" => Kind::Dom,
@@ -443,6 +453,7 @@ fn arm(
             Kind::Bool => "__a.bool()?".to_string(),
             Kind::Int(t) => format!("__a.int::<{t}>()?"),
             Kind::Float(t) => format!("__a.float::<{t}>()?"),
+            Kind::OptionText => "__a.option_text()?".to_string(),
             Kind::TextList => "__a.text_list()?".to_string(),
             Kind::FloatList => "__a.float_list()?".to_string(),
             Kind::Dom => "__a.dom()?".to_string(),

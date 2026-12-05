@@ -1,3 +1,9 @@
-<widget class="WizardSummaryPage">
-  <gap reason="Its constructor takes a StringPairVec, which the XML cannot give yet."/>
+<widget class="WizardSummaryPage" stage="480x0">
+  <field name="rows">
+    <widgets:string-pair key="Folder" value="C:/Program Files/AzOffice"/>
+    <widgets:string-pair key="Components" value="Program files, AzWriter, AzSheets"/>
+    <widgets:string-pair key="Space required" value="259 MB"/>
+  </field>
+  <field name="intro" value="Setup is ready to install AzOffice."/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

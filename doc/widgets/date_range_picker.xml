@@ -1,3 +1,11 @@
-<widget class="DateRangePicker">
-  <gap reason="Its constructor takes a DatePickerState, a type without a constructor in the API."/>
+<widget class="DateRangePicker" stage="640x0">
+  <field name="view">
+    <widgets:date-range-picker-view year="2026" month="12"/>
+  </field>
+  <field name="today">
+    <widgets:date-picker-state year="2026" month="12" day="5"/>
+  </field>
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="week_start"/>
 </widget>
