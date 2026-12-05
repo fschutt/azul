@@ -1882,9 +1882,9 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
             classes.push(Class(AzString::from_const_str(ITEM_FOCUSED_CLASS)));
         }
         let name = if item.name.as_str().is_empty() {
-            item.label.clone()
+            item.label
         } else {
-            item.name.clone()
+            item.name
         };
         // `<grid id>-<index>`: what an app or a script finds the item by
         // (the item's index, wherever it sits in view).

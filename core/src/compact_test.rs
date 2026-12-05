@@ -738,7 +738,7 @@ mod autotest_generated {
         let others = !(DISPLAY_MASK << DISPLAY_SHIFT);
         assert_eq!(
             s.tier1 & others,
-            u64::MAX & others,
+            others,
             "neighbouring tier-1 fields were clobbered"
         );
     }

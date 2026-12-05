@@ -880,7 +880,7 @@ pub mod mock {
     fn http_allowed_in(s: &mut MockState, url: &str) -> bool {
         let launched = s.launch.allow_http.as_deref();
         s.http_allowed
-            .get_or_insert_with(|| launched.map(parse_http_allowed).unwrap_or_default())
+            .get_or_insert_with(|| launched.map_or_default(parse_http_allowed))
             .iter()
             .any(|pattern| url_matches(pattern, url))
     }

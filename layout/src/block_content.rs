@@ -486,13 +486,11 @@ impl ScopeText {
         // The innermost: nested blocks come in document order.
         let nested = self
             .blocks
-            .iter()
-            .filter(|entry| {
+            .iter().rfind(|entry| {
                 entry.nested
                     && entry.start.0 < at.0
                     && at.0 < entry.start.0 + entry.hi.saturating_sub(entry.lo)
-            })
-            .next_back();
+            });
         let entry = if let Some(entry) = nested { entry } else {
             let mut read = self.blocks.iter().filter(|entry| !entry.nested);
             let mut chosen = read.next()?;

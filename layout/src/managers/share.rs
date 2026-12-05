@@ -80,7 +80,7 @@ pub fn sanitize_display_name(name: &str, max_bytes: usize) -> String {
 ///
 /// These are controls, the reserved punctuation of the strictest file systems and the invisible characters that change how a name
 /// reads (the right-to-left override of "photo\u{202e}gpj.exe").
-fn is_unsafe_in_a_name(c: char) -> bool {
+const fn is_unsafe_in_a_name(c: char) -> bool {
     c.is_control()
         || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')

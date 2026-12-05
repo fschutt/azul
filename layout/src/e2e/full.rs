@@ -66,7 +66,7 @@ fn shown_texts(
     layout_window
         .layout_results
         .get(&dom_id)
-        .map(|result| {
+        .map_or_default(|result| {
             crate::overlay::ResolvedContent {
                 overlay: Some(&layout_window.content_overlay),
                 styled_dom: &result.styled_dom,
@@ -75,7 +75,6 @@ fn shown_texts(
             }
             .displayed_texts()
         })
-        .unwrap_or_default()
 }
 
 /// Wall-clock `wall_clock_now()` for the E2E runner's own bookkeeping
@@ -295,7 +294,7 @@ impl DebugHub {
     /// The registered windows, `(slot, window id)` in registration order.
     #[must_use]
     pub fn registered_windows(&self) -> Vec<(u64, String)> {
-        self.windows.lock().map(|w| w.clone()).unwrap_or_default()
+        self.windows.lock().map_or_default(|w| w.clone())
     }
 
     /// Hands `request` to the window registered under `slot` (its timer serves it at its next
@@ -313,8 +312,7 @@ impl DebugHub {
             .lock()
             .ok()
             .and_then(|mut forwarded| forwarded.remove(&slot))
-            .map(Vec::from)
-            .unwrap_or_default()
+            .map_or_default(Vec::from)
     }
 
     /// The id the next request is given.
@@ -344,7 +342,7 @@ impl DebugHub {
         self.wake.store(true, Ordering::Release);
         self.wake_generation.fetch_add(1, Ordering::AcqRel);
         let wakers: Vec<Arc<dyn Fn() + Send + Sync>> =
-            self.wakers.lock().map(|w| w.clone()).unwrap_or_default();
+            self.wakers.lock().map_or_default(|w| w.clone());
         for wake in wakers {
             wake();
         }
@@ -1230,9 +1228,9 @@ pub enum StructuredFieldType {
     #[serde(rename = "ref_any")]
     RefAny { type_hint: String },
     #[serde(rename = "option")]
-    OptionType { inner: Box<StructuredFieldType> },
+    OptionType { inner: Box<Self> },
     #[serde(rename = "vec")]
-    VecType { inner: Box<StructuredFieldType> },
+    VecType { inner: Box<Self> },
     #[serde(rename = "struct_ref")]
     StructRef { name: String },
     #[serde(rename = "enum_ref")]
@@ -1904,7 +1902,7 @@ pub struct DomNodeJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<DomNodeJson>,
+    pub children: Vec<Self>,
 }
 
 /// Hierarchy info for a single node
@@ -15463,8 +15461,7 @@ pub fn e2e_set_presented_frame(
     let mut kept = scratch
         .presented_frame
         .take()
-        .map(|(_, _, data)| data)
-        .unwrap_or_default();
+        .map_or_default(|(_, _, data)| data);
     kept.clear();
     kept.extend_from_slice(pixmap.data());
     scratch.presented_frame = Some((pixmap.width(), pixmap.height(), kept));
@@ -19683,8 +19680,7 @@ fn serve_debug_event(
             let system = window
                 .system_style
                 .as_deref()
-                .map(|style| style.language.clone())
-                .unwrap_or_default();
+                .map_or_default(|style| style.language.clone());
             let active = window.active_language();
             let app_choice = window
                 .locale_override
@@ -21863,7 +21859,7 @@ fn serve_debug_event(
 
                     nodes.push(HierarchyNodeInfo {
                         index: i,
-                        node_type: node_type.clone(),
+                        node_type: node_type,
                         tag,
                         id: id_attr,
                         classes,

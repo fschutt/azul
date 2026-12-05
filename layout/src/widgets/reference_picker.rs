@@ -545,8 +545,7 @@ pub(crate) fn field_text(
     }
     selected
         .and_then(|id| items.iter().find(|i| i.id == id))
-        .map(|i| String::from(i.label.as_str()))
-        .unwrap_or_default()
+        .map_or_default(|i| String::from(i.label.as_str()))
 }
 
 // ==== the DOM: a combobox over the listed records ====

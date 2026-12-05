@@ -221,8 +221,7 @@ pub(crate) const fn memory_face(
 pub(crate) fn cmap_coverage(bytes: &[u8]) -> Vec<UnicodeRange> {
     rust_fontconfig::FcParseFontPatterns(bytes)
         .and_then(|faces| faces.into_iter().next())
-        .map(|pattern| pattern.unicode_ranges)
-        .unwrap_or_default()
+        .map_or_default(|pattern| pattern.unicode_ranges)
 }
 
 /// The font GC's grace pool: faces evicted from `parsed_fonts` wait here for

@@ -931,7 +931,7 @@ mod tests {
         for (w, h) in [(1, 1), (2, 2), (7, 5), (30, 30)] {
             let out = resample_rgba(&src, w, h);
             assert_eq!(out.len(), w as usize * h as usize * 4);
-            for chunk in out.chunks_exact(4) {
+            for chunk in out.as_chunks::<4>().0 {
                 assert_eq!(chunk, px, "solid colour changed at {w}x{h}");
             }
         }
@@ -945,7 +945,7 @@ mod tests {
         let bytes = [0, 0, 0, 255, 100, 100, 100, 255];
         let src = rgba(&bytes, 2, 1);
         let out = resample_rgba(&src, 5, 1);
-        let reds: Vec<u8> = out.chunks_exact(4).map(|c| c[0]).collect();
+        let reds: Vec<u8> = out.as_chunks::<4>().0.iter().map(|c| c[0]).collect();
         assert!(
             reds[0] < reds[2] && reds[2] < reds[4],
             "not monotone: {reds:?}"

@@ -1667,7 +1667,7 @@ pub(crate) fn resolve_icon_pills(
         .collect();
     #[allow(clippy::cast_precision_loss)] // a few px
     let (gap, lead) = (TOUCH_GAP as f32, TOUCH_LEAD as f32);
-    let mut lanes = band.map(strip::StatusBarBand::lane_spans).unwrap_or_default();
+    let mut lanes = band.map_or_default(strip::StatusBarBand::lane_spans);
     // the room the window's chevron takes at the first lane's left end (a plain row has its own lead)
     if reserved_left.is_finite() && reserved_left > 0.0 {
         if let Some(first) = lanes.first_mut() {
@@ -2299,7 +2299,7 @@ impl StripScrollData {
     ) -> Self {
         #[allow(clippy::cast_precision_loss)] // a few px
         let (lead_px, gap_px) = (TOUCH_LEAD as f32, TOUCH_GAP as f32);
-        let lanes = band.map(crate::widgets::tab_strip::StatusBarBand::lane_spans).unwrap_or_default();
+        let lanes = band.map_or_default(crate::widgets::tab_strip::StatusBarBand::lane_spans);
         let width = band.map_or(0.0, |b| b.width);
         Self {
             lead: lanes.first().map_or(0.0, |lane| lane.0) + lead_px,
@@ -3207,7 +3207,7 @@ extern "C" fn on_flip_touch_move(mut data: RefAny, mut info: CallbackInfo) -> Up
             return Update::DoNothing;
         };
         gesture.moved(x, y, t, &|i| {
-            names.get(i).map(|name| name.as_str().to_string()).unwrap_or_default()
+            names.get(i).map_or_default(|name| name.as_str().to_string())
         })
     };
     apply_flip_outcome(&mut data, &mut info, panel, outcome)

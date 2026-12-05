@@ -1429,11 +1429,10 @@ mod autotest_generated {
                                 want_delay = Some(*v);
                             }
                         }
-                        CssProperty::ScrollbarFadeDuration(CssPropertyValue::Exact(v)) => {
-                            if want_dur.is_none() {
+                        CssProperty::ScrollbarFadeDuration(CssPropertyValue::Exact(v))
+                            if want_dur.is_none() => {
                                 want_dur = Some(*v);
                             }
-                        }
                         _ => {}
                     }
                 }

@@ -68,7 +68,7 @@ fn inked_rows(overflow: &str) -> Vec<usize> {
         .chunks_exact(width * 4)
         .enumerate()
         .filter(|(_, row)| {
-            row.chunks_exact(4)
+            row.as_chunks::<4>().0.iter()
                 .any(|p| p[0] < 128 && p[1] < 128 && p[2] < 128)
         })
         .map(|(y, _)| y)

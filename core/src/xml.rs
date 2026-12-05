@@ -158,7 +158,7 @@ const DEFAULT_ARGS: [&str; 8] = [
 
 /// Opaque void type for FFI pointers. Uses a custom definition instead of
 /// `core::ffi::c_void` for `#[repr(C)]` compatibility in the generated API.
-#[allow(non_camel_case_types)]
+#[allow(non_camel_case_types, clippy::empty_enums)] // an empty enum is the opaque pointee of an FFI pointer
 #[derive(Debug, Copy, Clone)]
 pub enum c_void {}
 

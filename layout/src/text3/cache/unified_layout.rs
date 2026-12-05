@@ -865,7 +865,7 @@ impl UnifiedLayout {
     /// Trailing edge of the last stop (the document end).
     #[doc(hidden)] // pub for the dense movement twins (stops-only logic)
     #[must_use]
-    pub fn cursor_from_grapheme_offset(stops: &[GraphemeClusterId], offset: usize) -> TextCursor {
+    pub const fn cursor_from_grapheme_offset(stops: &[GraphemeClusterId], offset: usize) -> TextCursor {
         let n = stops.len();
         if offset >= n {
             TextCursor {

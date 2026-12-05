@@ -313,7 +313,7 @@ impl Blender {
             // Every mode leaves the backdrop as it is at opacity 0.
             return;
         }
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()) {
             self.blend(d, [s[0], s[1], s[2], s[3]]);
         }
     }
@@ -592,10 +592,10 @@ mod tests {
                 let mut fast = backdrop.clone();
                 blend_premultiplied(&mut fast, &layer, opacity, mode);
                 let mut slow = backdrop.clone();
-                for (d, s) in slow.chunks_exact_mut(4).zip(layer.chunks_exact(4)) {
+                for (d, s) in slow.as_chunks_mut::<4>().0.iter_mut().zip(layer.as_chunks::<4>().0.iter()) {
                     blend_pixel(d, [s[0], s[1], s[2], s[3]], op, mode);
                 }
-                for (i, (f, w)) in fast.chunks_exact(4).zip(slow.chunks_exact(4)).enumerate() {
+                for (i, (f, w)) in fast.as_chunks::<4>().0.iter().zip(slow.as_chunks::<4>().0.iter()).enumerate() {
                     assert_eq!(
                         f,
                         w,
