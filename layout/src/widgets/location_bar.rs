@@ -906,7 +906,7 @@ fn build(bar: LocationBar) -> Dom {
         for detail in limited_details(details.into_library_owned_vec()) {
             let PreviewDetail { content, label, icon } = detail;
             row.push(
-                help_button(&label, icon.as_str(), content, TransientAnchor::Bottom, theme)
+                help_button(&label, icon.as_str(), content, TransientAnchor::Bottom, theme, phone)
                     .with_ids_and_classes(classes(&[LOCATION_DETAIL_CLASS])),
             );
         }
