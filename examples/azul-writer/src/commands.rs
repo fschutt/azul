@@ -186,19 +186,24 @@ fn import_filter() -> OptionFileTypeList {
 
 /// A Markdown or Word file's bytes as a document (`.docx` by name, else
 /// UTF-8 Markdown).
-pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<azul::widgets::RichTextDoc, String> {
+///
+/// # Errors
+/// The sentence the person reads (a Word file that is damaged, too big or no Word file).
+pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, String> {
     if name.to_ascii_lowercase().ends_with(".docx") {
         crate::docx::from_docx_bytes(bytes)
     } else {
-        Ok(azul::widgets::RichTextDoc::create_from_markdown(
-            String::from_utf8_lossy(bytes).into_owned(),
-        ))
+        Ok(crate::docx::Imported {
+            doc: azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(bytes).into_owned()),
+            pictures: Vec::new(),
+            lost: None,
+        })
     }
 }
 
 /// What the read of a file to import answered (`name`: the file's name,
 /// Word by its `.docx`): the document, or the sentence the user reads.
-pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<azul::widgets::RichTextDoc, String> {
+pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<crate::docx::Imported, String> {
     match result {
         Ok(Some(bytes)) => {
             import_bytes(name, &bytes).map_err(|e| {
@@ -230,11 +235,16 @@ pub fn finish_import(
     result: Result<Option<Vec<u8>>, String>,
 ) {
     match imported(name, result) {
-        Ok(doc) => {
+        Ok(imported) => {
             save_if_dirty(st, info, app);
+            let doc = imported.doc;
             if show_document(st, DocumentModel::from_doc(model::new_document_id(), doc, String::new())) {
                 save(st, info, app, storage::tag::SAVE);
                 st.notice = azul_appkit::l10n::t_args("azwriter-imported", &[("name", azul_appkit::l10n::Arg::from(name))]);
+                // "Imported X." and, when the file has more than the editor keeps, what it is
+                if let Some(lost) = imported.lost {
+                    st.notice = format!("{} {lost}", st.notice);
+                }
                 println!("AZWRITER_IMPORTED {name}");
             }
         }
@@ -402,13 +412,15 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
             st.screen = Screen::Editor;
             Update::RefreshDom
         }
-        Command::ExportPdf => export(st, info, &handle, true),
-        Command::ExportMarkdown => export(st, info, &handle, false),
+        Command::ExportPdf => export(st, info, &handle, Export::Pdf),
+        Command::ExportMarkdown => export(st, info, &handle, Export::Markdown),
+        Command::ExportWord => export(st, info, &handle, Export::Word),
+        Command::SaveCopyWord => save_copy_word(st, info, &handle),
         Command::ExportOf(index, kind) => {
             if matches!(switch_to(st, info, &handle, index), Update::DoNothing) {
                 return Update::DoNothing;
             }
-            export(st, info, &handle, kind == Export::Pdf)
+            export(st, info, &handle, kind)
         }
         Command::DeleteDocument => {
             if st.doc().is_none() {
@@ -482,21 +494,67 @@ fn rich_commands(
     Update::RefreshDom
 }
 
-/// Writes the shown document as PDF (`pdf`) or Markdown into the data
-/// tree's exports (`writer/exports/<title>.<ext>`), on a Thread.
-fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pdf: bool) -> Update {
+/// The shown document as a Word file. `Err` is the sentence the user reads.
+fn word_bytes(doc: &DocumentModel) -> Result<Vec<u8>, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let word = crate::office::to_office(doc.doc(), &doc.title(), now, &|_| None);
+    azoffice::docx::write(&word).map_err(|why| azul_appkit::l10n::t_args("azwriter-word-failed", &[("why", azul_appkit::l10n::Arg::from(why))]))
+}
+
+/// The MIME type of a Word document.
+const DOCX_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// The person answered the "Save a copy" dialog (a cancel says nothing).
+extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let Some(answer) = azul_appkit::share::copy_answer(result) else {
+        return Update::DoNothing;
+    };
+    let Some(mut st) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    st.notice = azul_appkit::share::copy_sentence(&answer);
+    Update::RefreshDom
+}
+
+/// File > Export > "Save a Word file...": the shown document as a Word file, where the person chooses.
+fn save_copy_word(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) -> Update {
     sync_doc(st, info);
     let Some(doc) = st.doc() else {
         return Update::DoNothing;
     };
-    let (key, bytes) = if pdf {
-        let Some(bytes) = pdf_bytes(doc, info) else {
-            st.notice = azul_appkit::l10n::t("azwriter-pdf-failed");
-            return Update::RefreshDom;
-        };
-        (storage::export_key(&doc.title(), "pdf"), bytes)
-    } else {
-        (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes())
+    match word_bytes(doc) {
+        Ok(bytes) => {
+            let name = format!("{}.docx", storage::safe_file_name(&doc.title()));
+            azul_appkit::share::save_copy(&name, DOCX_MIME, bytes, app.clone(), on_copy_saved);
+        }
+        Err(sentence) => st.notice = sentence,
+    }
+    Update::RefreshDom
+}
+
+/// Writes the shown document as PDF, Markdown or Word into the data
+/// tree's exports (`writer/exports/<title>.<ext>`), on a Thread.
+fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export) -> Update {
+    sync_doc(st, info);
+    let Some(doc) = st.doc() else {
+        return Update::DoNothing;
+    };
+    let (key, bytes) = match kind {
+        Export::Pdf => {
+            let Some(bytes) = pdf_bytes(doc, info) else {
+                st.notice = azul_appkit::l10n::t("azwriter-pdf-failed");
+                return Update::RefreshDom;
+            };
+            (storage::export_key(&doc.title(), "pdf"), bytes)
+        }
+        Export::Markdown => (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes()),
+        Export::Word => match word_bytes(doc) {
+            Ok(bytes) => (storage::export_key(&doc.title(), "docx"), bytes),
+            Err(sentence) => {
+                st.notice = sentence;
+                return Update::RefreshDom;
+            }
+        },
     };
     spawn(st, info, app, vec![FileJob::Put { key, bytes }], storage::tag::EXPORT);
     Update::RefreshDom
