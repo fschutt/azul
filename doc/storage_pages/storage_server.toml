@@ -1,0 +1,53 @@
+# The feature blocks of the Storage Server page: a name and one plain sentence each. The owner reads
+# every word. `status = "planned"` shows the label "Status: planned". A feature that AzCtl shows
+# today has no status. A picture is a crop of an AzCtl screen that was rendered with made-up data.
+# Keep out prices, security details, hardware numbers and internal names.
+
+[[feature]]
+name = "One image for every server"
+text = "Every server boots the same image for its processor type."
+image = { file = "images.webp", width = 675, height = 203, alt = "The Images page lists the versions of one server image, each with its state and its next step." }
+
+[[feature]]
+name = "Sell storage to your customers"
+text = "Sell storage to your own customers, up to what your disks hold."
+image = { file = "drives.webp", width = 677, height = 211, alt = "The Connections page counts active drives, signups and cancellations, and the devices in use." }
+
+[[feature]]
+name = "White label"
+text = "Offer the storage under your own name and domain."
+status = "planned"
+
+[[feature]]
+name = "Tape for cold data"
+text = "Cold data moves to tape by itself and comes back to disk when read."
+status = "planned"
+
+[[feature]]
+name = "Protection against UDP floods"
+text = "Servers drop flood traffic early, so real clients keep working."
+status = "planned"
+
+[[feature]]
+name = "The whole fleet in one app"
+text = "The Overview page lists every server with its state, role and release."
+image = { file = "overview.webp", width = 680, height = 255, alt = "The Overview page lists one open problem and three servers with their state, role and release." }
+
+[[feature]]
+name = "Every disk at a glance"
+text = "AzCtl draws every disk as a box, colored by its state."
+image = { file = "disks.webp", width = 625, height = 604, alt = "The Disks page draws each disk as a colored box, grouped by server." }
+
+[[feature]]
+name = "A copy at another provider"
+text = "Each cluster copies all stored data to a storage service at another provider."
+
+[[feature]]
+name = "Releases one server at a time"
+text = "A release reaches one test server first, then one server at a time."
+image = { file = "releases.webp", width = 630, height = 522, alt = "The Releases page shows the release each server runs, with buttons to roll out, halt, resume and roll back." }
+
+[[feature]]
+name = "Runbooks beside every page"
+text = "AzCtl comes with runbooks for daily work and for outages."
+image = { file = "runbooks.webp", width = 755, height = 219, alt = "The Runbooks page lists runbooks for daily work and for problems, each with a Start button." }
