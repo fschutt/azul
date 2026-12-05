@@ -176,7 +176,7 @@ extern "C" fn on_tool(mut data: RefAny, mut info: CallbackInfo, event: ToolbarEv
 /// command or an empty line.
 #[must_use]
 pub(crate) fn search_of(line: &str) -> String {
-    match mail_commands::classify(line) {
+    match mail_commands::parse(line) {
         Line::Search(text) => text.to_string(),
         Line::Empty | Line::Command { .. } => String::new(),
     }
@@ -209,14 +209,14 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputS
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
     let enter = matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter));
     let line = state.get_text().as_str().to_string();
-    let Line::Command { name, .. } = mail_commands::classify(&line) else {
+    let Line::Command { name, .. } = mail_commands::parse(&line) else {
         return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
     };
-    if !enter {
+    if !enter || name.is_empty() {
         return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
     }
     info.stop_propagation();
-    let Some(command) = mail_commands::find(name) else {
+    let Some((command, _arguments)) = mail_commands::resolve(name) else {
         let update = with_app(&mut data, |s, _| {
             s.notice = t_args("azmail-command-unknown", &[("name", Arg::from(name))]);
             Update::RefreshDom

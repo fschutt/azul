@@ -1,24 +1,27 @@
-//! The "/" commands of the phone's search line.
+//! The "/" commands of the search line.
 //!
 //! A line of the search field that starts with "/" names a command instead of searching the folder
-//! (`/reply`, `/archive`). No azul types here.
+//! (`/reply`, `/reply all`, `/archive`). No azul types here.
 //!
-//! This is the extension point. A command is one row of [`COMMANDS`]. A row has a name (what follows
-//! the "/"), a usage line and an [`Outcome`], what the window does for it. The line, the completion
-//! and the tests read the table only. A new command (`/move <folder>`, `/label <name>`) is one more
-//! row, and one more [`Outcome`] when the ribbon has no such command. The shape follows AzDrive's
-//! micro-actions (`azul-drive/src/micro_actions.rs`), so the two registries can become one.
+//! This is the extension point. A command is one row of [`COMMANDS`]: a name (what follows the "/",
+//! it may hold spaces), a hint for its argument and an [`Outcome`], what the window does for it.
+//! The line, the completion and the tests read the table only.
+//!
+//! The shape is the one of the kit's `command_line_rules` (`Line`, `parse`, `complete`, `resolve`).
+//! When the kit's module is on master, the rows become its `CommandSpec`s with the `Outcome` as the
+//! tag, and this file goes.
 
 use crate::ui_main::Action;
 
 /// What a line of the search field is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Line<'a> {
-    /// Nothing typed.
+    /// Nothing is typed.
     Empty,
-    /// A search of the folder: the text as typed.
+    /// Text to search the folder for.
     Search(&'a str),
-    /// A command: its name (without the "/") and the rest of the line, trimmed.
+    /// A command: what follows the "/" as typed, and its arguments once [`resolve`] has found the
+    /// name (here always empty).
     Command { name: &'a str, args: &'a str },
 }
 
@@ -32,57 +35,78 @@ pub(crate) enum Outcome {
 /// One "/" command.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Command {
-    /// What follows the "/": lower-case letters and dashes.
+    /// What follows the "/": lower-case words, a space between them.
     pub name: &'static str,
     /// What the command takes, as a help line shows it (`<folder>`); empty without.
-    #[allow(dead_code)] // read by the help line that comes with the spec of the "/" commands; the table is the one place that names it
-    pub usage: &'static str,
-    /// What the command does with its arguments.
+    #[allow(dead_code)] // read by the popup of the shared command bar; the table is the one place that names it
+    pub arg: &'static str,
+    /// What the command does.
     pub outcome: Outcome,
 }
 
 /// The commands the line knows, one row each; the names are all different (a test holds it).
 pub(crate) static COMMANDS: [Command; 10] = [
-    Command { name: "reply", usage: "", outcome: Outcome::Do(Action::Reply) },
-    Command { name: "reply-all", usage: "", outcome: Outcome::Do(Action::ReplyAll) },
-    Command { name: "forward", usage: "", outcome: Outcome::Do(Action::Forward) },
-    Command { name: "archive", usage: "", outcome: Outcome::Do(Action::Archive) },
-    Command { name: "junk", usage: "", outcome: Outcome::Do(Action::Junk) },
-    Command { name: "delete", usage: "", outcome: Outcome::Do(Action::Delete) },
-    Command { name: "new", usage: "", outcome: Outcome::Do(Action::NewMail) },
-    Command { name: "flag", usage: "", outcome: Outcome::Do(Action::ToggleFlag) },
-    Command { name: "read", usage: "", outcome: Outcome::Do(Action::ToggleRead) },
-    Command { name: "sync", usage: "", outcome: Outcome::Do(Action::SendReceive) },
+    Command { name: "reply", arg: "", outcome: Outcome::Do(Action::Reply) },
+    Command { name: "reply all", arg: "", outcome: Outcome::Do(Action::ReplyAll) },
+    Command { name: "forward", arg: "", outcome: Outcome::Do(Action::Forward) },
+    Command { name: "archive", arg: "", outcome: Outcome::Do(Action::Archive) },
+    Command { name: "junk", arg: "", outcome: Outcome::Do(Action::Junk) },
+    Command { name: "delete", arg: "", outcome: Outcome::Do(Action::Delete) },
+    Command { name: "new", arg: "", outcome: Outcome::Do(Action::NewMail) },
+    Command { name: "flag", arg: "", outcome: Outcome::Do(Action::ToggleFlag) },
+    Command { name: "read", arg: "", outcome: Outcome::Do(Action::ToggleRead) },
+    Command { name: "sync", arg: "", outcome: Outcome::Do(Action::SendReceive) },
 ];
 
-/// What `text` is: a command when it starts with "/" and a name, a search otherwise.
+/// What `text` is: a command when it starts with "/", a search otherwise.
 #[must_use]
-pub(crate) fn classify(text: &str) -> Line<'_> {
-    if text.trim().is_empty() {
+pub(crate) fn parse(text: &str) -> Line<'_> {
+    let text = text.trim();
+    if text.is_empty() {
         return Line::Empty;
     }
-    let Some(rest) = text.trim_start().strip_prefix('/') else {
-        return Line::Search(text);
-    };
-    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    Line::Command {
-        name,
-        args: args.trim(),
+    match text.strip_prefix('/') {
+        None => Line::Search(text),
+        Some(rest) => Line::Command {
+            name: rest.trim_start(),
+            args: "",
+        },
     }
 }
 
-/// The command of `name` (any case).
-#[must_use]
-pub(crate) fn find(name: &str) -> Option<&'static Command> {
-    COMMANDS.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+/// What follows `name` in `typed`, when `typed` starts with it (any case) and ends there or goes on
+/// after a space.
+fn after_name<'a>(typed: &'a str, name: &str) -> Option<&'a str> {
+    let head = typed.get(..name.len())?;
+    let rest = typed.get(name.len()..)?;
+    (head.eq_ignore_ascii_case(name) && rest.chars().next().is_none_or(char::is_whitespace)).then_some(rest)
 }
 
-/// The names that begin with `prefix` (any case), in the table's order: what Tab completes.
-#[allow(dead_code)] // Tab completion reads it once the spec of the "/" commands says where the line completes
+/// The commands whose name starts with `typed` (any case), in the table's order: what Tab
+/// completes. Nothing typed offers them all.
 #[must_use]
-pub(crate) fn complete(prefix: &str) -> Vec<&'static str> {
-    let prefix = prefix.to_ascii_lowercase();
-    COMMANDS.iter().map(|c| c.name).filter(|n| n.starts_with(&prefix)).collect()
+pub(crate) fn complete(typed: &str) -> Vec<&'static Command> {
+    let typed = typed.trim().to_ascii_lowercase();
+    COMMANDS.iter().filter(|c| c.name.starts_with(typed.as_str())).collect()
+}
+
+/// The command `typed` stands for, with the arguments left over. The longest name the text starts
+/// with wins (`reply all` over `reply`). Failing that, the only command whose name starts with what
+/// is typed.
+#[must_use]
+pub(crate) fn resolve(typed: &str) -> Option<(&'static Command, &str)> {
+    let typed = typed.trim();
+    let exact = COMMANDS
+        .iter()
+        .filter_map(|c| after_name(typed, c.name).map(|rest| (c, rest)))
+        .max_by_key(|(c, _)| c.name.len());
+    if let Some((command, rest)) = exact {
+        return Some((command, rest.trim()));
+    }
+    match complete(typed).as_slice() {
+        [only] if !typed.is_empty() => Some((only, "")),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
