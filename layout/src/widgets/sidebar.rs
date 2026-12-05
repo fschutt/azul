@@ -1738,6 +1738,17 @@ impl Ctx {
         }
     }
 
+    /// `px` of the wireframe's drawing, in the size it has on this form: the same on a desktop,
+    /// [`PHONE_SCALE`] times larger on a phone (a glyph, a text size, a gap; the touch floor of
+    /// 48 does not go through here).
+    fn u(&self, px: f32) -> f32 {
+        if self.phone {
+            (px * PHONE_SCALE).round()
+        } else {
+            px
+        }
+    }
+
     /// The width of the rail's column.
     const fn rail_w(&self) -> f32 {
         rail_width(self.phone)
@@ -1807,10 +1818,11 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let h = ctx.row_h();
     let depth = row.depth.min(MAX_DEPTH);
     #[allow(clippy::cast_precision_loss)] // at most 12 levels
-    let pad = 8.0 + depth as f32 * INDENT_PER_DEPTH;
+    let pad = ctx.u(8.0) + depth as f32 * ctx.u(INDENT_PER_DEPTH);
+    let gap = ctx.u(8.0);
     let mut css = format!(
-        "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
-         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px 8px 0px {pad}px; border-radius: 6px; \
+        "display: flex; flex-direction: row; align-items: center; gap: {gap}px; box-sizing: border-box; \
+         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px {gap}px 0px {pad}px; border-radius: 6px; \
          cursor: pointer; "
     );
     if row.selected {
@@ -1839,7 +1851,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // the triangle: a node of its own for a row with children, the room of one for a row without
     // (so the icons of a level line up)
     if row.has_children {
-        let tri = icon(if row.expanded { "expand_more" } else { "chevron_right" }, 16.0, "");
+        let tri = icon(if row.expanded { "expand_more" } else { "chevron_right" }, ctx.u(16.0), "");
         let tri = styled(tri, &format!("opacity: 0.7; width: 18px; min-height: {h}px; display: flex; \
              align-items: center; justify-content: center; margin-left: -4px;"))
         .with_ids_and_classes(classes(SIDEBAR_DISCLOSURE_CLASS, &[]))
@@ -1863,13 +1875,13 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
                 "check_box_outline_blank"
             };
             let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
-            children.push(icon(name, 18.0, &tint));
+            children.push(icon(name, ctx.u(18.0), &tint));
         }
     }
     if !row.icon.as_str().is_empty() {
         let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
         let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
-        children.push(icon(row.icon.as_str(), 18.0, &color));
+        children.push(icon(row.icon.as_str(), ctx.u(18.0), &color));
     }
     children.push(styled(
         widget_p_with_text(row.label.clone()),
@@ -1880,8 +1892,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
             styled(
                 widget_p_with_text(row.badge.clone()),
                 &format!(
-                    "flex-shrink: 0; margin: 0px; padding: 0px 7px; border-radius: 9px; font-size: 11px; \
-                     line-height: 16px; color: {}; background: rgba(127, 127, 127, 0.22);",
+                    "flex-shrink: 0; margin: 0px; padding: 0px {}px; border-radius: {}px; font-size: {}px; \
+                     line-height: {}px; color: {}; background: rgba(127, 127, 127, 0.22);",
+                    ctx.u(7.0),
+                    ctx.u(9.0),
+                    ctx.u(11.0),
+                    ctx.u(16.0),
                     ctx.look.quiet
                 ),
             )
@@ -1892,7 +1908,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // the row's own state, a glyph at its end (a cloud drive's)
     if !row.status_icon.as_str().is_empty() {
         children.push(
-            icon(row.status_icon.as_str(), 16.0, ctx.look.quiet)
+            icon(row.status_icon.as_str(), ctx.u(16.0), ctx.look.quiet)
                 .with_ids_and_classes(classes(SIDEBAR_STATUS_ICON_CLASS, &[]))
                 .with_accessibility_info(AccessibilityInfo::named(
                     row.status_tip.clone(),
@@ -1903,11 +1919,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // an open document: its own pie (sync) and its collaboration switch
     if row.has_pie() {
         let pie = styled(
-            Dom::create_div().with_child(disc_dom(ROW_PIE_PX, row.pie_fraction, row.pie_tone)),
+            Dom::create_div().with_child(disc_dom(ctx.u(ROW_PIE_PX), row.pie_fraction, row.pie_tone)),
             &format!(
-                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 24px; \
-                 height: 24px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
-                ctx.look.hover
+                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {s}px; \
+                 height: {s}px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
+                ctx.look.hover,
+                s = ctx.u(24.0)
             ),
         )
         .with_ids_and_classes(classes(SIDEBAR_ROW_PIE_CLASS, &[]))
@@ -1934,13 +1951,14 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         let button = styled(
             Dom::create_div().with_child(icon(
                 if lit { "group" } else { "person_add" },
-                18.0,
+                ctx.u(18.0),
                 if lit { "system:accent" } else { ctx.look.quiet },
             )),
             &format!(
-                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; \
-                 height: 28px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
-                ctx.look.hover
+                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {s}px; \
+                 height: {s}px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
+                ctx.look.hover,
+                s = ctx.u(28.0)
             ),
         )
         .with_ids_and_classes(classes(SIDEBAR_COLLAB_CLASS, &[]))
@@ -2062,8 +2080,11 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     }
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; flex-shrink: 0; \
-         min-height: 24px; margin: 14px 6px 2px 6px; padding: 0px 8px; font-size: 11px; font-weight: 700; \
+         min-height: {}px; margin: 14px 6px 2px 6px; padding: 0px {}px; font-size: {}px; font-weight: 700; \
          color: {}; @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
+        ctx.u(24.0),
+        ctx.u(8.0),
+        ctx.u(11.0),
         ctx.look.quiet
     );
     let mut children: Vec<Dom> = alloc::vec![styled(
@@ -2073,7 +2094,7 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     let mut node;
     if section.collapsible {
         css.push_str(" cursor: pointer;");
-        children.push(icon(if section.open { "expand_more" } else { "chevron_right" }, 16.0, ""));
+        children.push(icon(if section.open { "expand_more" } else { "chevron_right" }, ctx.u(16.0), ""));
         node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css)
             .with_accessibility_info(AccessibilityInfo {
                 role: AccessibilityRole::PushButton,
@@ -2397,9 +2418,10 @@ fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUi
     let mut css = if expanded {
         let h = ctx.row_h();
         format!(
-            "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
-             flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px 8px; border-radius: 6px; cursor: pointer; \
-             width: calc(100% - 12px); "
+            "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
+             flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px {g}px; border-radius: 6px; cursor: pointer; \
+             width: calc(100% - 12px); ",
+            g = ctx.u(8.0)
         )
     } else {
         face_css(ctx)
@@ -2422,7 +2444,8 @@ fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUi
                 widget_p_with_text(status.text.clone()),
                 &format!(
                     "flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; \
-                     margin: 0px; font-size: 12px; color: {};",
+                     margin: 0px; font-size: {}px; color: {};",
+                    ctx.u(12.0),
                     ctx.look.quiet
                 ),
             ));
@@ -2489,9 +2512,10 @@ fn rail_foot_button(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str
 fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
     let h = ctx.row_h();
     let mut css = format!(
-        "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
-         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px 8px; border-radius: 6px; cursor: pointer; \
-         width: calc(100% - 12px); "
+        "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
+         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px {g}px; border-radius: 6px; cursor: pointer; \
+         width: calc(100% - 12px); ",
+        g = ctx.u(8.0)
     );
     let _ = write!(
         css,
@@ -2499,7 +2523,7 @@ fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: Si
         ctx.look.hover, ctx.look.hover
     );
     let children: Vec<Dom> = alloc::vec![
-        icon(icon_name, 18.0, ctx.look.quiet),
+        icon(icon_name, ctx.u(18.0), ctx.look.quiet),
         styled(
             widget_p_with_text(AzString::from(label)),
             "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;",
@@ -2662,8 +2686,10 @@ fn build(sb: Sidebar) -> Dom {
         state == SidebarState::Expanded && !phone && !(expanded_width.is_finite() && expanded_width > 0.0);
     let mut root_css = format!(
         "display: flex; flex-direction: column; flex-shrink: 0; flex-grow: 0; height: 100%; box-sizing: border-box; \
-         {overflow} position: relative; font-size: 13px; user-select: none; \
+         {overflow} position: relative; font-size: {}px; user-select: none; \
          {}: 1px solid system:separator; {} {} {}",
+        // the wireframe's 12.5 px row text at the phone's scale is 20
+        if phone { 20.0 } else { 13.0 },
         edge.inner_border(),
         if grows_with_text { default_width_css(col) } else { width_css(col) },
         // the column slides between its states (a transition of the width: it needs a width in px

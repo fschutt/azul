@@ -240,10 +240,10 @@ fn the_bottom_pane_stays_between_the_collapsed_bar_and_85_percent_of_its_contain
 #[test]
 fn the_bottom_pane_has_four_detents_collapsed_peek_half_full() {
     let d = pane_detents(800.0);
-    assert!(near(d[0], 30.0) && near(d[1], 130.0) && near(d[2], 400.0) && near(d[3], 680.0), "{d:?}");
+    assert!(near(d[0], 48.0) && near(d[1], 212.0) && near(d[2], 400.0) && near(d[3], 680.0), "{d:?}");
     // a container that is not known: the two that need it are no numbers
     let u = pane_detents(f32::NAN);
-    assert!(near(u[0], 30.0) && near(u[1], 130.0) && u[2].is_nan() && u[3].is_nan(), "{u:?}");
+    assert!(near(u[0], 48.0) && near(u[1], 212.0) && u[2].is_nan() && u[3].is_nan(), "{u:?}");
     assert!(near(pane_half(800.0).unwrap_or(0.0), 400.0));
     assert!(pane_half(f32::NAN).is_none());
     // a default pane is the peek
@@ -252,14 +252,14 @@ fn the_bottom_pane_has_four_detents_collapsed_peek_half_full() {
 
 #[test]
 fn a_pane_released_near_a_detent_settles_on_it_and_one_between_stays() {
-    // within 28 of the collapsed bar (30)
-    assert!(near(settle_pane_height(40.0, 800.0), PANE_COLLAPSED));
-    assert!(near(settle_pane_height(58.0, 800.0), PANE_COLLAPSED));
-    assert!(near(settle_pane_height(59.0, 800.0), 59.0));
-    // the peek (130)
-    assert!(near(settle_pane_height(110.0, 800.0), PANE_PEEK));
-    assert!(near(settle_pane_height(158.0, 800.0), PANE_PEEK));
-    assert!(near(settle_pane_height(160.0, 800.0), 160.0));
+    // within 28 of the collapsed bar (48)
+    assert!(near(settle_pane_height(60.0, 800.0), PANE_COLLAPSED));
+    assert!(near(settle_pane_height(76.0, 800.0), PANE_COLLAPSED));
+    assert!(near(settle_pane_height(77.0, 800.0), 77.0));
+    // the peek (212)
+    assert!(near(settle_pane_height(190.0, 800.0), PANE_PEEK));
+    assert!(near(settle_pane_height(240.0, 800.0), PANE_PEEK));
+    assert!(near(settle_pane_height(242.0, 800.0), 242.0));
     // the half (400) and the full height (680)
     assert!(near(settle_pane_height(380.0, 800.0), 400.0));
     assert!(near(settle_pane_height(660.0, 800.0), 680.0));
@@ -272,7 +272,7 @@ fn a_pane_released_near_a_detent_settles_on_it_and_one_between_stays() {
     assert!(near(settle_pane_height(0.0, 800.0), PANE_HEIGHT_DEFAULT));
     assert!(near(settle_pane_height(-4.0, 800.0), PANE_COLLAPSED));
     // a container that is not known: only the bar and the peek attract
-    assert!(near(settle_pane_height(120.0, f32::NAN), PANE_PEEK));
+    assert!(near(settle_pane_height(200.0, f32::NAN), PANE_PEEK));
     assert!(near(settle_pane_height(300.0, f32::NAN), 300.0));
 }
 

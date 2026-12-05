@@ -7,7 +7,7 @@
 //! op needs window coordinates that the page's scroll offset decides; what a drag, a swipe and a press are, is decided here.
 //!
 //! The pages: a 1000 x 600 desktop window with the rail at the left (18 px) and the Preview docked at the right (320 px), a 400 x
-//! 800 phone window with the Preview's bottom pane (130 px at its peek) and a 411 x 700 phone window with the drawer open.
+//! 800 phone window with the Preview's bottom pane (212 px at its peek) and a 411 x 700 phone window with the drawer open.
 
 use azul_core::{callbacks::Update, dom::Dom, refany::RefAny, styled_dom::StyledDom};
 use azul_css::AzString;
@@ -424,8 +424,8 @@ fn a_press_on_the_right_docks_body_is_not_the_borders() {
 
 #[test]
 fn the_bottom_panes_grip_pulled_up_by_a_finger_settles_where_it_was_left() {
-    // 400 x 800 window, header 40 px: the Preview fills the rest (760 px); the pane is 130 px at its peek, its top edge at y 800 - 130 =
-    // 670, the grip's row the first 28 px: a finger down at y 684 and 100 px up, lifted after a rest: 230 px (between the peek and the
+    // 400 x 800 window, header 40 px: the Preview fills the rest (760 px); the pane is 212 px at its peek, its top edge at y 800 - 212 =
+    // 588, the grip's row the first 48 px: a finger down at y 602 and 100 px up, lifted after a rest: 312 px (between the peek and the
     // half detent, it stays where it was left).
     let (result, told) = run(
         "pane_drag",
@@ -433,26 +433,26 @@ fn the_bottom_panes_grip_pulled_up_by_a_finger_settles_where_it_was_left() {
         PHONE_WINDOW,
         &[
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 130.0),
-            touch("touch_start", 200.0, 684.0),
+            layout_is(".__azul-native-preview-pane", "height", 212.0),
+            touch("touch_start", 200.0, 602.0),
             frame(),
-            touch("touch_move", 200.0, 664.0),
+            touch("touch_move", 200.0, 582.0),
             frame(),
-            touch("touch_move", 200.0, 624.0),
+            touch("touch_move", 200.0, 542.0),
             frame(),
-            touch("touch_move", 200.0, 584.0),
+            touch("touch_move", 200.0, 502.0),
             frame(),
             tick(200),
             touch_end(),
             frame(),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 230.0),
+            layout_is(".__azul-native-preview-pane", "height", 312.0),
         ],
     );
     assert_passes(&result, &told);
     let last = told.preview.last().copied().expect("the app was told");
     assert_eq!(last.kind, PreviewEventKind::Settled, "{}", told_text(&told));
-    assert!(near(last.size, 230.0), "{}", told_text(&told));
+    assert!(near(last.size, 312.0), "{}", told_text(&told));
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn a_tap_on_the_bottom_panes_grip_goes_from_the_peek_to_the_half_and_back() {
         PHONE_WINDOW,
         &[
             frame(),
-            touch("touch_start", 200.0, 684.0),
+            touch("touch_start", 200.0, 602.0),
             frame(),
             touch_end(),
             frame(),
@@ -475,7 +475,7 @@ fn a_tap_on_the_bottom_panes_grip_goes_from_the_peek_to_the_half_and_back() {
             touch_end(),
             frame(),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 130.0),
+            layout_is(".__azul-native-preview-pane", "height", 212.0),
         ],
     );
     assert_passes(&result, &told);
@@ -485,7 +485,7 @@ fn a_tap_on_the_bottom_panes_grip_goes_from_the_peek_to_the_half_and_back() {
         .filter(|e| e.kind == PreviewEventKind::Settled)
         .map(|e| e.size)
         .collect();
-    assert!(sizes.len() == 2 && near(sizes[0], 380.0) && near(sizes[1], 130.0), "{}", told_text(&told));
+    assert!(sizes.len() == 2 && near(sizes[0], 380.0) && near(sizes[1], 212.0), "{}", told_text(&told));
 }
 
 #[test]
@@ -497,19 +497,19 @@ fn the_bottom_panes_grip_dragged_by_the_mouse_follows_it_past_the_pane() {
         PHONE_WINDOW,
         &[
             frame(),
-            mouse("mouse_move", 200.0, 684.0),
-            mouse("mouse_down", 200.0, 684.0),
+            mouse("mouse_move", 200.0, 602.0),
+            mouse("mouse_down", 200.0, 602.0),
             frame(),
-            mouse("mouse_move", 200.0, 640.0),
+            mouse("mouse_move", 200.0, 560.0),
             frame(),
-            mouse("mouse_move", 200.0, 584.0),
+            mouse("mouse_move", 200.0, 502.0),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 230.0),
+            layout_is(".__azul-native-preview-pane", "height", 312.0),
             tick(200),
-            mouse("mouse_up", 200.0, 584.0),
+            mouse("mouse_up", 200.0, 502.0),
             frame(),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 230.0),
+            layout_is(".__azul-native-preview-pane", "height", 312.0),
         ],
     );
     assert_passes(&result, &told);

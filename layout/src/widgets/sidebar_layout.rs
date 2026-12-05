@@ -272,7 +272,7 @@ pub const fn rail_status_px(phone: bool) -> f32 {
     }
 }
 /// The most the user's text size (the system's accessibility setting) may grow the TEXT of the family's chrome:
-/// the glyphs and digits of the collapsed rail (an 18 px column of 16 px faces), the bottom pane's bar (a 28 px
+/// the glyphs and digits of the collapsed rail (an 18 px column of 16 px faces), the bottom pane's bar (a 48 px
 /// detent) and the location block of the tab band (106 px). Their boxes are fixed px, a glyph at three times its
 /// size would break them. Everything else of the family (the rows, the headers, the right dock, the sheet) grows
 /// with the text without a cap. A cap below 1.0 reads as 1.0 (it limits growth only).
@@ -315,7 +315,7 @@ pub const EDGE_SWIPE_PX: f32 = 24.0;
 pub const TOUCH_PLATFORM: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
 /// How far above a bottom pane's grip bar a press still grabs it, px: 2 for a pointer, a finger
-/// gets more room (the bar is 28 px tall, below a finger's pad).
+/// gets more room (the bar is 48 px tall, a finger's pad).
 #[must_use]
 pub const fn grip_reach_above(touch: bool) -> f32 {
     if touch {
@@ -523,15 +523,17 @@ pub const PREVIEW_WIDTH_MAX_SHARE: f32 = 0.60;
 /// What the content beside a right-docked Preview keeps, px.
 pub const BODY_MIN_WIDTH: f32 = 240.0;
 /// The grip's row: a finger-sized strip with the handle in the middle, and in a bottom pane the
-/// title at its left and the (?) buttons at its right, px.
-pub const GRIP_HEIGHT: f32 = 28.0;
+/// title at its left and the (?) buttons at its right, px. A bottom pane exists on a phone.
+pub const GRIP_HEIGHT: f32 = 48.0;
 /// The bottom pane has FOUR detents (wireframe v19, rule 11): the COLLAPSED bar, the PEEK, the
 /// HALF and the FULL height, with a smooth drag between them. The collapsed bar is the grip row
-/// with the title in it, 28 to 32 px: the pane is never closed by a drag, only by the app, and
-/// a bar this small is what an app that is being typed into (Writer, Notes) wants.
-pub const PANE_COLLAPSED: f32 = 30.0;
-/// The peek, px: enough of the item to see what it is.
-pub const PANE_PEEK: f32 = 130.0;
+/// with the title in it, a finger's 48: the wireframe's 30 px bar at the phone's scale (49). The
+/// pane is never closed by a drag, only by the app, and a bar this small is what an app that is
+/// being typed into (Writer, Notes) wants.
+pub const PANE_COLLAPSED: f32 = 48.0;
+/// The peek, px: enough of the item to see what it is. The wireframe's 130 px at the phone's
+/// scale (212).
+pub const PANE_PEEK: f32 = 212.0;
 /// The half detent, as a share of the container above the footer.
 pub const PANE_HALF_SHARE: f32 = 0.50;
 /// The full detent, as a share of the container above the footer.

@@ -1005,17 +1005,22 @@ fn help_button(
     content: Dom,
     anchor: TransientAnchor,
     theme: OptionUiTheme,
+    phone: bool,
 ) -> Dom {
+    // the wireframe's 15 px (?) at the phone's scale is 25; the button is a finger's reach of the bar
+    let (glyph_px, glyph_w, box_w, box_h) = if phone { (26, 28, 40, 40) } else { (16, 18, 26, 24) };
     let glyph = styled(
         Dom::create_icon(AzString::from(if icon.is_empty() { "help_outline" } else { icon })),
-        "font-size: 16px; width: 18px; text-align: center; flex-shrink: 0;",
+        &format!("font-size: {glyph_px}px; width: {glyph_w}px; text-align: center; flex-shrink: 0;"),
     );
     let invoker = styled(
         Dom::create_div().with_child(glyph),
-        "position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; \
-         flex-shrink: 0; width: 26px; height: 24px; border-radius: 6px; cursor: pointer; opacity: 0.72; \
-         :hover { background: rgba(127, 127, 127, 0.20); opacity: 1; } \
-         :focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }",
+        &format!(
+            "position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; \
+             flex-shrink: 0; width: {box_w}px; height: {box_h}px; border-radius: 6px; cursor: pointer; opacity: 0.72; \
+             :hover {{ background: rgba(127, 127, 127, 0.20); opacity: 1; }} \
+             :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
+        ),
     )
     .with_ids_and_classes(classes(&[PREVIEW_HELP_CLASS]))
     .with_accessibility_info(AccessibilityInfo::named(label.as_str(), AccessibilityRole::PushButton))
@@ -1047,14 +1052,16 @@ fn help_button(
 }
 
 /// The one-line banner: the tone's icon, the line, and a (?) for its details.
-fn banner_dom(banner: PreviewBanner, anchor: TransientAnchor, theme: OptionUiTheme) -> Dom {
+fn banner_dom(banner: PreviewBanner, anchor: TransientAnchor, theme: OptionUiTheme, phone: bool) -> Dom {
     let PreviewBanner { text, icon, details, tone } = banner;
     let (wash, ink) = tone.ink();
     let icon_name = if icon.as_str().is_empty() { tone.icon() } else { icon.as_str() };
+    // the wireframe's 11 px line at the phone's scale is 18
+    let (glyph_px, glyph_w, gap, min_h, pad, font) = if phone { (26, 28, 13, 40, "4px 13px 4px 20px", 18) } else { (16, 18, 8, 28, "2px 8px 2px 12px", 12) };
     let mut kids: Vec<Dom> = alloc::vec![
         styled(
             Dom::create_icon(AzString::from(icon_name)),
-            &format!("font-size: 16px; width: 18px; text-align: center; flex-shrink: 0; color: {ink};"),
+            &format!("font-size: {glyph_px}px; width: {glyph_w}px; text-align: center; flex-shrink: 0; color: {ink};"),
         ),
         styled(
             widget_p_with_text(text.clone()),
@@ -1063,14 +1070,14 @@ fn banner_dom(banner: PreviewBanner, anchor: TransientAnchor, theme: OptionUiThe
         ),
     ];
     if let Some(details) = details.into_option() {
-        kids.push(help_button(&AzString::from(format!("Details: {}", text.as_str())), "", details, anchor, theme));
+        kids.push(help_button(&AzString::from(format!("Details: {}", text.as_str())), "", details, anchor, theme, phone));
     }
     styled(
         Dom::create_div().with_children(DomVec::from_vec(kids)),
         &format!(
-            "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; \
-             box-sizing: border-box; width: 100%; min-height: 28px; padding: 2px 8px 2px 12px; \
-             font-size: 12px; background: {wash};"
+            "display: flex; flex-direction: row; align-items: center; gap: {gap}px; flex-shrink: 0; \
+             box-sizing: border-box; width: 100%; min-height: {min_h}px; padding: {pad}; \
+             font-size: {font}px; background: {wash};"
         ),
     )
     .with_ids_and_classes(classes(&[PREVIEW_BANNER_CLASS]))
@@ -1094,7 +1101,8 @@ fn build(i: Preview) -> Dom {
     let dock = i.resolved_dock();
     let size = i.built_size();
     // a finger gets more reach above the grip bar than a pointer
-    let touch = i.form.is_phone() || TOUCH_PLATFORM;
+    let phone = i.form.is_phone();
+    let touch = phone || TOUCH_PLATFORM;
     let Preview {
         body,
         pane,
@@ -1163,9 +1171,15 @@ fn build(i: Preview) -> Dom {
     // border strip at the left of a right pane (it reaches over the body's edge, so it is clear
     // of the pane's clipped content)
     let grip = if bottom {
+        // the wireframe's 40 x 4 pill at the phone's scale is 62 x 6
+        let (pill_w, pill_h) = if phone { (62, 6) } else { (40, 4) };
         let pill = styled(
             Dom::create_div(),
-            &format!("width: 40px; height: 4px; border-radius: 2px; background: {}; opacity: 0.45;", surface.ink()),
+            &format!(
+                "width: {pill_w}px; height: {pill_h}px; border-radius: {}px; background: {}; opacity: 0.45;",
+                pill_h / 2,
+                surface.ink()
+            ),
         )
         .with_ids_and_classes(classes(&[PREVIEW_PILL_CLASS]));
         styled(
@@ -1205,7 +1219,11 @@ fn build(i: Preview) -> Dom {
         let (_, ink) = tone.ink();
         header_kids.push(styled(
             Dom::create_icon(AzString::from(tone.icon())),
-            &format!("position: relative; font-size: 14px; width: 16px; text-align: center; flex-shrink: 0; color: {ink};"),
+            &format!(
+                "position: relative; font-size: {}px; width: {}px; text-align: center; flex-shrink: 0; color: {ink};",
+                if phone { 23 } else { 14 },
+                if phone { 26 } else { 16 }
+            ),
         ));
     }
     // in a bottom pane the title stops before the pill that stands in the middle of the bar: 40 % of the bar (`calc(50% - 44px)` was
@@ -1222,7 +1240,7 @@ fn build(i: Preview) -> Dom {
     header_kids.push(styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-width: 0px;"));
     for detail in details {
         let PreviewDetail { content, label, icon } = detail;
-        header_kids.push(help_button(&label, icon.as_str(), content, anchor, theme));
+        header_kids.push(help_button(&label, icon.as_str(), content, anchor, theme, phone));
     }
     if let Some(end) = header_end.into_option() {
         header_kids.push(styled(
@@ -1233,13 +1251,17 @@ fn build(i: Preview) -> Dom {
     let header = styled(
         Dom::create_div().with_children(DomVec::from_vec(header_kids)),
         &format!(
-            "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0; position: relative; \
-             box-sizing: border-box; {}: {}px; padding: 0px 8px 0px 12px; font-size: 12px; font-weight: 700; {}",
+            "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 0; position: relative; \
+             box-sizing: border-box; {}: {}px; padding: {}; font-size: {}px; font-weight: 700; {}",
+            if phone { 10 } else { 6 },
             // the right dock's header is as tall as its title needs above 36 px; the bottom pane's grip bar is
             // the collapsed detent itself (a fixed height: the detents are px, see PANE_COLLAPSED)
             if bottom { "height" } else { "min-height" },
             if bottom { GRIP_HEIGHT } else { 36.0 },
-            // the bottom pane's bar is a fixed 28 px detent: its title keeps to it whatever the text size is
+            // the wireframe's 12 px title at the phone's scale is 20
+            if phone { "0px 13px 0px 20px" } else { "0px 8px 0px 12px" },
+            if phone { 20 } else { 12 },
+            // the bottom pane's bar is a fixed 48 px detent: its title keeps to it whatever the text size is
             if bottom { chrome_text_cap() } else { String::new() }
         ),
     )
@@ -1252,7 +1274,7 @@ fn build(i: Preview) -> Dom {
     )
     .with_ids_and_classes(classes(&[PREVIEW_CONTENT_CLASS]));
 
-    let banner = banner.map(|b| banner_dom(b, anchor, theme));
+    let banner = banner.map(|b| banner_dom(b, anchor, theme, phone));
     let mut pane_kids: Vec<Dom> = Vec::new();
     if bottom {
         // the grip bar, then the banner under it, then the item
