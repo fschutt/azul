@@ -1433,6 +1433,9 @@ mod stylesheet_contract {
         ".fl-beta-x {",
         ".pf-list {",
         ".shots {",
+        ".docs-card-grid {",
+        ".docs-card {",
+        ".app-actions {",
         // the colours of the products
         "THE SITE ACCENTS",
         ":root[data-accent=\"green\"]",
@@ -1474,8 +1477,6 @@ mod stylesheet_contract {
         ".docs-hero",
         ".docs-content p,",
         ".docs-content pre",
-        ".docs-card {",
-        ".docs-card {",
         ".docs-list-item {",
         ".docs-layout",
     ];
