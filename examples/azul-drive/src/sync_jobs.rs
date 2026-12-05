@@ -929,12 +929,12 @@ extern "C" fn on_watch_timer(mut data: RefAny, info: TimerCallbackInfo) -> Timer
     };
     // The drives heard at once read their keys (if they must) in one quiet round.
     s.unlocks.gathering = true;
-    for drive_id in heard_changes(&mut *s) {
+    for drive_id in heard_changes(&mut s) {
         println!("AZDRIVE_SYNC_HEARD {drive_id}");
-        request_pass(&mut callback_info, &app, &mut *s, &drive_id);
+        request_pass(&mut callback_info, &app, &mut s, &drive_id);
     }
     s.unlocks.gathering = false;
-    crate::unlock::flush(&mut callback_info, &app, &mut *s);
+    crate::unlock::flush(&mut callback_info, &app, &mut s);
     TimerCallbackReturn::continue_unchanged()
 }
 
@@ -980,7 +980,7 @@ extern "C" fn on_sync_timer(mut data: RefAny, info: TimerCallbackInfo) -> TimerC
     let Some(mut s) = data.downcast_mut::<DriveState>() else {
         return TimerCallbackReturn::continue_unchanged();
     };
-    let changed = conditions_changed(&mut *s, NetworkState::query(), crate::health::read());
+    let changed = conditions_changed(&mut s, NetworkState::query(), crate::health::read());
     let due: Vec<String> = s
         .settings
         .synced
@@ -991,10 +991,10 @@ extern "C" fn on_sync_timer(mut data: RefAny, info: TimerCallbackInfo) -> TimerC
     // The poll's drives read their keys (if they must) in one quiet round.
     s.unlocks.gathering = true;
     for drive_id in due {
-        request_pass(&mut callback_info, &app, &mut *s, &drive_id);
+        request_pass(&mut callback_info, &app, &mut s, &drive_id);
     }
     s.unlocks.gathering = false;
-    crate::unlock::flush(&mut callback_info, &app, &mut *s);
+    crate::unlock::flush(&mut callback_info, &app, &mut s);
     if changed {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
@@ -1599,9 +1599,7 @@ pub(crate) fn route_transfer(
                 })
                 .collect();
             if !cloud.is_empty() {
-                let Some(work) = work_of(info, s, &drive_id) else {
-                    return None;
-                };
+                let work = work_of(info, s, &drive_id)?;
                 // The action's notice says why it waits.
                 s.toasts.report(
                     t.action,

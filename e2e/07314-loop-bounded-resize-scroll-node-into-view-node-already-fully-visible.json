@@ -1,0 +1,105 @@
+{
+  "_source_hash": "31686963278667fe",
+  "_source": "[loop/bounded] trigger a window resize that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "resize_scroll_into_view_visible_fixpoint_scroller_31686963",
+  "description": "Resize the window, then scroll_into_view a node that is already fully visible; the engine must reach a fixpoint: bounded relayouts, no depth cap, and zero damage at rest.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"target\">Visible</div>",
+        "    <div id=\"filler\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#target { width: 100px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; }",
+        "#filler { width: 100px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 420,
+      "height": 320
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 420
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 0
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "rest"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "rest"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

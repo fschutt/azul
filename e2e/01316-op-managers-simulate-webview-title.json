@@ -1,0 +1,64 @@
+{
+  "_source_hash": "c1e55396cf116d6c",
+  "_source": "[op/managers] drive the simulate_webview_title debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "webview_title_simulation_manager_invariants_div_page_c1e55396",
+  "description": "Drive the simulate_webview_title debug op against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"box\"></div>",
+        "  <div id=\"b\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "simulate_webview_title",
+      "title": "A new page title",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

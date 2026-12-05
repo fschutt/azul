@@ -1,0 +1,163 @@
+{
+  "_source_hash": "be686226232da839",
+  "_source": "[mut/seed/form] with a form with three focusable fields and a submit button mounted, run a text-selection drag (the drag's mouse_move going to x = 1e39, y = 1e39) across two of its nodes, then rebuild the entire DOM via set_app_state; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is 1e39 (past f32::MAX: infinity once converted); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "selection_drag_hostile_target_survives_rebuild_form_be686226",
+  "description": "Mount a form with three fields and a submit button, run a text-selection drag whose mouse_move goes to 1e39,1e39, rebuild the DOM via set_app_state, then assert the window still renders, settles, keeps manager invariants and accepts a follow-up mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <label id=\"l1\">Name</label>",
+        "  <input id=\"f1\" type=\"text\" value=\"alpha\" />",
+        "  <label id=\"l2\">Email</label>",
+        "  <input id=\"f2\" type=\"text\" value=\"beta\" />",
+        "  <label id=\"l3\">City</label>",
+        "  <input id=\"f3\" type=\"text\" value=\"gamma\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; font-family: \"Azul Mock Mono\"; }",
+        "#form { display: flex; flex-direction: column; width: 300px; }",
+        "label { font-size: 14px; height: 20px; }",
+        "input { width: 200px; height: 24px; font-size: 14px; }",
+        "button { width: 80px; height: 30px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 1e+39,
+      "y": 1e+39,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 1e+39,
+      "y": 1e+39,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_app_state",
+      "state": {
+        "rebuilt": true
+      },
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body",
+      "may_refuse": true
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "_source_hash": "e60ca934bb8f92b7",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its visibility from visible to hidden via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "visibility_hidden_damage_then_settle_zindex_translucent_boxes_e60ca934",
+  "description": "Mount two z-index stacked translucent boxes, change one's visibility from visible to hidden via set_node_css_override, assert the change first produces non-empty damage and pixel change, and the window then settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\" class=\"box\"></div>",
+        "  <div id=\"high\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 160px; height: 120px; }",
+        "#low { left: 20px; top: 20px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#high { left: 80px; top: 60px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#high",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

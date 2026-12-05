@@ -1,0 +1,166 @@
+{
+  "_source_hash": "0cfe00942d8c9e36",
+  "_source": "[mut/resize/roundtrip] window starts at 800x900 with a container of 1 rows with a custom scrollbar that fades out, snapshot the frame, resize to 500x600 (shrink both axes), let it settle, then resize back to 800x900; HOSTILE VALUE: the rows count `40` is replaced by 1; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_roundtrip_survives_one_row_scrollbar_container_0cfe0094",
+  "description": "Window 800x900 with a scroll container of 1 row (hostile value replacing 40) and a fading custom scrollbar: snapshot, shrink to 500x600, settle, resize back to 800x900, then check the window still renders, answers rects, settles, keeps manager invariants and takes a pointer move.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"row0\">Row 0</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 800px; height: 900px; background: white; }",
+        "#list { width: 300px; height: 400px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

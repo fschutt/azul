@@ -1,0 +1,74 @@
+{
+  "_source_hash": "013483b9a53f504c",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its text-align from left to right via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "text_align_override_one_layout_pass_tree_view_013483b9",
+  "description": "Mount a tree view with expandable nodes, override text-align from left to right via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">",
+        "    <span class=\"label\">Root folder</span>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\"><span class=\"label\">Child A</span></div>",
+        "      <div class=\"node\" id=\"n3\">",
+        "        <span class=\"label\">Child B</span>",
+        "        <div class=\"children\" id=\"c3\">",
+        "          <div class=\"node\" id=\"n4\"><span class=\"label\">Grandchild</span></div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n5\"><span class=\"label\">Second root</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "#tree { width: 300px; background: white; text-align: left; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: block; padding: 2px; background: #eef; }",
+        ".children { margin-left: 16px; }",
+        ".label { color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "text-align",
+      "value": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

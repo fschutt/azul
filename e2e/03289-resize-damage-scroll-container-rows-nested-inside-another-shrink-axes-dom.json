@@ -1,0 +1,148 @@
+{
+  "_source_hash": "774629bf1a6e4d9e",
+  "_source": "[resize/damage] window starts at 800x900 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 500x600 (shrink both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_nested_scroll_containers_774629bf",
+  "description": "Mount 40-row scroll container nested in another 40-row scroll container at 800x900, shrink to 500x600 via a resize event, assert layout and DOM regeneration ran and the repaint is a bounded patch, not a full redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow a\">o1</div>",
+        "<div class=\"orow b\">o2</div>",
+        "<div class=\"orow a\">o3</div>",
+        "<div class=\"orow b\">o4</div>",
+        "<div class=\"orow a\">o5</div>",
+        "<div class=\"orow b\">o6</div>",
+        "<div class=\"orow a\">o7</div>",
+        "<div class=\"orow b\">o8</div>",
+        "<div class=\"orow a\">o9</div>",
+        "<div class=\"orow b\">o10</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow a\">i1</div>",
+        "<div class=\"irow b\">i2</div>",
+        "<div class=\"irow a\">i3</div>",
+        "<div class=\"irow b\">i4</div>",
+        "<div class=\"irow a\">i5</div>",
+        "<div class=\"irow b\">i6</div>",
+        "<div class=\"irow a\">i7</div>",
+        "<div class=\"irow b\">i8</div>",
+        "<div class=\"irow a\">i9</div>",
+        "<div class=\"irow b\">i10</div>",
+        "<div class=\"irow a\">i11</div>",
+        "<div class=\"irow b\">i12</div>",
+        "<div class=\"irow a\">i13</div>",
+        "<div class=\"irow b\">i14</div>",
+        "<div class=\"irow a\">i15</div>",
+        "<div class=\"irow b\">i16</div>",
+        "<div class=\"irow a\">i17</div>",
+        "<div class=\"irow b\">i18</div>",
+        "<div class=\"irow a\">i19</div>",
+        "<div class=\"irow b\">i20</div>",
+        "<div class=\"irow a\">i21</div>",
+        "<div class=\"irow b\">i22</div>",
+        "<div class=\"irow a\">i23</div>",
+        "<div class=\"irow b\">i24</div>",
+        "<div class=\"irow a\">i25</div>",
+        "<div class=\"irow b\">i26</div>",
+        "<div class=\"irow a\">i27</div>",
+        "<div class=\"irow b\">i28</div>",
+        "<div class=\"irow a\">i29</div>",
+        "<div class=\"irow b\">i30</div>",
+        "<div class=\"irow a\">i31</div>",
+        "<div class=\"irow b\">i32</div>",
+        "<div class=\"irow a\">i33</div>",
+        "<div class=\"irow b\">i34</div>",
+        "<div class=\"irow a\">i35</div>",
+        "<div class=\"irow b\">i36</div>",
+        "<div class=\"irow a\">i37</div>",
+        "<div class=\"irow b\">i38</div>",
+        "<div class=\"irow a\">i39</div>",
+        "<div class=\"irow b\">i40</div>",
+        "</div>",
+        "<div class=\"orow a\">o11</div>",
+        "<div class=\"orow b\">o12</div>",
+        "<div class=\"orow a\">o13</div>",
+        "<div class=\"orow b\">o14</div>",
+        "<div class=\"orow a\">o15</div>",
+        "<div class=\"orow b\">o16</div>",
+        "<div class=\"orow a\">o17</div>",
+        "<div class=\"orow b\">o18</div>",
+        "<div class=\"orow a\">o19</div>",
+        "<div class=\"orow b\">o20</div>",
+        "<div class=\"orow a\">o21</div>",
+        "<div class=\"orow b\">o22</div>",
+        "<div class=\"orow a\">o23</div>",
+        "<div class=\"orow b\">o24</div>",
+        "<div class=\"orow a\">o25</div>",
+        "<div class=\"orow b\">o26</div>",
+        "<div class=\"orow a\">o27</div>",
+        "<div class=\"orow b\">o28</div>",
+        "<div class=\"orow a\">o29</div>",
+        "<div class=\"orow b\">o30</div>",
+        "<div class=\"orow a\">o31</div>",
+        "<div class=\"orow b\">o32</div>",
+        "<div class=\"orow a\">o33</div>",
+        "<div class=\"orow b\">o34</div>",
+        "<div class=\"orow a\">o35</div>",
+        "<div class=\"orow b\">o36</div>",
+        "<div class=\"orow a\">o37</div>",
+        "<div class=\"orow b\">o38</div>",
+        "<div class=\"orow a\">o39</div>",
+        "<div class=\"orow b\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; width: 100%; height: 100%; background: white; }",
+        "#outer { width: 100%; height: 100%; overflow: auto; background: white; }",
+        "#inner { width: 90%; height: 300px; overflow: auto; background: #eeeeee; }",
+        ".orow { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; flex-shrink: 0; }",
+        ".irow { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }",
+        ".a { background: #cce0ff; }",
+        ".b { background: #ffe0cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

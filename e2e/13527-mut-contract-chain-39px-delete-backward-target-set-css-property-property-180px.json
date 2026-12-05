@@ -1,0 +1,121 @@
+{
+  "_source_hash": "fca3df2610dd6e31",
+  "_source": "[mut/contract/chain] mount a contenteditable div#ed holding \"hello world\" with CSS .big { font-size: -1e+39px }, wait_frame, then in ONE step each without a frame in between: delete_backward {\"target\": \"#ed\"}, set_css_property {\"node_id\": \"#ed\", \"property\": \"width: 180px\"}, insert_text {\"node_id\": \"#ed\", \"text\": \"QQ\"}; then wait_frame; HOSTILE VALUE: the font-size value in the stylesheet `24px` is replaced by -1e+39px; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "hostile_font_size_survives_edit_chain_contenteditable_fca3df26",
+  "description": "Mount a contenteditable div#ed with 'hello world' and a stylesheet font-size of -1e+39px, then chain delete_backward, set_css_property width and insert_text without a frame between them; the engine may refuse or clamp the hostile value but must not panic and the window must keep working.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "html": [
+        "<div id=\"ed\" class=\"big\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#ed { font-family: \"Azul Mock Mono\"; font-size: 24px; background: white; }",
+        ".big { font-size: -1e+39px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "set_css_property",
+      "node_id": "#ed",
+      "property": "width: 180px",
+      "may_refuse": true
+    },
+    {
+      "op": "insert_text",
+      "node_id": "#ed",
+      "text": "QQ",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -80,7 +80,8 @@ pub enum CallbackApiOp {
     SetLocale {
         locale: serde_json::Value,
     },
-    /// Looks up and formats Fluent message `message_id` with `args` in the window's active locale (returns `message_id` if missing).
+    /// Looks up and formats Fluent message `message_id` with `args` in the window's active locale: the app's message, else the engine's own
+    /// word for the id (the words of its widgets, `azul-<widget>-<what>`: English or German), else `message_id` itself.
     ///
     /// JSON: `{"op": "translate", "message_id": "<text>", "args": {"<name>": "<text>" or <number>, ...}}`
     Translate {

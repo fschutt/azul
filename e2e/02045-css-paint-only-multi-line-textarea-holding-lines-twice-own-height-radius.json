@@ -1,0 +1,73 @@
+{
+  "_source_hash": "f3e7576190b52f88",
+  "_source": "[css/paint-only] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_radius_override_pixel_identity_contenteditable_textarea_f3e75761",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text (content twice its height), change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"ta\" contenteditable=\"true\">",
+        "    <div>Line 1</div><div>Line 2</div><div>Line 3</div><div>Line 4</div><div>Line 5</div>",
+        "    <div>Line 6</div><div>Line 7</div><div>Line 8</div><div>Line 9</div><div>Line 10</div>",
+        "    <div>Line 11</div><div>Line 12</div><div>Line 13</div><div>Line 14</div><div>Line 15</div>",
+        "    <div>Line 16</div><div>Line 17</div><div>Line 18</div><div>Line 19</div><div>Line 20</div>",
+        "    <div>Line 21</div><div>Line 22</div><div>Line 23</div><div>Line 24</div><div>Line 25</div>",
+        "    <div>Line 26</div><div>Line 27</div><div>Line 28</div><div>Line 29</div><div>Line 30</div>",
+        "    <div>Line 31</div><div>Line 32</div><div>Line 33</div><div>Line 34</div><div>Line 35</div>",
+        "    <div>Line 36</div><div>Line 37</div><div>Line 38</div><div>Line 39</div><div>Line 40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 240px; height: 120px; margin: 20px; overflow: auto; background: #dde8ff; border: 4px solid #cc0000; border-radius: 0px; font-family: \"Azul Mock Mono\"; font-size: 14px; line-height: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#ta",
+      "property": "border-radius",
+      "value": "12px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

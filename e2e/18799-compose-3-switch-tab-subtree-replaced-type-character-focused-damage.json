@@ -1,0 +1,155 @@
+{
+  "_source_hash": "855ca27ca1d0192d",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_damage_pixel_identity_tab_switch_select_type_855ca27c",
+  "description": "Switch a tab so a whole subtree is replaced, click into a text node to focus it, select the paragraph with ctrl+a, type a character, and check at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab active\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"panel-a\"><div class=\"blk\" id=\"a1\"></div><div class=\"blk\" id=\"a2\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 60px; height: 30px; background: #bbbbbb; }",
+        ".active { background: #4477cc; }",
+        "#panel-a { padding: 10px; }",
+        ".blk { width: 150px; height: 40px; background: green; margin-bottom: 8px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab active\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"panel-b\"><p id=\"para\" contenteditable=\"true\">hello azul paragraph text</p><div class=\"blk\" id=\"b1\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 60px; height: 30px; background: #bbbbbb; }",
+        ".active { background: #4477cc; }",
+        "#panel-b { padding: 10px; }",
+        "#para { width: 250px; height: 40px; background: #ffeeaa; margin: 0 0 8px 0; }",
+        ".blk { width: 150px; height: 40px; background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ]
+}

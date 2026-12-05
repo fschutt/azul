@@ -47,6 +47,8 @@ impl TabState {
 }
 
 /// What closing a tab came to.
+// Returned once per closed tab and read at once; boxing the tab's state would only add a pointer in front of its reader.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Closed {
     /// Nothing closed: the window always keeps one tab.
@@ -77,6 +79,8 @@ impl LocationTabs {
         }
     }
 
+    /// How many tabs there are: at least one, so there is no `is_empty`.
+    #[allow(clippy::len_without_is_empty)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.tabs.len()

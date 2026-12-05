@@ -1,0 +1,74 @@
+{
+  "_source_hash": "782e0d7cd6262640",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaint_sound_form_782e0d7c",
+  "description": "Mount a form with three focusable fields and a submit button, change its flex-direction from row to column via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"form\">",
+        "    <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"0\" />",
+        "    <button id=\"submit\" class=\"btn\" tabindex=\"0\">Go</button>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#form { display: flex; flex-direction: row; background: #dddddd; }",
+        "#f1 { width: 60px; height: 30px; background: red; }",
+        "#f2 { width: 60px; height: 30px; background: green; }",
+        "#f3 { width: 60px; height: 30px; background: blue; }",
+        "#submit { width: 60px; height: 30px; background: orange; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

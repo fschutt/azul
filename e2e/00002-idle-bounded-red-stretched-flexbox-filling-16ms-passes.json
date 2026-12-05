@@ -1,0 +1,88 @@
+{
+  "_source_hash": "99b93fa4e5b3e59e",
+  "_source": "[idle/bounded] mount a red stretched flexbox filling the window, move the mouse ONCE to the centre of the window and then advance the clock in 5 steps of 16ms with no further input, assert the event converged and did not re-enter: at most one event-processing pass, zero DOM regenerations, zero layout passes, MAX_EVENT_RECURSION_DEPTH was never hit, and the last frame reports zero paint damage; then, in the same timeline, override the node's width to a different px value as a POSITIVE CONTROL and assert THAT does spend at least one layout pass and does produce damage",
+  "name": "mouse_move_converges_no_reentry_flex_red_99b93fa4",
+  "description": "Mount a red stretched flexbox filling the window, move the mouse once to the centre and advance 5x16ms with no input: at most one event pass, no DOM regen, no layout pass, depth cap never hit, zero paint damage on the last frame; then a width override is a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 400px; height: 300px; background: red; }",
+        "#box { width: 200px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#root"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 5
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "width",
+      "value": "100px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "_source_hash": "f638efb3486850c0",
+  "_source": "[op/repeat] drive the mock debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "mock_repeat_50_bounded_counters_settles_f638efb3",
+  "description": "Mount a DOM, issue the mock debug op 50 times in a row, and assert no resource or work counter grows and the frame still settles to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"><p id=\"label\">mock</p></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 80px; height: 60px; background: blue; }",
+        "#label { font-family: MockFamilyA, \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mock",
+      "set": {},
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_dom_regens": 0,
+      "max_layout_passes": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 16777216
+    }
+  ]
+}

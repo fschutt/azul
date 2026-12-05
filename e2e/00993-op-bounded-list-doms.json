@@ -1,0 +1,57 @@
+{
+  "_source_hash": "b0384cd84fc43fb4",
+  "_source": "[op/bounded] drive the list_doms debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "list_doms_bounded_work_simple_flex_row_b0384cd8",
+  "description": "Drive the list_doms debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "list_doms"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    }
+  ]
+}

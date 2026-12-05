@@ -49,7 +49,7 @@ a `Makefile` and the counter example. Unpack it next to the native library:
 
 ```sh
 mkdir hello-world && cd hello-world
-curl -LO https://azul.rs/ui/release/$VERSION/azul-fortran-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-fortran-$VERSION.tar.gz
 tar xzf azul-fortran-$VERSION.tar.gz
 
 # macOS

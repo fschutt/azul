@@ -1,0 +1,146 @@
+{
+  "_source_hash": "ef64ee04aa2ad729",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "justify_content_override_repaint_sound_nested_scrollers_ef64ee04",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, switch the inner one's justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "<div class=\"ir\"></div>",
+        "</div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "<div class=\"or\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 280px; overflow: auto; background: #dddddd; }",
+        "#inner { display: flex; flex-direction: column; justify-content: flex-start; width: 200px; height: 200px; overflow: auto; background: white; }",
+        ".ir { width: 100px; height: 3px; flex-shrink: 0; background: red; }",
+        ".or { width: 250px; height: 6px; background: #8888ff; border-bottom: 0px solid white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

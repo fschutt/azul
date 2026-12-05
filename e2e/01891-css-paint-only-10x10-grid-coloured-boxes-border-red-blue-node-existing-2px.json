@@ -1,0 +1,90 @@
+{
+  "_source_hash": "195a2f843d2346ef",
+  "_source": "[css/paint-only] mount a 10x10 grid of coloured boxes and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_color_change_pixel_identity_box_grid_195a2f84",
+  "description": "Mount a 10x10 grid of coloured boxes, change the border-color of one box with an existing 2px solid border from red to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"cell c0\" id=\"target\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c7\"></div><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c8\"></div><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div></div>",
+        "<div class=\"row\"><div class=\"cell c9\"></div><div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div><div class=\"cell c4\"></div><div class=\"cell c5\"></div><div class=\"cell c6\"></div><div class=\"cell c7\"></div><div class=\"cell c8\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#grid { width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 30px; }",
+        ".cell { width: 40px; height: 30px; box-sizing: border-box; border: 2px solid red; }",
+        ".c0 { background: #228b22; }",
+        ".c1 { background: #ffa500; }",
+        ".c2 { background: #800080; }",
+        ".c3 { background: #808080; }",
+        ".c4 { background: #00ced1; }",
+        ".c5 { background: #ffd700; }",
+        ".c6 { background: #8b4513; }",
+        ".c7 { background: #ff69b4; }",
+        ".c8 { background: #000000; }",
+        ".c9 { background: #dddddd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

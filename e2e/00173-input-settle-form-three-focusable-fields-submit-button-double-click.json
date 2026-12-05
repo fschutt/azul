@@ -1,0 +1,77 @@
+{
+  "_source_hash": "c168c5d9924bc821",
+  "_source": "[input/settle] mount a form with three focusable fields and a submit button and deliver a double click to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "double_click_settles_to_zero_damage_form_fields_c168c5d9",
+  "description": "Mount a form with three focusable fields and a submit button, double click a field, assert the input first produces damage, that paint damage returns to zero within 5 frames, and that it stays at zero for 3 more frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" class=\"field\" tabindex=\"0\" />",
+        "  <input type=\"text\" id=\"f2\" class=\"field\" tabindex=\"0\" />",
+        "  <input type=\"text\" id=\"f3\" class=\"field\" tabindex=\"0\" />",
+        "  <button type=\"submit\" id=\"submit\" class=\"btn\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 30px; margin: 10px; background: white; border: 2px solid black; font-family: \"Azul Mock Mono\"; }",
+        ".field:hover { background: lightblue; }",
+        ".field:focus { background: yellow; }",
+        ".btn { width: 120px; height: 30px; margin: 10px; background: gray; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "double_click",
+      "selector": "#f1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "_source_hash": "11711a5c3c1406de",
+  "_source": "[resize/noop] window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_is_noop_scroll_strip_11711a5c",
+  "description": "Resize an 800x600 window with a horizontally scrollable strip of 40 cells to 800x600: no event pass, no layout pass, no paint damage and an identical frame; then a background-color override on a cell is the positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell a\" id=\"c0\"></div>",
+        "<div class=\"cell b\" id=\"c1\"></div>",
+        "<div class=\"cell a\" id=\"c2\"></div>",
+        "<div class=\"cell b\" id=\"c3\"></div>",
+        "<div class=\"cell a\" id=\"c4\"></div>",
+        "<div class=\"cell b\" id=\"c5\"></div>",
+        "<div class=\"cell a\" id=\"c6\"></div>",
+        "<div class=\"cell b\" id=\"c7\"></div>",
+        "<div class=\"cell a\" id=\"c8\"></div>",
+        "<div class=\"cell b\" id=\"c9\"></div>",
+        "<div class=\"cell a\" id=\"c10\"></div>",
+        "<div class=\"cell b\" id=\"c11\"></div>",
+        "<div class=\"cell a\" id=\"c12\"></div>",
+        "<div class=\"cell b\" id=\"c13\"></div>",
+        "<div class=\"cell a\" id=\"c14\"></div>",
+        "<div class=\"cell b\" id=\"c15\"></div>",
+        "<div class=\"cell a\" id=\"c16\"></div>",
+        "<div class=\"cell b\" id=\"c17\"></div>",
+        "<div class=\"cell a\" id=\"c18\"></div>",
+        "<div class=\"cell b\" id=\"c19\"></div>",
+        "<div class=\"cell a\" id=\"c20\"></div>",
+        "<div class=\"cell b\" id=\"c21\"></div>",
+        "<div class=\"cell a\" id=\"c22\"></div>",
+        "<div class=\"cell b\" id=\"c23\"></div>",
+        "<div class=\"cell a\" id=\"c24\"></div>",
+        "<div class=\"cell b\" id=\"c25\"></div>",
+        "<div class=\"cell a\" id=\"c26\"></div>",
+        "<div class=\"cell b\" id=\"c27\"></div>",
+        "<div class=\"cell a\" id=\"c28\"></div>",
+        "<div class=\"cell b\" id=\"c29\"></div>",
+        "<div class=\"cell a\" id=\"c30\"></div>",
+        "<div class=\"cell b\" id=\"c31\"></div>",
+        "<div class=\"cell a\" id=\"c32\"></div>",
+        "<div class=\"cell b\" id=\"c33\"></div>",
+        "<div class=\"cell a\" id=\"c34\"></div>",
+        "<div class=\"cell b\" id=\"c35\"></div>",
+        "<div class=\"cell a\" id=\"c36\"></div>",
+        "<div class=\"cell b\" id=\"c37\"></div>",
+        "<div class=\"cell a\" id=\"c38\"></div>",
+        "<div class=\"cell b\" id=\"c39\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 800px; height: 600px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 800px; height: 100px; overflow-x: auto; overflow-y: hidden; }",
+        ".cell { width: 100px; height: 80px; flex-shrink: 0; }",
+        ".a { background-color: blue; }",
+        ".b { background-color: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c0",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

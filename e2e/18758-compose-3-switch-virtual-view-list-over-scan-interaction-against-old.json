@@ -1,0 +1,286 @@
+{
+  "_source_hash": "e485c660244512ba",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then scroll a virtual-view list past its over-scan window, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_swap_then_list_scroll_stays_incremental_virtual_view_tabs_e485c660",
+  "description": "Switch a tab so a whole subtree is replaced, scroll the virtual-view list inside it past its over-scan window, then switch again and re-run the scroll against the replacement subtree, asserting every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"tabs\"><div class=\"tab on\" id=\"tab_a\"></div><div class=\"tab\" id=\"tab_b\"></div><div class=\"tab\" id=\"tab_c\"></div></div>",
+        "<div id=\"content\">",
+        "<div class=\"panel\" id=\"panel_a\"><div class=\"list\" id=\"list_a\"></div></div>",
+        "<div class=\"panel hidden\" id=\"panel_b\"><div class=\"list\" id=\"list_b\"></div></div>",
+        "<div class=\"panel hidden\" id=\"panel_c\"><div class=\"list\" id=\"list_c\"></div></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: #999999; }",
+        ".on { background: blue; }",
+        "#content { width: 200px; height: 120px; }",
+        ".panel { width: 200px; height: 120px; }",
+        ".hidden { display: none; }",
+        ".list { width: 200px; height: 120px; overflow: auto; background: #eeeeee; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list_a",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ccccff; }"
+          ]
+        },
+        {
+          "selector": "#list_b",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ffcccc; }"
+          ]
+        },
+        {
+          "selector": "#list_c",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ccffcc; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p1_before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel_b",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_a",
+      "classes": [
+        "tab"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab",
+        "on"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p1_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p1_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p2_before"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_b",
+      "delta_x": 0,
+      "delta_y": 300,
+      "repeat": 5,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list_b",
+      "y": 1500
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p2_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p2_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p3_before"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panel_c",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_b",
+      "classes": [
+        "tab"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab_c",
+      "classes": [
+        "tab",
+        "on"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_c"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p3_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p3_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p4_before"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_c",
+      "delta_x": 0,
+      "delta_y": 300,
+      "repeat": 5,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list_c",
+      "y": 1500
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p4_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "p4_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

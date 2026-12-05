@@ -1,0 +1,145 @@
+{
+  "_source_hash": "45aec4def0df984e",
+  "_source": "[loop/bounded] trigger a DOM mutation that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "hit_test_update_loop_reaches_fixpoint_box_45aec4de",
+  "description": "Mutate the DOM, then call request_hit_test_update on every frame; assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "  <div id=\"other\" class=\"box2\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".box { width: 100px; height: 100px; background: blue; }",
+        ".box:hover { background: green; }",
+        ".box2 { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#box",
+      "classes": [
+        "box",
+        "mutated"
+      ]
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 50,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 50,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 50,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 50,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 50,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_relayouts": 8,
+      "max_dom_regens": 8
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

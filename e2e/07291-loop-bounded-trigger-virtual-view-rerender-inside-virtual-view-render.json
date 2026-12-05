@@ -1,0 +1,79 @@
+{
+  "_source_hash": "e058e6af00c088b1",
+  "_source": "[loop/bounded] trigger a hover that responds by calling trigger_virtual_view_rerender from inside the virtual-view render callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "hover_virtual_view_rerender_reaches_fixpoint_list_e058e6af",
+  "description": "Hover a virtual-view host and call trigger_virtual_view_rerender on it; the engine must reach a fixpoint with bounded relayouts, no depth-cap hit, and no damage on the last frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\" class=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".list:hover { background: lightblue; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 200,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#list"
+    },
+    {
+      "op": "trigger_virtual_view_rerender",
+      "node_id": "#list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

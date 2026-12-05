@@ -1,0 +1,113 @@
+{
+  "_source_hash": "b55ffabb0953d94f",
+  "_source": "[fuzz/branch-delete] take this manager/global_hotkey scenario: «exercise the global_hotkey manager by pressing an accelerator nothing declared with the global_hotkey op (it must answer an error, which `may_refuse` lets pass) and reading assert_global_hotkeys, then assert it does not grow across 200 idle frames». Build its fixture and steps as written, but immediately before its last input, mutation or callback step, insert delete_node on the element that step acts on (when it acts on the window, on the innermost element the scenario mounted), reading that element's node index first; put `may_refuse` on the inserted step: the engine may refuse it, never panic, and on every later step that names the deleted element. Drop the scenario's own assertions (they assume no hostile step); instead assert_node_count on the deleted element's selector is 0. Then wait_frame, and assert the window still works: get_node_rect on the outermost element the scenario mounted answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps) and assert_manager_invariants holds",
+  "name": "unknown_hotkey_press_after_node_delete_survives_fixture_b55ffabb",
+  "description": "Press an accelerator no global_hotkey op declared (an error that may_refuse lets pass) and idle 200 frames, with the innermost element deleted just before the press, then check the window still works.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"inner\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 200px; height: 100px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "delete_node",
+      "selector": "#inner",
+      "may_refuse": true
+    },
+    {
+      "op": "global_hotkey",
+      "accelerator": "Ctrl+Alt+K",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame",
+      "repeat": 200
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#inner",
+      "expected": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

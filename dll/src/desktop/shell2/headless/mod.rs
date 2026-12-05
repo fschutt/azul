@@ -8672,7 +8672,13 @@ mod tests {
             .into(),
         );
 
-        Dom::create_body().with_child(ribbon.dom()).with_child(doc)
+        // The viewport's scrollbar is overlay chrome: a tab click changes the
+        // page's scroll height, so its thumb would be damaged below the ribbon
+        // and this test would read window chrome as document damage.
+        Dom::create_body()
+            .with_css("overflow: hidden;")
+            .with_child(ribbon.dom())
+            .with_child(doc)
     }
 
     /// The phone's window of [`ribbon_band_layout`].
@@ -9323,10 +9329,9 @@ mod tests {
         assert!(back < 1.0, "the row is back at the first, selected tab: offset {back} (it was {at_the_end})");
     }
 
-    /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
-    /// because structural item-count changes fall back to full damage).
+    /// Verifies that clicking a ribbon tab does not damage the document below: the damage of the frame
+    /// the click itself produced (not of the relayout after it, which changes nothing and has none).
     #[test]
-    #[ignore = "known gap: a structural change falls back to FULL damage"]
     fn ribbon_tab_click_does_not_damage_the_document_below() {
         let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 0,
@@ -9345,9 +9350,8 @@ mod tests {
         let Some((x, y)) = tab_header_centre(&window, 1) else {
             panic!("no ribbon tab headers in the layout");
         };
-        click_at(&mut window, x, y);
+        let damage = click_at(&mut window, x, y);
         window.regenerate_layout().expect("post-click relayout");
-        let damage = window.cpu_backend.last_frame_damage.clone();
         assert_eq!(active_tab_of(&state), Some(1), "the click missed the tab");
 
         match &damage {

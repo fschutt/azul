@@ -1,0 +1,83 @@
+{
+  "_source_hash": "47d562e75638aba4",
+  "_source": "[css/paint-only] mount a clipped overflow:hidden box with content larger than itself and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "border_color_override_damages_then_settles_overflow_hidden_box_47d562e7",
+  "description": "Change the border-color of a clipped overflow:hidden box with a 2px border from red to blue via set_node_css_override, assert the change produces non-empty damage and then the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; overflow: hidden; background: yellow; border: 2px solid red; }",
+        "#kid { width: 100px; height: 200px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "border-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

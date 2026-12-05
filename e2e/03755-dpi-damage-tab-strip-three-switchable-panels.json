@@ -1,0 +1,105 @@
+{
+  "_source_hash": "a1bc1d01c3093a0a",
+  "_source": "[dpi/damage] mount a tab strip with three switchable panels and change the DPI scale from 2.0 to 1.0 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_forces_full_relayout_tab_strip_a1bc1d01",
+  "description": "Mount a tab strip with three panels at dpi 2.0, switch to dpi 1.0 via dpi_changed, and assert at least one layout pass, at least one DOM regeneration, FULL damage, then settle to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 192
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab1\">One</div>",
+        "  <div class=\"tab\" id=\"tab2\">Two</div>",
+        "  <div class=\"tab\" id=\"tab3\">Three</div>",
+        "</div>",
+        "<div id=\"panels\">",
+        "  <div class=\"panel\" id=\"p1\">Panel one</div>",
+        "  <div class=\"panel hidden\" id=\"p2\">Panel two</div>",
+        "  <div class=\"panel hidden\" id=\"p3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #3366cc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panels { width: 300px; height: 100px; background: #ffffff; }",
+        ".panel { width: 300px; height: 100px; background: #ffcc00; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 96
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 96
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

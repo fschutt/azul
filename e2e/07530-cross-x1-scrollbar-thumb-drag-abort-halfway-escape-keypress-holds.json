@@ -1,0 +1,110 @@
+{
+  "_source_hash": "d4387e962a4d4a9b",
+  "_source": "[cross/X1] run a scrollbar-thumb drag on the node's scroll container and abort it halfway with an Escape keypress, then assert invariant X1 still holds: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
+  "name": "scrollbar_drag_escape_abort_x1_holds_scroll_container_d4387e96",
+  "description": "Drag a scroll container's scrollbar thumb, abort it halfway with Escape, then scroll_into_view a target and assert cross-manager invariant X1 (scroll_into_view and ScrollManager agree on the container and offset).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\">",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#box { width: 200px; height: 100px; overflow: scroll; background: white; }",
+        "#spacer { width: 150px; height: 600px; background: blue; flex-shrink: 0; }",
+        "#target { width: 150px; height: 40px; background: red; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "_source_hash": "ba8b12357c4249e2",
+  "_source": "[leak/fonts-control] snapshot the resource counters on an empty window, then mount a single grey button with a :hover rule and, WITHOUT unmounting it, assert the count of registered fonts is STRICTLY GREATER than that snapshot — the positive control for the whole fonts family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "fonts_count_grows_on_button_mount_control_ba8b1235",
+  "description": "Snapshot resource counters on an empty window, then mount a single grey button with a :hover rule (without unmounting) and assert the registered font count is strictly greater than the snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\" class=\"btn\">Click me</button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".btn { width: 120px; height: 40px; background-color: #888888; color: black; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn:hover { background-color: #aaaaaa; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "gt"
+    }
+  ]
+}

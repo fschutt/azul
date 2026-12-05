@@ -1,0 +1,56 @@
+{
+  "_source_hash": "37b4533cb65d624d",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its justify-content from flex-start to space-between via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "justify_content_override_one_layout_pass_text_flex_row_37b4533c",
+  "description": "Mount a flex row holding selectable text and change its justify-content from flex-start to space-between via set_node_css_override; exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <p id=\"a\" class=\"t\">Hello selectable text</p>",
+        "  <p id=\"b\" class=\"t\">Second paragraph</p>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; justify-content: flex-start; width: 400px; height: 100px; background: white; }",
+        ".t { font-family: \"Azul Mock Mono\"; font-size: 14px; width: 100px; height: 40px; margin: 0; background: lightblue; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#row",
+      "property": "justify-content",
+      "value": "space-between"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

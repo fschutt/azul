@@ -1,0 +1,113 @@
+{
+  "_source_hash": "33e689aca2b26185",
+  "_source": "[callback/leak] call CallbackInfo::get_drag_types 500 times in a row from one click callback and assert every resource counter is back at the snapshot taken before the loop, sampling at iteration 1, 100 and 500 so a sawtooth cannot hide between two samples",
+  "name": "get_drag_types_repeat_resource_counters_stable_text_image_33e689ac",
+  "description": "Call CallbackInfo::get_drag_types 500 times in a row and assert every resource counter is back at the pre-loop snapshot at iteration 1, 100 and 500.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"label\" class=\"txt\">Hello drag</div>",
+        "<img id=\"pic\" class=\"pic\" />",
+        "<div id=\"btn\" class=\"btn\">Click</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        ".txt { font-family: MyFakeFamilyA, \"Azul Mock Mono\"; font-size: 16px; }",
+        ".pic { width: 40px; height: 40px; }",
+        ".btn { width: 80px; height: 30px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_drag_types",
+      "repeat": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_drag_types",
+      "repeat": 99
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "get_drag_types",
+      "repeat": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

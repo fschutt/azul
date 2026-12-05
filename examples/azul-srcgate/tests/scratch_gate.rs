@@ -236,25 +236,6 @@ fn the_temp_folder_is_read_in_scratch_rs_and_the_counted_allowances_only() {
     gate(ROOTS, ALLOWED).run();
 }
 
-/// Prints every read: `cargo test -p azul-srcgate --test scratch_gate -- --ignored --nocapture
-/// print_reads`, to write the list above.
-#[test]
-#[ignore = "X-EDGE-C-1: prints the reads; the list above is written from it"]
-fn print_reads() {
-    let hits = azul_srcgate::hits(
-        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
-            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
-        &rules(),
-    );
-    let mut per_file: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for h in &hits {
-        *per_file.entry(h.rel.as_str()).or_default() += 1;
-    }
-    for (file, n) in per_file {
-        println!("{n:>3} {file}");
-    }
-}
-
 /// Every allowance names a file that exists: a deleted or renamed file is a failure on its own.
 #[test]
 fn every_allowance_names_a_file_that_exists() {

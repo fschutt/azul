@@ -1,0 +1,146 @@
+{
+  "_source_hash": "fa63a0c5c361904d",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "scroll_into_view_then_select_all_stays_incremental_scroller_editor_fa63a0c5",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, click into an editable text node to focus it, select all with ctrl+a, and assert every repaint along the way is an incremental patch, never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">Select this whole paragraph of text</div>",
+        "<div id=\"scroller\">",
+        "  <div id=\"top\"></div>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#editor { width: 400px; height: 40px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#scroller { width: 200px; height: 120px; overflow: auto; background: #dddddd; margin-top: 20px; }",
+        "#top { width: 160px; height: 100px; background: green; flex-shrink: 0; }",
+        "#spacer { width: 160px; height: 400px; background: yellow; flex-shrink: 0; }",
+        "#target { width: 160px; height: 40px; background: red; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

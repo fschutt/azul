@@ -1,0 +1,237 @@
+{
+  "_source_hash": "fdfa965ef9ab4709",
+  "_source": "[mut/compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then drag the scrollbar thumb (the drag's mouse_move going to x = NaN, y = NaN); HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "mut_compose_tab_swap_scrollbar_drag_nan_target_fdfa965e",
+  "description": "Switch a tab so the whole subtree is replaced, repeat the scroll interaction on the new subtree, then drag the scrollbar thumb to x=NaN, y=NaN (may be refused or clamped, never a panic), and check the window still renders, answers finite rects, settles, keeps manager invariants and takes a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tab-a\" class=\"tab\">A</div>",
+        "  <div id=\"tab-b\" class=\"tab\">B</div>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"panel-a\" class=\"panel\">",
+        "    <div id=\"kid-a\" class=\"kid\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        "#content { width: 400px; height: 270px; }",
+        ".panel { width: 200px; height: 150px; overflow: auto; background: lightblue; }",
+        ".kid { width: 150px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tab-a\" class=\"tab\">A</div>",
+        "  <div id=\"tab-b\" class=\"tab active\">B</div>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"panel-b\" class=\"panel\">",
+        "    <div id=\"kid-b1\" class=\"kid\"></div>",
+        "    <div id=\"kid-b2\" class=\"kid2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".active { background: darkgray; }",
+        "#content { width: 400px; height: 270px; }",
+        ".panel { width: 200px; height: 150px; overflow: auto; background: lightgreen; }",
+        ".kid { width: 150px; height: 400px; background: green; }",
+        ".kid2 { width: 150px; height: 400px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#panel-b",
+      "delta_x": 0,
+      "delta_y": 40,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 50,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

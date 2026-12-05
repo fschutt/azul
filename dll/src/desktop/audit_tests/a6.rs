@@ -174,24 +174,34 @@ mod pointer_positions {
 /// not on every pass.
 mod press_edge {
     const EVENT_RS: &str = include_str!("../shell2/common/event.rs");
+    const AUTOSCROLL_RS: &str = include_str!("../../../../layout/src/drag_autoscroll.rs");
 
-    /// Verifies press-edge hit-node collection in `process_window_events_inner` runs only on the
-    /// left-button press edge (`press_edge`), not on every pointer move.
+    /// Verifies the walk of the hit nodes in `latch_press_anchor`, the one latch the shells and the
+    /// headless runner share, runs only on the left-button press edge and not on every pointer move.
     #[test]
     fn the_press_analysis_runs_at_the_press_edge_only() {
-        let from = EVENT_RS
-            .find("let press_edge = left_down")
-            .expect("the press edge is named");
-        let analysis = &EVENT_RS[from..];
-        let to = analysis
-            .find("lw.prev_left_down = left_down;")
-            .expect("the block ends where the edge is recorded");
-        let analysis = &analysis[..to];
-        assert!(analysis.contains(".is_some_and(|lw| !lw.prev_left_down)"));
-        assert!(analysis.contains(".filter(|_| press_edge)"));
-        assert!(analysis.contains("let press_on_editable = press_edge && press_targets"));
         assert!(
-            analysis.contains("if left_down && !lw.prev_left_down {"),
+            EVENT_RS.contains("azul_layout::drag_autoscroll::latch_press_anchor("),
+            "the shell hands the pointer state to the shared latch"
+        );
+        let from = AUTOSCROLL_RS
+            .find("pub fn latch_press_anchor(")
+            .expect("the shared latch");
+        let latch = &AUTOSCROLL_RS[from..];
+        let to = latch
+            .find("lw.prev_left_down = left_down;")
+            .expect("the latch ends where the edge is recorded");
+        let latch = &latch[..to];
+        let edge = latch
+            .find("if left_down && !lw.prev_left_down {")
+            .expect("the press edge is tested");
+        let analysis = latch
+            .find("selection_anchor_at_press(")
+            .expect("the latch analyses the hit nodes");
+        assert!(analysis > edge, "the analysis of the hit nodes is inside the press edge");
+        assert_eq!(
+            latch.matches("selection_anchor_at_press(").count(),
+            1,
             "the one reader of the answer is the press edge"
         );
     }

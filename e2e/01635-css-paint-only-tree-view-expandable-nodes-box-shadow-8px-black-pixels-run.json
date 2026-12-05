@@ -1,0 +1,78 @@
+{
+  "_source_hash": "28422370e9e5018f",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "box_shadow_override_paint_only_tree_view_28422370",
+  "description": "Mount a tree view with expandable nodes, override its box-shadow from none to 0 0 8px black, and assert the pixels change, the damage is a bounded patch, and zero layout passes run.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"tree\" class=\"tree\">",
+        "    <div class=\"node\" id=\"n1\"><span class=\"toggle\">-</span><span class=\"label\">root</span>",
+        "      <div class=\"node child\" id=\"n2\"><span class=\"toggle\">-</span><span class=\"label\">src</span>",
+        "        <div class=\"node child\" id=\"n3\"><span class=\"toggle\">+</span><span class=\"label\">lib</span></div>",
+        "        <div class=\"node child\" id=\"n4\"><span class=\"toggle\">+</span><span class=\"label\">main</span></div>",
+        "      </div>",
+        "      <div class=\"node child\" id=\"n5\"><span class=\"toggle\">+</span><span class=\"label\">docs</span></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; padding: 40px; }",
+        "#tree { width: 200px; height: 150px; background: #dde6f0; box-shadow: none; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: block; padding: 2px; color: #223; }",
+        ".child { margin-left: 16px; }",
+        ".toggle { display: inline-block; width: 14px; }",
+        ".label { display: inline-block; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

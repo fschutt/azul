@@ -1,0 +1,162 @@
+{
+  "_source_hash": "cf7b2188720b54eb",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "pinch_then_drag_select_autoscroll_manager_invariants_scroll_text_cf7b2188",
+  "description": "Pinch-zoom the content, press and drag to start a text selection, drag past the container edge so it autoscrolls, and assert no manager keys a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\">",
+        "<p class=\"line\" id=\"l0\">line zero of selectable text</p>",
+        "<p class=\"line\" id=\"l1\">line one of selectable text</p>",
+        "<p class=\"line\" id=\"l2\">line two of selectable text</p>",
+        "<p class=\"line\" id=\"l3\">line three of selectable text</p>",
+        "<p class=\"line\" id=\"l4\">line four of selectable text</p>",
+        "<p class=\"line\" id=\"l5\">line five of selectable text</p>",
+        "<p class=\"line\" id=\"l6\">line six of selectable text</p>",
+        "<p class=\"line\" id=\"l7\">line seven of selectable text</p>",
+        "<p class=\"line\" id=\"l8\">line eight of selectable text</p>",
+        "<p class=\"line\" id=\"l9\">line nine of selectable text</p>",
+        "<p class=\"line\" id=\"l10\">line ten of selectable text</p>",
+        "<p class=\"line\" id=\"l11\">line eleven of selectable text</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#box { width: 300px; height: 100px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".line { margin: 0; height: 24px; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 100,
+      "center_y": 50,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 250,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

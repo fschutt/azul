@@ -1,0 +1,96 @@
+{
+  "_source_hash": "ef708dad1c2dd83f",
+  "_source": "[op/resources] drive the scroll_node_by debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "scroll_node_by_resources_return_baseline_scroll_box_ef708dad",
+  "description": "Drive the scroll_node_by debug op against a mounted scrollable DOM, then after 3 GC frames assert every resource counter returns to its pre-op baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r1\">Row one</div>",
+        "<div class=\"row\" id=\"r2\">Row two</div>",
+        "<div class=\"row\" id=\"r3\">Row three</div>",
+        "<div class=\"row\" id=\"r4\">Row four</div>",
+        "<div class=\"row\" id=\"r5\">Row five</div>",
+        "<div class=\"row\" id=\"r6\">Row six</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: #eee; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #ccf; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 60
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "font_families_map": "eq",
+      "font_id_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

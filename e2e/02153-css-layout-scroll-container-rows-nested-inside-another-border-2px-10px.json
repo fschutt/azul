@@ -1,0 +1,137 @@
+{
+  "_source_hash": "e7e27c9b26629912",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its border-width from 2px to 10px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "border_width_override_one_layout_pass_nested_scrollers_e7e27c9b",
+  "description": "Mount a scroll container of 40 rows nested in another scroll container of 40 rows, change the inner border-width from 2px to 10px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"row\">I1</div>",
+        "<div class=\"row\">I2</div>",
+        "<div class=\"row\">I3</div>",
+        "<div class=\"row\">I4</div>",
+        "<div class=\"row\">I5</div>",
+        "<div class=\"row\">I6</div>",
+        "<div class=\"row\">I7</div>",
+        "<div class=\"row\">I8</div>",
+        "<div class=\"row\">I9</div>",
+        "<div class=\"row\">I10</div>",
+        "<div class=\"row\">I11</div>",
+        "<div class=\"row\">I12</div>",
+        "<div class=\"row\">I13</div>",
+        "<div class=\"row\">I14</div>",
+        "<div class=\"row\">I15</div>",
+        "<div class=\"row\">I16</div>",
+        "<div class=\"row\">I17</div>",
+        "<div class=\"row\">I18</div>",
+        "<div class=\"row\">I19</div>",
+        "<div class=\"row\">I20</div>",
+        "<div class=\"row\">I21</div>",
+        "<div class=\"row\">I22</div>",
+        "<div class=\"row\">I23</div>",
+        "<div class=\"row\">I24</div>",
+        "<div class=\"row\">I25</div>",
+        "<div class=\"row\">I26</div>",
+        "<div class=\"row\">I27</div>",
+        "<div class=\"row\">I28</div>",
+        "<div class=\"row\">I29</div>",
+        "<div class=\"row\">I30</div>",
+        "<div class=\"row\">I31</div>",
+        "<div class=\"row\">I32</div>",
+        "<div class=\"row\">I33</div>",
+        "<div class=\"row\">I34</div>",
+        "<div class=\"row\">I35</div>",
+        "<div class=\"row\">I36</div>",
+        "<div class=\"row\">I37</div>",
+        "<div class=\"row\">I38</div>",
+        "<div class=\"row\">I39</div>",
+        "<div class=\"row\">I40</div>",
+        "</div>",
+        "<div class=\"row\">O1</div>",
+        "<div class=\"row\">O2</div>",
+        "<div class=\"row\">O3</div>",
+        "<div class=\"row\">O4</div>",
+        "<div class=\"row\">O5</div>",
+        "<div class=\"row\">O6</div>",
+        "<div class=\"row\">O7</div>",
+        "<div class=\"row\">O8</div>",
+        "<div class=\"row\">O9</div>",
+        "<div class=\"row\">O10</div>",
+        "<div class=\"row\">O11</div>",
+        "<div class=\"row\">O12</div>",
+        "<div class=\"row\">O13</div>",
+        "<div class=\"row\">O14</div>",
+        "<div class=\"row\">O15</div>",
+        "<div class=\"row\">O16</div>",
+        "<div class=\"row\">O17</div>",
+        "<div class=\"row\">O18</div>",
+        "<div class=\"row\">O19</div>",
+        "<div class=\"row\">O20</div>",
+        "<div class=\"row\">O21</div>",
+        "<div class=\"row\">O22</div>",
+        "<div class=\"row\">O23</div>",
+        "<div class=\"row\">O24</div>",
+        "<div class=\"row\">O25</div>",
+        "<div class=\"row\">O26</div>",
+        "<div class=\"row\">O27</div>",
+        "<div class=\"row\">O28</div>",
+        "<div class=\"row\">O29</div>",
+        "<div class=\"row\">O30</div>",
+        "<div class=\"row\">O31</div>",
+        "<div class=\"row\">O32</div>",
+        "<div class=\"row\">O33</div>",
+        "<div class=\"row\">O34</div>",
+        "<div class=\"row\">O35</div>",
+        "<div class=\"row\">O36</div>",
+        "<div class=\"row\">O37</div>",
+        "<div class=\"row\">O38</div>",
+        "<div class=\"row\">O39</div>",
+        "<div class=\"row\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 300px; height: 250px; overflow: auto; background: white; }",
+        "#inner { width: 200px; height: 120px; overflow: auto; background: lightblue; border: 2px solid black; }",
+        ".row { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

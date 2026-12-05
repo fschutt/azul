@@ -1,0 +1,54 @@
+{
+  "_source_hash": "9e000b6cac432042",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its white-space from normal to nowrap via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "white_space_override_one_layout_pass_paragraph_9e000b6c",
+  "description": "Mount a paragraph of selectable text, change its white-space from normal to nowrap via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\">The quick brown fox jumps over the lazy dog and keeps running across the field until the text must wrap onto several lines.</p>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { width: 200px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; white-space: normal; user-select: text; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#para",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "_source_hash": "cc00a073d1e614ff",
+  "_source": "[css/structural] mount a tree view with expandable nodes and change its position from static to absolute via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_position_absolute_one_layout_zero_regens_tree_view_cc00a073",
+  "description": "Mount a tree view with expandable nodes, change a node's position from static to absolute via set_node_css_override, and assert it costs exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\">Root",
+        "      <div class=\"child\" id=\"c1\">Child A</div>",
+        "      <div class=\"child\" id=\"c2\">Child B</div>",
+        "    </div>",
+        "    <div class=\"node\" id=\"n2\">Second",
+        "      <div class=\"child\" id=\"c3\">Child C</div>",
+        "    </div>",
+        "    <div class=\"node\" id=\"n3\">Third</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 200px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { width: 180px; height: 60px; background: lightblue; margin-bottom: 4px; }",
+        ".child { width: 120px; height: 16px; background: green; margin-left: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

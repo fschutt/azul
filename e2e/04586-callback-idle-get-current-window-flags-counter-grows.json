@@ -1,0 +1,106 @@
+{
+  "_source_hash": "05b11a8bb8b67ac1",
+  "_source": "[callback/idle] call CallbackInfo::get_current_window_flags on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
+  "name": "get_current_window_flags_idle_damage_none_static_box_05b11a8b",
+  "description": "Call CallbackInfo::get_current_window_flags on each of 20 idle frames and assert the window still reaches no damage and no work counter grows.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 60px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_current_window_flags"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_current_window_flags"
+    },
+    {
+      "op": "get_current_window_flags",
+      "repeat": 19,
+      "frame_each": true
+    },
+    {
+      "op": "get_current_window_flags"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_current_window_flags"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

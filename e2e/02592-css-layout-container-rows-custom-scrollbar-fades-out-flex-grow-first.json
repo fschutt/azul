@@ -1,0 +1,155 @@
+{
+  "_source_hash": "96a0abdbad8b8f89",
+  "_source": "[css/layout] mount a container of 40 rows with a custom scrollbar that fades out and change its flex-grow from 0 to 1 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_grow_override_damages_then_settles_scrollbar_fade_rows_96a0abdb",
+  "description": "Mount a 40-row scroller with a fading custom scrollbar, override its flex-grow from 0 to 1, assert the change first produces non-empty damage with changed pixels and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"scroller\">",
+        "<div class=\"r a\">Row 1</div>",
+        "<div class=\"r b\">Row 2</div>",
+        "<div class=\"r a\">Row 3</div>",
+        "<div class=\"r b\">Row 4</div>",
+        "<div class=\"r a\">Row 5</div>",
+        "<div class=\"r b\">Row 6</div>",
+        "<div class=\"r a\">Row 7</div>",
+        "<div class=\"r b\">Row 8</div>",
+        "<div class=\"r a\">Row 9</div>",
+        "<div class=\"r b\">Row 10</div>",
+        "<div class=\"r a\">Row 11</div>",
+        "<div class=\"r b\">Row 12</div>",
+        "<div class=\"r a\">Row 13</div>",
+        "<div class=\"r b\">Row 14</div>",
+        "<div class=\"r a\">Row 15</div>",
+        "<div class=\"r b\">Row 16</div>",
+        "<div class=\"r a\">Row 17</div>",
+        "<div class=\"r b\">Row 18</div>",
+        "<div class=\"r a\">Row 19</div>",
+        "<div class=\"r b\">Row 20</div>",
+        "<div class=\"r a\">Row 21</div>",
+        "<div class=\"r b\">Row 22</div>",
+        "<div class=\"r a\">Row 23</div>",
+        "<div class=\"r b\">Row 24</div>",
+        "<div class=\"r a\">Row 25</div>",
+        "<div class=\"r b\">Row 26</div>",
+        "<div class=\"r a\">Row 27</div>",
+        "<div class=\"r b\">Row 28</div>",
+        "<div class=\"r a\">Row 29</div>",
+        "<div class=\"r b\">Row 30</div>",
+        "<div class=\"r a\">Row 31</div>",
+        "<div class=\"r b\">Row 32</div>",
+        "<div class=\"r a\">Row 33</div>",
+        "<div class=\"r b\">Row 34</div>",
+        "<div class=\"r a\">Row 35</div>",
+        "<div class=\"r b\">Row 36</div>",
+        "<div class=\"r a\">Row 37</div>",
+        "<div class=\"r b\">Row 38</div>",
+        "<div class=\"r a\">Row 39</div>",
+        "<div class=\"r b\">Row 40</div>",
+        "</div>",
+        "<div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#scroller { display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 0; width: 200px; height: 300px; overflow-y: auto; background: lightgray; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".r { height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".a { background: #3366cc; }",
+        ".b { background: #cc6633; }",
+        "#side { width: 100px; height: 300px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#scroller",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

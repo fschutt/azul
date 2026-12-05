@@ -735,6 +735,59 @@ impl Runner {
         }
     }
 
+    /// The press of a click: the caret goes to the clicked character, as the shells apply
+    /// `SystemChange::TextSelectionClick`.
+    fn apply_text_selection_click(
+        &mut self,
+        position: LogicalPosition,
+        timestamp: &azul_core::task::Instant,
+    ) -> ProcessEventResult {
+        let time_ms = self.now().duration_since(timestamp).as_millis_u64();
+        if self
+            .layout_window
+            .process_mouse_click_for_selection(position, time_ms)
+            .is_some()
+        {
+            ProcessEventResult::ShouldReRenderCurrentWindow
+        } else {
+            ProcessEventResult::DoNothing
+        }
+    }
+
+    /// The move of a drag extends the selection, unless a node is being dragged, as the shells apply
+    /// `SystemChange::TextSelectionDrag`.
+    fn apply_text_selection_drag(
+        &mut self,
+        start_position: LogicalPosition,
+        current_position: LogicalPosition,
+    ) -> ProcessEventResult {
+        if !self.layout_window.gesture_drag_manager.is_node_drag_active()
+            && self
+                .layout_window
+                .process_mouse_drag_for_selection(start_position, current_position)
+                .is_some()
+        {
+            ProcessEventResult::ShouldReRenderCurrentWindow
+        } else {
+            ProcessEventResult::DoNothing
+        }
+    }
+
+    /// Register the shared selection-drag autoscroll timer once.
+    fn start_autoscroll_timer(&mut self) -> ProcessEventResult {
+        if crate::drag_autoscroll::arm_timer(&mut self.layout_window).is_some() {
+            ProcessEventResult::ShouldReRenderCurrentWindow
+        } else {
+            ProcessEventResult::DoNothing
+        }
+    }
+
+    /// Release the autoscroll driver when the pointer or drag ends.
+    fn stop_autoscroll_timer(&mut self) -> ProcessEventResult {
+        crate::drag_autoscroll::disarm_timer(&mut self.layout_window);
+        ProcessEventResult::DoNothing
+    }
+
     /// Arm the caret / selection tween driver if the display-list pass this
     /// frame ran left a tween in flight — port of the shared site at the tail
     /// of the DLL's `process_window_events`
@@ -805,6 +858,7 @@ impl Runner {
 
         let frame_start = self.now();
         let due: Vec<TimerId> = self.layout_window.tick_timers(frame_start.clone());
+        let drag_autoscroll_fired = due.contains(&azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
 
         let window_handle = RawWindowHandle::Unsupported;
         let gl_context = OptionGlContextPtr::None;
@@ -846,6 +900,18 @@ impl Runner {
             if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
                 needs_dom_regeneration = true;
             }
+        }
+
+        // A stationary pointer outside the box still extends the selection on each autoscroll
+        // tick, exactly as the shells' timer tail does.
+        if drag_autoscroll_fired
+            && crate::drag_autoscroll::extend_selection_on_tick(
+                &mut self.layout_window,
+                &self.window_state.mouse_state.cursor_position,
+                self.window_state.mouse_state.left_down,
+            )
+        {
+            result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
         }
 
         if needs_dom_regeneration {
@@ -1270,7 +1336,7 @@ impl Runner {
             lw.gamepad_manager.clear_pending_event();
             // A connect or an unplug is one event each; left queued, it
             // would fire again in every later pass (the shells drain it here too).
-            let _ = lw.gamepad_manager.take_pending_hotplug();
+            drop(lw.gamepad_manager.take_pending_hotplug());
             lw.geolocation_manager.clear_pending_event();
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
@@ -1279,8 +1345,8 @@ impl Runner {
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
             // a phase left queued would fire again on every later pass.
-            let _ = lw.text_edit_manager.take_pending_composition();
-            let _ = lw.text_edit_manager.take_pending_seat_compositions();
+            drop(lw.text_edit_manager.take_pending_composition());
+            drop(lw.text_edit_manager.take_pending_seat_compositions());
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();
@@ -1331,6 +1397,16 @@ impl Runner {
             .get_current(&azul_layout::managers::hover::InputPointId::Mouse)
             .cloned();
 
+        // The shells latch the press point before interpreting the event. The anchor, not the
+        // current pointer, identifies a selection drag and its autoscroll box.
+        crate::drag_autoscroll::latch_press_anchor(
+            &mut self.layout_window,
+            self.window_state.mouse_state.left_down,
+            self.window_state.mouse_state.cursor_position.get_position(),
+            crate::drag_autoscroll::finger_is_down(self.window_state.touch_state.touch_points.as_ref()),
+            hit_test_for_dispatch.as_ref(),
+        );
+
         // ── 2b. PRE-CALLBACK INPUT INTERPRETER ───────────────────────────
         //
         // Port of the DLL's `pre_filter` step (`event.rs`: build
@@ -1344,9 +1420,10 @@ impl Runner {
         // shortcut Backspace/Delete straight to the C-API `delete_backward`; once
         // that shortcut is removed to match native macOS, the real path has to
         // run here. We apply `ApplySelectionOp` (arrows / Backspace / Delete) via
-        // the same `apply_selection_op` the DLL's arm calls; other pre-callback
-        // changes (clipboard shortcuts, select-all) still flow through the
-        // existing `CallbackChange` machinery.
+        // the same `apply_selection_op` the DLL's arm calls, and the click, the
+        // drag, undo, redo and select-all the same way; the changes below that
+        // arm that are not ported are listed where the match ends.
+        let pre_filter_system_changes;
         {
             use azul_core::events::{InputInterpreterInfo, InputInterpreterState, SystemChange};
             let pre_filter = {
@@ -1379,13 +1456,7 @@ impl Runner {
                             })
                             .unwrap_or(false),
                         click_count: 1,
-                        drag_start_position: if self.window_state.mouse_state.left_down
-                            && lw.text_edit_manager.has_active_editing()
-                        {
-                            self.window_state.mouse_state.cursor_position.get_position()
-                        } else {
-                            None
-                        },
+                        drag_start_position: lw.text_selection_drag_anchor,
                         has_selection: lw
                             .text_edit_manager
                             .multi_cursor
@@ -1434,50 +1505,24 @@ impl Runner {
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }
                     }
-                    // Port of the DLL's `apply_system_change` arm
-                    // (`event.rs`, `SystemChange::TextSelectionClick`): the
-                    // interpreter turns a MouseDown over a hovered node into
-                    // this change, and applying it is what places the caret
-                    // AT THE CLICKED CHARACTER. This arm DID NOT EXIST here:
-                    // only `ApplySelectionOp` was applied, so in every e2e
-                    // scenario a click focused the editable (caret seeded at
-                    // the END by the focus path) but never moved the caret to
-                    // the click — `e2e/bug-textinput-resize-select-visual.json`
-                    // is the scenario that caught it.
+                    // The press places its caret after its callbacks, unless one stopped it.
+                    change
+                        if azul_core::events::is_vetoable_press_default(
+                            change,
+                            &pre_filter.system_changes,
+                        ) => {}
                     SystemChange::TextSelectionClick {
                         position,
                         timestamp,
                     } => {
-                        let time_ms = self.now().duration_since(timestamp).as_millis_u64();
-                        if self
-                            .layout_window
-                            .process_mouse_click_for_selection(*position, time_ms)
-                            .is_some()
-                        {
-                            // The layout window rebuilt the lists the press changed: a present.
-                            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
-                        }
+                        result = result.max(self.apply_text_selection_click(*position, timestamp));
                     }
-                    // Port of the DLL's `TextSelectionDrag` arm, including its
-                    // node-drag suppression.
                     SystemChange::TextSelectionDrag {
                         start_position,
                         current_position,
                     } => {
-                        if !self
-                            .layout_window
-                            .gesture_drag_manager
-                            .is_node_drag_active()
-                            && self
-                                .layout_window
-                                .process_mouse_drag_for_selection(
-                                    *start_position,
-                                    *current_position,
-                                )
-                                .is_some()
-                        {
-                            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
-                        }
+                        result =
+                            result.max(self.apply_text_selection_drag(*start_position, *current_position));
                     }
                     // The dll's `UndoTextEdit` / `RedoTextEdit` arms, through
                     // the same `LayoutWindow` body (EVENTS7). The primary's
@@ -1495,19 +1540,39 @@ impl Runner {
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }
                     }
-                    // Still unported (dropped, as the whole set was before):
-                    // AddCursorAtClick (Cmd+click multi-cursor), the clipboard
-                    // trio (deferred post-callback in the DLL), auto-scroll
-                    // timer arms. Port them next to a scenario that needs them.
+                    // Ctrl/Cmd+A: every block of the focused editing host,
+                    // through the body the shells apply the shortcut with. The
+                    // arm did not exist, so the shortcut of a scenario selected no
+                    // text and the caret stayed a caret.
+                    SystemChange::SelectAllText => {
+                        if self.layout_window.select_all_in_focus() {
+                            result = result
+                                .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                        }
+                    }
+                    SystemChange::StartAutoScrollTimer => {
+                        result = result.max(self.start_autoscroll_timer());
+                    }
+                    SystemChange::StopAutoScrollTimer => {
+                        result = result.max(self.stop_autoscroll_timer());
+                    }
+                    // Still unported: AddCursorAtClick (Cmd+click multi-cursor)
+                    // and the clipboard trio (deferred post-callback in the DLL).
                     _ => {}
                 }
             }
+            pre_filter_system_changes = pre_filter.system_changes;
         }
 
         // ── 3. USER CALLBACK DISPATCH (W3C capture → target → bubble) ────
         let old_focus = self.layout_window.focus_manager.get_focused_node().copied();
         let (changes_result, callback_update, prevent_default, scroll_prevented) =
             self.dispatch_events_propagated(&synthetic_events);
+        crate::drag_autoscroll::end_vetoed_press(
+            &mut self.layout_window,
+            &pre_filter_system_changes,
+            prevent_default,
+        );
         result = result.max(changes_result);
 
         // The wheel delta has now been delivered; clear it so no later pass
@@ -1559,10 +1624,46 @@ impl Runner {
             let new_focus_now = self.layout_window.focus_manager.get_focused_node().copied();
             let post_changes = azul_core::events::post_callback_filter_system_changes(
                 prevent_default,
-                &[],
+                &pre_filter_system_changes,
                 old_focus,
                 new_focus_now,
             );
+            for change in &post_changes {
+                match change {
+                    SystemChange::TextSelectionClick {
+                        position,
+                        timestamp,
+                    } => {
+                        result = result.max(self.apply_text_selection_click(*position, timestamp));
+                    }
+                    SystemChange::TextSelectionDrag {
+                        start_position,
+                        current_position,
+                    } => {
+                        result =
+                            result.max(self.apply_text_selection_drag(*start_position, *current_position));
+                    }
+                    SystemChange::StartAutoScrollTimer => {
+                        result = result.max(self.start_autoscroll_timer());
+                    }
+                    SystemChange::StopAutoScrollTimer => {
+                        result = result.max(self.stop_autoscroll_timer());
+                    }
+                    SystemChange::ScrollSelectionIntoView => {
+                        if self.layout_window.reveal_selection_for_input() {
+                            result = result.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                        }
+                    }
+                    SystemChange::SetFocus {
+                        new_focus,
+                        old_focus,
+                        visible,
+                    } => {
+                        result = result.max(self.set_focus(*new_focus, *old_focus, *visible));
+                    }
+                    _ => {}
+                }
+            }
             if post_changes
                 .iter()
                 .any(|c| matches!(c, SystemChange::ApplyPendingTextInput))
@@ -2296,7 +2397,8 @@ impl Runner {
                 // (caret blink's "idle frame does no work") into FULL damage.
                 let had_work = !self.layout_window.animations.is_empty()
                     || self.layout_window.has_zombies()
-                    || self.layout_window.has_track_work();
+                    || self.layout_window.has_track_work()
+                    || self.layout_window.scroll_manager.has_active_animations();
                 if !had_work {
                     return ProcessEventResult::DoNothing;
                 }
@@ -2304,6 +2406,18 @@ impl Runner {
                 for _ in 0..(*steps).max(1) {
                     self.layout_window.tick_animations(dt);
                 }
+                // The easing of a smooth scroll (`scroll_into_view` smooth, a programmatic `scroll_to`) is advanced by the
+                // scroll manager's own tick, which every shell calls once per rendered frame ("Advance easing-based scroll
+                // animations"). The runner never did: a smooth scroll stayed at its start offset for ever and `wait_settled`
+                // reported "a scroll easing" until its timeout.
+                let scroll_ticked = {
+                    let now = self.now();
+                    let tick = self.layout_window.scroll_manager.tick(now);
+                    if tick.needs_repaint {
+                        self.layout_window.scroll_manager.calculate_scrollbar_states();
+                    }
+                    tick.needs_repaint
+                };
                 // Sample the tracks for THIS frame — may invoke COMPONENT
                 // animation functions with a full TimerCallbackInfo; their
                 // queued changes apply exactly like timer changes.
@@ -2339,7 +2453,12 @@ impl Runner {
                 // key (a transform tween, a FLIP slide) only re-render - the
                 // DL / GPU-value diff turns them into bounded damage; anything
                 // else rebuilds the display list.
-                extra.max(self.layout_window.take_animation_frame_work())
+                let frame_work = extra.max(self.layout_window.take_animation_frame_work());
+                if scroll_ticked {
+                    frame_work.max(ProcessEventResult::ShouldReRenderCurrentWindow)
+                } else {
+                    frame_work
+                }
             }
 
             CallbackChange::StopE2eJson { .. } => ProcessEventResult::DoNothing,
@@ -2536,17 +2655,23 @@ impl Runner {
                     &out_of_scope,
                 ) {
                     Ok(FocusResolution::Resolved(new_focus)) => {
+                        // Both ends are restyled, as in the DLL's arm: `:focus` begins on the node that takes the focus and ends on
+                        // the one that loses it. Without it a focus an app (or `focus_node`, `focus_next`) set was invisible.
+                        let old_focus = lw.focus_manager.get_focused_node().copied();
                         lw.focus_manager.set_focused_node(Some(new_focus));
                         lw.scroll_node_into_view(new_focus, ScrollIntoViewOptions::nearest(), now);
                         arm_caret_for_focus(lw, Some(new_focus), &window_state);
                         lw.finalize_pending_focus_changes();
-                        ProcessEventResult::ShouldReRenderCurrentWindow
+                        apply_focus_restyle(lw, old_focus, Some(new_focus))
+                            .max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
                     Ok(FocusResolution::ClearRequested) => {
+                        let old_focus = lw.focus_manager.get_focused_node().copied();
                         lw.focus_manager.set_focused_node(None);
                         arm_caret_for_focus(lw, None, &window_state);
                         lw.finalize_pending_focus_changes();
-                        ProcessEventResult::ShouldReRenderCurrentWindow
+                        apply_focus_restyle(lw, old_focus, None)
+                            .max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
                     // A MISS is not a clear: a selector that matched nothing
                     // (e.g. a VirtualView that has not materialized yet) must
@@ -2559,39 +2684,23 @@ impl Runner {
 
             // === Content Modifications ===
             CallbackChange::ChangeNodeAccessibilityState { node_id, states } => {
-                // Mirrors the DLL arm: update the node's declaration in place so
-                // an e2e scenario observes the same accessibility tree a real
-                // host would. Widgets that toggle WITHOUT rebuilding (accordion,
-                // switch, checkbox) publish through here, so a scenario asserting
-                // on announced state needs it applied, not dropped.
+                // The shells' arm: the declaration is written onto the node in place and the
+                // accessibility tree reads it (`LayoutWindow::set_node_accessibility_states`), so an
+                // e2e scenario observes the tree a real host would hand to assistive technology.
+                // Widgets that toggle WITHOUT rebuilding (accordion, switch, checkbox) publish
+                // through here, so a scenario asserting on announced state needs it applied.
                 if let Some(nid) = node_id.node.into_crate_internal() {
-                    if let Some(lr) = self.layout_window.layout_results.get_mut(&node_id.dom) {
-                        let mut nodes = lr.styled_dom.node_data.as_container_mut();
-                        if let Some(node) = nodes.get_mut(nid) {
-                            let mut info = node
-                                .accessibility
-                                .as_ref()
-                                .map_or_else(Default::default, |b| (**b).clone());
-                            info.states = states.clone();
-                            node.set_accessibility_info(info);
-                        }
-                    }
+                    let _ = self
+                        .layout_window
+                        .set_node_accessibility_states(node_id.dom, nid, states);
                 }
                 ProcessEventResult::DoNothing
             }
             CallbackChange::ChangeNodeAccessibilityValue { node_id, value } => {
                 if let Some(nid) = node_id.node.into_crate_internal() {
-                    if let Some(lr) = self.layout_window.layout_results.get_mut(&node_id.dom) {
-                        let mut nodes = lr.styled_dom.node_data.as_container_mut();
-                        if let Some(node) = nodes.get_mut(nid) {
-                            let mut info = node
-                                .accessibility
-                                .as_ref()
-                                .map_or_else(Default::default, |b| (**b).clone());
-                            info.accessibility_value = azul_css::OptionString::Some(value.clone());
-                            node.set_accessibility_info(info);
-                        }
-                    }
+                    let _ = self
+                        .layout_window
+                        .set_node_accessibility_value(node_id.dom, nid, value);
                 }
                 ProcessEventResult::DoNothing
             }
@@ -2842,43 +2951,9 @@ impl Runner {
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
+            // The DLL's arm is the same call: one definition of what a deleted node leaves behind.
             CallbackChange::DeleteNode { dom_id, node_id } => {
-                let lw = &mut self.layout_window;
-                if let Some(layout_result) = lw.layout_results.get_mut(dom_id) {
-                    let idx = node_id.index();
-                    let node_count = layout_result.styled_dom.node_data.as_ref().len();
-                    if idx < node_count && idx != 0 {
-                        // Tombstone: set node to empty Div and unlink it.
-                        layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                            .set_node_type(azul_core::dom::NodeType::Div);
-                        layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                            .set_ids_and_classes(Vec::new().into());
-                        layout_result.styled_dom.node_data.as_container_mut()[*node_id]
-                            .set_callbacks(Vec::new().into());
-
-                        let hierarchy = &mut layout_result.styled_dom.node_hierarchy;
-                        let prev_sib = hierarchy.as_container()[*node_id].previous_sibling_id();
-                        let next_sib = hierarchy.as_container()[*node_id].next_sibling_id();
-                        let parent = hierarchy.as_container()[*node_id].parent_id();
-
-                        if let Some(prev) = prev_sib {
-                            hierarchy.as_container_mut()[prev].next_sibling =
-                                NodeId::into_raw(&next_sib);
-                        }
-                        if let Some(next) = next_sib {
-                            hierarchy.as_container_mut()[next].previous_sibling =
-                                NodeId::into_raw(&prev_sib);
-                        } else if let Some(p) = parent {
-                            hierarchy.as_container_mut()[p].last_child =
-                                NodeId::into_raw(&prev_sib);
-                        }
-
-                        hierarchy.as_container_mut()[*node_id].parent = 0;
-                        hierarchy.as_container_mut()[*node_id].previous_sibling = 0;
-                        hierarchy.as_container_mut()[*node_id].next_sibling = 0;
-                        hierarchy.as_container_mut()[*node_id].last_child = 0;
-                    }
-                }
+                self.layout_window.delete_node(*dom_id, *node_id);
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
@@ -3022,21 +3097,10 @@ impl Runner {
                 node_id,
                 text,
             } => {
-                use azul_layout::managers::text_input::TextInputSource;
-                let lw = &mut self.layout_window;
-                let dom_node_id = DomNodeId {
-                    dom: *dom_id,
-                    node: NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
-                };
-                let old_inline_content = lw.get_text_before_textinput(*dom_id, *node_id);
-                let old_text = lw.extract_text_from_inline_content(&old_inline_content);
-                lw.text_input_manager.record_input(
-                    dom_node_id,
-                    text.to_string(),
-                    old_text,
-                    TextInputSource::Programmatic,
-                );
-                ProcessEventResult::ShouldReRenderCurrentWindow
+                let landed = self
+                    .layout_window
+                    .insert_text_from_app(*dom_id, *node_id, text.as_str());
+                landed.event_result().max(ProcessEventResult::ShouldReRenderCurrentWindow)
             }
             CallbackChange::DeleteBackward { dom_id, node_id } => {
                 self.apply_capi_delete(*dom_id, *node_id, false)
@@ -3378,8 +3442,15 @@ impl Runner {
                 self.update_hit_test_at(*position);
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::InjectNativeGesture { .. } => {
-                self.unsupported("InjectNativeGesture", "no platform gesture source")
+            // PORT of the DLL's arm (`common::event::apply_user_change`): the drag manager takes the
+            // gesture the platform would have reported, THEN the event pass runs at once so a latched
+            // gesture (a DoubleClick, a LongPress) dispatches before the next change. The gesture
+            // needs no platform here: the manager is the layout window's own.
+            CallbackChange::InjectNativeGesture { gesture } => {
+                self.layout_window
+                    .gesture_drag_manager
+                    .inject_native_gesture(*gesture);
+                self.process_window_events(0)
             }
 
             // Accessibility action, i.e. what a screen reader asks for.
@@ -3553,16 +3624,28 @@ impl Runner {
             // The e2e `paste` op: the content is handed in, so no OS
             // clipboard is needed - the rest is the dll's paste.
             CallbackChange::Paste { content } => self.apply_paste(content),
+            // The runner's clipboard is the window's own copy content, not the
+            // OS one: `SetCopyContent` stores it and `PasteFromClipboard`
+            // hands it back to the same paste path a Ctrl+V takes. A scenario
+            // copies and pastes inside one window, so this is faithful.
             CallbackChange::PasteFromClipboard => {
-                self.unsupported("PasteFromClipboard", "no OS clipboard")
+                let Some(content) = self.layout_window.clipboard_manager.get_copy_content().cloned()
+                else {
+                    return ProcessEventResult::DoNothing;
+                };
+                self.apply_paste(&content)
             }
-
-            // No OS integration.
-            CallbackChange::SetCopyContent { .. } => {
-                self.unsupported("SetCopyContent", "no OS clipboard")
+            CallbackChange::SetCopyContent { target: _, content } => {
+                self.layout_window
+                    .clipboard_manager
+                    .set_copy_content(content.clone());
+                ProcessEventResult::DoNothing
             }
-            CallbackChange::SetCutContent { .. } => {
-                self.unsupported("SetCutContent", "no OS clipboard")
+            CallbackChange::SetCutContent { target: _, content } => {
+                self.layout_window
+                    .clipboard_manager
+                    .set_copy_content(content.clone());
+                ProcessEventResult::DoNothing
             }
             CallbackChange::CreateNewWindow { .. } => {
                 self.unsupported("CreateNewWindow", "single-window host")
@@ -3596,7 +3679,28 @@ impl Runner {
             CallbackChange::BeginInteractiveMove => {
                 self.unsupported("BeginInteractiveMove", "no window manager")
             }
-            CallbackChange::OpenMenu { .. } => self.unsupported("OpenMenu", "no native menu host"),
+            // One surface, like the headless window: the menu is shown inside it by the next Dom
+            // pass, as the shells do for a phone or a window with `display_preset`. Placed and
+            // opened with the shells' own functions.
+            CallbackChange::OpenMenu {
+                menu,
+                position,
+                anchor,
+            } => {
+                let cursor = self.window_state.mouse_state.cursor_position.get_position();
+                let at = crate::menu_overlay::resolve_open_menu_position(
+                    *position,
+                    menu.position,
+                    cursor,
+                    *anchor,
+                );
+                let window = self.window_state.size.dimensions;
+                if self.layout_window.open_menu_at(menu, at, *anchor, window) {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
             // Pointer capture is pure engine state: mirror the DLL arm.
             CallbackChange::CapturePointer { node, seat_id } => {
                 self.layout_window.pointer_capture = Some(crate::managers::hover::PointerCapture {
@@ -8656,6 +8760,19 @@ mod close_protocol_tests {
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
 
+// ==== the invariant X6 of `assert_manager_invariants` and the focus rule it rests on ====
+// A text session needs no focus, and an editing session ends with the focus of its host.
+// A child of this module for `run_e2e_test_keeping_runner`.
+#[cfg(test)]
+#[path = "manager_invariants_tests.rs"]
+mod manager_invariants_tests;
+
+// ==== a hidden virtual view keeps its scroll offset and its mounted nodes ====
+// A child of this module for `run_e2e_test_keeping_runner`: it reads the mounts the window queued.
+#[cfg(test)]
+#[path = "hidden_view_tests.rs"]
+mod hidden_view_tests;
+
 // ==== the scripted gamepad backend ====
 // A pad connected, pressed, read back and unplugged through the real op
 // dispatch. A child of this module so it can read the manager the scenario left.
@@ -8872,3 +8989,8 @@ mod scenario_state_tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 }
+
+// Text-selection press anchors and drag autoscroll through the real runner.
+#[cfg(test)]
+#[path = "selection_drag_tests.rs"]
+mod selection_drag_tests;

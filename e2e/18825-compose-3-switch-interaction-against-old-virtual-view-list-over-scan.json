@@ -1,0 +1,156 @@
+{
+  "_source_hash": "1216f47a895a27d9",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then scroll a virtual-view list past its over-scan window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_refocus_virtual_scroll_fixpoint_1216f47a",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the focus and hover interaction on the replacement subtree, then scroll a virtual-view list past its over-scan window, and assert the stages were entered in order and everything settles to a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "  <div id=\"panel-a\" class=\"panel\">",
+        "    <div id=\"field-a\" class=\"field\" contenteditable=\"true\">alpha</div>",
+        "    <div id=\"btn-a\" class=\"btn\">go</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".panel { width: 400px; height: 260px; background: #eeeeff; }",
+        ".field { width: 200px; height: 30px; background: #ffffff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn { width: 80px; height: 30px; background: #88aaff; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">A</div><div id=\"tab-b\" class=\"tab\">B</div></div>",
+        "  <div id=\"panel-b\" class=\"panel\">",
+        "    <div id=\"field-b\" class=\"field\" contenteditable=\"true\">beta</div>",
+        "    <div id=\"btn-b\" class=\"btn\">go</div>",
+        "    <div class=\"list\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".panel { width: 400px; height: 260px; background: #ffeeee; }",
+        ".field { width: 200px; height: 30px; background: #ffffff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn { width: 80px; height: 30px; background: #ff8888; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".list { width: 300px; height: 150px; overflow: auto; background: #ffffff; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#field-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#field-b"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 2000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 2000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "focus_set",
+        "hover_active",
+        "scroll_started"
+      ]
+    }
+  ]
+}

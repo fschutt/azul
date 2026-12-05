@@ -1,0 +1,104 @@
+{
+  "_source_hash": "5454b0defaa74ab1",
+  "_source": "[idle/noop-css] mount a virtual-view list with 5000 virtual rows then apply a set_node_css_override that re-sets height to 100px, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override height to 240px in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_height_override_no_layout_virtual_view_list_5454b0de",
+  "description": "Re-setting a virtual-view list's height to the 100px its stylesheet already declares costs zero layout passes, no paint damage and no pixel change; overriding to 240px as a positive control spends a layout pass and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width: 300px; height: 100px; overflow: auto; background: #3355aa; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "height",
+      "value": "100px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

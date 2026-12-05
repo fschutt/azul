@@ -1,0 +1,125 @@
+{
+  "_source_hash": "7339949647d8b7b6",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a double click to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "double_click_settles_contenteditable_textarea_73399496",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines (twice its height), double click it, assert the event produces damage, the window is back to zero paint damage within 5 frames, and still idle 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<p>line 1 text</p><p>line 2 text</p><p>line 3 text</p><p>line 4 text</p><p>line 5 text</p>",
+        "<p>line 6 text</p><p>line 7 text</p><p>line 8 text</p><p>line 9 text</p><p>line 10 text</p>",
+        "<p>line 11 text</p><p>line 12 text</p><p>line 13 text</p><p>line 14 text</p><p>line 15 text</p>",
+        "<p>line 16 text</p><p>line 17 text</p><p>line 18 text</p><p>line 19 text</p><p>line 20 text</p>",
+        "<p>line 21 text</p><p>line 22 text</p><p>line 23 text</p><p>line 24 text</p><p>line 25 text</p>",
+        "<p>line 26 text</p><p>line 27 text</p><p>line 28 text</p><p>line 29 text</p><p>line 30 text</p>",
+        "<p>line 31 text</p><p>line 32 text</p><p>line 33 text</p><p>line 34 text</p><p>line 35 text</p>",
+        "<p>line 36 text</p><p>line 37 text</p><p>line 38 text</p><p>line 39 text</p><p>line 40 text</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 300px; height: 100px; overflow: auto; background: #eeeeff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "p { margin: 0; height: 5px; font-size: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "double_click",
+      "selector": "#ta"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "min_rects": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 5
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

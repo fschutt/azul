@@ -1,0 +1,162 @@
+{
+  "_source_hash": "9dae4ff169bf3dab",
+  "_source": "[mut/seed/fading-scrollbar] with a container of 1 rows with a custom scrollbar that fades out mounted, run a wheel scroll of its scroll container while a timer mutates an unrelated subtree on every frame; HOSTILE VALUE: the rows count `40` is replaced by 1; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "wheel_scroll_hostile_rows_fading_scrollbar_9dae4ff1",
+  "description": "A scroll container with a custom fading scrollbar and a single row (hostile value 1 replacing 40) is wheel-scrolled while a timer mutates an unrelated subtree every frame; the window must still work afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"row0\">Row 1</div>",
+        "  </div>",
+        "  <div id=\"other\">",
+        "    <p id=\"tick\">0</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #eeeeee; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; }",
+        "#other { width: 100px; height: 50px; background: green; }",
+        "#tick { font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_dom_tree"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 16,
+      "node_id": 6,
+      "text": "tick",
+      "may_refuse": true
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -120,
+      "may_refuse": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 257,
+      "may_refuse": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

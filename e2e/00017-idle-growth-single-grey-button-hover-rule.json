@@ -1,0 +1,124 @@
+{
+  "_source_hash": "d73db196e593771b",
+  "_source": "[idle/growth] mount a single grey button with a :hover rule, snapshot the resource counters, then drive 40 idle frames as explicit tick_ms(16) + wait_frame pairs, re-snapshotting and comparing the font and image counters at frames 1, 10, 20 and 40, and assert all four samples equal the baseline — four samples, not two, so a counter that rises and is swept cannot hide between them",
+  "name": "idle_resource_counters_flat_hover_button_d73db196",
+  "description": "Mount a grey button with a :hover rule, snapshot the resource counters, run 40 idle tick_ms(16)+wait_frame frames, and assert the font and image counters equal the baseline at frames 1, 10, 20 and 40.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<button id=\"btn\">Press</button>"
+      ],
+      "css": [
+        "#btn { width: 120px; height: 40px; background: #888888; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#btn:hover { background: #aaaaaa; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "f1"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 9,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "f10"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "f20"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "f40"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "images": "eq",
+      "image_key_map": "eq"
+    }
+  ]
+}

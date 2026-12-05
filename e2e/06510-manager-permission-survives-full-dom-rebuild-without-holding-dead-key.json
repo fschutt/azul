@@ -1,0 +1,102 @@
+{
+  "_source_hash": "064bcf35c7249cf8",
+  "_source": "[manager/permission] exercise the permission manager by requesting a permission from a callback, then assert it survives a full DOM rebuild without holding a dead key",
+  "name": "permission_request_survives_dom_rebuild_notifications_064bcf35",
+  "description": "Request a permission, rebuild the whole DOM, then assert the permission manager's invariants still hold (no dead key) and the request is still reported.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">one</div>",
+        "  <div class=\"box\" id=\"b\">two</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "request_notification_permission"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "permission"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "get_permission_status",
+      "capability": "notifications"
+    },
+    {
+      "op": "assert_response",
+      "contains": "get_permission_status"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root2\">",
+        "  <div class=\"box\" id=\"c\">three</div>",
+        "  <div class=\"box\" id=\"d\">four</div>",
+        "  <div class=\"box\" id=\"e\">five</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root2 { display: flex; flex-direction: column; }",
+        ".box { width: 90px; height: 30px; background: green; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "permission"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "get_permission_status",
+      "capability": "notifications"
+    },
+    {
+      "op": "assert_response",
+      "contains": "get_permission_status"
+    }
+  ]
+}

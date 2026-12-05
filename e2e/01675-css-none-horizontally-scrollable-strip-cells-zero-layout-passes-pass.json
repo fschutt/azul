@@ -1,0 +1,125 @@
+{
+  "_source_hash": "4619ac58bade5baa",
+  "_source": "[css/none] mount a horizontally scrollable strip of 40 cells and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
+  "name": "cursor_override_zero_layout_pixel_identical_scroll_strip_4619ac58",
+  "description": "Mount a horizontally scrollable strip of 40 cells, override its cursor from default to pointer and assert zero layout passes and an unchanged frame, then override its width as a positive control and assert a layout pass is spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "<div class=\"cell\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 300px; height: 60px; overflow-x: auto; overflow-y: hidden; background: gray; cursor: default; }",
+        ".cell { width: 50px; height: 40px; margin-right: 4px; flex-shrink: 0; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "width",
+      "value": "200px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    }
+  ]
+}

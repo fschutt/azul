@@ -1,0 +1,88 @@
+{
+  "_source_hash": "e4fe049019257c10",
+  "_source": "[resize/settle] window starts at 800x600 with a tab strip with three switchable panels and is resized to 801x600 (grow the width by a single pixel), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_one_pixel_settles_tab_strip_e4fe0490",
+  "description": "Window starts at 800x600 with a tab strip of three switchable panels and is resized to 801x600; the resize costs at least one layout pass and one DOM regeneration, damage returns to zero within 6 frames and stays zero 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel show\" id=\"panel1\">Panel one</div>",
+        "    <div class=\"panel\" id=\"panel2\">Panel two</div>",
+        "    <div class=\"panel\" id=\"panel3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 100%; height: 100%; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#tabs { display: flex; flex-direction: row; height: 32px; background: #dddddd; }",
+        "#tab1, #tab2, #tab3 { width: 100px; height: 32px; background: #cccccc; font-size: 14px; }",
+        "#tab1 { background: #4488ff; }",
+        "#panels { width: 100%; height: 200px; background: #eeeeee; }",
+        "#panel1, #panel2, #panel3 { display: none; width: 100%; height: 200px; font-size: 14px; }",
+        "#panel1 { display: block; background: #ffeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

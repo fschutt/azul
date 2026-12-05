@@ -1,0 +1,111 @@
+{
+  "_source_hash": "1ee73446ad1af1ea",
+  "_source": "[input/damage] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "mouse_up_outside_window_damage_sound_contenteditable_textarea_1ee73446",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines, twice its own height. Deliver a mouse_down on it and a mouse_up outside the window bounds. The repaint must be sound and tight: every changed pixel lies in the damage, the damage-driven buffer equals the full-repaint oracle, and the damage is a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"ta\" contenteditable=\"true\">",
+        "    <div class=\"line\">line 01 text</div>",
+        "    <div class=\"line\">line 02 text</div>",
+        "    <div class=\"line\">line 03 text</div>",
+        "    <div class=\"line\">line 04 text</div>",
+        "    <div class=\"line\">line 05 text</div>",
+        "    <div class=\"line\">line 06 text</div>",
+        "    <div class=\"line\">line 07 text</div>",
+        "    <div class=\"line\">line 08 text</div>",
+        "    <div class=\"line\">line 09 text</div>",
+        "    <div class=\"line\">line 10 text</div>",
+        "    <div class=\"line\">line 11 text</div>",
+        "    <div class=\"line\">line 12 text</div>",
+        "    <div class=\"line\">line 13 text</div>",
+        "    <div class=\"line\">line 14 text</div>",
+        "    <div class=\"line\">line 15 text</div>",
+        "    <div class=\"line\">line 16 text</div>",
+        "    <div class=\"line\">line 17 text</div>",
+        "    <div class=\"line\">line 18 text</div>",
+        "    <div class=\"line\">line 19 text</div>",
+        "    <div class=\"line\">line 20 text</div>",
+        "    <div class=\"line\">line 21 text</div>",
+        "    <div class=\"line\">line 22 text</div>",
+        "    <div class=\"line\">line 23 text</div>",
+        "    <div class=\"line\">line 24 text</div>",
+        "    <div class=\"line\">line 25 text</div>",
+        "    <div class=\"line\">line 26 text</div>",
+        "    <div class=\"line\">line 27 text</div>",
+        "    <div class=\"line\">line 28 text</div>",
+        "    <div class=\"line\">line 29 text</div>",
+        "    <div class=\"line\">line 30 text</div>",
+        "    <div class=\"line\">line 31 text</div>",
+        "    <div class=\"line\">line 32 text</div>",
+        "    <div class=\"line\">line 33 text</div>",
+        "    <div class=\"line\">line 34 text</div>",
+        "    <div class=\"line\">line 35 text</div>",
+        "    <div class=\"line\">line 36 text</div>",
+        "    <div class=\"line\">line 37 text</div>",
+        "    <div class=\"line\">line 38 text</div>",
+        "    <div class=\"line\">line 39 text</div>",
+        "    <div class=\"line\">line 40 text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #eeeeee; }",
+        "#ta { position: relative; left: 20px; top: 20px; width: 300px; height: 100px; overflow: auto; background: white; border: 1px solid black; font-family: \"Azul Mock Mono\"; font-size: 5px; color: black; }",
+        ".line { height: 5px; line-height: 5px; font-size: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "mouse_up",
+      "x": 5000,
+      "y": 5000,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

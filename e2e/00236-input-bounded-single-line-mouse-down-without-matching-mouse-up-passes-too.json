@@ -1,0 +1,55 @@
+{
+  "_source_hash": "98eeae73106e00d8",
+  "_source": "[input/bounded] mount a contenteditable single-line input and deliver a mouse_down without a matching mouse_up to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "mouse_down_work_bounded_contenteditable_input_98eeae73",
+  "description": "Mount a single-line contenteditable input, deliver a mouse_down with no mouse_up, and assert exactly two event passes, zero DOM regenerations, at least one layout pass and no depth-cap trip.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"wrap\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello world</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#wrap { width: 400px; height: 300px; background: white; }",
+        "#input { width: 200px; height: 30px; margin: 0; padding: 0; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; overflow: hidden; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 2,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

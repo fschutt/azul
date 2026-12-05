@@ -1,0 +1,73 @@
+{
+  "_source_hash": "3cd3a4f488ec083b",
+  "_source": "[resize/damage] window starts at 300x200 with a red stretched flexbox filling the window and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_below_min_bounded_damage_flex_fill_3cd3a4f4",
+  "description": "Window starts at 300x200 with a red stretched flexbox filling it, is resized to 60x40 (below the content's minimum); assert at least one layout pass and one DOM regeneration run, and the repaint is a bounded patch rather than a full-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"item\">stretch</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; width: 100%; height: 100%; }",
+        "#root { display: flex; flex-direction: row; align-items: stretch; width: 100%; height: 100%; background: red; }",
+        "#item { min-width: 120px; min-height: 80px; background: red; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 60
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 40
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

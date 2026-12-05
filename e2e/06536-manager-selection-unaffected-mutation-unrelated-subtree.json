@@ -1,0 +1,89 @@
+{
+  "_source_hash": "2533c00a83afde20",
+  "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it is unaffected by a mutation in an unrelated subtree",
+  "name": "selection_unaffected_by_unrelated_subtree_mutation_text_run_2533c00a",
+  "description": "Select a run of text with a double-click, then mutate the text of a node in an unrelated subtree and assert the selection manager did not change and still holds state.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"para\">hello world</div>",
+        "  <div id=\"side\">",
+        "    <div id=\"other\">unrelated</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { width: 120px; height: 20px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#side { width: 200px; height: 40px; background: lightgray; }",
+        "#other { font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "double_click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#other",
+      "text": "changed elsewhere"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_text",
+      "selector": "#other",
+      "expected": "changed elsewhere"
+    }
+  ]
+}

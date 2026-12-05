@@ -1,0 +1,135 @@
+{
+  "_source_hash": "6b7fc817c686ffb7",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then focus a contenteditable node and blink the caret, and assert no manager key points at a dead node at any checkpoint",
+  "name": "manager_invariants_hold_scrolled_virtual_view_and_blinking_caret_6b7fc817",
+  "description": "Scroll a virtual-view list past its over-scan window, focus a contenteditable node and blink the caret, and assert at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div class=\"list\" id=\"list\"></div>",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        ".list { width: 300px; height: 200px; overflow: auto; }",
+        "#editor { width: 300px; height: 40px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 2000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 2000
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 2
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_cursor_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 2
+    }
+  ]
+}

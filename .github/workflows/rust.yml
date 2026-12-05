@@ -77,6 +77,15 @@ env:
   KOTLIN_VERSION: "2.3.21"
   # Prefix for cache keys. When cache_bust is true, run_id forces a clean rebuild.
   CACHE_BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}
+  # Every build here starts cold. The 10 GB cache limit of the repository evicts a target directory
+  # before the next run restores it. Incremental compilation then only adds work: 29 percent in a cold
+  # dev test build. Cargo 1.99 and later turn it off in CI by themselves. Cargo 1.91 does not.
+  CARGO_INCREMENTAL: "0"
+  # Dev and test builds keep line tables, so a backtrace still names file and line. The debug info
+  # of variables cost 16 percent of a cold test build, and nothing in CI reads it.
+  # Release builds keep the setting of Cargo.toml.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
   # Run mode `demos`: the apps of scripts/demo_apps.toml built for every platform against ONE prebuilt libazul
@@ -145,6 +154,7 @@ jobs:
       - name: Tests of the link pruning, of the release contracts and of the Android and iOS gates
         run: >-
           python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_preflight_contracts.py
+          && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
 
       - name: Public tree (no credentials, no agent notes)
@@ -458,6 +468,15 @@ jobs:
         # probe rule and the KNOWN_BROKEN list.
         shell: bash
         run: bash scripts/check.sh --only binding-syntax
+
+      - name: Compile the generated C conformance program
+        # The conformance program is C, not a language binding, and this is its
+        # earliest compile. It would have caught the `check`/`CHECK` mismatch and
+        # the Rust-style `null` before the c-cpp board ran (run 47303454653).
+        shell: bash
+        run: |
+          CC="$(command -v clang || command -v gcc || command -v cc)"
+          "$CC" -std=c11 -fsyntax-only -I target/codegen target/codegen/conformance/c/conformance.c
 
   codegen_macos:
     name: Generate bindings (macOS)
@@ -851,6 +870,14 @@ jobs:
           nm -D "$RUNNER_TEMP/azul-cabi/libazul.so" | grep -q ' T AzU8Vec_delete' \
             || { echo "FATAL: the built libazul.so does not export the C ABI"; exit 1; }
 
+      - name: Upload the C-ABI libazul.so for the app test jobs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azul-cabi
+          path: ${{ runner.temp }}/azul-cabi/libazul.so
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Run AzPaint tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
@@ -960,6 +987,42 @@ jobs:
           # The encryption is a default feature; the build without it must still compile.
           cargo check -p AzDrive --lib --tests --no-default-features
 
+      - name: Check azul-dll (release feature set)
+        run: cargo check -p azul-dll --no-default-features --features "link-static,logging,ico,tga,hdr,webp,pnm,gif,png,tiff,bmp,a11y"
+
+  azlin_tests:
+    # The Azlin crates and the storage/support suites joined dll_tests over time;
+    # on their own they fit their own job.
+    name: Azlin + support crate tests
+    needs: [dll_tests]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.91.0
+
+      - name: Install dependencies (Ubuntu)
+        run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev fonts-dejavu-core
+
+      - name: Download generated bindings (built once by codegen_linux)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      - name: Download the C-ABI libazul.so
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-cabi
+          path: ${{ runner.temp }}/azul-cabi
+
       - name: Run AzShells tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
@@ -1054,6 +1117,39 @@ jobs:
         run: |
           set -o pipefail
           cargo test -p azlin-sim -p azlin-escalate-e1 --no-fail-fast 2>&1 | tee azlin-lanes-tests.txt
+
+  app_tests:
+    # The example apps link the libazul.so that dll_tests builds, so they run after it
+    # and never rebuild the engine.
+    name: Example app tests
+    needs: [dll_tests]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.91.0
+
+      - name: Install dependencies (Ubuntu)
+        run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev fonts-dejavu-core
+
+      - name: Download generated bindings (built once by codegen_linux)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      - name: Download the C-ABI libazul.so
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-cabi
+          path: ${{ runner.temp }}/azul-cabi
 
       # The fake providers of the local stacks are a feature (a build without it cannot be
       # pointed at a fake): the tests run with it, so the dev registry is tested too.
@@ -1203,7 +1299,8 @@ jobs:
       - name: Run azul-bridge tests
         run: |
           set -o pipefail
-          cargo test -p azul-bridge --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
+          # The bin is the entry point and has no tests; the lib is the test surface.
+          cargo test -p azul-bridge --lib --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-bridge-tests.txt
           cargo check -p azul-bridge --tests --no-default-features
           AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo test -p azul-bridge --features os-keyring --no-fail-fast 2>&1 | tee azul-bridge-os-keyring-tests.txt
@@ -1348,9 +1445,6 @@ jobs:
           cargo test -p azul-fonts-calmet --no-fail-fast 2>&1 | tee azul-fonts-calmet-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-fonts-calmet-tests.txt
 
-      - name: Check azul-dll (release feature set)
-        run: cargo check -p azul-dll --no-default-features --features "link-static,logging,ico,tga,hdr,webp,pnm,gif,png,tiff,bmp,a11y"
-
   double_drop:
     # Runtime gate for double-free bugs.
     name: Double-drop runtime gates
@@ -1432,7 +1526,7 @@ jobs:
   dll_windows_unit_tests:
     # Runs Windows backend unit tests.
     name: azul-dll unit tests (Windows backend)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_windows]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
@@ -1545,7 +1639,7 @@ jobs:
   cross_compile_check:
     # Cross-compile cargo check for 32-bit and exotic targets.
     name: Cross-Compile Check (${{ matrix.target }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
       && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
@@ -1658,7 +1752,7 @@ jobs:
   cross_build_binaries:
     # Cross-builds binaries for additional architectures.
     name: Cross-Build (${{ matrix.target }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
@@ -1996,6 +2090,8 @@ jobs:
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
+    # The old runs finished in 35-43 minutes; 60 is the ceiling, not a target.
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2034,7 +2130,8 @@ jobs:
           set -o pipefail
           cargo test -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests \
             --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater \
-            --no-fail-fast 2>&1 | tee workspace-tests.txt
+            --no-fail-fast -- --skip run_all_e2e_scenarios 2>&1 | tee workspace-tests.txt
+          # The e2e scenarios (thousands, every core, debug assertions) run once, in their own step below.
           ./scripts/zero_test_guard.sh workspace-tests.txt
 
       - name: Run the system-style IO test (required-features gate)
@@ -2047,7 +2144,7 @@ jobs:
       - name: Run the JSON-driven E2E scenario target (required-features gate)
         run: |
           set -o pipefail
-          cargo test -p azul-layout --test e2e_json --features e2e-server 2>&1 \
+          cargo test -p azul-layout --test e2e_json --features e2e-json 2>&1 \
             | tee e2e-json.txt
           ./scripts/zero_test_guard.sh --strict e2e-json.txt
 
@@ -2070,7 +2167,7 @@ jobs:
   # scripts/preflight_contracts.py enforces this.
   miri:
     name: Run Miri
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -2096,7 +2193,7 @@ jobs:
   test_heavy:
     # Runs Miri and Reftests.
     name: Run Heavy Tests (Miri + Reftests)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -2336,12 +2433,14 @@ jobs:
   coverage:
     # Code coverage.
     name: Code Coverage
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check]
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
       && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
           || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
+    # The old runs finished in ~82 minutes; 120 is the ceiling, not a target.
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2403,7 +2502,7 @@ jobs:
   ffi_safety_tests:
     # FFI safety and leak regression tests on Ubuntu and macOS.
     name: FFI Safety Tests (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
@@ -2567,7 +2666,7 @@ jobs:
   c_compile_check:
     # Checks if azul.h compiles and links with various C compilers.
     name: C FFI Compile (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
@@ -2644,7 +2743,7 @@ jobs:
   export_code_e2e:
     # Export code E2E tests for C/C++/Rust/Python.
     name: Export-Code E2E (rust/c/cpp/python)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -2687,11 +2786,12 @@ jobs:
   build_lib:
     # Builds the lean libazul.
     name: Build lean libazul (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
@@ -2933,11 +3033,12 @@ jobs:
   build_azuldbg:
     # Builds the azuldbg swap-in library.
     name: Build azuldbg swap-in (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
@@ -3034,12 +3135,15 @@ jobs:
   build_pyext:
     # Builds the python extension as a separate artifact. Symbols are resolved dynamically at import time.
     name: Build Python extension (${{ matrix.os }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos, codegen_windows]
-    # The macOS build had not finished after 120 minutes on a cold cache (run 45178260225).
-    timeout-minutes: 240
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
+    # prod-release (one codegen unit + thin LTO) took 137 minutes on the 3-core
+    # macOS runner (run 47245789631); the `pyext` profile compiles the same
+    # binding in parallel units. 120 minutes is the ceiling with a cold cache.
+    timeout-minutes: 120
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
@@ -3054,11 +3158,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/pyext/prod-release
-          key: build-pyext-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+            target/pyext/pyext
+          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
           restore-keys: |
-            build-pyext-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
-            build-pyext-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+            build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
+            build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
 
       - name: Validate build cache
         id: cache-valid
@@ -3105,10 +3209,12 @@ jobs:
         with:
           os: ${{ runner.os }}
 
-      # The prod-release build of azul-dll is ONE codegen unit with thin LTO, and this one adds the generated Python
-      # module (~250k lines): the Linux runner (16 GB) lost its connection to the server in the middle of the
-      # optimisation ('The hosted runner lost communication with the server', release run 45803150843, after 16
-      # minutes; the same job had passed in 32 minutes a day earlier). Swap keeps the peak from killing the runner.
+      # The Python extension adds the generated Python module (~540k lines) to
+      # azul-dll. The Linux runner (16 GB) once lost its connection to the
+      # server in the middle of the build ('The hosted runner lost
+      # communication with the server', run 45803150843). `pyext` compiles in
+      # 16 codegen units without LTO to cut the peak and the time; swap stays
+      # as a belt for the frontend's memory.
       - name: Add swap (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
         run: |
@@ -3123,7 +3229,7 @@ jobs:
 
       - name: Build Python extension
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --profile prod-release -p azul-dll --lib --features="python-extension" --target-dir target/pyext
+        run: cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext
 
       - name: Stage the Python extension
         shell: bash
@@ -3131,9 +3237,9 @@ jobs:
           set -e
           mkdir -p dist-pyext
           case "${{ matrix.os }}" in
-            windows-2022) cp target/pyext/prod-release/azul.dll     dist-pyext/azul.pyd ;;
-            macos-15)     cp target/pyext/prod-release/libazul.dylib dist-pyext/azul.so ;;
-            *)            cp target/pyext/prod-release/libazul.so    dist-pyext/azul.so ;;
+            windows-2022) cp target/pyext/pyext/azul.dll     dist-pyext/azul.pyd ;;
+            macos-15)     cp target/pyext/pyext/libazul.dylib dist-pyext/azul.so ;;
+            *)            cp target/pyext/pyext/libazul.so    dist-pyext/azul.so ;;
           esac
           ls -la dist-pyext
 
@@ -3411,6 +3517,7 @@ jobs:
     timeout-minutes: 90
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
@@ -3426,12 +3533,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            target/release
+            target/e2e-dll
             target/pyext-e2e/pyext-e2e
-          key: e2e-dll-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
           restore-keys: |
-            e2e-dll-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
-            e2e-dll-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+            e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-
+            e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
 
       - name: Validate build cache
         id: cache-valid
@@ -3443,16 +3550,16 @@ jobs:
           # The dll, and on Linux and macOS the Python extension too: a cache restored by a key
           # prefix may come from a run that kept the extension elsewhere.
           case "${{ matrix.os }}" in
-            ubuntu-22.04) F="target/release/libazul.so";    P="target/pyext-e2e/pyext-e2e/libazul.so" ;;
-            macos-15)     F="target/release/libazul.dylib"; P="target/pyext-e2e/pyext-e2e/libazul.dylib" ;;
-            windows-2022) F="target/release/azul.dll";      P="$F" ;;
+            ubuntu-22.04) F="target/e2e-dll/e2e-dll/libazul.so";    P="target/pyext-e2e/pyext-e2e/libazul.so" ;;
+            macos-15)     F="target/e2e-dll/e2e-dll/libazul.dylib"; P="target/pyext-e2e/pyext-e2e/libazul.dylib" ;;
+            windows-2022) F="target/e2e-dll/e2e-dll/azul.dll";      P="$F" ;;
           esac
           if [ -f "$F" ] && [ -f "$P" ]; then
             echo "Cache valid - $F and $P exist"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Cache restored but $F or $P missing - rebuilding"
-            rm -rf target/release target/pyext-e2e/pyext-e2e
+            rm -rf target/e2e-dll target/pyext-e2e/pyext-e2e
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -3481,20 +3588,22 @@ jobs:
         with:
           os: ${{ runner.os }}
 
-      - name: Build azul-dll (release, dynamic, debug-server)
+      - name: Build azul-dll (e2e-dll profile, dynamic, debug-server)
         if: steps.cache-valid.outputs.skip != 'true'
-        run: cargo build --release -p azul-dll --features build-dll,debug-server,alloc-stats
+        # The e2e-dll profile (Cargo.toml): the board measures behavior, not speed.
+        # release's -O3 with line tables spent 74 minutes on the 3-core macOS runner.
+        run: cargo build --profile e2e-dll -p azul-dll --features build-dll,debug-server,alloc-stats --target-dir target/e2e-dll
 
       # The Python extension below is a second build of the whole tree in a folder of its own.
-      # The release build's intermediate files are not needed past here (only its library is):
+      # The e2e DLL's intermediate files are not needed past here (only its library is):
       # they go before it, and the step logs the disk around that.
-      - name: Free the release build's intermediate files
+      - name: Free the e2e DLL's intermediate files
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os != 'windows-2022'
         shell: bash
         run: |
           df -h .
-          du -sh target/release 2>/dev/null || true
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          du -sh target/e2e-dll 2>/dev/null || true
+          rm -rf target/e2e-dll/e2e-dll/deps target/e2e-dll/e2e-dll/build target/e2e-dll/e2e-dll/incremental target/e2e-dll/e2e-dll/.fingerprint
           df -h .
 
       # Same Python as the e2e leg's `Set up Python` (the extension is built
@@ -3538,13 +3647,13 @@ jobs:
               || cp target/pyext-e2e/pyext-e2e/libazul.so e2e-dll/release/azul-pyext.so
           fi
           if [ "${{ matrix.os }}" = "macos-15" ]; then
-            cp target/release/libazul.dylib e2e-dll/release/
+            cp target/e2e-dll/e2e-dll/libazul.dylib e2e-dll/release/
           elif [ "${{ matrix.os }}" = "windows-2022" ]; then
-            cp target/release/azul.dll        e2e-dll/release/
-            cp target/release/azul.dll.lib    e2e-dll/release/ 2>/dev/null || true
-            cp target/release/azul.dll.lib    e2e-dll/release/azul.lib 2>/dev/null || true
+            cp target/e2e-dll/e2e-dll/azul.dll        e2e-dll/release/
+            cp target/e2e-dll/e2e-dll/azul.dll.lib    e2e-dll/release/ 2>/dev/null || true
+            cp target/e2e-dll/e2e-dll/azul.dll.lib    e2e-dll/release/azul.lib 2>/dev/null || true
           else
-            cp target/release/libazul.so e2e-dll/release/
+            cp target/e2e-dll/e2e-dll/libazul.so e2e-dll/release/
           fi
           for f in e2e-dll/release/*.so e2e-dll/release/*.dylib; do
             [ -f "$f" ] && strip -S "$f" 2>/dev/null || true
@@ -3562,7 +3671,7 @@ jobs:
   e2e_headless:
     # Runs headless engine E2E JSON scenarios.
     name: E2E Headless (e2e/*.json)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     timeout-minutes: 30
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
@@ -3638,13 +3747,14 @@ jobs:
           fi
           echo "expected $expected scenario(s); $summary"
           # A scenario gated off this host (`only_on`) is SKIPPED: counted, never a gate failure.
-          counts=$(sed -n 's/.*[.] \([0-9]*\) passed; \([0-9]*\) failed; \([0-9]*\) xfailed; \([0-9]*\) xpassed; \([0-9]*\) skipped.*/\1 \2 \3 \4 \5/p' <<<"$summary")
+          # A scenario that waits for something the app or the runner does not have (`pending`) is PENDING: counted, never a gate failure.
+          counts=$(sed -n 's/.*[.] \([0-9]*\) passed; \([0-9]*\) failed; \([0-9]*\) xfailed; \([0-9]*\) xpassed; \([0-9]*\) skipped; \([0-9]*\) pending.*/\1 \2 \3 \4 \5 \6/p' <<<"$summary")
           if [ -z "$counts" ]; then
             echo "::error::could not parse the e2e summary line: $summary" >&2
             exit 1
           fi
           set -- $counts
-          total=$(( $1 + $2 + $3 + $4 + $5 ))
+          total=$(( $1 + $2 + $3 + $4 + $5 + $6 ))
           if [ "$total" -ne "$expected" ]; then
             echo "::error::e2e accounted for $total scenario(s) but $expected were selected" >&2
             exit 1
@@ -3667,7 +3777,11 @@ jobs:
   e2e_native:
     # AZ_E2E language board on Ubuntu. Sharded by language.
     name: AZ_E2E ${{ matrix.family.key }} (${{ matrix.os }})
-    needs: [build_dll_e2e, ffi_safety_tests, dll_windows_unit_tests, windows_storage_check]
+    # The board tests the DLL artifact; it does not need the unit-test gates.
+    # Waiting for ffi_safety_tests serialized it behind the slowest suite and
+    # skipped every shard when the macOS ribbon unit test failed (run
+    # 47245789631). deploy_pages still requires both gates.
+    needs: [build_dll_e2e, windows_storage_check]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: ${{ matrix.family.experimental }}
@@ -4001,6 +4115,22 @@ jobs:
           rm -rf e2e-dll
           ls -la target/release/
 
+      - name: Cache the generated Haskell binding
+        # The board compiles the FULL generated binding (~200 modules), not the
+        # hello-world app; that is ~15 minutes on macos-15, while the app itself
+        # runs in under a second. Key the compiled package by the generated
+        # Haskell source and the DLL, so the website run after the branch run
+        # restores it. The first run after a codegen change is still cold.
+        id: haskell-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            examples/azul-haskell
+            examples/haskell/dist-newstyle
+          key: haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('target/codegen/haskell/**', 'target/codegen/azul.h', 'target/release/libazul.*', 'target/release/azul.dll') }}
+          restore-keys: |
+            haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+
       - name: Resolve dynamic library path
         shell: bash
         run: |
@@ -4018,6 +4148,8 @@ jobs:
 
       - name: Language binding board (AZ_E2E, gates shipped tier)
         shell: bash
+        env:
+          HASKELL_CACHE_HIT: ${{ steps.haskell-cache.outputs.cache-hit }}
         run: |
           set -o pipefail
           mkdir -p stats
@@ -4067,7 +4199,9 @@ jobs:
     # Runs the AZ_E2E language board on Windows and macOS. The scripting shards
     # are conditionally skipped on feature branches to save runner costs.
     name: AZ_E2E ${{ matrix.family.key }} (${{ matrix.os }})
-    needs: [e2e_native, build_dll_e2e]
+    # It reads its own OS artifact; waiting for the Ubuntu board serialized two
+    # hour-long boards. deploy_pages still requires both.
+    needs: [build_dll_e2e]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: ${{ matrix.family.experimental }}
@@ -4390,6 +4524,22 @@ jobs:
           rm -rf e2e-dll
           ls -la target/release/
 
+      - name: Cache the generated Haskell binding
+        # The board compiles the FULL generated binding (~200 modules), not the
+        # hello-world app; that is ~15 minutes on macos-15, while the app itself
+        # runs in under a second. Key the compiled package by the generated
+        # Haskell source and the DLL, so the website run after the branch run
+        # restores it. The first run after a codegen change is still cold.
+        id: haskell-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            examples/azul-haskell
+            examples/haskell/dist-newstyle
+          key: haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('target/codegen/haskell/**', 'target/codegen/azul.h', 'target/release/libazul.*', 'target/release/azul.dll') }}
+          restore-keys: |
+            haskell-binding-${{ env.CACHE_BUST }}-${{ matrix.os }}-
+
       - name: Resolve dynamic library path
         shell: bash
         run: |
@@ -4407,6 +4557,8 @@ jobs:
 
       - name: Language binding board (AZ_E2E, gates shipped tier)
         shell: bash
+        env:
+          HASKELL_CACHE_HIT: ${{ steps.haskell-cache.outputs.cache-hit }}
         run: |
           set -o pipefail
           mkdir -p stats
@@ -4455,7 +4607,7 @@ jobs:
   build_mobile:
     # Builds mobile libazul for iOS and Android.
     name: Mobile libazul (${{ matrix.label }})
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux, codegen_macos]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos]
     timeout-minutes: 45
     if: >-
       (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
@@ -4704,6 +4856,11 @@ jobs:
           # built over these by scripts/build_registry_mirrors.sh in the
           # deploy job. Same files, per-packager `depends` from api.json.
           nfpm pkg --packager archlinux --target .
+          # nfpm packs the deb, the rpm and the Arch package with a small window. A window of 64 MiB packs
+          # the six C++ headers, which are nearly equal, much smaller. The script lists the numbers.
+          bash ../../scripts/recompress_packages.sh deb ./*.deb
+          bash ../../scripts/recompress_packages.sh rpm ./*.rpm
+          bash ../../scripts/recompress_packages.sh arch ./*.pkg.tar.zst
 
       # Alpine is musl: the glibc libazul.so cannot be linked there at all,
       # and `gcc hello-world.c -lazul` is the documented route's own step. So
@@ -4818,6 +4975,8 @@ jobs:
               nfpm pkg --config nfpm.yaml --packager deb --target . && \
               nfpm pkg --config nfpm.yaml --packager rpm --target . ) \
               || { echo "::error::nfpm packaging failed for $dir"; pkg_failed=1; }
+            bash scripts/recompress_packages.sh deb "$outdir"/*.deb || pkg_failed=1
+            bash scripts/recompress_packages.sh rpm "$outdir"/*.rpm || pkg_failed=1
             ls -la "$outdir"/*.deb "$outdir"/*.rpm 2>/dev/null || true
           done
           echo "=== per-arch packages ==="
@@ -4927,7 +5086,7 @@ jobs:
   build_website_skeleton:
     # Builds the initial website skeleton with placeholder binaries.
     name: Build Website Skeleton
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
+    needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -5018,16 +5177,13 @@ jobs:
     # (best-effort, continue-on-error, hours long): the demos workflow (demos.yml, run mode `demos`) builds every app now, and
     # a page must not wait for it or be blocked by it; the links to what it did not publish are pruned below
     # (scripts/prune_dead_release_links.py).
-    needs: [test_lib, test_heavy, miri, wasm32_check, windows_storage_check, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
+    needs: [test_lib, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
       pages: write
       id-token: write
       actions: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     outputs:
       channel_digests: ${{ steps.channel_digests.outputs.channels }}
     steps:
@@ -5048,6 +5204,7 @@ jobs:
             scripts/build_registry_mirrors.sh
             scripts/verify_install_commands.sh
             scripts/prune_dead_release_links.py
+            scripts/check_documented_downloads.py
             scripts/publish_upstream.sh
             scripts/dependency-justifications.toml
           sparse-checkout-cone-mode: false
@@ -5663,6 +5820,9 @@ jobs:
             need_file maven website/ui/maven/rs/azul/azul/maven-metadata.xml
             need_file maven "website/ui/maven/rs/azul/azul/${AZUL_VERSION}/azul-${AZUL_VERSION}.jar"
             need_file maven "website/ui/maven/rs/azul/azul/${AZUL_VERSION}/azul-${AZUL_VERSION}.pom"
+            need_file maven website/ui/maven/rs/azul/azul-natives/maven-metadata.xml
+            need_file maven "website/ui/maven/rs/azul/azul-natives/${AZUL_VERSION}/azul-natives-${AZUL_VERSION}.jar"
+            need_file maven "website/ui/maven/rs/azul/azul-natives/${AZUL_VERSION}/azul-natives-${AZUL_VERSION}.pom"
             need_file maven website/ui/maven/rs/azul/azul-kotlin/maven-metadata.xml
             need_file maven "website/ui/maven/rs/azul/azul-kotlin/${AZUL_VERSION}/azul-kotlin-${AZUL_VERSION}.jar"
             need_file maven "website/ui/maven/rs/azul/azul-kotlin/${AZUL_VERSION}/azul-kotlin-${AZUL_VERSION}.pom"
@@ -5852,7 +6012,14 @@ jobs:
                    -o -name '*.deb' -o -name '*.rpm' -o -name '*.whl' -o -name '*.nupkg' \
                    -o -name '*.gem' -o -name '*.jar' -o -name '*.tgz' \
                    -o -name 'Azul.cs' -o -name '*.psm1' \
-                   -o -name 'examples.zip' -o -name 'guide.pdf' \) \
+                   -o -name 'examples.zip' -o -name 'guide.pdf' \
+                   -o -name 'bindings-*.tar.gz' -o -name 'azul-java.zip' \
+                   -o \( -name 'azul-*.tar.gz' ! -name 'azul-rust-*.tar.gz' \) \
+                   -o -name 'azul.js' -o -name 'Azul.kt' -o -name 'azul.pas' -o -name 'azul.d' \
+                   -o -name 'azul.bi' -o -name 'azul.rkt' -o -name 'azul.nim' -o -name 'azul.cpy' \
+                   -o -name 'azul.a68' -o -name 'azul.reds' -o -name 'azul.rb' -o -name 'Azul.php' \
+                   -o -name 'azul.lisp' -o -name 'azul_cffi.lua' -o -name 'azul.zig' -o -name 'Azul.st' \
+                   -o -name 'azul.ads' -o -name 'azul.adb' -o -name 'Azul.bas' -o -name 'Azul.pm' \) \
                 ! -name 'libazul.so' ! -name 'libazul.dylib' ! -name 'libazul.x86_64.dylib' \
                 ! -name 'azul.dll' ! -name 'azul.i686.dll' ! -name 'azul.dll.lib'
             } 2>/dev/null | sort -u
@@ -5889,9 +6056,21 @@ jobs:
           fi
 
           for adir in "$REL"/mobile/*/; do
+            label="$(basename "$adir")"
+            # The shared library of the phone: the file for lib/<abi>/ (Android) or Frameworks/ (iOS).
+            # Nothing links it on Pages, so it is a Release asset like the static library.
+            for ext in so dylib; do
+              lib="$adir/libazul.$ext"
+              [ -f "$lib" ] || continue
+              asset="$REL/libazul-${label}.${ext}"
+              mv "$lib" "$asset"
+              echo "mobile .$ext $label -> $(du -h "$asset" | cut -f1)"
+              gh release upload "${AZUL_VERSION}" "$asset" --clobber
+              UPLOADED_NAMES+=("$(basename "$asset")")
+              rm -f "$asset"
+            done
             a="$adir/libazul.a"
             [ -f "$a" ] || continue
-            label="$(basename "$adir")"
             tgz="$REL/libazul-${label}.a.tar.gz"
             tar -czf "$tgz" -C "$adir" libazul.a
             echo "mobile .a $label -> $(du -h "$tgz" | cut -f1)"
@@ -5961,6 +6140,16 @@ jobs:
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 
+      # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file
+      # in the tree and a Release URL needs its asset. The step above covers the release page only.
+      # A missing file is a warning: some files come from builds that may fail, and the checks after the
+      # deploy fail on those.
+      - name: Check that every documented download exists
+        run: |
+          set -euo pipefail
+          python3 scripts/check_documented_downloads.py website /tmp/release-asset-names.txt "${AZUL_VERSION}" \
+            --pages-missing warn --release-missing warn
+
       # Repack the Pages artifact as plain files. GitHub Pages rejects symlinks and hard links.
       # Drops broken symlinks and deep-copies to convert links into independent regular files.
       - name: Repack the Pages artifact as plain files (Pages forbids symlinks + hard links)
@@ -6007,6 +6196,23 @@ jobs:
         with:
           path: 'website'
 
+  # Publishes the Pages artifact of deploy_pages. It is a job of its own on purpose: right after the upload, in the same
+  # job, actions/deploy-pages can find no artifact ("Found 0 artifact(s)"). That failed 2 of 3 runs of the printpdf demo
+  # with these action versions, and a re-run of the same job passed.
+  publish_pages:
+    name: Publish to GitHub Pages
+    needs: deploy_pages
+    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
@@ -6016,6 +6222,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           gh workflow run dockery.yml \
@@ -6030,7 +6237,7 @@ jobs:
   # Fails the build if any published channel is uninstallable.
   verify_install_linux:
     name: Verify documented install (${{ matrix.channel }})
-    needs: deploy_pages
+    needs: [deploy_pages, publish_pages]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     # `runner` only where the check has to run on real hardware of another
     # arch (the Alpine repository is per-arch, and a linked binary has to run).
@@ -6128,7 +6335,7 @@ jobs:
   # Verify brew on macOS. The formula uses on_macos, so Linux testing would be a false positive.
   verify_install_brew:
     name: Verify documented install (brew)
-    needs: deploy_pages
+    needs: [deploy_pages, publish_pages]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: macos-15
     env:
@@ -6167,7 +6374,7 @@ jobs:
   # testable" for months; it is tested now.
   verify_install_windows:
     name: Verify documented install (${{ matrix.channel }}, Windows)
-    needs: deploy_pages
+    needs: [deploy_pages, publish_pages]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
     strategy:
@@ -6383,8 +6590,8 @@ jobs:
           cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
 
       # The feature set the tests compile, linted as the step above lints the default features. The `--features` list
-      # is EQUAL to the one of the `test_lib` job's step "Run workspace lib + integration tests": code that a step
-      # compiles is code that a step lints (before this step about 1,250 findings sat unseen in it, 2026-11-26).
+      # is the UNION of the two test steps of the `test_lib` job, the workspace step and the corpus step: code that a
+      # step compiles is code that a step lints (before this step about 1,250 findings sat unseen in it, 2026-11-26).
       # It holds the E2E op-dispatch, the JSON scenario runner and AzBuilder's project and export code
       # (`azul-layout/e2e-server`, `json`: layout/src/e2e, layout/src/json.rs), the code generators (`e2e-server`
       # turns on azul-layout's `codegen`, which turns on the `codegen` features of azul-css and azul-core:
@@ -6396,7 +6603,7 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets \
-            --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater \
+            --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/e2e-json,azul-layout/updater \
             -- -D warnings 2>&1 | tee clippy-features.txt
 
       # azul-storage, azlin-compress and azlin-preflate deny the panic family outside tests
@@ -6664,6 +6871,7 @@ jobs:
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     strategy:
+      # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
@@ -6815,54 +7023,7 @@ jobs:
         run: cargo check -p azul-core -p azul-layout
 
       - name: Every include_bytes!/include_str! must live inside the package
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, pathlib, re, subprocess, sys
-
-          # `cargo package --list` answers "which files ship?" from the manifest
-          # alone. Building the .crate instead would make this step depend on the
-          # CURRENTLY PUBLISHED azul-core resolving against the local azul-layout,
-          # which is false for most of a release cycle: publish-crates.sh ships
-          # azul-css -> azul-core -> azul-layout in order, so azul-layout only
-          # ever resolves against an azul-core that went out in the same run.
-          md = json.loads(subprocess.run(
-              ["cargo", "metadata", "--format-version=1", "--no-deps"],
-              capture_output=True, text=True, check=True).stdout)
-          roots = {p["name"]: pathlib.Path(p["manifest_path"]).parent
-                   for p in md["packages"]}
-
-          bad = False
-          for crate in ("azul-core", "azul-layout"):
-              root = roots[crate]
-              listing = subprocess.run(
-                  ["cargo", "package", "-p", crate, "--list", "--allow-dirty"],
-                  capture_output=True, text=True, check=True).stdout
-              names = {ln.strip() for ln in listing.splitlines() if ln.strip()}
-              for rel_name in sorted(n for n in names if n.endswith(".rs")):
-                  f = root / rel_name
-                  if not f.is_file():
-                      continue
-                  src = f.read_text(encoding="utf-8", errors="replace")
-                  here = pathlib.PurePosixPath(rel_name).parent
-                  for macro, rel in re.findall(
-                          r'include_(bytes|str)!\s*\(\s*"([^"]+)"', src):
-                      parts = []
-                      for part in (here / rel).parts:
-                          if part == "..":
-                              if parts:
-                                  parts.pop()
-                          else:
-                              parts.append(part)
-                      resolved = "/".join(parts)
-                      if resolved not in names:
-                          print(f"::error::{crate}: {rel_name} "
-                                f"include_{macro}!(\"{rel}\") resolves outside the "
-                                f"package ({resolved}) - it will not ship.")
-                          bad = True
-              print(f"checked {crate} ({len(names)} packaged files)")
-          sys.exit(1 if bad else 0)
-          PY
+        run: python3 scripts/check_package_includes.py
 
   crates-io:
     # Publishes pure-Rust libraries to crates.io (azul-css, azul-core, azul-layout).
@@ -6927,7 +7088,11 @@ jobs:
         yum install -y clang mesa-libGL-devel libX11-devel ||
         (apt-get update && apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev);
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.91.0 --profile minimal
-      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0'
+      # The generated python_api.rs is ~540,000 lines with ~24,000 lint warnings. The wheel
+      # builds prod-release, not release, so a CARGO_PROFILE_RELEASE_* override would not
+      # apply to it; prod-release already has debug = 0 and strip = "symbols". Only the lint
+      # output is capped here.
+      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0 RUSTFLAGS="--cap-lints allow"'
       CIBW_TEST_COMMAND: >
         python -c "import azul; c = azul.ColorU.create(1, 2, 3, 4); del c;
         a = azul.AppConfig.create(); del a;
@@ -6956,6 +7121,22 @@ jobs:
         uses: ./.github/actions/codegen-tree
         with:
           os: ${{ runner.os }}
+
+      # The same prod-release azul-dll as "Build Python extension": one codegen
+      # unit with thin LTO plus the generated Python module. That compile needs
+      # more than the runner's 16 GB, and rustc was SIGKILLed on it in both
+      # attempts of website run 47224297116. Swap is host-wide, so the
+      # cibuildwheel container spills to it exactly as the extension job does.
+      - name: Add swap (Linux)
+        run: |
+          set -x
+          free -h
+          df -h /mnt / | tail -2
+          sudo fallocate -l 12G /mnt/azul-swap
+          sudo chmod 600 /mnt/azul-swap
+          sudo mkswap /mnt/azul-swap
+          sudo swapon /mnt/azul-swap
+          free -h
 
       - name: Stage pyproject.toml at workspace root
         run: |
@@ -7398,30 +7579,45 @@ jobs:
           cp -a dll-share/codegen/. target/codegen/
           cp dll-share/libazul.so target/release/libazul.so
 
-      - name: Assemble Maven project (sources + native resource + publish pom)
+      # Two projects. rs.azul:azul-natives holds libazul for three platforms as JNA resources.
+      # rs.azul:azul holds the classes and depends on it. rs.azul:azul-kotlin depends on it too.
+      # The natives are 89 MB packed. Both bindings used to carry their own copy of them.
+      - name: Assemble the Maven projects (sources, natives, publish poms)
         run: |
           set -euo pipefail
           pkg=target/package/maven
-          res="$pkg/src/main/resources/linux-x86-64"
+          nat=target/package/maven-natives
           src="$pkg/src/main/java"
-          rm -rf "$pkg" && mkdir -p "$res" "$src/com/azul"
+          rm -rf "$pkg" "$nat"
+          mkdir -p "$src/com/azul" "$nat/src/main/java/rs/azul/natives" "$nat/src/main/resources/linux-x86-64"
           cp target/codegen/java/*.java "$src/com/azul/" 2>/dev/null || \
             echo "::warning::no generated java sources found"
-          cp target/release/libazul.so "$res/libazul.so"
-          if [ -f dll-share/libazul.dylib ]; then mkdir -p "$pkg/src/main/resources/darwin-aarch64"; cp dll-share/libazul.dylib "$pkg/src/main/resources/darwin-aarch64/libazul.dylib"; echo "maven: + darwin-aarch64"; fi
-          if [ -f dll-share/azul.dll ]; then mkdir -p "$pkg/src/main/resources/win32-x86-64"; cp dll-share/azul.dll "$pkg/src/main/resources/win32-x86-64/azul.dll"; echo "maven: + win32-x86-64"; fi
-          cat > "$pkg/pom.xml" <<POM
+          cp target/release/libazul.so "$nat/src/main/resources/linux-x86-64/libazul.so"
+          if [ -f dll-share/libazul.dylib ]; then mkdir -p "$nat/src/main/resources/darwin-aarch64"; cp dll-share/libazul.dylib "$nat/src/main/resources/darwin-aarch64/libazul.dylib"; echo "maven: + darwin-aarch64"; fi
+          if [ -f dll-share/azul.dll ]; then mkdir -p "$nat/src/main/resources/win32-x86-64"; cp dll-share/azul.dll "$nat/src/main/resources/win32-x86-64/azul.dll"; echo "maven: + win32-x86-64"; fi
+          # Central wants a sources jar and a javadoc jar. This one class gives both jars something to hold.
+          cat > "$nat/src/main/java/rs/azul/natives/AzulNatives.java" <<'JAVA'
+          package rs.azul.natives;
+
+          /** The native libazul for Linux x86-64, macOS arm64 and Windows x64. JNA loads the files from this jar. */
+          public final class AzulNatives {
+              private AzulNatives() {}
+          }
+          JAVA
+          # write_pom <directory> <artifactId> <name> <description> <dependencies>
+          write_pom() {
+            cat > "$1/pom.xml" <<POM
           <?xml version="1.0" encoding="UTF-8"?>
           <project xmlns="http://maven.apache.org/POM/4.0.0"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
             <modelVersion>4.0.0</modelVersion>
             <groupId>rs.azul</groupId>
-            <artifactId>azul</artifactId>
+            <artifactId>$2</artifactId>
             <version>${AZUL_VERSION}</version>
             <packaging>jar</packaging>
-            <name>Azul Java Bindings</name>
-            <description>Java/Kotlin (JNA) bindings for the Azul GUI framework.</description>
+            <name>$3</name>
+            <description>$4</description>
             <url>https://azul.rs/</url>
             <licenses>
               <license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license>
@@ -7438,13 +7634,7 @@ jobs:
               <maven.compiler.target>11</maven.compiler.target>
               <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
             </properties>
-            <dependencies>
-              <dependency>
-                <groupId>net.java.dev.jna</groupId>
-                <artifactId>jna</artifactId>
-                <version>5.14.0</version>
-              </dependency>
-            </dependencies>
+            <dependencies>$5</dependencies>
             <distributionManagement>
               <snapshotRepository>
                 <id>ossrh</id>
@@ -7461,6 +7651,8 @@ jobs:
                   <groupId>org.apache.maven.plugins</groupId>
                   <artifactId>maven-source-plugin</artifactId>
                   <version>3.3.1</version>
+                  <!-- The natives sit in src/main/resources. The sources jar holds the sources only. -->
+                  <configuration><excludeResources>true</excludeResources></configuration>
                   <executions>
                     <execution><id>attach-sources</id><goals><goal>jar-no-fork</goal></goals></execution>
                   </executions>
@@ -7497,18 +7689,27 @@ jobs:
             </build>
           </project>
           POM
-          echo "Assembled Maven project at $pkg"
-          if command -v xmllint >/dev/null 2>&1; then xmllint --noout "$pkg/pom.xml"; fi
+          }
+          jna_dep='<dependency><groupId>net.java.dev.jna</groupId><artifactId>jna</artifactId><version>5.14.0</version></dependency>'
+          natives_dep="<dependency><groupId>rs.azul</groupId><artifactId>azul-natives</artifactId><version>${AZUL_VERSION}</version></dependency>"
+          write_pom "$nat" azul-natives "Azul Natives" "libazul for Linux x86-64, macOS arm64 and Windows x64, as JNA resources." ""
+          write_pom "$pkg" azul "Azul Java Bindings" "Java/Kotlin (JNA) bindings for the Azul GUI framework." "$natives_dep$jna_dep"
+          echo "Assembled the Maven projects at $pkg and $nat"
+          if command -v xmllint >/dev/null 2>&1; then xmllint --noout "$pkg/pom.xml" "$nat/pom.xml"; fi
 
+      # The classes project resolves azul-natives from ~/.m2, so the natives are installed first.
+      # The GPG plugin signs at `verify`, which `install` reaches. It signs on deploy only.
       - name: Build + verify JAR (always - validates packaging)
         working-directory: target/package/maven
-        run: mvn -B -ntp package
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dgpg.skip=true -f ../maven-natives/pom.xml install
+          mvn -B -ntp package
 
-      # rs.azul:azul-kotlin - the Kotlin binding (Azul.kt) compiled, with the
-      # same JNA native resources as the Java jar. A separate artifact because
+      # rs.azul:azul-kotlin - the Kotlin binding (Azul.kt) compiled. A separate artifact because
       # both bindings live in package com.azul with the same class names (Dom,
-      # App, AzulHostInvoker, ...): the two jars can never share a classpath,
-      # so the Kotlin jar carries its own natives.
+      # App, AzulHostInvoker, ...): the two jars can never share a classpath.
+      # Both depend on rs.azul:azul-natives for libazul.
       - name: Kotlin compiler (rs.azul:azul-kotlin)
         uses: fwilhe2/setup-kotlin@ee9692514da313706b193d808526812102a344e4 # v2.0
         with:
@@ -7521,7 +7722,6 @@ jobs:
           jna="$(find "$HOME/.m2/repository/net/java/dev/jna/jna/5.14.0" -name 'jna-5.14.0.jar' | head -1)"
           [ -n "$jna" ] || { echo "::error::jna-5.14.0.jar not in ~/.m2 after the Java build"; exit 1; }
           kotlinc -J-Xmx8g -cp "$jna" target/codegen/kotlin/Azul.kt -d "$out/azul-kotlin-$V.jar"
-          jar uf "$out/azul-kotlin-$V.jar" -C target/package/maven/src/main/resources .
           classes="$(unzip -l "$out/azul-kotlin-$V.jar" | grep -cE '\.class$')"
           [ "$classes" -gt 1000 ] || { echo "::error::azul-kotlin-$V.jar has $classes classes"; exit 1; }
           cat > "$out/azul-kotlin-$V.pom" <<POM
@@ -7535,10 +7735,15 @@ jobs:
             <version>$V</version>
             <packaging>jar</packaging>
             <name>Azul Kotlin Bindings</name>
-            <description>Kotlin (JNA) bindings for the Azul GUI framework, with libazul bundled for Linux, macOS and Windows.</description>
+            <description>Kotlin (JNA) bindings for the Azul GUI framework. libazul for Linux, macOS and Windows comes with rs.azul:azul-natives.</description>
             <url>https://azul.rs/</url>
             <licenses><license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license></licenses>
             <dependencies>
+              <dependency>
+                <groupId>rs.azul</groupId>
+                <artifactId>azul-natives</artifactId>
+                <version>$V</version>
+              </dependency>
               <dependency>
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-stdlib</artifactId>
@@ -7552,7 +7757,9 @@ jobs:
             </dependencies>
           </project>
           POM
-          echo "azul-kotlin-$V.jar: $classes classes + natives"
+          echo "azul-kotlin-$V.jar: $classes classes"
+          # The upload takes the jars of one directory. The natives jar joins them there.
+          cp "target/package/maven-natives/target/azul-natives-$V.jar" "$out/"
 
       - name: Upload JAR (artifact)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -7600,7 +7807,10 @@ jobs:
           OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
           OSSRH_TOKEN: ${{ secrets.OSSRH_TOKEN }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-        run: mvn -B -ntp deploy -DskipTests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp deploy -DskipTests -f ../maven-natives/pom.xml
+          mvn -B -ntp deploy -DskipTests
 
   aur:
     # Deploys source build template to the Arch User Repository.

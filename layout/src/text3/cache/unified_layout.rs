@@ -694,9 +694,39 @@ impl UnifiedLayout {
         })
     }
 
-    /// Get a cursor at the first cluster (leading edge) in the layout.
+    /// The cursor BEFORE the first cluster of the text, in the order the text is read (leading edge): the cluster
+    /// with the lowest `(source_run, start_byte_in_run)`.
+    ///
+    /// The items stand in VISUAL order, which runs the other way in right-to-left text: the first item of a Hebrew
+    /// paragraph is the LAST letter of its text. Taking the first item made the start of such a text its end, so a
+    /// select-all of a two-letter word was an empty range and of a longer one only its middle.
     #[must_use]
     pub fn get_first_cluster_cursor(&self) -> Option<TextCursor> {
+        let first = self
+            .items
+            .iter()
+            .filter_map(|item| match &item.item {
+                ShapedItem::Cluster(cluster) => Some(cluster.source_cluster_id),
+                _ => None,
+            })
+            .min_by_key(|id| (id.source_run, id.start_byte_in_run))?;
+        Some(TextCursor {
+            cluster_id: first,
+            affinity: CursorAffinity::Leading,
+        })
+    }
+
+    /// The cursor AFTER the last cluster of the text, in the order the text is read (trailing edge)
+    /// ([`Self::end_cursor`]): the end of the text, not its last item in visual order.
+    #[must_use]
+    pub fn get_last_cluster_cursor(&self) -> Option<TextCursor> {
+        self.end_cursor()
+    }
+
+    /// The leading edge of the first cluster in VISUAL order: where a walk over the items towards their start ends.
+    /// Word movement walks the items, so this is where it stops; the start of the text is
+    /// [`Self::get_first_cluster_cursor`].
+    fn first_visual_cluster_cursor(&self) -> Option<TextCursor> {
         for item in &self.items {
             if let ShapedItem::Cluster(cluster) = &item.item {
                 return Some(TextCursor {
@@ -708,9 +738,9 @@ impl UnifiedLayout {
         None
     }
 
-    /// Get a cursor at the last cluster (trailing edge) in the layout.
-    #[must_use]
-    pub fn get_last_cluster_cursor(&self) -> Option<TextCursor> {
+    /// The trailing edge of the last cluster in VISUAL order: where a walk over the items towards their end ends
+    /// ([`Self::first_visual_cluster_cursor`]).
+    fn last_visual_cluster_cursor(&self) -> Option<TextCursor> {
         for item in self.items.iter().rev() {
             if let ShapedItem::Cluster(cluster) = &item.item {
                 return Some(TextCursor {
@@ -730,23 +760,27 @@ impl UnifiedLayout {
     #[doc(hidden)] // pub for the dense-equivalence gate only
     #[must_use]
     pub fn grapheme_stops(&self) -> Vec<GraphemeClusterId> {
-        let mut stops: Vec<(GraphemeClusterId, &str)> = self
+        let mut stops: Vec<(GraphemeClusterId, &str, bool)> = self
             .items
             .iter()
             .filter_map(|it| {
-                it.item
-                    .as_cluster()
-                    .map(|c| (c.source_cluster_id, c.text()))
+                it.item.as_cluster().map(|c| {
+                    (
+                        c.source_cluster_id,
+                        c.text(),
+                        c.flags.has(ClusterFlags::GRAPHEME_CONTINUATION),
+                    )
+                })
             })
             .collect();
         stops.sort_by(|a, b| {
             (a.0.source_run, a.0.start_byte_in_run).cmp(&(b.0.source_run, b.0.start_byte_in_run))
         });
-        stops.dedup_by_key(|(id, _)| *id);
+        stops.dedup_by_key(|(id, _, _)| *id);
         stops
             .into_iter()
-            .filter(|(_, text)| !Self::cluster_is_grapheme_continuation(text))
-            .map(|(id, _)| id)
+            .filter(|(_, text, flagged)| !(*flagged || Self::cluster_is_grapheme_continuation(text)))
+            .map(|(id, _, _)| id)
             .collect()
     }
 
@@ -795,29 +829,35 @@ impl UnifiedLayout {
         Some(idx + trailing)
     }
 
-    /// [`Self::grapheme_caret_offset`] for a caret that may stand where NO
-    /// cluster starts (`is_cluster` says which ids are clusters of the
-    /// layout): past the last stop that is the END of the text - `(len,
-    /// Leading)`, what a typed insertion leaves - so the offset after it. A
-    /// caret on a folded mark (a cluster that is no stop) still snaps back to
-    /// its grapheme. Read as the last stop, one Shift+Left from the end of a
-    /// typed "krug" selected "ug" (E2E-A, 2026-10-06).
+    /// The caret offset (0..=len) one step from `cursor` in `stops`: the previous stop with `forward`
+    /// false, the next with it true.
+    ///
+    /// A caret on a stop moves one stop. A caret INSIDE a grapheme - on a folded combining mark, or on
+    /// a byte no cluster starts at - moves to the boundary of the grapheme it is in: back to its
+    /// start, forward to its end. A caret past the last stop (`is_cluster` says which ids are clusters
+    /// of the layout) is the END of the text - `(len, Leading)`, what a typed insertion leaves - so
+    /// back is the last stop and forward stays. Read as the last stop, one Shift+Left from the end of
+    /// a typed "krug" selected "ug" (E2E-A, 2026-10-06).
     #[doc(hidden)] // pub for the dense movement twins
-    pub fn grapheme_caret_offset_in(
+    pub fn grapheme_caret_step(
         stops: &[GraphemeClusterId],
         cursor: &TextCursor,
         is_cluster: &dyn Fn(&GraphemeClusterId) -> bool,
+        forward: bool,
     ) -> Option<usize> {
+        let len = stops.len();
         let offset = Self::grapheme_caret_offset(stops, cursor)?;
-        let on_a_stop = stops.contains(&cursor.cluster_id);
-        if !on_a_stop && !is_cluster(&cursor.cluster_id) {
-            let key = (cursor.cluster_id.source_run, cursor.cluster_id.start_byte_in_run);
-            let idx = stops
-                .iter()
-                .rposition(|id| (id.source_run, id.start_byte_in_run) <= key)?;
-            return Some((idx + 1).min(stops.len()));
+        if stops.contains(&cursor.cluster_id) {
+            return Some(if forward { (offset + 1).min(len) } else { offset.saturating_sub(1) });
         }
-        Some(offset)
+        let key = (cursor.cluster_id.source_run, cursor.cluster_id.start_byte_in_run);
+        let idx = stops
+            .iter()
+            .rposition(|id| (id.source_run, id.start_byte_in_run) <= key)?;
+        if is_cluster(&cursor.cluster_id) || idx + 1 < len {
+            return Some(if forward { idx + 1 } else { idx });
+        }
+        Some(if forward { len } else { len - 1 })
     }
 
     /// Canonical cursor for a grapheme-stop `offset` (0..=len): interior/first
@@ -858,10 +898,10 @@ impl UnifiedLayout {
                 .iter()
                 .any(|it| it.item.as_cluster().is_some_and(|c| c.source_cluster_id == *id))
         };
-        let Some(offset) = Self::grapheme_caret_offset_in(&stops, &cursor, &is_cluster) else {
+        let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, false) else {
             return cursor;
         };
-        let moved = Self::cursor_from_grapheme_offset(&stops, offset.saturating_sub(1));
+        let moved = Self::cursor_from_grapheme_offset(&stops, target);
         if let Some(d) = debug {
             d.push(format!(
                 "[Cursor] move_cursor_left: byte {} -> byte {}",
@@ -889,10 +929,10 @@ impl UnifiedLayout {
                 .iter()
                 .any(|it| it.item.as_cluster().is_some_and(|c| c.source_cluster_id == *id))
         };
-        let Some(offset) = Self::grapheme_caret_offset_in(&stops, &cursor, &is_cluster) else {
+        let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, true) else {
             return cursor;
         };
-        let moved = Self::cursor_from_grapheme_offset(&stops, (offset + 1).min(stops.len()));
+        let moved = Self::cursor_from_grapheme_offset(&stops, target);
         if let Some(d) = debug {
             d.push(format!(
                 "[Cursor] move_cursor_right: byte {} -> byte {}",
@@ -1298,7 +1338,7 @@ impl UnifiedLayout {
 
         // If we exhausted the search, go to first cluster
         if pos.is_none() {
-            if let Some(first) = self.get_first_cluster_cursor() {
+            if let Some(first) = self.first_visual_cluster_cursor() {
                 return first;
             }
         }
@@ -1372,7 +1412,7 @@ impl UnifiedLayout {
         }
 
         // Reached end of text
-        if let Some(last) = self.get_last_cluster_cursor() {
+        if let Some(last) = self.last_visual_cluster_cursor() {
             return last;
         }
 

@@ -31,7 +31,7 @@ To use `libazul` from Zig (0.16+), you will need:
 - A minimal `build.zig` and the `hello-world.zig` for your project
 
 ```sh
-curl -LO https://azul.rs/ui/release/$VERSION/azul-zig-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-zig-$VERSION.tar.gz
 tar xzf azul-zig-$VERSION.tar.gz # azul.zig, build.zig, hello-world.zig
 
 # linux

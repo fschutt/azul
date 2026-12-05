@@ -1,0 +1,114 @@
+{
+  "_source_hash": "41601741c958bbe7",
+  "_source": "[loop/bounded] trigger a window resize that responds by calling commit_undo_snapshot on every keystroke callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "resize_commit_undo_snapshot_loop_bounded_fixpoint_41601741",
+  "description": "Resize the window, calling commit_undo_snapshot from a keystroke callback, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and the window settles to no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 100%; height: 100%; background: white; }",
+        "#editor { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: yellow; }",
+        "#box { width: 100px; height: 60px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "text": "a"
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "b",
+      "text": "b"
+    },
+    {
+      "op": "key_up",
+      "key": "b"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4,
+      "min_layout_passes": 1,
+      "max_layout_passes": 8,
+      "max_dom_regens": 8
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 20
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

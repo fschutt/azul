@@ -1,0 +1,56 @@
+{
+  "_source_hash": "224b8c69931af23f",
+  "_source": "[callback/bounded] call CallbackInfo::has_system_natural_scroll from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "has_system_natural_scroll_bounded_relayout_budget_224b8c69",
+  "description": "Call CallbackInfo::has_system_natural_scroll from a callback and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "has_system_natural_scroll"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "bool"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

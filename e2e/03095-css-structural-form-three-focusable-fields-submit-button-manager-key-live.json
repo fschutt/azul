@@ -1,0 +1,71 @@
+{
+  "_source_hash": "da563d00d81ab207",
+  "_source": "[css/structural] mount a form with three focusable fields and a submit button and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "display_none_keeps_manager_keys_live_form_fields_da563d00",
+  "description": "Mount a form with three focusable fields and a submit button, switch its display from block to none via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <form id=\"form\">",
+        "    <input id=\"f1\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f2\" type=\"text\" tabindex=\"0\" />",
+        "    <input id=\"f3\" type=\"text\" tabindex=\"0\" />",
+        "    <button id=\"submit\" type=\"submit\" tabindex=\"0\">Submit</button>",
+        "  </form>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#form { display: block; width: 300px; background: lightgray; }",
+        "input { display: block; width: 200px; height: 30px; background: white; }",
+        "#submit { display: block; width: 100px; height: 30px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#f2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

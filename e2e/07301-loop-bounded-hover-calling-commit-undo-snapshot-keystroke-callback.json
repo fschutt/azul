@@ -1,0 +1,102 @@
+{
+  "_source_hash": "429e036067684eb9",
+  "_source": "[loop/bounded] trigger a hover that responds by calling commit_undo_snapshot on every keystroke callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "hover_commit_undo_snapshot_reaches_fixpoint_editor_429e0360",
+  "description": "Hover a contenteditable box, type into it and call commit_undo_snapshot from the keystroke; the engine must stay under the relayout cap, never hit the hit-test depth cap, and return to zero damage instead of redrawing forever.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hi</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 200px; height: 100px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#editor:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#editor"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "text": "a"
+    },
+    {
+      "op": "text_input",
+      "text": "a"
+    },
+    {
+      "op": "key_up",
+      "key": "a"
+    },
+    {
+      "op": "commit_undo_snapshot"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

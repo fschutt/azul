@@ -1,0 +1,144 @@
+{
+  "_source_hash": "692f37d01048ad4f",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert no manager key points at a dead node at any checkpoint",
+  "name": "scroll_into_view_then_pinch_manager_invariants_scroller_692f37d0",
+  "description": "In one timeline, start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\" id=\"r0\">Row 0</div>",
+        "    <div class=\"row\" id=\"r1\">Row 1</div>",
+        "    <div class=\"row\" id=\"r2\">Row 2</div>",
+        "    <div class=\"row\" id=\"r3\">Row 3</div>",
+        "    <div class=\"row\" id=\"r4\">Row 4</div>",
+        "    <div class=\"row\" id=\"r5\">Row 5</div>",
+        "    <div class=\"row\" id=\"r6\">Row 6</div>",
+        "    <div class=\"row\" id=\"r7\">Row 7</div>",
+        "    <div class=\"row\" id=\"r8\">Row 8</div>",
+        "    <div class=\"row\" id=\"r9\">Row 9</div>",
+        "    <div class=\"row\" id=\"target\">Target</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 360px; height: 80px; background: #3366cc; margin-bottom: 4px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        "#target { background: #cc3333; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "center",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 200,
+      "center_y": 150,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": false
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 200,
+      "center_y": 150,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": false,
+      "ended": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": false
+    }
+  ]
+}

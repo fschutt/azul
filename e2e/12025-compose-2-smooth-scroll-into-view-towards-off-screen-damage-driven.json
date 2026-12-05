@@ -1,0 +1,158 @@
+{
+  "_source_hash": "1c805594790f4edf",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "scroll_into_view_then_focus_select_all_pixel_identity_scroller_1c805594",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, then click into a text node to focus it and select the whole paragraph with ctrl+a, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">Select this whole paragraph of text</p>",
+        "  <div id=\"scroller\">",
+        "    <div class=\"band red\"></div>",
+        "    <div class=\"band green\"></div>",
+        "    <div class=\"band blue\"></div>",
+        "    <div class=\"band red\"></div>",
+        "    <div class=\"band green\"></div>",
+        "    <div class=\"band blue\"></div>",
+        "    <div class=\"band red\" id=\"target\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { width: 400px; height: 40px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #eeeeee; }",
+        "#scroller { width: 400px; height: 240px; overflow: auto; }",
+        ".band { width: 380px; height: 200px; flex-shrink: 0; }",
+        ".red { background: red; }",
+        ".green { background: green; }",
+        ".blue { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s0"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s3",
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

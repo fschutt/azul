@@ -1541,7 +1541,10 @@ MGR_TRIGGER = {
                "reading it back with get_gamepad_state",
     "device_events": "reading get_hid_devices and get_hid_reports from a callback",
     "eyedropper": "calling pick_screen_color and then get_picked_screen_color",
-    "global_hotkey": "registering a global hotkey and firing it with the global_hotkey op",
+    # A scenario cannot declare a hotkey (only the app's config does), so it presses one nothing
+    # declared: the op must refuse it with what is declared, and the manager stay consistent.
+    "global_hotkey": "pressing an accelerator nothing declared with the global_hotkey op (it must "
+                     "answer an error, which `may_refuse` lets pass) and reading assert_global_hotkeys",
     "media_player": "calling media_play, media_seek and media_pause on a <video> node",
     "thread_owner": "listing get_thread_ids before and after a background task finishes",
     "webview": "navigating a webview node with webview_navigate and "
@@ -1720,7 +1723,10 @@ STAGES = [
     ("resize the window", "resize", set(), set()),
     ("change the DPI", "dpi", set(), set()),
     ("switch a tab so a whole subtree is replaced", "tab-switch", set(), {"domregen"}),
-    ("long-press to open a context menu", "long-press", set(), {"press", "gesture"}),
+    # A mounted document carries no context-menu callback, so the menu is opened the way such
+    # a callback would: open_menu_for_node on the pressed node.
+    ("long-press a node and open a context menu for it with open_menu_for_node", "long-press",
+     set(), {"press", "gesture"}),
     ("pinch-zoom the content", "pinch", set(), {"gesture"}),
     # ── self-starting providers, so the DEPENDENT stages above get real
     #    coverage instead of the fake coverage they had. Each is a distinct

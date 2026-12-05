@@ -4,6 +4,9 @@ pub mod blog;
 pub mod donate;
 pub mod guide;
 mod search;
+pub mod site_map;
+pub mod site_urls;
+pub use site_urls::{absolute_url, site_relative};
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
@@ -19,10 +22,9 @@ pub const SITE_ROOT: &str = "https://azul.rs";
 /// Sub-path the docs/UI site is served under. The marketing landing lives at the
 /// domain root; the whole generated docs site lives under SITE_ROOT + UI_PATH.
 pub const UI_PATH: &str = "/ui";
-/// Fully-qualified root of the generated docs/UI site (`SITE_ROOT` + `UI_PATH`).
-/// Every docs page, release-asset link and search source must build its URLs
-/// from this so the /ui move (and any future relocation) can't silently
-/// re-break cross-page links — see deploy.rs / regression.rs which import it.
+/// Fully-qualified root of the generated docs/UI site (`SITE_ROOT` + `UI_PATH`), for text that
+/// leaves the site: the agent files and the commands a reader copies. Links and images on a page
+/// start at `UI_PATH` instead. See `site_urls`.
 pub const HTML_ROOT: &str = "https://azul.rs/ui";
 
 #[test]
@@ -523,7 +525,6 @@ fn generate_index_html(
         "index.template.html",
         include_str!("../../templates/index.template.html"),
     )
-    .replace("$$ROOT_RELATIVE$$", "https://azul.rs")
     .replace("<!-- HEAD -->", &get_landing_head_tags(inline_css))
     .replace("<!-- NAV -->", &azlin_nav("overview"))
     .replace("<!-- FOOTER -->", &azlin_footer())
@@ -544,7 +545,6 @@ fn generate_index_html(
         "index.section.template.html",
         include_str!("../../templates/index.section.template.html"),
     )
-    .replace("$$ROOT_RELATIVE$$", "https://azul.rs")
     .replace("$$LANGUAGE_TABS$$", &language_tabs_html);
 
     let examples_html = index_examples
@@ -784,7 +784,7 @@ fn escape_code(s: &str) -> String {
 /// Uses CDN-hosted Prism with autoloader for automatic language loading.
 /// Should be included at the end of the body for code highlighting.
 pub fn get_prism_script() -> String {
-    format!(r#"<script src="{HTML_ROOT}/prism/prism.min.js" defer></script>"#)
+    format!(r#"<script src="{UI_PATH}/prism/prism.min.js" defer></script>"#)
 }
 
 /// CSS + JS that turns every `<h1>` … `<h4>` with an inner
@@ -947,7 +947,7 @@ document.addEventListener('DOMContentLoaded', function () {
 /// deploy root by main.rs) so CSS edits don't need a docgen re-run.
 pub fn get_landing_head_tags(inline_css: bool) -> String {
     // Search assets live under the docs sub-path, same rule as the docs head.
-    let base_url: &str = if inline_css { HTML_ROOT } else { UI_PATH };
+    let base_url: &str = UI_PATH;
 
     let css_tag = if inline_css {
         let flora_css =
@@ -1037,7 +1037,12 @@ pub fn get_search_init(kind: PageKind<'_>) -> String {
             // found nothing wherever the CLI was absent, and pairing it with
             // the api index meant it found the wrong corpus. The guide text
             // is in the generator, so it indexes itself.
-            format!("{{ type: 'api-index', url: '{UI_PATH}/guide/search.json' }}"),
+            // The pages of the site map ride along, so a reader finds the
+            // product pages from here too.
+            format!(
+                "[{{ type: 'api-index', url: '{UI_PATH}/guide/search.json' }}, \
+                 {{ type: 'api-index', url: '/site.search.json' }}]"
+            ),
             "Search guide",
         ),
         // Individual guide page: search the API index and open new tabs so a
@@ -1180,7 +1185,7 @@ pub fn azlin_theme_toggle() -> &'static str {
 ///   azul-docs.css (linked in debug, inlined in prod - same rule as the /ui
 ///   landing).
 pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
-    let base_url: &str = if inline_css { HTML_ROOT } else { UI_PATH };
+    let base_url: &str = UI_PATH;
 
     let mut css_tag = if inline_css {
         let flora_css =
@@ -1253,14 +1258,14 @@ pub fn azlin_nav(active: &str) -> String {
     // `code` points off-site, so it sits last: between them the strip reads
     // left to right as a path through the site, with the one exit at the end.
     const LINKS: [(&str, &str); 9] = [
-        ("home", "https://azul.rs/"),
-        ("overview", "https://azul.rs/ui"),
-        ("releases", "https://azul.rs/ui/releases"),
-        ("guide", "https://azul.rs/ui/guide"),
-        ("api", "https://azul.rs/ui/api"),
-        ("reftests", "https://azul.rs/ui/reftest"),
-        ("blog", "https://azul.rs/ui/blog"),
-        ("donate", "https://azul.rs/ui/donate"),
+        ("home", "/"),
+        ("overview", "/ui"),
+        ("releases", "/ui/releases"),
+        ("guide", "/ui/guide"),
+        ("api", "/ui/api"),
+        ("reftests", "/ui/reftest"),
+        ("blog", "/ui/blog"),
+        ("donate", "/ui/donate"),
         ("code", "https://github.com/fschutt/azul"),
     ];
     render_nav(&LINKS, active)

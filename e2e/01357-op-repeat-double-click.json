@@ -1,0 +1,129 @@
+{
+  "_source_hash": "3d22886f165b8b44",
+  "_source": "[op/repeat] drive the double_click debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "double_click_repeat_bounded_resources_button_3d22886f",
+  "description": "Issue the double_click op 50 times in a row against a mounted button DOM and assert resource counters do not grow, work stays bounded, and the frame settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"box\">Click</div>",
+        "  <div id=\"other\" class=\"box other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 100px; height: 60px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }",
+        ".other { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "double_click",
+      "selector": "#btn",
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "le",
+      "font_hash_map": "le",
+      "images": "le",
+      "image_key_map": "le",
+      "parsed_fonts": "le",
+      "font_hash_to_families": "le",
+      "font_chain_cache": "le"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 100,
+      "max_dom_regens": 50,
+      "max_layout_passes": 50
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

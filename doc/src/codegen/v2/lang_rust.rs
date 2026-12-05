@@ -5214,7 +5214,13 @@ impl RustGenerator {
     fn generate_tests(&self, ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
         let mut builder = CodeBuilder::new(&config.indent);
 
+        // The tests below are emitted by the same uniform shape as the ABI
+        // module: `use super::*` brings the paths into scope and the body still
+        // spells them out, so `unused_qualifications` reports every one. On
+        // Windows this was 12,852 warnings in a 12 MB log; no test issue was
+        // behind them. The outer attribute covers the whole test module.
         builder.line("#[cfg(test)]");
+        builder.line("#[allow(unused_qualifications, unreachable_pub)]");
         builder.line("mod generated_tests {");
         builder.indent();
         builder.line("use super::*;");

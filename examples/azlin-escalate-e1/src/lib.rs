@@ -25,8 +25,8 @@
 //! | [`stories`] | the story rig and the team world the attack stories start from | 12 E1 |
 //!
 //! A finding (a production bug, or a hole of the table) is never a test to loosen: it is a row of
-//! `notes/audits/closeout-2026-11/delta/W1S47A.tsv` and, where it is the production's, a test marked
-//! `#[ignore = "X-DELTA-W1S47A-<n>"]` that shows it.
+//! `notes/audits/closeout-2026-11/delta/W1S47A.tsv` and, where it is the production's, a story that fails
+//! until it is fixed (the three of this lane were fixed in D-W1S17C3 and their stories run).
 //!
 //! This crate is a test-support library (`publish = false`): it does no I/O, reads no clock and draws no
 //! entropy (the seeded generator is `azlin_seams::sim::Rng`, the signatures are `azlin_seams::FakeScheme`).

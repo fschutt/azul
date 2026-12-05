@@ -389,6 +389,11 @@ extern "C" fn storage_thread(mut init: RefAny, mut sender: ThreadSender, _receiv
     )));
 }
 
+/// The pictures of a deck as the renderer takes them (media key, decoded image); one that cannot be decoded is a placeholder.
+fn decode_pictures(media: Vec<(String, Vec<u8>)>) -> HashMap<String, ImageRef> {
+    media.into_iter().filter_map(|(key, bytes)| decode_image(&bytes).map(|image| (key, image))).collect()
+}
+
 /// A picture's bytes decoded for the renderer: a raster image, or an SVG
 /// drawn by azul's SVG renderer 1600 px wide (sharp on a full slide).
 fn decode_image(bytes: &[u8]) -> Option<ImageRef> {
@@ -447,14 +452,8 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
         }
         Outcome::Exported(Err(e)) => st.message = t_args("azshow-not-exported", &[("why", Arg::from(e.to_string()))]),
         Outcome::Loaded(Ok((deck, media))) => {
-            let mut pictures = HashMap::new();
-            for (key, bytes) in media {
-                if let Some(image) = decode_image(&bytes) {
-                    pictures.insert(key, image);
-                }
-            }
             let id = deck.id.clone();
-            if commands::open_deck(st, *deck, pictures, true) {
+            if commands::open_deck(st, *deck, decode_pictures(media), true) {
                 st.message = t("azshow-opened");
             }
             println!("AZSHOW_OPENED {id}");
@@ -479,15 +478,18 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
         Outcome::MediaStored(Err(e)) => {
             st.message = t_args("azshow-picture-not-stored", &[("why", Arg::from(e.to_string()))]);
         }
-        Outcome::Imported(Ok(deck)) => {
+        Outcome::Imported(Ok((deck, media))) => {
             let id = deck.id.clone();
             let name = deck.title.clone();
-            // a deck of its own: written into the data tree at once
-            if commands::open_deck(st, *deck, HashMap::new(), false) {
-                if let Some(at) = st.index_of(&id) {
-                    commands::save_at(st, &mut info, &handle, at);
-                }
-                st.message = t_args("azshow-imported", &[("name", Arg::from(name))]);
+            let missing = storage::pictures_missing(&deck, &media);
+            // a deck of its own, pictures and all: the storage thread wrote it into the data tree (the pictures first, then
+            // deck.json), so no write is left to answer with "Saved ..." over the sentence that says what was opened
+            if commands::open_deck(st, *deck, decode_pictures(media), true) {
+                st.message = if missing == 0 {
+                    t_args("azshow-imported", &[("name", Arg::from(name))])
+                } else {
+                    t_args("azshow-imported-missing", &[("name", Arg::from(name)), ("count", Arg::from(missing))])
+                };
                 println!("AZSHOW_IMPORTED {id}");
             }
         }

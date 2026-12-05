@@ -1,0 +1,60 @@
+{
+  "_source_hash": "a9fcdd9fa43b10fd",
+  "_source": "[loop/bounded] trigger an idle tick that responds by returning ShouldRegenerateDom unconditionally from an event handler, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "idle_tick_regen_reaches_fixpoint_timer_text_a9fcdd9f",
+  "description": "A repeating timer rewrites a text node on every idle tick, as an unconditional ShouldRegenerateDom would; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage instead of redrawing forever.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 100px; height: 30px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 257,
+      "interval_ms": 16,
+      "node_id": 3,
+      "text": "tick"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 8
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

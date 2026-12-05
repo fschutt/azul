@@ -1,0 +1,66 @@
+{
+  "_source_hash": "c0d1100128274e9b",
+  "_source": "[input/liveness] mount a single grey button with a :hover rule and deliver a mouse_move that enters the node to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "hover_enter_repaints_patch_button_c0d11001",
+  "description": "Mount a single grey button with a :hover rule, move the mouse into it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 100px; height: 40px; background: grey; }",
+        "#btn:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "min_rects": 1,
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_covers_changes",
+      "vs": "before"
+    }
+  ]
+}

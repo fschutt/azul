@@ -1,0 +1,82 @@
+{
+  "_source_hash": "e11e6253216f682b",
+  "_source": "[css/none] mount a single grey button with a :hover rule and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "cursor_override_no_damage_button_hover_e11e6253",
+  "description": "Mount a grey button with a :hover rule, change its cursor from default to pointer via set_node_css_override and assert no damage (kind none), then change its background-color as a positive control and assert that produces damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"button\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".button { width: 120px; height: 40px; background: grey; cursor: default; }",
+        ".button:hover { background: darkgrey; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#btn",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

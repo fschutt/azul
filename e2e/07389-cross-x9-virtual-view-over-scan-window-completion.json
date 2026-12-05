@@ -1,0 +1,113 @@
+{
+  "_source_hash": "16d150bb686bbacd",
+  "_source": "[cross/X9] run a virtual-view scroll that has the node in its over-scan window to completion and assert invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll",
+  "name": "virtual_view_scroll_scrollbar_fade_settles_x9_16d150bb",
+  "description": "Run a virtual-view scroll to completion with rows in its over-scan window, then assert cross invariant X9: scrollbar_fade_active returns to false within the fade duration of the last scroll.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\" class=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width:300px; height:200px; overflow:auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size:14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 240
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll",
+        "virtual_view"
+      ],
+      "cross": [
+        "X9"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

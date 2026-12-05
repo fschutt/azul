@@ -1,0 +1,87 @@
+{
+  "_source_hash": "c36980758d038e57",
+  "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its flex-direction from row to column via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_direction_row_to_column_damages_then_settles_nested_scroll_c3698075",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, switch the inner one's flex-direction from row to column via set_node_css_override, assert the change produces damage and changed pixels, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "<div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div><div class=\"r a\"></div><div class=\"r b\"></div>",
+        "</div>",
+        "<div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div>",
+        "<div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div>",
+        "<div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div>",
+        "<div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div><div class=\"o a\"></div><div class=\"o b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { display: flex; flex-direction: column; width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { display: flex; flex-direction: row; width: 200px; height: 100px; flex-shrink: 0; overflow: auto; background: #dddddd; }",
+        ".r { width: 30px; height: 20px; flex-shrink: 0; }",
+        ".o { width: 300px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

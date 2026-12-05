@@ -1,0 +1,124 @@
+{
+  "_source_hash": "c4dae79eb5469484",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container inside a CSS transform, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
+  "name": "smooth_scroll_fade_completes_idle_transformed_container_c4dae79e",
+  "description": "Smooth-scroll a container nested inside a CSS transform with a wheel notch, then assert the scrollbar fade completes, scrollbar_fade_active clears, and the window produces no further frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"wrap\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\" style=\"background:red\"></div>",
+        "    <div class=\"row\" style=\"background:green\"></div>",
+        "    <div class=\"row\" style=\"background:blue\"></div>",
+        "    <div class=\"row\" style=\"background:orange\"></div>",
+        "    <div class=\"row\" style=\"background:purple\"></div>",
+        "    <div class=\"row\" style=\"background:teal\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#wrap { width: 300px; height: 250px; transform: translate(20px, 20px); }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 180px; height: 100px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 120,
+      "tolerance": 1.0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "rest"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16,
+      "vs": "rest"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    }
+  ]
+}

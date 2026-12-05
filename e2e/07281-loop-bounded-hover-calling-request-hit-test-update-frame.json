@@ -1,0 +1,133 @@
+{
+  "_source_hash": "2fe12c626bf4a1e3",
+  "_source": "[loop/bounded] trigger a hover that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "hover_hit_test_request_loop_reaches_fixpoint_box_2fe12c62",
+  "description": "Trigger a hover and call request_hit_test_update on every frame; assert the engine reaches a fixpoint: relayout count stays under the cap, hit_depth_cap is not tripped, and the window reaches no damage instead of redrawing forever.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".box { width: 200px; height: 100px; background: blue; }",
+        ".box:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#box"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 100,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 100,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 100,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 100,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 100,
+        "y": 50
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 8
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 10
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

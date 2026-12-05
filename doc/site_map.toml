@@ -1,0 +1,153 @@
+# The site map. One list that the navigation, the sitemap and the site search read.
+#
+# It holds names, addresses, colors, groups, statuses and flags. It holds no sentences. A field that
+# feeds visible text is added only when the owner asks for that text.
+#
+# A product is one tab of the navigation. Its groups and pages fill the flyover under the tab.
+# A page with `planned = true` is listed here but stays out of the navigation, the sitemap and
+# the search until its file exists. Remove the flag in the commit that adds the page. The site
+# build fails when a planned page exists or when a public page is missing.
+#
+# `accent` names a color set in flora.css (`--site-accent-<accent>`).
+# `status` is available, beta or planned.
+# `beta = true` shows the beta banner on every page of the product.
+
+[[product]]
+id = "workspace"
+name = "Workspace"
+accent = "green"
+status = "beta"
+beta = true
+
+[[product.group]]
+title = "The suite"
+
+[[product.group.page]]
+id = "workspace"
+title = "Overview"
+href = "/"
+
+[[product.group.page]]
+id = "workspace-apps"
+title = "Apps"
+href = "/#apps"
+
+[[product.group.page]]
+id = "workspace-faq"
+title = "Questions"
+href = "/#faq"
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "ui"
+name = "UI Framework"
+accent = "blue"
+status = "available"
+beta = false
+
+[[product.group]]
+title = "Start"
+
+[[product.group.page]]
+id = "overview"
+title = "Overview"
+href = "/ui/"
+
+[[product.group.page]]
+id = "guide"
+title = "Guide"
+href = "/ui/guide"
+
+[[product.group.page]]
+id = "widgets"
+title = "Widgets"
+href = "/ui/widgets"
+planned = true
+
+[[product.group]]
+title = "Reference"
+
+[[product.group.page]]
+id = "api"
+title = "API"
+href = "/ui/api"
+
+[[product.group.page]]
+id = "reftests"
+title = "Reftests"
+href = "/ui/reftest"
+
+[[product.group]]
+title = "Project"
+
+[[product.group.page]]
+id = "releases"
+title = "Releases"
+href = "/ui/releases"
+
+[[product.group.page]]
+id = "blog"
+title = "Blog"
+href = "/ui/blog"
+
+[[product.group.page]]
+id = "donate"
+title = "Donate"
+href = "/ui/donate"
+
+[[product.group.page]]
+id = "code"
+title = "Code"
+href = "https://github.com/fschutt/azul"
+external = true
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "storage-server"
+name = "Storage Server"
+accent = "pink"
+status = "planned"
+beta = true
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "storage-server"
+title = "Overview"
+href = "/storage-server"
+planned = true
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "storage-sdk"
+name = "Storage SDK"
+accent = "red"
+status = "planned"
+beta = true
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "storage-sdk"
+title = "Overview"
+href = "/storage-sdk"
+planned = true
+
+# ---------------------------------------------------------------------------------------------
+[[product]]
+id = "wasm-ci"
+name = "WASM CI"
+accent = "violet"
+status = "planned"
+beta = true
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "wasm-ci"
+title = "Overview"
+href = "/wasm-ci"
+planned = true

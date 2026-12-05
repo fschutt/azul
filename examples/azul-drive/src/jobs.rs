@@ -1073,7 +1073,7 @@ fn pdf_first_page(bytes: &[u8]) -> PreviewContent {
         option::OptionColorU,
         svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
     };
-    let pages = azul::pdf::Pdf::create().to_svg_pages(azul::vec::U8VecRef::from(&bytes[..]));
+    let pages = azul::pdf::Pdf::create().to_svg_pages(azul::vec::U8VecRef::from(bytes));
     let Some(svg) = pages.as_slice().first().map(|s| s.as_str().to_string()) else {
         return PreviewContent::Message(Text::key("azdrive-preview-pdf-unreadable"));
     };
@@ -1212,7 +1212,7 @@ fn make_preview(
             .map(|meta| meta.len())
     });
     if kind == PreviewKind::Audio && preview::is_playable_audio(key) {
-        if !size.is_some_and(|s| s <= preview::AUDIO_PREVIEW_MAX_BYTES) {
+        if size.is_none_or(|s| s > preview::AUDIO_PREVIEW_MAX_BYTES) {
             return PreviewContent::Message(Text::key("azdrive-preview-wav-too-big"));
         }
         return match drive.get(key) {
@@ -1592,7 +1592,7 @@ fn stat_of(root: &Path, key: &str) -> Option<Stat> {
     let meta = fs::metadata(path_in(root, key)).ok()?;
     Some(Stat {
         key: key.to_string(),
-        size: meta.is_file().then(|| meta.len()),
+        size: meta.is_file().then_some(meta.len()),
         modified: meta
             .modified()
             .ok()
@@ -3734,8 +3734,8 @@ pub(crate) fn drive_tokens(
         .map_err(|e| e.to_string())
 }
 
-/// A look at each of `drives` (its id, token server and the drive when it is open): its status
-/// - the period, a pending recovery-key lockdown, a ban - and, when its period nears its end,
+/// A look at each of `drives` (its id, token server and the drive when it is open): its status -
+/// the period, a pending recovery-key lockdown, a ban - and, when its period nears its end,
 /// its next month from a period token kept in its vaults, or its grant's next month
 /// ([`look_at_drive`]: under the drive's keyring lock, with its newest drive token).
 fn redeem_periods(
@@ -4833,7 +4833,7 @@ mod tests {
         let all: Vec<&Entry> = batches
             .iter()
             .chain([&last])
-            .flat_map(|o| rows(o))
+            .flat_map(rows)
             .collect();
         assert_eq!(all.len(), listing::FIRST_BATCH + 300 + 3);
         assert_eq!(all.iter().filter(|e| e.is_folder).count(), 3);

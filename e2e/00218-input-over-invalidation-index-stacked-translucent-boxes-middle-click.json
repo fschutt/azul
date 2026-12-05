@@ -1,0 +1,93 @@
+{
+  "_source_hash": "cdc1b7d6bbb1fec8",
+  "_source": "[input/over-invalidation] mount two z-index stacked translucent boxes and deliver a middle click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "middle_click_no_overinvalidate_zindex_translucent_boxes_cdc1b7d6",
+  "description": "Mount two z-index stacked translucent boxes, deliver a middle click, assert no damage, pixel-identical frame, at most one event pass, zero DOM regens and zero layout passes; then recolour a box as a positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\" class=\"box\"></div>",
+        "  <div id=\"high\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 120px; height: 120px; }",
+        "#low { left: 40px; top: 40px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#high { left: 100px; top: 100px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#high",
+      "button": "middle"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#high",
+      "property": "background-color",
+      "value": "rgba(0, 200, 0, 0.9)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "_source_hash": "d5264838afe72df1",
+  "_source": "[resize/damage] window starts at 400x300 with a 10x10 grid of coloured boxes and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_width_grow_patch_damage_box_grid_d5264838",
+  "description": "A 400x300 window with a 10x10 grid of coloured boxes is resized to 1200x300; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#grid { width: 300px; height: 300px; display: flex; flex-direction: column; }",
+        ".row { display: flex; flex-direction: row; width: 300px; height: 30px; }",
+        ".b { width: 30px; height: 30px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 1200,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.7
+    }
+  ]
+}

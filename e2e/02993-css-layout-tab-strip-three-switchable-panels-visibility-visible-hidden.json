@@ -1,0 +1,63 @@
+{
+  "_source_hash": "9895b108a7697866",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its visibility from visible to hidden via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "visibility_hidden_override_one_layout_pass_tab_strip_9895b108",
+  "description": "Mount a tab strip with three switchable panels, switch the strip's visibility from visible to hidden via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab active\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div class=\"panel\" id=\"panel1\">Panel one</div>",
+        "  <div class=\"panel off\" id=\"panel2\">Panel two</div>",
+        "  <div class=\"panel off\" id=\"panel3\">Panel three</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#strip { display: flex; flex-direction: row; height: 40px; background: gray; visibility: visible; }",
+        ".tab { width: 100px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: red; }",
+        ".panel { width: 400px; height: 200px; background: green; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".off { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

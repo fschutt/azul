@@ -1,0 +1,78 @@
+{
+  "_source_hash": "cf75463b29f8dcdc",
+  "_source": "[css/paint-only] mount a 10x10 grid of coloured boxes and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "box_shadow_paint_only_zero_layout_grid_cf75463b",
+  "description": "Mount a 10x10 grid of coloured boxes, change one box's box-shadow from none to 0 0 8px black via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div>",
+        "<div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div>",
+        "<div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\" id=\"target\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div>",
+        "<div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div>",
+        "<div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div>",
+        "<div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div><div class=\"g\"></div><div class=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 280px; height: 280px; }",
+        "#grid div { width: 16px; height: 16px; margin: 6px; flex-shrink: 0; }",
+        ".b { background-color: blue; }",
+        ".g { background-color: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "_source_hash": "75eea4236bc1140d",
+  "_source": "[css/layout] mount an absolutely positioned overlay above the content and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_repaints_damage_sound_abs_overlay_75eea423",
+  "description": "Mount an absolutely positioned flex overlay above content, change a flex item's flex-grow from 0 to 1 via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and nothing stale remains. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"content\"></div>",
+        "  <div id=\"overlay\">",
+        "    <div id=\"a\" class=\"item\"></div>",
+        "    <div id=\"b\" class=\"item\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#content { width: 400px; height: 300px; background: green; }",
+        "#overlay { position: absolute; top: 20px; left: 20px; width: 300px; height: 60px; display: flex; flex-direction: row; background: yellow; }",
+        ".item { width: 50px; height: 40px; flex-grow: 0; flex-shrink: 0; }",
+        "#a { background: red; }",
+        "#b { background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#a",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ],
+  "expect": "fail"
+}

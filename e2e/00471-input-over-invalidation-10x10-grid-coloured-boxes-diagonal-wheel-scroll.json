@@ -1,0 +1,127 @@
+{
+  "_source_hash": "fb6a58c162472d1c",
+  "_source": "[input/over-invalidation] mount a 10x10 grid of coloured boxes and deliver a diagonal wheel scroll to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "wheel_diagonal_no_overinvalidate_grid_boxes_fb6a58c1",
+  "description": "Mount a 10x10 grid of coloured boxes, deliver a diagonal wheel scroll that cannot change anything, assert no damage, identical pixels and no layout or DOM regeneration; then recolour a box as a positive control and assert damage and changed pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"c a\" id=\"c0\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "<div class=\"row\"><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div></div>",
+        "<div class=\"row\"><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div><div class=\"c b\"></div><div class=\"c a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#grid { width: 400px; height: 300px; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 30px; }",
+        ".c { width: 40px; height: 30px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": -60,
+      "delta_y": -60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#c0",
+      "property": "background-color",
+      "value": "green"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

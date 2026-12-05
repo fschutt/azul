@@ -1,0 +1,94 @@
+{
+  "_source_hash": "d1f31009c34eab98",
+  "_source": "[op/repeat] drive the dpi_changed debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "dpi_changed_repeat_settles_text_boxes_d1f31009",
+  "description": "Issue the dpi_changed op 50 times in a row against a mounted DOM, assert no resource counter grows without bound and the frame still settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Hello</div>",
+        "  <div class=\"box\" id=\"b\">World</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 100px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144,
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 144
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "le",
+      "fonts": "le",
+      "font_chain_cache": "le",
+      "font_hash_to_families": "le",
+      "images": "le"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_dom_regens": 0,
+      "max_relayouts": 100,
+      "max_layout_passes": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

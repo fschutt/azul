@@ -92,7 +92,9 @@ links against it:
   `lib/<abi>/` (e.g. `lib/arm64-v8a/`); on iOS, embed `libazul.dylib` in
   `MyApp.app/Frameworks/` and set the app binary's rpath to
   `@executable_path/Frameworks`. CI publishes a `libazul` per mobile target on
-  the [release page](https://azul.rs/ui/release/$VERSION) for download. Your app can be C, Rust, or any
+  the [release page](https://azul.rs/ui/release/$VERSION) for download: `libazul-android-arm64.so`
+  and `libazul-android-x64.so` (save them as `libazul.so`), `libazul-ios-arm64.dylib` and
+  `libazul-ios-sim-arm64.dylib` (save them as `libazul.dylib`). Your app can be C, Rust, or any
   binding — a C `hello-world.c` links `libazul` and calls `AzApp_create` /
   `AzApp_run` exactly as on desktop. On iOS the app binary **and** the embedded
   `libazul.dylib` must both be code-signed.

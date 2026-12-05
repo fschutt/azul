@@ -21,6 +21,10 @@ use azul_css::env::EnvSource;
 
 use super::platform::os_var;
 
+/// The name of the variable that names the folder every screenshot is copied to ([`E2eSettings::shot_dir`]): for the
+/// messages that tell a person which setting a refusal is about, so the name is written here and nowhere else.
+pub const SHOT_DIR_VAR: &str = "AZ_E2E_SHOT_DIR";
+
 /// What the environment asks of the e2e machinery and the debug server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 // A bag of independent switches, each its own variable: a state machine of enums would only
@@ -64,7 +68,7 @@ impl E2eSettings {
                 .var("AZ_E2E_RECORD")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
             dump_divergent_pixels: env.is_set("AZ_E2E_DUMP"),
-            shot_dir: os_var(env, "AZ_E2E_SHOT_DIR").map(PathBuf::from),
+            shot_dir: os_var(env, SHOT_DIR_VAR).map(PathBuf::from),
             act_debug: env.is_set("AZ_ACT_DEBUG"),
             anim_debug: env.is_set("AZ_ANIM_DEBUG"),
             synthetic_devices: env.var("AZ_SYNTHETIC_DEVICES"),

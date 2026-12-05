@@ -1,0 +1,72 @@
+{
+  "_source_hash": "48a8ab3f7bd99dc0",
+  "_source": "[leak/parsed_fonts-control] snapshot the resource counters on an empty window, then mount a form with three focusable fields and a submit button and, WITHOUT unmounting it, assert the count of parsed font bytes in the FontManager is STRICTLY GREATER than that snapshot — the positive control for the whole parsed_fonts family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "parsed_fonts_grows_on_form_mount_control_48a8ab3f",
+  "description": "Snapshot resource counters on an empty window, then mount a form with three focusable fields and a submit button (with text in a mock font) and, without unmounting, assert parsed_fonts is strictly greater than the baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <label id=\"l1\">Name</label>",
+        "  <input id=\"f1\" type=\"text\" tabindex=\"1\" />",
+        "  <label id=\"l2\">Email</label>",
+        "  <input id=\"f2\" type=\"text\" tabindex=\"2\" />",
+        "  <label id=\"l3\">Phone</label>",
+        "  <input id=\"f3\" type=\"text\" tabindex=\"3\" />",
+        "  <button id=\"submit\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; font-family: FakeFormFamilyA, \"Azul Mock Mono\"; font-size: 14px; }",
+        "input { width: 200px; height: 24px; background: white; }",
+        "#submit { width: 100px; height: 30px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#form"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "gt"
+    }
+  ]
+}

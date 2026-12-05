@@ -1,0 +1,134 @@
+{
+  "_source_hash": "c2d70303ace053e5",
+  "_source": "[input/damage] mount a sticky header above a scrolling body and deliver a vertical wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "wheel_scroll_damage_sound_tight_sticky_header_c2d70303",
+  "description": "Mount a sticky header above a scrolling body, deliver a vertical wheel scroll, and assert the repaint is sound (covers every changed pixel, matches the full-repaint oracle) and tight (a bounded patch, not a full redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row r0\">Row 0</div>",
+        "    <div class=\"row r1\">Row 1</div>",
+        "    <div class=\"row r2\">Row 2</div>",
+        "    <div class=\"row r3\">Row 3</div>",
+        "    <div class=\"row r4\">Row 4</div>",
+        "    <div class=\"row r5\">Row 5</div>",
+        "    <div class=\"row r6\">Row 6</div>",
+        "    <div class=\"row r7\">Row 7</div>",
+        "    <div class=\"row r8\">Row 8</div>",
+        "    <div class=\"row r9\">Row 9</div>",
+        "    <div class=\"row r10\">Row 10</div>",
+        "    <div class=\"row r11\">Row 11</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { width: 400px; height: 40px; flex-shrink: 0; background: navy; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#body { width: 400px; height: 260px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 380px; height: 50px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        ".r0, .r2, .r4, .r6, .r8, .r10 { background: #ff8888; }",
+        ".r1, .r3, .r5, .r7, .r9, .r11 { background: #88aaff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 170,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#body",
+      "y": 120,
+      "tolerance": 60
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.9
+    }
+  ]
+}

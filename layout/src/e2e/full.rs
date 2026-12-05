@@ -3738,7 +3738,7 @@ pub enum DebugEvent {
         pressed: bool,
     },
     /// Move one axis of pad `id` to `value` (sticks -1..1, triggers 0..1, passed on unclamped).
-    /// `axis`: left_stick_x, left_stick_y, right_stick_x, right_stick_y, left_z, right_z.
+    /// `axis`: `left_stick_x`, `left_stick_y`, `right_stick_x`, `right_stick_y`, `left_z`, `right_z`.
     /// JSON: `{"op": "gamepad_axis", "id": <u32>, "axis": <name>, "value": <number>}`
     GamepadAxis {
         id: u64,
@@ -4937,46 +4937,21 @@ fn resolve_node_target(
 
 /// Resolve a CSS selector to **all** matching `NodeIds` (not just the first).
 ///
-/// Used by `assert_node_count` and also internally by the assertion engine
-/// to verify existence / non-existence of nodes.
+/// Used by `assert_node_count`, `assert_exists` and `assert_not_exists`: the nodes the selector
+/// finds IN THE DOCUMENT, by the rule every mutation op has ([`strict_matches`]): a tombstone
+/// `delete_node` left, and everything that hung below it, is no node of the document. Counting the
+/// dead children (they keep their ids, the flat node list still holds them) made
+/// `assert_node_count` report a node a scenario had just deleted with its whole subtree.
+///
+/// A missing document or a selector that does not parse has no matches.
 #[cfg(feature = "std")]
 fn resolve_all_matching_nodes(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     dom_id: azul_core::dom::DomId,
     selector: &str,
 ) -> Vec<azul_core::id::NodeId> {
-    use azul_core::{dom::DomId, id::NodeId, style::matches_html_element};
-    use azul_css::parser2::parse_css_path;
-    let layout_window = callback_info.get_layout_window();
-
-    let Some(layout_result) = layout_window.layout_results.get(&dom_id) else {
-        return Vec::new();
-    };
-
-    let Ok(css_path) = parse_css_path(selector) else {
-        return Vec::new();
-    };
-
-    let styled_dom = &layout_result.styled_dom;
-    let node_hierarchy = styled_dom.node_hierarchy.as_container();
-    let node_data = styled_dom.node_data.as_container();
-    let cascade_info = styled_dom.cascade_info.as_container();
-
-    let mut results = Vec::new();
-    for i in 0..node_data.len() {
-        let node_id = NodeId::new(i);
-        if matches_html_element(
-            &css_path,
-            node_id,
-            &node_hierarchy,
-            &node_data,
-            &cascade_info,
-            None,
-        ) {
-            results.push(node_id);
-        }
-    }
-    results
+    strict_matches(callback_info, dom_id, "resolve_all_matching_nodes", "selector", selector)
+        .unwrap_or_default()
 }
 
 // ==================== Strict target resolution ====================
@@ -5698,10 +5673,11 @@ pub struct E2eScratch {
     /// Per-step composition history for cross-invariant X8.
     ///
     /// Reset by `e2e_reset_composition_trace` at each step boundary and appended
-    /// to as composition runs, so X8 can compare this step against the previous
-    /// one (`prev`/`prev2`) instead of against ambient state. `None` means no
-    /// step has begun yet, which is why X8 hard-fails rather than passing when
-    /// it finds none — an invariant with no subject must not report success.
+    /// to as composition runs, so X8 can compare this step against an earlier
+    /// one of the same drag (`prev`/`history`) instead of against ambient state.
+    /// `None` means no step has begun yet, which is why X8 hard-fails rather than
+    /// passing when it finds none — an invariant with no subject must not report
+    /// success.
     composition_trace: Option<CompositionTrace>,
     /// The `AzBuilder` document this window shows once the builder took it
     /// over, and the palette thumbnail cache (the `builder_*` ops and
@@ -7521,7 +7497,7 @@ pub(crate) fn synthesize_solid_image(
 /// PNG data URI), which a test's results hold until the run ends; 0 for any
 /// other answer.
 #[cfg(feature = "std")]
-fn response_image_bytes(data: &ResponseData) -> usize {
+const fn response_image_bytes(data: &ResponseData) -> usize {
     match data {
         ResponseData::Screenshot(shot) => shot.data.len(),
         ResponseData::ComponentPreview(preview) => preview.data.len(),
@@ -8532,6 +8508,77 @@ fn eval_assert_dom(
         "assert_dom: {} check(s) passed ({} nodes)",
         checks, dom.node_count
     ))
+}
+
+/// The scroll box a wheel or scroll at `point` goes to: of the boxes that hold the point, the smallest - the innermost, as the
+/// wheel of a pointer reaches the deepest box first - and of two of the same size the higher node id, so that the answer does
+/// not depend on the order the boxes were listed in.
+fn innermost_scroll_box_at(
+    boxes: &[(azul_core::dom::DomId, azul_core::id::NodeId, azul_core::geom::LogicalRect)],
+    point: azul_core::geom::LogicalPosition,
+) -> Option<(azul_core::dom::DomId, azul_core::id::NodeId)> {
+    boxes
+        .iter()
+        .filter(|(_, _, r)| {
+            point.x >= r.origin.x
+                && point.x <= r.origin.x + r.size.width
+                && point.y >= r.origin.y
+                && point.y <= r.origin.y + r.size.height
+        })
+        .min_by(|(dom_a, node_a, a), (dom_b, node_b, b)| {
+            (a.size.width * a.size.height)
+                .total_cmp(&(b.size.width * b.size.height))
+                .then_with(|| (dom_b.inner, node_b.index()).cmp(&(dom_a.inner, node_a.index())))
+        })
+        .map(|(dom, node, _)| (*dom, *node))
+}
+
+#[cfg(test)]
+mod scroll_box_choice_tests {
+    use azul_core::{
+        dom::DomId,
+        geom::{LogicalPosition, LogicalRect, LogicalSize},
+        id::NodeId,
+    };
+
+    use super::innermost_scroll_box_at;
+
+    fn scroll_box(node: usize, x: f32, y: f32, w: f32, h: f32) -> (DomId, NodeId, LogicalRect) {
+        (
+            DomId::ROOT_ID,
+            NodeId::new(node),
+            LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(w, h)),
+        )
+    }
+
+    /// The page and the list in it both hold the point: the list is the box the scroll goes to, in whatever order
+    /// the boxes were listed.
+    #[test]
+    fn the_smaller_of_two_boxes_that_hold_the_point_is_chosen_in_any_order() {
+        let page = scroll_box(1, 0.0, 0.0, 400.0, 300.0);
+        let list = scroll_box(3, 0.0, 0.0, 200.0, 150.0);
+        let point = LogicalPosition::new(100.0, 75.0);
+        for boxes in [[page, list], [list, page]] {
+            assert_eq!(innermost_scroll_box_at(&boxes, point), Some((DomId::ROOT_ID, NodeId::new(3))));
+        }
+    }
+
+    /// Two boxes of one size tie: the higher node id wins, in whatever order they were listed.
+    #[test]
+    fn two_boxes_of_one_size_tie_on_the_node_id() {
+        let first = scroll_box(2, 0.0, 0.0, 100.0, 100.0);
+        let second = scroll_box(5, 0.0, 0.0, 100.0, 100.0);
+        let point = LogicalPosition::new(10.0, 10.0);
+        for boxes in [[first, second], [second, first]] {
+            assert_eq!(innermost_scroll_box_at(&boxes, point), Some((DomId::ROOT_ID, NodeId::new(5))));
+        }
+    }
+
+    #[test]
+    fn a_point_outside_every_box_has_no_scroll_box() {
+        let list = scroll_box(3, 0.0, 0.0, 200.0, 150.0);
+        assert_eq!(innermost_scroll_box_at(&[list], LogicalPosition::new(300.0, 10.0)), None);
+    }
 }
 
 /// Resolve a pointer-event target to a window position: an explicit `(x, y)`,
@@ -9703,15 +9750,17 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       default 2)"),
     ("assert_damage_covers_changes", "vs, threshold?, slack_px?, which?, frame?",
      "no under-paint: every pixel that differs from the `snapshot_frame` named `vs` lies \
-      inside the damage rects (`slack_px` inflates them, default 1). A full repaint passes \
-      trivially; `assert_damage_sound` does not"),
+      inside the damage rects (`slack_px` inflates them, default 1; `which` is `present` by \
+      default: what reached the screen, a blit's moved boxes included; `paint` asks for the \
+      re-rasterised rects). A full repaint passes trivially; `assert_damage_sound` does not"),
     ("assert_damage_incremental", "max_area_ratio?, which?, frame?",
      "the repaint is a patch, not a full redraw: damaged area / window area <= \
       `max_area_ratio` (default 0.5)"),
     ("assert_damage_sound", "vs, threshold?, slack_px?, max_overpaint_ratio?, forbid_full?, which?, pixel_identity?",
      "damage is right in both directions against the `snapshot_frame` named `vs`: it covers \
-      every changed pixel, present covers paint, damaged area <= `max_overpaint_ratio` x the \
-      bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
+      every changed pixel (`which`: `present` by default, what reached the screen; `paint` asks \
+      for the re-rasterised rects), present covers paint, damaged area <= `max_overpaint_ratio` \
+      x the bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
       `pixel_identity: true` also compares the damage-driven frame with a full repaint"),
     ("assert_idle_stable", "vs?, threshold?, max_frames?",
      "with no input the latest frame produced no damage (and, with `vs`, its pixels equal \
@@ -9782,6 +9831,11 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       nothing but record every request"),
     ("assert_no_sound", "sound?, class?, route?, suppressed_by?, played?, since?",
      "no requested sound matches the filters of `assert_sound` (none at all, without filters)"),
+    ("assert_above_keyboard", "selector?, tolerance?",
+     "a node is drawn above the on-screen keyboard: the bottom edge of the first node matching \
+      `selector` (else the focused node), with the scroll offsets over it, is not below the \
+      keyboard's top edge, within `tolerance` px (default 0.5). Fails while no keyboard is up: \
+      put one up with `set_keyboard_inset` first"),
     ("assert_shared", "title?, file?, files?, mime?, text?, open_with?, count?",
      "what `CallbackInfo::share` handed the system (headless recording, no sheet is shown): \
       every given param must hold for one recorded share. `title` the sheet's title, `file` a \
@@ -9887,9 +9941,21 @@ fn damage_of(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> Result<(azul_layout::window::FrameDamage, &'static str), AssertionResult> {
+    damage_of_by_default(op, params, callback_info, "paint")
+}
+
+/// [`damage_of`] for an assertion whose default `which` is `default`: the coverage checks ask what reached the
+/// screen (`"present"`), the others what was re-rasterised.
+#[cfg(feature = "std")]
+fn damage_of_by_default(
+    op: &str,
+    params: &serde_json::Value,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    default: &'static str,
+) -> Result<(azul_layout::window::FrameDamage, &'static str), AssertionResult> {
     let which = match params.get("which") {
         Some(v) => closed_value(op, "which", v).map_err(AssertionResult::fail)?,
-        None => "paint",
+        None => default,
     };
     let frame = match params.get("frame") {
         Some(v) => closed_value(op, "frame", v).map_err(AssertionResult::fail)?,
@@ -11031,6 +11097,19 @@ fn eval_assert_unmocked_request(params: &serde_json::Value) -> AssertionResult {
 /// the conditions of a lint and asserts the lint stays quiet is a test that the
 /// underlying bug has not come back.
 fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
+    // The scope tag names the scenario that was running, not the finding.
+    // Scenario names contain words like `no_panic`, so matching a needle
+    // against the tagged line lets a scenario's own name satisfy another
+    // scenario's `not_contains: "panic"` - the diagnostics ring is
+    // process-global and the e2e corpus runs in parallel. Assertions are about
+    // what the engine said, never about which test said it.
+    fn diagnostic_body(recorded: &str) -> &str {
+        recorded
+            .strip_prefix("[test=")
+            .and_then(|rest| rest.split_once("] "))
+            .map_or(recorded, |(_, body)| body)
+    }
+
     const CONSTRAINTS: &[&str] = &["contains", "not_contains", "clear"];
 
     if let Some(bad) = reject_unknown_params("assert_stderr", params, CONSTRAINTS) {
@@ -11055,7 +11134,7 @@ fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
     let mut result = AssertionResult::pass("diagnostics match");
 
     if let Some(needle) = contains {
-        if !recorded.iter().any(|m| m.contains(needle)) {
+        if !recorded.iter().any(|m| diagnostic_body(m).contains(needle)) {
             result = AssertionResult::fail_with(
                 format!("no framework diagnostic contains {needle:?}"),
                 needle.to_string(),
@@ -11066,7 +11145,7 @@ fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
 
     if result.passed {
         if let Some(needle) = not_contains {
-            if let Some(hit) = recorded.iter().find(|m| m.contains(needle)) {
+            if let Some(hit) = recorded.iter().find(|m| diagnostic_body(m).contains(needle)) {
                 result = AssertionResult::fail_with(
                     format!(
                         "a framework diagnostic contains {needle:?}, which this scenario asserts \
@@ -11398,11 +11477,14 @@ fn eval_assert_changed(
 /// `assert_damage_covers_changes` — SOUNDNESS (coverage / under-paint).
 ///
 /// Every pixel that differs between the named snapshot and the current
-/// full-repaint render must lie inside the union of the paint-damage rects.
-/// An uncovered changed pixel is a stale pixel on a real screen.
+/// full-repaint render must lie inside the union of the rects that reached the
+/// screen (`which`, default `present`: what was re-rasterised and the boxes a
+/// blit moved, see [`eval_assert_damage_sound`]). An uncovered changed pixel is
+/// a stale pixel on a real screen.
 ///
-/// Parameters: `vs` (snapshot name, required), `threshold`, `slack_px`
-/// (rect inflation, default 1 — damage is logical, pixels are physical).
+/// Parameters: `vs` (snapshot name, required), `which` (default `present`),
+/// `frame`, `threshold`, `slack_px` (rect inflation, default 1 — damage is
+/// logical, pixels are physical).
 #[cfg(feature = "std")]
 fn eval_assert_damage_covers_changes(
     params: &serde_json::Value,
@@ -11434,10 +11516,11 @@ fn eval_assert_damage_covers_changes(
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(1.0) as f32;
 
-        let (damage, _) = match damage_of("assert_damage_covers_changes", params, callback_info) {
-            Ok(picked) => picked,
-            Err(refused) => return refused,
-        };
+        let (damage, _) =
+            match damage_of_by_default("assert_damage_covers_changes", params, callback_info, "present") {
+                Ok(picked) => picked,
+                Err(refused) => return refused,
+            };
         if damage.is_full() {
             return AssertionResult::pass(
                 "assert_damage_covers_changes: full repaint trivially covers every changed pixel \
@@ -12705,6 +12788,19 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The verdict of invariant X6 for an open session.
+///
+/// `focus_is_live`: `None` without a focus, else whether the focused node exists. `None` back means the invariant holds.
+///
+/// A session needs no focus. A click on static text places one, an app places one with `move_cursor` or `set_selection`
+/// in a host that never took the focus, and the window may blur. The selection of a browser lives the same way.
+pub(crate) const fn x6_violation(focus_is_live: Option<bool>) -> Option<&'static str> {
+    match focus_is_live {
+        Some(false) => Some("X6: multi_cursor is Some and focus points at a node that no longer exists"),
+        Some(true) | None => None,
+    }
+}
+
 fn eval_assert_manager_invariants(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -13127,22 +13223,12 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: multi_cursor ⇒ focus is set, live and the same node -----------
-    if cross.iter().any(|c| c == "X6") {
-        if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
-            checked += 1;
-            match lw.focus_manager.focused_node {
-                None => violations.push(
-                    "X6: text_edit_manager.multi_cursor is Some but focus_manager.focused_node is \
-                     None — blur must clear both"
-                        .to_string(),
-                ),
-                Some(f) if !dom_node_is_live(lw, f) => violations.push(
-                    "X6: multi_cursor is Some and focus points at a node that no longer exists"
-                        .to_string(),
-                ),
-                Some(_) => {}
-            }
+    // ---- X6: a session does not need a focus, but a focus must exist ---------
+    if cross.iter().any(|c| c == "X6") && lw.text_edit_manager.multi_cursor.is_some() {
+        checked += 1;
+        let focus_is_live = lw.focus_manager.focused_node.map(|f| dom_node_is_live(lw, f));
+        if let Some(why) = x6_violation(focus_is_live) {
+            violations.push(why.to_string());
         }
     }
 
@@ -13267,11 +13353,10 @@ fn eval_assert_manager_invariants(
 
     // ---- X8: selection autoscroll goes through the SELECTION's container ---
     //
-    // Frame-to-frame, which nothing retained until the composition trace grew a
-    // second sample. `(prev2, prev)` is the delta of the last step that did
-    // something (see `CompositionTrace::prev2`), so this compares the container
-    // offsets before and after the drag step and asks: of the containers that
-    // moved, is the selection focus node's own scroll container one of them?
+    // The trace retains recent samples, so an idle `wait_frame` between the
+    // autoscroll and this assertion does not hide the transition. X8 compares
+    // the current offsets with the latest earlier sample in the same drag whose
+    // offsets differ and asks whether the selection's own container moved.
     //
     // If it is not, the selection scrolled something else — which is the shape
     // of "the selection focus moved to a node that is not under the pointer"
@@ -13354,11 +13439,15 @@ fn check_x1_target_is_visible(
         ));
         return out;
     }
-    let target_id = azul_core::dom::DomNodeId {
-        dom: tdom,
-        node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(tnode)),
-    };
-    let Some(anc) = lw.find_scrollable_ancestor(target_id) else {
+    // The boxes `scroll_into_view` moves are the ANCESTORS of the target. A target that scrolls its own content (a
+    // list) is no container of itself: the page around it is the one that has to show it.
+    let Some(anc) = lw
+        .scroll_box_of_node(tdom, tnode, azul_core::spaces::Inclusivity::AncestorsOnly)
+        .map(|node| azul_core::dom::DomNodeId {
+            dom: tdom,
+            node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
+        })
+    else {
         out.push(format!(
             "X1: the scroll_into_view target ({}, {}) has NO scrollable ancestor, so nothing \
              could have scrolled and there is no containment to check. Point the op at a node \
@@ -13559,10 +13648,8 @@ fn check_x4_drag_view_agrees(d: &azul_core::drag::DragContext, checked: &mut usi
 /// X8's body: during a text-selection drag, the container that autoscrolled must
 /// be the selection focus node's OWN scroll container.
 ///
-/// Reads the two most recent composition samples, which is the only
-/// frame-to-frame history this crate keeps. `prev` is the state as of the start
-/// of the assertion step (i.e. after the last op that did something) and `prev2`
-/// is the state before that op — see [`CompositionTrace::prev2`].
+/// Reads the current composition sample and the latest earlier sample in the
+/// same drag with different scroll offsets. See [`CompositionTrace::x8_samples`].
 #[cfg(feature = "std")]
 fn check_x8_selection_autoscroll(
     lw: &azul_layout::window::LayoutWindow,
@@ -13575,29 +13662,29 @@ fn check_x8_selection_autoscroll(
         guard
             .composition_trace
             .as_ref()
-            .and_then(|t| match (t.prev.as_ref(), t.prev2.as_ref()) {
-                (Some(a), Some(b)) => Some((a.clone(), b.clone())),
-                _ => None,
-            })
+            .map_or(X8Samples::NoHistory, CompositionTrace::x8_samples)
     };
-    let Some((prev, prev2)) = samples else {
-        out.push(
-            "X8 needs two steps of history and this scenario has fewer. The invariant is about \
-             what changed BETWEEN two frames of a drag; run the drag over at least two steps \
-             before asserting it."
-                .to_string(),
-        );
-        return out;
+    let (prev, prev2) = match samples {
+        X8Samples::Pair(prev, prev2) => (*prev, *prev2),
+        X8Samples::NoHistory => {
+            out.push(
+                "X8 needs two steps of the same drag and this scenario has fewer. The invariant is \
+                 about what changed BETWEEN two frames of a drag; run the drag over at least two \
+                 steps before asserting it."
+                    .to_string(),
+            );
+            return out;
+        }
+        X8Samples::NoDrag => {
+            out.push(
+                "X8 was requested but no TEXT-SELECTION drag was live at the previous step. The \
+                 invariant speaks only about selection autoscroll; with no selection drag it has no \
+                 subject."
+                    .to_string(),
+            );
+            return out;
+        }
     };
-    if !prev.text_selection_drag {
-        out.push(
-            "X8 was requested but no TEXT-SELECTION drag was live at the previous step. The \
-             invariant speaks only about selection autoscroll; with no selection drag it has no \
-             subject."
-                .to_string(),
-        );
-        return out;
-    }
 
     let mut moved: Vec<(usize, usize)> = Vec::new();
     for (key, now) in &prev.scroll_offsets {
@@ -14862,18 +14949,56 @@ struct CompositionSample {
 struct CompositionTrace {
     entered: BTreeMap<String, usize>,
     prev: Option<CompositionSample>,
-    /// The sample BEFORE `prev`.
-    ///
-    /// Samples are taken before every step, so when an assertion step is
-    /// running, `prev` is the state as of just before that assertion — i.e.
-    /// AFTER the last op that did something — and `prev2` is the state before
-    /// that op. `(prev2, prev)` is therefore the frame-to-frame delta of the
-    /// last real op, which is the only thing X8 ("selection focus and the
-    /// scrolled container must stay mutually consistent frame-to-frame") can be
-    /// asked about. Comparing live state against `prev` would compare an
-    /// assertion step against itself and always see zero.
-    prev2: Option<CompositionSample>,
+    /// Earlier samples, oldest first and bounded to the most recent 16.
+    /// X8 skips idle frames within the current drag to find the last real
+    /// scroll transition; a release ends that search.
+    history: VecDeque<CompositionSample>,
     samples: usize,
+}
+
+/// Whether the held left button drags out a text selection: a range is selected while it is down, and no scrollbar
+/// thumb holds it. A thumb held while a range stays selected is a scroll drag.
+const fn is_text_selection_drag(left_down: bool, thumb_held: bool, range_selected: bool) -> bool {
+    left_down && !thumb_held && range_selected
+}
+
+/// What X8 has to go on: the two samples it compares, or why it has none.
+#[cfg(feature = "std")]
+enum X8Samples {
+    /// No step has run, or the drag has no earlier sample than the current one.
+    NoHistory,
+    /// The current sample is not a text-selection drag: X8 has no subject.
+    NoDrag,
+    /// The current sample, and the earlier sample of the same drag to compare it with.
+    Pair(Box<CompositionSample>, Box<CompositionSample>),
+}
+
+#[cfg(feature = "std")]
+impl CompositionTrace {
+    /// The current sample and the latest earlier sample in the SAME drag whose
+    /// scroll offsets differ (or the newest one when no offset moved). Idle
+    /// frames do not erase a real transition.
+    fn x8_samples(&self) -> X8Samples {
+        let Some(current) = self.prev.as_ref() else {
+            return X8Samples::NoHistory;
+        };
+        if !current.text_selection_drag {
+            return X8Samples::NoDrag;
+        }
+        let same_drag = || {
+            self.history
+                .iter()
+                .rev()
+                .take_while(|sample| sample.text_selection_drag)
+        };
+        match same_drag()
+            .find(|sample| sample.scroll_offsets != current.scroll_offsets)
+            .or_else(|| same_drag().next())
+        {
+            Some(previous) => X8Samples::Pair(Box::new(current.clone()), Box::new(previous.clone())),
+            None => X8Samples::NoHistory,
+        }
+    }
 }
 
 /// Every stage name `assert_composition` understands. An `expect` entry outside
@@ -14946,17 +15071,35 @@ fn e2e_record_composition_sample(
                 ))
             })
             .collect(),
+        // A selection across blocks keeps its moving end in the cross-block
+        // selection, not in `multi_cursor`, whose block is the anchor.
         selection_focus_node: lw
             .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map(|mc| (mc.block.dom().inner, mc.block.container().index())),
-        text_selection_drag: matches!(
-            lw.gesture_drag_manager
-                .active_drag
-                .as_ref()
-                .map(|d| &d.drag_type),
-            Some(azul_core::drag::ActiveDragType::TextSelection(_))
+            .get_cross_block_selection()
+            .map(|sel| {
+                (
+                    sel.focus.block.dom().inner,
+                    sel.focus.block.container().index(),
+                )
+            })
+            .or_else(|| {
+                lw.text_edit_manager
+                    .multi_cursor
+                    .as_ref()
+                    .map(|mc| (mc.block.dom().inner, mc.block.container().index()))
+            }),
+        // The engine has no text-selection gesture drag: a drag is a live
+        // range selection while the left button is held, which is the state
+        // the shells keep. A caret alone is not a drag.
+        text_selection_drag: is_text_selection_drag(
+            callback_info.get_current_window_state().mouse_state.left_down,
+            lw.currently_dragging_thumb.is_some(),
+            lw.text_edit_manager.get_cross_block_selection().is_some()
+                || lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
+                    mc.selections.iter().any(|s| {
+                        matches!(s.selection, azul_core::selection::Selection::Range(_))
+                    })
+                }),
         ),
     };
 
@@ -15005,9 +15148,75 @@ fn e2e_record_composition_sample(
     for name in entered {
         trace.entered.entry(name.to_string()).or_insert(step_index);
     }
-    trace.prev2 = trace.prev.take();
+    const COMPOSITION_HISTORY: usize = 16;
+    if trace.history.len() == COMPOSITION_HISTORY {
+        trace.history.pop_front();
+    }
+    if let Some(previous) = trace.prev.take() {
+        trace.history.push_back(previous);
+    }
     trace.prev = Some(sample);
     trace.samples += 1;
+}
+
+#[cfg(test)]
+mod composition_trace_tests {
+    use super::*;
+
+    fn sample(y: i64, dragging: bool) -> CompositionSample {
+        CompositionSample {
+            scroll_offsets: BTreeMap::from([((0, 3), (0, y))]),
+            text_selection_drag: dragging,
+            ..CompositionSample::default()
+        }
+    }
+
+    #[test]
+    fn x8_skips_idle_samples_inside_the_same_drag() {
+        let trace = CompositionTrace {
+            prev: Some(sample(90, true)),
+            history: [sample(45, true), sample(90, true)].into_iter().collect(),
+            ..CompositionTrace::default()
+        };
+        let X8Samples::Pair(current, previous) = trace.x8_samples() else {
+            panic!("the scroll transition is retained");
+        };
+        assert_eq!(current.scroll_offsets[&(0, 3)], (0, 90));
+        assert_eq!(previous.scroll_offsets[&(0, 3)], (0, 45));
+    }
+
+    #[test]
+    fn x8_does_not_borrow_a_transition_from_before_release() {
+        let trace = CompositionTrace {
+            prev: Some(sample(90, true)),
+            history: [sample(0, true), sample(45, false)].into_iter().collect(),
+            ..CompositionTrace::default()
+        };
+        assert!(matches!(trace.x8_samples(), X8Samples::NoHistory));
+    }
+
+    #[test]
+    fn x8_says_no_drag_when_the_current_sample_is_none() {
+        let trace = CompositionTrace {
+            prev: Some(sample(90, false)),
+            history: [sample(45, true)].into_iter().collect(),
+            ..CompositionTrace::default()
+        };
+        assert!(matches!(trace.x8_samples(), X8Samples::NoDrag));
+    }
+
+    #[test]
+    fn a_range_with_the_button_down_is_a_selection_drag_unless_a_thumb_holds_it() {
+        assert!(is_text_selection_drag(true, false, true));
+        assert!(!is_text_selection_drag(true, true, true), "a scrollbar thumb is held");
+        assert!(!is_text_selection_drag(false, false, true), "the button is up");
+        assert!(!is_text_selection_drag(true, false, false), "a caret alone is no drag");
+    }
+
+    #[test]
+    fn x8_has_no_samples_before_the_first_step() {
+        assert!(matches!(CompositionTrace::default().x8_samples(), X8Samples::NoHistory));
+    }
 }
 
 /// `assert_composition` — `E2E_PLAN` §(g1), "the managers fire together, in order,
@@ -15345,20 +15554,25 @@ pub fn e2e_presented_frame(
 ///
 /// # Which damage must cover the change (`which`)
 ///
-/// `paint` (the default) is the rects the frame RE-RASTERISED; `present` is
-/// what reached the screen ([`DAMAGE_WHICH_VALUES`], the same closed set as
+/// `present` (the default) is what reached the screen; `paint` is the rects the
+/// frame RE-RASTERISED ([`DAMAGE_WHICH_VALUES`], the same closed set as
 /// `assert_damage_covers_changes`). A box a neighbour's size change pushes
 /// aside is moved by a blit (`cpurender::execute_translate_blit`): its pixels
 /// change on screen and are in the PRESENT damage, but nothing re-rasterised
 /// them, so the PAINT damage does not hold them and a paint-covering check
-/// rejects a frame that is right (`gen-e2e` batch 1, R11). `which: "present"`
-/// asks the change to lie inside what was presented. Everything else keeps
+/// rejects a frame that is right (`gen-e2e` batch 1, R11). The default was
+/// `paint`, and every scenario that did not ask for `present` called a
+/// blitted box (a list pushed down by an `align-items` change, a flex item
+/// pushed aside by a border) stale: most of the stale-pixel failures of the
+/// generated scenarios were that. The
+/// change must lie inside what was presented; a scenario that wants the
+/// re-rasterised rects to hold it says `which: "paint"`. Everything else keeps
 /// reading the paint damage - `forbid_full`, the tightness bound and the
 /// `present ⊇ paint` check - and `pixel_identity` still compares the frame the
 /// damage produced with an independent full repaint, which is what catches a
 /// pixel the blit carried wrong.
 ///
-/// Parameters: `vs` (snapshot name, required), `which` (default `paint`),
+/// Parameters: `vs` (snapshot name, required), `which` (default `present`),
 /// `max_overpaint_ratio` (default 4.0), `forbid_full` (default false),
 /// `threshold` (default 2), `slack_px` (default 1), `pixel_identity` (default
 /// false).
@@ -15419,7 +15633,7 @@ fn eval_assert_damage_sound(
                 Ok(which) => which,
                 Err(refused) => return AssertionResult::fail(refused),
             },
-            None => "paint",
+            None => "present",
         };
 
         let report = frame_report_of(callback_info);
@@ -16525,7 +16739,7 @@ fn resume_e2e_continuation_inner(
                             cont.step_idx = step_index + 1;
                             // What the command changed reaches the window
                             // before the next step reads it.
-                            if callback_info.has_pending_relayout_change() || step_needs_update {
+                            if callback_info.has_pending_changes() || step_needs_update {
                                 cont.app_data = app_data;
                                 if cont.current_test_failed && !continue_on_failure {
                                     // Let the runner finish the test on its
@@ -16561,18 +16775,42 @@ fn resume_e2e_continuation_inner(
                         // `tick_ms`, `wait_frame` — ran every following step
                         // against the state from before it, which is exactly the
                         // trap `has_pending_relayout_change` exists to avoid.
-                        if frame_barrier || callback_info.has_pending_relayout_change() {
-                            // Yield: save progress and return
+                        if frame_barrier || callback_info.has_pending_changes() {
+                            // Yield: save progress and return. The op's ANSWER is read first, as the step that does not yield reads
+                            // it: an op that changes something and answers (`delete_node`, `focus_node`, `click`, `get_state`) lost
+                            // its payload here (`assert_response` then found none) and, worse, a refusal of such an op went by
+                            // as a pass.
+                            let (status, error, response) = match step_rx.try_recv().map(DebugResponseData::into_ready) {
+                                Ok(DebugResponseData::Ok { data, .. }) => (
+                                    "pass",
+                                    None,
+                                    data.as_ref().and_then(|d| super::float_words::to_json_value(d).ok()),
+                                ),
+                                Ok(DebugResponseData::Err(msg)) if step.may_refuse => {
+                                    ("pass", None, Some(serde_json::json!({ "refused": msg })))
+                                }
+                                Ok(DebugResponseData::Err(msg)) => {
+                                    cont.current_test_failed = true;
+                                    ("fail", Some(msg), None)
+                                }
+                                _ => ("pass", None, None),
+                            };
                             cont.current_step_results.push(E2eStepResult {
                                 step_index,
                                 op: op.to_string(),
-                                status: "pass".into(),
+                                status: status.into(),
                                 duration_ms: step_start.elapsed().as_millis() as u64,
                                 logs: vec![format!("Executed: {} (yield for relayout)", op)],
                                 screenshot: None,
-                                error: None,
-                                response: None,
+                                error,
+                                response,
                             });
+                            if cont.current_test_failed && !continue_on_failure {
+                                cont.step_idx = test.steps.len();
+                                cont.app_data = app_data;
+                                session.pending = Some(cont);
+                                return needs_update;
+                            }
                             cont.step_idx = step_index + 1;
                             cont.app_data = app_data;
                             session.pending = Some(cont);
@@ -16598,7 +16836,7 @@ fn resume_e2e_continuation_inner(
                                 });
                             }
                             Ok(DebugResponseData::Ok { data, .. })
-                                if data.as_ref().map_or(false, |d| {
+                                if data.as_ref().is_some_and(|d| {
                                     super::limits::add_test_artifact_bytes(
                                         op,
                                         cont.artifact_bytes,
@@ -19900,9 +20138,13 @@ fn serve_debug_event(
             let layout_window = callback_info.get_layout_window();
             let cursor_pos = LogicalPosition { x: *x, y: *y };
 
-            let mut scroll_node: Option<(DomId, NodeId)> = None;
+            // Every scroll box that holds the point. The map of them has no order, and the first
+            // hit used to be the one the process's hash seed put first: two boxes that hold the
+            // point (a page and the list in it) were scrolled by turns, so a scenario passed in
+            // one run in two.
+            let mut candidates: Vec<(DomId, NodeId, azul_core::geom::LogicalRect)> = Vec::new();
             for (dom_id, layout_result) in &layout_window.layout_results {
-                for (scroll_id, &node_id) in &layout_result.scroll_id_to_node_id {
+                for &node_id in layout_result.scroll_id_to_node_id.values() {
                     // The cursor is in WINDOW space, so the node's rect has to
                     // be too. `calculated_positions` is DOM-LOCAL: for a
                     // VirtualView's document (or any child DOM) its origin is
@@ -19917,20 +20159,11 @@ fn serve_debug_event(
                         })
                         .map(|r| lift_rect_to_window_space(callback_info, *dom_id, r));
                     if let Some(r) = rect {
-                        if cursor_pos.x >= r.origin.x
-                            && cursor_pos.x <= r.origin.x + r.size.width
-                            && cursor_pos.y >= r.origin.y
-                            && cursor_pos.y <= r.origin.y + r.size.height
-                        {
-                            scroll_node = Some((*dom_id, node_id));
-                            break;
-                        }
+                        candidates.push((*dom_id, node_id, r));
                     }
                 }
-                if scroll_node.is_some() {
-                    break;
-                }
             }
+            let scroll_node = innermost_scroll_box_at(&candidates, cursor_pos);
 
             if let Some((dom_id, node_id)) = scroll_node {
                 let current = callback_info
@@ -27573,7 +27806,7 @@ fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str) {
         let name = format!("shot-{n:03}.png");
         let len = bytes.len() as u64;
         let total = SHOT_BYTES.fetch_add(len, Ordering::Relaxed).saturating_add(len);
-        let refusal = super::limits::check_artifact("AZ_E2E_SHOT_DIR", &name, bytes.len())
+        let refusal = super::limits::check_artifact(crate::settings::SHOT_DIR_VAR, &name, bytes.len())
             .err()
             .or_else(|| {
                 (total > super::limits::MAX_SHOT_DIR_BYTES).then(|| {
@@ -27669,6 +27902,35 @@ mod assert_stderr_tests {
             clean.passed,
             "not_contains passes when the needle is absent"
         );
+
+        azul_core::diagnostics::clear();
+    }
+
+    /// A scenario name is metadata, not a finding: `not_contains: "panic"`
+    /// must not fire on `[test=..._no_panic_...]`.
+    #[test]
+    fn assert_stderr_matches_the_finding_not_the_scenario_tag() {
+        let _g = azul_core::diagnostics::test_lock().lock();
+        azul_core::diagnostics::clear();
+        azul_core::diagnostics::record(
+            "[test=find_scroll_parent_after_parent_deleted_no_panic_nested_1] \
+             [azul][a11y-shape] nodes need roles"
+                .to_string(),
+        );
+
+        let clean = eval_assert_stderr(&serde_json::json!({ "not_contains": "panic" }));
+        assert!(
+            clean.passed,
+            "the scenario tag is not a finding: {}",
+            clean.message
+        );
+
+        // The body still matches, or the assertion would be useless.
+        azul_core::diagnostics::record(
+            "[test=other] [azul] the engine panicked at node 7".to_string(),
+        );
+        let hit = eval_assert_stderr(&serde_json::json!({ "not_contains": "panic" }));
+        assert!(!hit.passed, "a finding body must still match");
 
         azul_core::diagnostics::clear();
     }

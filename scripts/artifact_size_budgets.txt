@@ -36,6 +36,18 @@
 # the host and Windows rows measured on 2026-09-16 by the 1.30x of the musl row, times 1.15.
 # Tighten every row to 1.15x of its own measurement when a run reports it.
 #
+# 2026-12-05 (the website run that failed the Pages size gate): the growth of libazul.so was analysed per crate.
+# scripts/libazul_size_by_crate.py reads the symbol table of an unstripped build. The 84.0 MB library holds
+# 62.6 MB of sized symbols. Their shares are:
+#   azul-layout 20%, turso_core (the Db API) 10%, the C ABI exports of azul-dll 8%, azul-dll itself 6%,
+#   generic code of core and alloc 10%, azul-core and azul-css 5%, webrender 2%.
+# The Db API, the PDF export, iroh with its TLS, HTTP and DNS crates, AT-SPI on Linux and the audio and
+# video decoders add up to 20 MB. No frame runs through them, so they are built with opt-level "s" now
+# (Cargo.toml, [profile.prod-release.package]). That makes libazul.so 78,761,592 bytes (was 84,042,872).
+# The duplicate crate versions (netlink, aes, rand) cost under 1 MB. Fat LTO gives nothing: 84,040,320 bytes.
+# The same build on macos-15 and windows-2022 gives libazul.dylib 56,269,856 (was 58,959,424) and
+# azul.dll 63,342,080 (was 67,864,064). The host rows for Linux, macOS and Windows are 1.15x of these.
+#
 # RAISING A BUDGET IS A DELIBERATE, REVIEWABLE COMMIT. That is the point: the
 # size change shows up in the diff with a reason next to it, instead of
 # silently in a release artifact.
@@ -67,19 +79,19 @@ x86_64-apple-darwin             *azul*.dylib    77600000   # 2026-11-21: 6744339
 # The 2026-09-16 numbers are the first since build-dll gained the iroh
 # transport, which compiles noq/rustls/ring/tokio into every artifact.
 *                               libazuldbg.so   102300000  # 2026-11-28 CI (ubuntu-22.04, website run 46085880772): 88912728 x 1.15 (was 94000000; 2026-09-16: 62683000)
-*                               libazul.so      96300000   # 2026-11-28 CI (ubuntu-22.04): 83721600 x 1.15 (was 93500000; 2026-09-16: 62258000; the musl build measured 80.2 MB on 2026-11-21)
+*                               libazul.so      90600000   # 2026-12-05 remote run 47479693278 (ubuntu-22.04, dist): 78761592 x 1.15 (was 96300000; 2026-11-28 CI: 83721600; the musl build measured 80.2 MB on 2026-11-21)
 # No CI measurement for the dylibs yet; a local arm64 dev build (build-dll,
 # debug-server, unstripped) was 54,525,408 on 2026-09-07 and the prod build
 # strips local symbols, so 1.15x of that is a safe first ceiling.
 *                               libazuldbg.dylib 77600000  # sized like libazul.dylib (was 63000000)
-*                               libazul.dylib   77600000   # 2026-11-21 CI (x86_64-apple-darwin): 67443392 x 1.15 (was 63000000)
+*                               libazul.dylib   64800000   # 2026-12-05 remote run 47482934379 (macos-15, dist): 56269856 x 1.15 (was 77600000; 2026-11-21 CI x86_64-apple-darwin: 67443392)
 # `azul.so` is the PYTHON EXTENSION MODULE (target/prod-release/azul.so, on
 # Linux AND macOS), not the C library — the first version of this line said
 # "the C lib" and sized it like libazul.so, which is why the very first gated
 # run failed it at 137 %.
 *                               azul.so         155500000  # 2026-11-28 CI (ubuntu-22.04): 135144192 x 1.15 (python ext, linux; was 133500000 - the gate failed it at 101 %; macOS measured 98856928 the same day)
 *                               azuldbg.dll     83500000   # 2026-11-28 CI (windows-2022, website run 46085880772): 72305664 x 1.15 (was 75000000; 0.2.0: 33751552)
-*                               azul.dll        78000000   # 2026-11-28 CI (windows-2022): 67771904 x 1.15 (was 75000000)
+*                               azul.dll        72900000   # 2026-12-05 remote run 47482946717 (windows-2022, dist): 63342080 x 1.15 (was 78000000; 2026-11-28 CI: 67771904)
 *                               azul.pyd        130000000  # 2026-11-28 CI (windows-2022): 113107456 x 1.15 (was 109200000; 2026-09-16: 72831000)
 *                               azul.cpython*.so 155500000 # sized against azul.so (0.2.0: 49466680)
 

@@ -1,0 +1,176 @@
+{
+  "_source_hash": "b066c87c58fc2eb4",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then press and drag to start a text selection, and assert no manager key points at a dead node at any checkpoint",
+  "name": "smooth_scroll_into_view_then_drag_select_no_dead_node_scroller_list_b066c87c",
+  "description": "Start a smooth scroll_into_view towards an off-screen row, then press and drag to start a text selection, and assert at every checkpoint that no manager points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"row\" id=\"r0\">Row 0 selectable text content</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1 selectable text content</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2 selectable text content</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3 selectable text content</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4 selectable text content</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5 selectable text content</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6 selectable text content</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7 selectable text content</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8 selectable text content</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9 selectable text content</div>",
+        "  <div class=\"row\" id=\"r10\">Row 10 selectable text content</div>",
+        "  <div class=\"row\" id=\"r11\">Row 11 selectable text content</div>",
+        "  <div class=\"row\" id=\"r12\">Row 12 selectable text content</div>",
+        "  <div class=\"row\" id=\"r13\">Row 13 selectable text content</div>",
+        "  <div class=\"row\" id=\"r14\">Row 14 selectable text content</div>",
+        "  <div class=\"row\" id=\"r15\">Row 15 selectable text content</div>",
+        "  <div class=\"row\" id=\"r16\">Row 16 selectable text content</div>",
+        "  <div class=\"row\" id=\"r17\">Row 17 selectable text content</div>",
+        "  <div class=\"row\" id=\"r18\">Row 18 selectable text content</div>",
+        "  <div class=\"row\" id=\"r19\">Row 19 selectable text content</div>",
+        "  <div class=\"row\" id=\"target\">Row 20 target text content</div>",
+        "  <div class=\"row\" id=\"r21\">Row 21 selectable text content</div>",
+        "  <div class=\"row\" id=\"r22\">Row 22 selectable text content</div>",
+        "  <div class=\"row\" id=\"r23\">Row 23 selectable text content</div>",
+        "  <div class=\"row\" id=\"r24\">Row 24 selectable text content</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 40
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 220,
+      "y": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 220,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

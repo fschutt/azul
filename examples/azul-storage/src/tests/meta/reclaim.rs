@@ -1570,14 +1570,6 @@ fn az_m2_re_encrypting_a_drive_with_history_keeps_its_old_versions_until_the_use
     assert_eq!(drive.get("a.txt").unwrap(), b"version two");
 }
 
-/// A number from the environment, `default` without it.
-fn env_number(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|text| text.replace('_', "").parse().ok())
-        .unwrap_or(default)
-}
-
 /// The pointer file of a new data object, as the repository keeps one (nothing else is written).
 fn pointer_blob(objects: &mut crate::meta::Objects, serial: u64) -> crate::meta::ObjectId {
     let mut raw = [0u8; crate::crypto::OBJECT_ID_LEN];
@@ -1600,36 +1592,26 @@ fn pointer_blob(objects: &mut crate::meta::Objects, serial: u64) -> crate::meta:
     objects.write_blob(&pointer::encode(&entry))
 }
 
-/// E8 (ARCH28 section 5.4): how big a history the reclaimer's walk can take. A synthetic
-/// repository - `E8_FILES` files in folders, `E8_COMMITS` commits over 100 days that each replace
-/// `E8_CHANGES` files - built as objects in memory, then the walk the reclaimer makes at its first
-/// run: the commit graph, the state of the window, the trees of every old commit. The owner runs
-/// it on the 8 GB machine before the deletion of the second release is switched on:
-///
-/// ```text
-/// E8_FILES=100000 E8_COMMITS=1000000 E8_CHANGES=3 cargo test -p azul-storage \
-///     --features encryption --release -- --ignored --nocapture e8_history_size_for_reclaim
-/// ```
-///
-/// The defaults (10 000 files, 20 000 commits) are a smoke run of a few seconds. It prints the
-/// time of each phase and the sizes; nothing is asserted but that the walk finishes and sees what
-/// was built.
+/// E8 (ARCH28 section 5.4): the walk the reclaimer makes at its first run over a long history. A
+/// synthetic repository - `FILES` files in folders, `COMMITS` commits over 100 days that each replace
+/// `CHANGES` files - built as objects in memory, then the walk: the commit graph, the state of the
+/// window, the trees of every old commit. The walk finishes, counts every commit and sees every file
+/// of the head as live. (How long it takes at 100,000 files and a million commits is the owner's
+/// measurement on the 8 GB machine before the deletion of the second release is switched on, and is
+/// no test.)
 #[test]
-#[ignore = "X-EDGE-C-2: E8: the owner's machine; the command is in the doc comment"]
-fn e8_history_size_for_reclaim() {
-    use std::time::Instant;
-
+fn the_reclaimers_first_walk_of_a_long_history_finishes_and_sees_what_was_built() {
     use crate::meta::{
         objects::{Commit, Signature},
         tree::{apply, Change},
         Objects,
     };
 
-    let files = env_number("E8_FILES", 10_000);
-    let commits = env_number("E8_COMMITS", 20_000);
-    let changes = env_number("E8_CHANGES", 3).max(1);
+    const FILES: usize = 300;
+    const COMMITS: usize = 600;
+    const CHANGES: usize = 3;
+    let (files, commits, changes) = (FILES, COMMITS, CHANGES);
     let span = 100 * DAY;
-    let started = Instant::now();
     let mut objects = Objects::new();
     let mut serial = 0u64;
     let folders = (files as f64).sqrt().ceil().max(1.0) as usize;
@@ -1675,15 +1657,7 @@ fn e8_history_size_for_reclaim() {
             message: String::from("e8"),
         });
     }
-    println!(
-        "E8 built: {files} files, {} commits, {} git objects, {:?}",
-        commits + 1,
-        objects.len(),
-        started.elapsed()
-    );
-
     // What `MetaRepo::history` costs: the first-parent chain, every commit decoded.
-    let walk = Instant::now();
     let mut chain = 0usize;
     let mut next = Some(head);
     while let Some(id) = next {
@@ -1691,10 +1665,9 @@ fn e8_history_size_for_reclaim() {
         next = commit.parents.first().copied();
         chain += 1;
     }
-    println!("E8 history: {chain} commits in {:?}", walk.elapsed());
+    assert_eq!(chain, commits + 1, "the first-parent chain holds every commit");
 
     let now = T0 + span + DAY;
-    let run = Instant::now();
     let analysis = analyse(
         &objects,
         &head,
@@ -1711,15 +1684,6 @@ fn e8_history_size_for_reclaim() {
         false,
     )
     .unwrap();
-    println!(
-        "E8 analysis: {} commits ({} in the window, {} read), {} live objects, {} to reclaim, {:?}",
-        analysis.commits,
-        analysis.window_commits,
-        analysis.scanned,
-        analysis.live.len(),
-        analysis.candidates.len(),
-        run.elapsed()
-    );
     assert_eq!(analysis.commits, commits + 1);
     assert!(
         analysis.live.len() >= files,

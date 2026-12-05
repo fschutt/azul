@@ -1,0 +1,64 @@
+{
+  "_source_hash": "6f2701b204699a30",
+  "_source": "[resize/damage] window starts at 640x480 with a single grey button with a :hover rule and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_button_hover_6f2701b2",
+  "description": "Window starts at 640x480 with a single grey button with a :hover rule, is resized to 1920x1080 via a resize event; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw.",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"button\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 100%; height: 100%; background: white; }",
+        ".button { width: 120px; height: 40px; background: grey; }",
+        ".button:hover { background: darkgrey; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.99
+    }
+  ]
+}

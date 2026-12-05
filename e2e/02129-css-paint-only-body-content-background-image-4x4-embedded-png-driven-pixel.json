@@ -1,0 +1,68 @@
+{
+  "_source_hash": "505c490f3569f7ef",
+  "_source": "[css/paint-only] mount an empty body with no content at all and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "body_bg_image_none_to_png_damage_pixel_identical_empty_body_505c490f",
+  "description": "Mount an empty body, change its background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background-image: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tex4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "body",
+      "property": "background-image",
+      "value": "url(\"tex4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

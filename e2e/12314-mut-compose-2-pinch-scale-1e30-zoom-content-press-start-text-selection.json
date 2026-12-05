@@ -1,0 +1,139 @@
+{
+  "_source_hash": "996058d236c5a277",
+  "_source": "[mut/compose/2] in one timeline, pinch (with scale = 1e30)-zoom the content, then press and drag to start a text selection; HOSTILE VALUE: the pinch scale, which the original line left at an ordinary value, is 1e30; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "pinch_hostile_scale_then_select_drag_text_body_996058d2",
+  "description": "Pinch-zoom the content with a hostile scale of 1e30, then press and drag to start a text selection, and assert the window still renders, reports finite bounds for the body, settles, keeps manager invariants and accepts a follow-up mouse move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"txt\">Hello selectable world of text</p>",
+        "  <p id=\"txt2\">Second line of selectable text</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "p { margin: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "pinch",
+      "scale": 1e+30,
+      "center_x": 100,
+      "center_y": 50,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 40,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 40,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000.0,
+      "at_most": 10000000.0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

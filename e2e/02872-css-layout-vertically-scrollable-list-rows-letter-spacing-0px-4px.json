@@ -1,0 +1,105 @@
+{
+  "_source_hash": "107e77f9a5f45cbe",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "letter_spacing_override_repaints_scroll_list_107e77f9",
+  "description": "Mount a vertically scrollable list of 40 rows and change its letter-spacing from 0px to 4px via set_node_css_override; assert the change is repainted, damage covers every changed pixel and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1 spacing text</div>",
+        "<div class=\"row\">Row 2 spacing text</div>",
+        "<div class=\"row\">Row 3 spacing text</div>",
+        "<div class=\"row\">Row 4 spacing text</div>",
+        "<div class=\"row\">Row 5 spacing text</div>",
+        "<div class=\"row\">Row 6 spacing text</div>",
+        "<div class=\"row\">Row 7 spacing text</div>",
+        "<div class=\"row\">Row 8 spacing text</div>",
+        "<div class=\"row\">Row 9 spacing text</div>",
+        "<div class=\"row\">Row 10 spacing text</div>",
+        "<div class=\"row\">Row 11 spacing text</div>",
+        "<div class=\"row\">Row 12 spacing text</div>",
+        "<div class=\"row\">Row 13 spacing text</div>",
+        "<div class=\"row\">Row 14 spacing text</div>",
+        "<div class=\"row\">Row 15 spacing text</div>",
+        "<div class=\"row\">Row 16 spacing text</div>",
+        "<div class=\"row\">Row 17 spacing text</div>",
+        "<div class=\"row\">Row 18 spacing text</div>",
+        "<div class=\"row\">Row 19 spacing text</div>",
+        "<div class=\"row\">Row 20 spacing text</div>",
+        "<div class=\"row\">Row 21 spacing text</div>",
+        "<div class=\"row\">Row 22 spacing text</div>",
+        "<div class=\"row\">Row 23 spacing text</div>",
+        "<div class=\"row\">Row 24 spacing text</div>",
+        "<div class=\"row\">Row 25 spacing text</div>",
+        "<div class=\"row\">Row 26 spacing text</div>",
+        "<div class=\"row\">Row 27 spacing text</div>",
+        "<div class=\"row\">Row 28 spacing text</div>",
+        "<div class=\"row\">Row 29 spacing text</div>",
+        "<div class=\"row\">Row 30 spacing text</div>",
+        "<div class=\"row\">Row 31 spacing text</div>",
+        "<div class=\"row\">Row 32 spacing text</div>",
+        "<div class=\"row\">Row 33 spacing text</div>",
+        "<div class=\"row\">Row 34 spacing text</div>",
+        "<div class=\"row\">Row 35 spacing text</div>",
+        "<div class=\"row\">Row 36 spacing text</div>",
+        "<div class=\"row\">Row 37 spacing text</div>",
+        "<div class=\"row\">Row 38 spacing text</div>",
+        "<div class=\"row\">Row 39 spacing text</div>",
+        "<div class=\"row\">Row 40 spacing text</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 400px; height: 300px; overflow-y: scroll; background: white; letter-spacing: 0px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".row { height: 30px; flex-shrink: 0; background: #dde; border-bottom: 1px solid #99a; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

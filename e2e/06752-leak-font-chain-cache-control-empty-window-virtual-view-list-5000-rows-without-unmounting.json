@@ -1,0 +1,75 @@
+{
+  "_source_hash": "579cf7895296a313",
+  "_source": "[leak/font_chain_cache-control] snapshot the resource counters on an empty window, then mount a virtual-view list with 5000 virtual rows and, WITHOUT unmounting it, assert the count of the font chain cache is STRICTLY GREATER than that snapshot — the positive control for the whole font_chain_cache family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "font_chain_cache_grows_virtual_view_list_579cf789",
+  "description": "Snapshot resource counters on an empty window, then mount a virtual-view list with 5000 rows holding text and, without unmounting, assert font_chain_cache is strictly greater than the baseline (positive control).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width:300px; height:200px; overflow:auto; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: MyFakeFamilyA, \"Azul Mock Mono\"; font-size:14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "font_chain_cache": "gt"
+    }
+  ]
+}

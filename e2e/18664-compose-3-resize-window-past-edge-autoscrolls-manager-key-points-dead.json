@@ -1,0 +1,220 @@
+{
+  "_source_hash": "fc8154cb10504d40",
+  "_source": "[compose/3] in one timeline, resize the window, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_resize_thumb_drag_autoscroll_no_dead_keys_fc8154cb",
+  "description": "In one timeline, resize the window, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0 selectable text line</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1 selectable text line</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2 selectable text line</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3 selectable text line</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4 selectable text line</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5 selectable text line</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6 selectable text line</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7 selectable text line</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8 selectable text line</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9 selectable text line</div>",
+        "  <div class=\"row\" id=\"r10\">Row 10 selectable text line</div>",
+        "  <div class=\"row\" id=\"r11\">Row 11 selectable text line</div>",
+        "  <div class=\"row\" id=\"r12\">Row 12 selectable text line</div>",
+        "  <div class=\"row\" id=\"r13\">Row 13 selectable text line</div>",
+        "  <div class=\"row\" id=\"r14\">Row 14 selectable text line</div>",
+        "  <div class=\"row\" id=\"r15\">Row 15 selectable text line</div>",
+        "  <div class=\"row\" id=\"r16\">Row 16 selectable text line</div>",
+        "  <div class=\"row\" id=\"r17\">Row 17 selectable text line</div>",
+        "  <div class=\"row\" id=\"r18\">Row 18 selectable text line</div>",
+        "  <div class=\"row\" id=\"r19\">Row 19 selectable text line</div>",
+        "  <div class=\"row\" id=\"r20\">Row 20 selectable text line</div>",
+        "  <div class=\"row\" id=\"r21\">Row 21 selectable text line</div>",
+        "  <div class=\"row\" id=\"r22\">Row 22 selectable text line</div>",
+        "  <div class=\"row\" id=\"r23\">Row 23 selectable text line</div>",
+        "  <div class=\"row\" id=\"r24\">Row 24 selectable text line</div>",
+        "  <div class=\"row\" id=\"r25\">Row 25 selectable text line</div>",
+        "  <div class=\"row\" id=\"r26\">Row 26 selectable text line</div>",
+        "  <div class=\"row\" id=\"r27\">Row 27 selectable text line</div>",
+        "  <div class=\"row\" id=\"r28\">Row 28 selectable text line</div>",
+        "  <div class=\"row\" id=\"r29\">Row 29 selectable text line</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 24px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 500
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 295,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 110
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 295,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 40,
+      "y": 60
+    },
+    {
+      "op": "mouse_down",
+      "x": 40,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 280
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 280,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

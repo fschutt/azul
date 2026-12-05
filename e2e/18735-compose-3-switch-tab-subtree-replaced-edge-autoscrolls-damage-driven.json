@@ -1,0 +1,189 @@
+{
+  "_source_hash": "b1ed532c96f6bd30",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_switch_select_autoscroll_damage_pixel_identical_scroll_panel_b1ed532c",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab on\">Tab A</div><div id=\"tab-b\" class=\"tab\">Tab B</div></div>",
+        "  <div id=\"panel\">",
+        "    <div class=\"ln\">alpha line one</div>",
+        "    <div class=\"ln\">alpha line two</div>",
+        "    <div class=\"ln\">alpha line three</div>",
+        "    <div class=\"ln\">alpha line four</div>",
+        "    <div class=\"ln\">alpha line five</div>",
+        "    <div class=\"ln\">alpha line six</div>",
+        "    <div class=\"ln\">alpha line seven</div>",
+        "    <div class=\"ln\">alpha line eight</div>",
+        "    <div class=\"ln\">alpha line nine</div>",
+        "    <div class=\"ln\">alpha line ten</div>",
+        "    <div class=\"ln\">alpha line eleven</div>",
+        "    <div class=\"ln\">alpha line twelve</div>",
+        "    <div class=\"ln\">alpha line thirteen</div>",
+        "    <div class=\"ln\">alpha line fourteen</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".on { background: #4488ff; }",
+        "#panel { width: 300px; height: 120px; overflow: auto; background: #ffffee; }",
+        ".ln { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "t0"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab-a\" class=\"tab\">Tab A</div><div id=\"tab-b\" class=\"tab on\">Tab B</div></div>",
+        "  <div id=\"panel\">",
+        "    <div class=\"ln b\">bravo row one</div>",
+        "    <div class=\"ln b\">bravo row two</div>",
+        "    <div class=\"ln b\">bravo row three</div>",
+        "    <div class=\"ln b\">bravo row four</div>",
+        "    <div class=\"ln b\">bravo row five</div>",
+        "    <div class=\"ln b\">bravo row six</div>",
+        "    <div class=\"ln b\">bravo row seven</div>",
+        "    <div class=\"ln b\">bravo row eight</div>",
+        "    <div class=\"ln b\">bravo row nine</div>",
+        "    <div class=\"ln b\">bravo row ten</div>",
+        "    <div class=\"ln b\">bravo row eleven</div>",
+        "    <div class=\"ln b\">bravo row twelve</div>",
+        "    <div class=\"ln b\">bravo row thirteen</div>",
+        "    <div class=\"ln b\">bravo row fourteen</div>",
+        "    <div class=\"ln b\">bravo row fifteen</div>",
+        "    <div class=\"ln b\">bravo row sixteen</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #dddddd; }",
+        ".tab { width: 80px; height: 30px; background: #bbbbbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".on { background: #4488ff; }",
+        "#panel { width: 300px; height: 120px; overflow: auto; background: #eeffee; }",
+        ".ln { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; user-select: text; }",
+        ".b { color: #660000; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "t0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "t1"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "t1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "t2"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 250
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100,
+      "repeat": 5,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "t2",
+      "pixel_identity": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 250,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "t2",
+      "pixel_identity": true
+    }
+  ]
+}

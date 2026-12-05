@@ -1,0 +1,197 @@
+{
+  "_source_hash": "a3784833688d30eb",
+  "_source": "[edge/css-override] mount a div#root (400 x 300) holding a div#t with the text \"hello\" and a child div#c (50 x 50), snapshot_frame, then set_node_css_override `font-synthesis-position` to `calc(1e308px * 1e308)` on #t with `may_refuse` on that step; assert the engine neither panics nor lays out anything non-finite: wait_frame renders, get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable) and assert_damage_sound holds against a snapshot taken before the change",
+  "name": "css_override_inf_calc_stays_finite_text_with_child_a3784833",
+  "description": "Mount #root (400x300) with #t holding \"hello\" and a 50x50 child #c, override font-synthesis-position on #t with calc(1e308px * 1e308) (may be refused), then require no panic, finite sane rects for #t and #c, a settled window and sound damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"t\">hello<div id=\"c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#t { font-family: \"Azul Mock Mono\"; font-size: 16px; background: green; }",
+        "#c { width: 50px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#t",
+      "property": "font-synthesis-position",
+      "value": "calc(1e308px * 1e308)",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#t"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before"
+    }
+  ]
+}

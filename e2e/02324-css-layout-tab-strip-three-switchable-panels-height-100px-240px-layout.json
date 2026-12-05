@@ -1,0 +1,68 @@
+{
+  "_source_hash": "ef21791c7e68cc86",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its height from 100px to 240px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_height_override_one_layout_pass_tab_strip_ef21791c",
+  "description": "Mount a tab strip with three switchable panels, change its height from 100px to 240px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"panel1\">Panel one</div>",
+        "    <div class=\"panel hidden\" id=\"panel2\">Panel two</div>",
+        "    <div class=\"panel hidden\" id=\"panel3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { width: 300px; height: 100px; background: #dddddd; display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; }",
+        "#strip { display: flex; flex-direction: row; height: 24px; background: #888888; }",
+        ".tab { width: 80px; height: 24px; background: #4466aa; color: white; font-size: 14px; }",
+        "#panels { flex-grow: 1; background: #ffffff; }",
+        ".panel { width: 280px; height: 40px; background: #ccffcc; font-size: 14px; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

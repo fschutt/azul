@@ -1,0 +1,68 @@
+{
+  "_source_hash": "a9052d315fcadcc0",
+  "_source": "[css/paint-only] mount two z-index stacked translucent boxes and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "box_shadow_override_paint_only_zindex_translucent_a9052d31",
+  "description": "Mount two z-index stacked translucent boxes, change one box's box-shadow from none to 0 0 8px black via set_node_css_override, assert pixels change, damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"under\"></div>",
+        "  <div id=\"over\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        "#under { position: absolute; left: 100px; top: 80px; width: 120px; height: 100px; background: rgba(0, 0, 255, 0.5); z-index: 1; box-shadow: none; }",
+        "#over { position: absolute; left: 160px; top: 120px; width: 120px; height: 100px; background: rgba(255, 0, 0, 0.5); z-index: 2; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#under",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

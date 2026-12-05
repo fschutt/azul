@@ -1,0 +1,57 @@
+{
+  "_source_hash": "34f86d909746f61f",
+  "_source": "[input/bounded] mount a form with three focusable fields and a submit button and deliver a double click to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "double_click_work_bounded_form_submit_34f86d90",
+  "description": "Mount a form with three focusable fields and a submit button, double click the button, and assert exactly two event passes, zero DOM regenerations, at least one layout pass and no depth-cap trip.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input type=\"text\" id=\"f1\" class=\"field\" tabindex=\"0\" />",
+        "  <input type=\"text\" id=\"f2\" class=\"field\" tabindex=\"0\" />",
+        "  <input type=\"text\" id=\"f3\" class=\"field\" tabindex=\"0\" />",
+        "  <button type=\"submit\" id=\"submit\" tabindex=\"0\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; width: 300px; padding: 10px; background: white; }",
+        ".field { width: 200px; height: 30px; margin-bottom: 8px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#submit { width: 100px; height: 36px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "double_click",
+      "selector": "#submit"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 2,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "_source_hash": "114a71d88b26a6a7",
+  "_source": "[contract/inspect-move] mount an EMPTY contenteditable div#ed (zero bytes of text), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 0} and wait_frame, then call inspect_move_cursor_to_line_end on #ed and keep its result, then call move_cursor_to_line_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_to_line_end_matches_inspect_empty_contenteditable_114a71d8",
+  "description": "On an empty contenteditable div#ed, the cursor that inspect_move_cursor_to_line_end predicts from byte 0 equals the cursor move_cursor_to_line_end actually leaves, and it stays at byte 0.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\"></div>"
+      ],
+      "css": [
+        "#ed { width: 200px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_line_end",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "move_cursor_to_line_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    }
+  ]
+}

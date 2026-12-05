@@ -4,7 +4,7 @@
 //! the top-level application state, font discovery, and the transition into
 //! the platform event loop (`shell2::run`).
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 
 use azul_core::{refany::RefAny, resources::AppConfig, window::MonitorVec};
 use azul_layout::window_state::{WindowCreateOptions, WindowCreateOptionsVec};
@@ -95,7 +95,7 @@ fn persist_font_cache(
 /// matching `loaded_faces`.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn spawn_font_cache_persist(
-    registry: Arc<FcFontRegistry>,
+    registry: Weak<FcFontRegistry>,
     startup: Arc<StartupTimeline>,
     manifest: std::path::PathBuf,
     key: crate::desktop::font_cache_guard::Key,
@@ -110,29 +110,42 @@ fn spawn_font_cache_persist(
             // 5s and prints a warning on timeout, and we neither want the
             // warning nor a 5s ceiling on a cold machine.
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            while !registry.is_build_complete() {
+            loop {
+                // A `Weak` handle: an `App` that is dropped before the scan
+                // finishes must release its registry and this thread with it.
+                // A strong handle kept the registry (and this thread's path and
+                // key) alive for up to a minute after the App was gone, which
+                // the conformance leak check counted as 48 bytes per App.
+                let Some(registry) = registry.upgrade() else {
+                    return;
+                };
+                if registry.is_build_complete() {
+                    let started = std::time::Instant::now();
+                    let (persisted, faces) =
+                        persist_font_cache(&registry, &manifest, &key, loaded_faces);
+                    startup.mark_with("fonts:cache_written", || {
+                        format!("{persisted:?}, {faces} disk faces, {:.1} ms", started.elapsed().as_secs_f64() * 1000.0)
+                    });
+                    debug_server::log(
+                        debug_server::LogLevel::Info,
+                        debug_server::LogCategory::Resources,
+                        match persisted {
+                            crate::desktop::font_cache_guard::Persisted::Written => "Persisted font metadata to disk cache",
+                            crate::desktop::font_cache_guard::Persisted::Failed => {
+                                "Failed to persist font metadata to disk cache"
+                            }
+                            _ => "Font cache left as it was",
+                        },
+                        None,
+                    );
+                    return;
+                }
+                drop(registry);
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let started = std::time::Instant::now();
-            let (persisted, faces) = persist_font_cache(&registry, &manifest, &key, loaded_faces);
-            startup.mark_with("fonts:cache_written", || {
-                format!("{persisted:?}, {faces} disk faces, {:.1} ms", started.elapsed().as_secs_f64() * 1000.0)
-            });
-            debug_server::log(
-                debug_server::LogLevel::Info,
-                debug_server::LogCategory::Resources,
-                match persisted {
-                    crate::desktop::font_cache_guard::Persisted::Written => "Persisted font metadata to disk cache",
-                    crate::desktop::font_cache_guard::Persisted::Failed => {
-                        "Failed to persist font metadata to disk cache"
-                    }
-                    _ => "Font cache left as it was",
-                },
-                None,
-            );
         });
 
     // A machine that cannot spawn one more thread is not a reason to fail
@@ -164,7 +177,7 @@ fn font_cache_path_override() -> Option<std::path::PathBuf> {
 /// `AZ_STARTUP=1`: polls every 1 ms (up to 60 s) to record `font_dirs_scanned` and `font_scan_complete` on the startup timeline.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn spawn_font_scan_watch(
-    registry: Arc<FcFontRegistry>,
+    registry: Weak<FcFontRegistry>,
     startup: Arc<StartupTimeline>,
     cache_loaded: bool,
 ) {
@@ -179,6 +192,9 @@ fn spawn_font_scan_watch(
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             let mut scan_marked = false;
             loop {
+                let Some(registry) = registry.upgrade() else {
+                    return;
+                };
                 if !scan_marked && registry.is_scan_complete() {
                     scan_marked = true;
                     startup.mark_once("font_dirs_scanned");
@@ -192,6 +208,7 @@ fn spawn_font_scan_watch(
                     });
                     return;
                 }
+                drop(registry);
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
@@ -917,12 +934,12 @@ impl AppInternal {
             // Spawn Scout + Builder threads (returns immediately)
             registry.spawn_scout_and_builders();
             startup.mark("fonts:scan_threads_spawned");
-            spawn_font_scan_watch(Arc::clone(&registry), Arc::clone(&startup), had_cache.is_some());
+            spawn_font_scan_watch(Arc::downgrade(&registry), Arc::clone(&startup), had_cache.is_some());
 
             // Persist the completed scan (~190 ms cold on macOS) for fast next-launch loading; unchanged hits skip writing.
             if let Some(path) = manifest_path {
                 spawn_font_cache_persist(
-                    Arc::clone(&registry),
+                    Arc::downgrade(&registry),
                     Arc::clone(&startup),
                     path,
                     cache_key,

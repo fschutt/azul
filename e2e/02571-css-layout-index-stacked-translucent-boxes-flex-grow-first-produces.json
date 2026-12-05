@@ -1,0 +1,81 @@
+{
+  "_source_hash": "23de824515ef9265",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its flex-grow from 0 to 1 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_grow_override_damages_then_settles_stacked_translucent_boxes_23de8245",
+  "description": "Mount two z-index stacked translucent flex items, change one's flex-grow from 0 to 1 via set_node_css_override, assert the change first produces damage and pixel changes, and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { height: 100px; flex-grow: 0; position: relative; }",
+        "#a { width: 150px; z-index: 1; background: rgba(255, 0, 0, 0.5); }",
+        "#b { width: 150px; margin-left: -50px; z-index: 2; background: rgba(0, 0, 255, 0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#a",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

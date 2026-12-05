@@ -1,0 +1,173 @@
+{
+  "_source_hash": "2d9942f9c5ac3322",
+  "_source": "[idle/noop-css] mount a container of 40 rows with a custom scrollbar that fades out then apply a set_node_css_override that re-sets height to 100px, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override height to 240px in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_height_override_zero_layout_scroll_container_40_rows_2d9942f9",
+  "description": "Mount a 40-row scroll container with a custom scrollbar that has faded out, re-set its height to the 100px its stylesheet already declares and assert zero layout passes, no paint damage and an identical frame, then override height to 240px as a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"box\">",
+        "<div class=\"row a\">r0</div>",
+        "<div class=\"row b\">r1</div>",
+        "<div class=\"row a\">r2</div>",
+        "<div class=\"row b\">r3</div>",
+        "<div class=\"row a\">r4</div>",
+        "<div class=\"row b\">r5</div>",
+        "<div class=\"row a\">r6</div>",
+        "<div class=\"row b\">r7</div>",
+        "<div class=\"row a\">r8</div>",
+        "<div class=\"row b\">r9</div>",
+        "<div class=\"row a\">r10</div>",
+        "<div class=\"row b\">r11</div>",
+        "<div class=\"row a\">r12</div>",
+        "<div class=\"row b\">r13</div>",
+        "<div class=\"row a\">r14</div>",
+        "<div class=\"row b\">r15</div>",
+        "<div class=\"row a\">r16</div>",
+        "<div class=\"row b\">r17</div>",
+        "<div class=\"row a\">r18</div>",
+        "<div class=\"row b\">r19</div>",
+        "<div class=\"row a\">r20</div>",
+        "<div class=\"row b\">r21</div>",
+        "<div class=\"row a\">r22</div>",
+        "<div class=\"row b\">r23</div>",
+        "<div class=\"row a\">r24</div>",
+        "<div class=\"row b\">r25</div>",
+        "<div class=\"row a\">r26</div>",
+        "<div class=\"row b\">r27</div>",
+        "<div class=\"row a\">r28</div>",
+        "<div class=\"row b\">r29</div>",
+        "<div class=\"row a\">r30</div>",
+        "<div class=\"row b\">r31</div>",
+        "<div class=\"row a\">r32</div>",
+        "<div class=\"row b\">r33</div>",
+        "<div class=\"row a\">r34</div>",
+        "<div class=\"row b\">r35</div>",
+        "<div class=\"row a\">r36</div>",
+        "<div class=\"row b\">r37</div>",
+        "<div class=\"row a\">r38</div>",
+        "<div class=\"row b\">r39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 100px; overflow: auto; background: gray; scrollbar-width: thin; scrollbar-color: black white; }",
+        ".row { height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "height",
+      "value": "100px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

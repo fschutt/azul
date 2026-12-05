@@ -1,0 +1,109 @@
+{
+  "_source_hash": "94ddc4afd3dcae48",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a mouse_down without a matching mouse_up to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "mouse_down_settles_to_zero_damage_contenteditable_40_lines_94ddc4af",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines (twice its height), mouse_down without mouse_up, assert the event produces damage, the window is back to zero paint damage within 5 frames, and stays at zero damage 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">",
+        "<div>Line 1</div><div>Line 2</div><div>Line 3</div><div>Line 4</div><div>Line 5</div>",
+        "<div>Line 6</div><div>Line 7</div><div>Line 8</div><div>Line 9</div><div>Line 10</div>",
+        "<div>Line 11</div><div>Line 12</div><div>Line 13</div><div>Line 14</div><div>Line 15</div>",
+        "<div>Line 16</div><div>Line 17</div><div>Line 18</div><div>Line 19</div><div>Line 20</div>",
+        "<div>Line 21</div><div>Line 22</div><div>Line 23</div><div>Line 24</div><div>Line 25</div>",
+        "<div>Line 26</div><div>Line 27</div><div>Line 28</div><div>Line 29</div><div>Line 30</div>",
+        "<div>Line 31</div><div>Line 32</div><div>Line 33</div><div>Line 34</div><div>Line 35</div>",
+        "<div>Line 36</div><div>Line 37</div><div>Line 38</div><div>Line 39</div><div>Line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#ed { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 10px; color: black; }",
+        "#ed div { height: 15px; line-height: 15px; }",
+        "#ed:focus { background: #ddeeff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

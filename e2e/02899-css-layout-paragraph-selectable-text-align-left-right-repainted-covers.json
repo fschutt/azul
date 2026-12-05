@@ -1,0 +1,65 @@
+{
+  "_source_hash": "6d887d51f0a13f0a",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its text-align from left to right via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "text_align_override_repaints_sound_paragraph_6d887d51",
+  "description": "Mount a paragraph of selectable text, change its text-align from left to right via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<p id=\"para\">Hello aligned text</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { width: 300px; margin: 20px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: white; text-align: left; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#para",
+      "property": "text-align",
+      "value": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

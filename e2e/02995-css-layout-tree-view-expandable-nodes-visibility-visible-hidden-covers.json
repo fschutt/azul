@@ -1,0 +1,86 @@
+{
+  "_source_hash": "ded367dcabaa6640",
+  "_source": "[css/layout] mount a tree view with expandable nodes and change its visibility from visible to hidden via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "visibility_hidden_repaints_tree_view_ded367dc",
+  "description": "Mount a tree view with expandable nodes, switch a node's visibility from visible to hidden via set_node_css_override, and assert the change repaints, the damage covers every differing pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"root\">",
+        "      <div class=\"label\" id=\"root-label\">Root</div>",
+        "      <div class=\"children\" id=\"root-children\">",
+        "        <div class=\"node\" id=\"child-a\">",
+        "          <div class=\"label\" id=\"child-a-label\">Child A</div>",
+        "          <div class=\"children\" id=\"child-a-children\">",
+        "            <div class=\"leaf\" id=\"leaf-a1\">Leaf A1</div>",
+        "            <div class=\"leaf\" id=\"leaf-a2\">Leaf A2</div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"child-b\">",
+        "          <div class=\"label\" id=\"child-b-label\">Child B</div>",
+        "          <div class=\"children\" id=\"child-b-children\">",
+        "            <div class=\"leaf\" id=\"leaf-b1\">Leaf B1</div>",
+        "          </div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 300px; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".label { height: 24px; background: #3366cc; color: white; }",
+        ".children { margin-left: 20px; }",
+        ".leaf { height: 20px; background: #cc3333; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#child-a",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

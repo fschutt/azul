@@ -1,0 +1,98 @@
+{
+  "_source_hash": "38fd5fd9f6197caf",
+  "_source": "[css/structural] mount a virtual-view list with 5000 virtual rows and change its position from static to absolute via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "virtual_view_position_absolute_managers_valid_list_38fd5fd9",
+  "description": "Mount a virtual-view list with 5000 virtual rows, change its position from static to absolute via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\" class=\"list\"></div>",
+        "  <div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; position: static; background: #eeeeee; }",
+        "#after { width: 100px; height: 40px; background: green; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_pos"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    }
+  ]
+}

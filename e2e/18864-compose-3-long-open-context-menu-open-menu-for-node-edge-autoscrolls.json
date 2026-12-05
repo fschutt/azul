@@ -1,0 +1,155 @@
+{
+  "_source_hash": "e2da3a02743c43cf",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_longpress_menu_selection_autoscroll_no_dead_nodes_e2da3a02",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to start a text selection, drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\">",
+        "<p id=\"p0\">Line zero of selectable text</p>",
+        "<p id=\"p1\">Line one of selectable text</p>",
+        "<p id=\"p2\">Line two of selectable text</p>",
+        "<p id=\"p3\">Line three of selectable text</p>",
+        "<p id=\"p4\">Line four of selectable text</p>",
+        "<p id=\"p5\">Line five of selectable text</p>",
+        "<p id=\"p6\">Line six of selectable text</p>",
+        "<p id=\"p7\">Line seven of selectable text</p>",
+        "<p id=\"p8\">Line eight of selectable text</p>",
+        "<p id=\"p9\">Line nine of selectable text</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#box { width: 200px; height: 100px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "p { margin: 0; height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 10,
+      "duration_ms": 500
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Select all"
+      ],
+      "node_id": "#p0"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 30
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 250
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 250,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

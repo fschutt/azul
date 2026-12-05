@@ -1,0 +1,52 @@
+{
+  "_source_hash": "aed3f5778b61ce8d",
+  "_source": "[op/smoke] drive the get_mode debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_mode_accepted_simple_div_aed3f577",
+  "description": "Drive the get_mode debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 100px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "path": "resolved",
+      "type": "string"
+    },
+    {
+      "op": "assert_response",
+      "path": "mode",
+      "type": "string"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "_source_hash": "805d2e61e34cc8fb",
+  "_source": "[callback/read] call CallbackInfo::inspect_move_cursor_right from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "inspect_move_cursor_right_no_damage_editor_flex_row_805d2e61",
+  "description": "Call CallbackInfo::inspect_move_cursor_right from a callback after a click on a contenteditable and assert it returns a cursor consistent with the DOM, with no damage and zero layout passes; then recolour the node via set_node_css_override as a positive control that does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">abcdefghij</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; align-items: flex-start; }",
+        "#editor { font-family: \"Azul Mock Mono\"; font-size: 16px; background-color: #dddddd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "inspect_move_cursor_right",
+      "target": "#editor"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "at_least": 1,
+      "at_most": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

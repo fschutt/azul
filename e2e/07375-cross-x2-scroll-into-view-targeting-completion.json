@@ -1,0 +1,136 @@
+{
+  "_source_hash": "25250907ff1eca62",
+  "_source": "[cross/X2] run a scroll_into_view animation targeting the node to completion and assert invariant X2: has_active_animations() is true exactly when some AnimatedScrollState has an animation and tick() asks for a repaint",
+  "name": "scroll_into_view_animation_invariant_x2_scroll_list_25250907",
+  "description": "Run a smooth scroll_into_view animation to completion on a scrollable list and assert cross-manager invariant X2 (has_active_animations is true exactly when an animation exists and tick requests a repaint), both mid-flight and once it has finished.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row\" id=\"r10\">Row 10</div>",
+        "  <div class=\"row\" id=\"r11\">Row 11</div>",
+        "  <div class=\"row\" id=\"r12\">Row 12</div>",
+        "  <div class=\"row\" id=\"r13\">Row 13</div>",
+        "  <div class=\"row\" id=\"r14\">Row 14</div>",
+        "  <div class=\"row\" id=\"r15\">Row 15</div>",
+        "  <div class=\"row\" id=\"r16\">Row 16</div>",
+        "  <div class=\"row\" id=\"r17\">Row 17</div>",
+        "  <div class=\"row\" id=\"r18\">Row 18</div>",
+        "  <div class=\"row\" id=\"r19\">Row 19</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".row { width: 280px; height: 50px; flex-shrink: 0; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#r15 { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r15",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X2"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X2"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X1",
+        "X2"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

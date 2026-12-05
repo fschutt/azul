@@ -1,0 +1,125 @@
+{
+  "_source_hash": "57b5f46d5471e7ce",
+  "_source": "[input/settle] mount a form with three focusable fields and a submit button and focus its contenteditable node with focus_node, then deliver a text_input of a single character to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "text_input_settles_to_idle_form_contenteditable_57b5f46d",
+  "description": "Mount a form with three focusable fields and a submit button, focus its contenteditable node, deliver a single-character text_input, assert non-empty damage, that the window is idle within 5 frames of the change, and that it still reports zero damage 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"name\" type=\"text\" />",
+        "  <input id=\"email\" type=\"text\" />",
+        "  <div id=\"editor\" contenteditable=\"true\">ab</div>",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; }",
+        "#name { width: 200px; height: 30px; background: #eeeeee; }",
+        "#email { width: 200px; height: 30px; background: #dddddd; }",
+        "#editor { width: 300px; height: 40px; background: #ccddff; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        "#submit { width: 100px; height: 30px; background: #88cc88; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    }
+  ]
+}

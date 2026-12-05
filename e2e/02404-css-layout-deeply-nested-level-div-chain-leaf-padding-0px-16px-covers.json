@@ -1,0 +1,86 @@
+{
+  "_source_hash": "a03613ed9c5b1906",
+  "_source": "[css/layout] mount a deeply nested 12-level div chain with one leaf and change its padding from 0px to 16px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "padding_change_damage_sound_nested_div_chain_a03613ed",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's padding from 0px to 16px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div class=\"n a\" id=\"d1\">",
+        "<div class=\"n b\" id=\"d2\">",
+        "<div class=\"n a\" id=\"d3\">",
+        "<div class=\"n b\" id=\"d4\">",
+        "<div class=\"n a\" id=\"d5\">",
+        "<div class=\"n b\" id=\"d6\">",
+        "<div class=\"n a\" id=\"d7\">",
+        "<div class=\"n b\" id=\"d8\">",
+        "<div class=\"n a\" id=\"d9\">",
+        "<div class=\"n b\" id=\"d10\">",
+        "<div class=\"n a\" id=\"d11\">",
+        "<div id=\"d12\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        ".n { padding: 4px; }",
+        ".a { background: #cccccc; }",
+        ".b { background: #88aadd; }",
+        "#d12 { width: 40px; height: 20px; background: red; padding: 0px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#d12",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

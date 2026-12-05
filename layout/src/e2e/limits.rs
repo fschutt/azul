@@ -389,7 +389,7 @@ struct JsonSize {
 }
 
 impl JsonSize {
-    fn add_str(&mut self, s: &str) {
+    const fn add_str(&mut self, s: &str) {
         self.string_bytes = self.string_bytes.saturating_add(s.len());
     }
 

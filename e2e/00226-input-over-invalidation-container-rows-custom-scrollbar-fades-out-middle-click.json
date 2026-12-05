@@ -1,0 +1,163 @@
+{
+  "_source_hash": "e46409e14c55b404",
+  "_source": "[input/over-invalidation] mount a container of 40 rows with a custom scrollbar that fades out and deliver a middle click to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "middle_click_no_overinvalidate_fading_scrollbar_40_rows_e46409e1",
+  "description": "Mount a 40-row container with a fading custom scrollbar, deliver a middle click, assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour the container as a positive control and assert it paints.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\">Row 1</div>",
+        "<div class=\"row b\">Row 2</div>",
+        "<div class=\"row a\">Row 3</div>",
+        "<div class=\"row b\">Row 4</div>",
+        "<div class=\"row a\">Row 5</div>",
+        "<div class=\"row b\">Row 6</div>",
+        "<div class=\"row a\">Row 7</div>",
+        "<div class=\"row b\">Row 8</div>",
+        "<div class=\"row a\">Row 9</div>",
+        "<div class=\"row b\">Row 10</div>",
+        "<div class=\"row a\">Row 11</div>",
+        "<div class=\"row b\">Row 12</div>",
+        "<div class=\"row a\">Row 13</div>",
+        "<div class=\"row b\">Row 14</div>",
+        "<div class=\"row a\">Row 15</div>",
+        "<div class=\"row b\">Row 16</div>",
+        "<div class=\"row a\">Row 17</div>",
+        "<div class=\"row b\">Row 18</div>",
+        "<div class=\"row a\">Row 19</div>",
+        "<div class=\"row b\">Row 20</div>",
+        "<div class=\"row a\">Row 21</div>",
+        "<div class=\"row b\">Row 22</div>",
+        "<div class=\"row a\">Row 23</div>",
+        "<div class=\"row b\">Row 24</div>",
+        "<div class=\"row a\">Row 25</div>",
+        "<div class=\"row b\">Row 26</div>",
+        "<div class=\"row a\">Row 27</div>",
+        "<div class=\"row b\">Row 28</div>",
+        "<div class=\"row a\">Row 29</div>",
+        "<div class=\"row b\">Row 30</div>",
+        "<div class=\"row a\">Row 31</div>",
+        "<div class=\"row b\">Row 32</div>",
+        "<div class=\"row a\">Row 33</div>",
+        "<div class=\"row b\">Row 34</div>",
+        "<div class=\"row a\">Row 35</div>",
+        "<div class=\"row b\">Row 36</div>",
+        "<div class=\"row a\">Row 37</div>",
+        "<div class=\"row b\">Row 38</div>",
+        "<div class=\"row a\">Row 39</div>",
+        "<div class=\"row b\">Row 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #ffffff; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #ffffff; -azul-scrollbar-fade-delay: 200ms; -azul-scrollbar-fade-duration: 100ms; }",
+        ".row { width: 120px; height: 20px; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }",
+        ".a { background: #cce0ff; }",
+        ".b { background: #ffe0cc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#list",
+      "button": "middle"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "background-color",
+      "value": "#ff0000"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

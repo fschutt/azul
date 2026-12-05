@@ -1,0 +1,170 @@
+{
+  "_source_hash": "7dd8956d84392120",
+  "_source": "[mut/compose/3] in one timeline, press and drag (the drag's mouse_move going to x = NaN, y = NaN) to start a text selection, then drag past the container edge so it autoscrolls, then hover a sibling node while the drag is live; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "drag_select_nan_target_autoscroll_hover_text_scroller_7dd8956d",
+  "description": "Press and drag to start a text selection with the drag's mouse_move going to NaN, then drag past the container edge to autoscroll, then hover a sibling while the drag is live; the engine may refuse or clamp NaN but must not panic and the window must keep working.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <p id=\"t1\" class=\"line\">Alpha beta gamma delta epsilon zeta eta theta</p>",
+        "    <p id=\"t2\" class=\"line\">Iota kappa lambda mu nu xi omicron pi rho</p>",
+        "    <p id=\"t3\" class=\"line\">Sigma tau upsilon phi chi psi omega alpha</p>",
+        "    <p id=\"t4\" class=\"line\">Beta gamma delta epsilon zeta eta theta iota</p>",
+        "    <p id=\"t5\" class=\"line\">Kappa lambda mu nu xi omicron pi rho sigma</p>",
+        "    <p id=\"t6\" class=\"line\">Tau upsilon phi chi psi omega alpha beta</p>",
+        "    <p id=\"t7\" class=\"line\">Gamma delta epsilon zeta eta theta iota kappa</p>",
+        "    <p id=\"t8\" class=\"line\">Lambda mu nu xi omicron pi rho sigma tau</p>",
+        "  </div>",
+        "  <div id=\"sibling\">Sibling node</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#scroller { width: 300px; height: 100px; overflow: auto; background: #eeeeee; flex-shrink: 0; }",
+        ".line { font-family: \"Azul Mock Mono\"; font-size: 16px; height: 30px; margin: 0; }",
+        "#sibling { width: 200px; height: 60px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 16px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 250,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sibling",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 250,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

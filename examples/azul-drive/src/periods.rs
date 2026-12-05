@@ -483,7 +483,7 @@ extern "C" fn on_cancel_lockdown(mut data: RefAny, _info: CallbackInfo) -> Updat
         return Update::DoNothing;
     };
     #[cfg(feature = "encryption")]
-    crate::encryption::ask_cancel_lockdown(&mut *s, &drive_id);
+    crate::encryption::ask_cancel_lockdown(&mut s, &drive_id);
     #[cfg(not(feature = "encryption"))]
     {
         let _ = drive_id;
@@ -518,12 +518,12 @@ extern "C" fn on_period_timer(mut data: RefAny, info: TimerCallbackInfo) -> Time
         return TimerCallbackReturn::continue_unchanged();
     };
     if !s.redemptions.running {
-        start_redemptions(&mut callback_info, &app, &mut *s, None);
+        start_redemptions(&mut callback_info, &app, &mut s, None);
     }
     // A transient storage problem nobody asked about again notifies once its half hour is up.
-    crate::problems::notify_due(&mut callback_info, &mut *s);
+    crate::problems::notify_due(&mut callback_info, &mut s);
     // A cash order's daily look (its letter may have arrived).
-    crate::cash::look_if_due(&mut callback_info, &app, &mut *s);
+    crate::cash::look_if_due(&mut callback_info, &app, &mut s);
     // The next run of the claims for what the last one left with a pace of its own: a receipt
     // awaited, a payment taken back.
     crate::add_flow::claims_if_due(&mut callback_info, &app, &mut s);

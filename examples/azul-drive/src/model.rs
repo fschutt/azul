@@ -235,7 +235,6 @@ impl Selection {
     pub fn focus(&self) -> Option<&str> {
         self.inner
             .focus
-            .clone()
             .into_option()
             .and_then(|k| self.name_of(k))
     }
@@ -346,8 +345,8 @@ impl Selection {
             .collect();
         let mut out = ListSelection::create();
         out.select_keys(picked);
-        out.anchor = self.inner.anchor.clone().into_option().and_then(&position).into();
-        out.focus = self.inner.focus.clone().into_option().and_then(&position).into();
+        out.anchor = self.inner.anchor.into_option().and_then(&position).into();
+        out.focus = self.inner.focus.into_option().and_then(&position).into();
         out
     }
 
@@ -358,8 +357,8 @@ impl Selection {
         let at = |i: u64| usize::try_from(i).ok().and_then(|i| keys.get(i).copied());
         let chosen: Vec<u64> = picked.keys.as_slice().iter().filter_map(|i| at(*i)).collect();
         self.inner.select_keys(chosen);
-        self.inner.anchor = picked.anchor.clone().into_option().and_then(&at).into();
-        self.inner.focus = picked.focus.clone().into_option().and_then(&at).into();
+        self.inner.anchor = picked.anchor.into_option().and_then(&at).into();
+        self.inner.focus = picked.focus.into_option().and_then(&at).into();
     }
 }
 
@@ -738,6 +737,46 @@ pub enum Density {
     Comfortable,
 }
 
+/// The height of a row of the folder view where a finger is the pointer (a phone), px: a touch target,
+/// whatever density the user chose for the pointer of a desktop.
+pub const TOUCH_ROW_PX: f32 = 48.0;
+
+/// How tall one line of text is at the default text size, px: what a box that holds a line of text
+/// grows by for every step the user's text size is above the default (the engine scales the text, a
+/// box sized in px keeps its size, so the lists of fixed lines grow their lines themselves).
+pub const TEXT_LINE_PX: f32 = 17.5;
+
+/// The text scale the boxes follow, at most: the engine reads a scale up to 4.0, and a list whose
+/// lines are four times as tall shows next to no line. A larger scale is read as this one.
+pub const MAX_BOX_SCALE: f32 = 3.0;
+
+/// The text scale as the boxes read it: the system's, within 1.0 (a smaller text keeps its lines) and
+/// [`MAX_BOX_SCALE`]; a number that is no scale is the default.
+#[must_use]
+pub fn box_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, MAX_BOX_SCALE)
+    } else {
+        1.0
+    }
+}
+
+/// `base` px, the height of a box that holds `lines` lines of text at the default text size, grown
+/// for the user's text scale `scale`: the text of the box is `scale` times as tall, its padding is
+/// the same.
+#[must_use]
+pub fn grown(base: f32, lines: f32, scale: f32) -> f32 {
+    grown_by(base, lines * TEXT_LINE_PX, scale)
+}
+
+/// `base` px grown for the text scale `scale` by `per_step` px for every step above 1.0: what a box holds when it
+/// stacks glyphs and text of fixed px sizes (the engine scales every px font size once, an icon glyph's too, a box in
+/// px stays), as a row of an icon over a line of text: `per_step` is what those sizes add together.
+#[must_use]
+pub fn grown_by(base: f32, per_step: f32, scale: f32) -> f32 {
+    base + (box_scale(scale) - 1.0) * per_step
+}
+
 impl Density {
     /// The height of a row of the folder view (Details, List, Small icons), px.
     #[must_use]
@@ -749,6 +788,18 @@ impl Density {
         }
     }
 
+    /// [`Self::row_px`] grown for the text scale `scale` ([`grown`]), or - where `touch` says a finger
+    /// points - at least [`TOUCH_ROW_PX`] (a touch target that the text may outgrow).
+    #[must_use]
+    pub fn row_px_for(self, touch: bool, scale: f32) -> f32 {
+        let row = grown(self.row_px(), 1.0, scale);
+        if touch {
+            row.max(TOUCH_ROW_PX)
+        } else {
+            row
+        }
+    }
+
     /// The height of a row of the navigation pane, px.
     #[must_use]
     pub fn nav_row_px(self) -> f32 {
@@ -757,6 +808,33 @@ impl Density {
             Density::Normal => 25.0,
             Density::Comfortable => 30.0,
         }
+    }
+}
+
+/// What the left sidebar shows: the whole list (`Expanded`), the icon rail every app starts as
+/// (`Rail`) or the 16 px handle (`Handle`). The Sidebar widget asks for a state with its toggle,
+/// its handle and a click on a pushed-aside view; the window keeps the answer here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarMode {
+    Expanded,
+    #[default]
+    Rail,
+    Handle,
+}
+
+/// The widest a preview pane is kept (px): a size read from the settings file beyond it is
+/// brought back to it (the widget keeps the pane inside its window besides).
+pub const PREVIEW_SIZE_MAX: f32 = 4_000.0;
+
+/// `size` as a preview pane's size: 0 (the widget's default) for a number that is not one, a
+/// negative one or none; the largest a pane is kept at for one beyond it.
+#[must_use]
+pub fn clamped_preview_size(size: f32) -> f32 {
+    if !size.is_finite() || size < 0.0 {
+        0.0
+    } else {
+        size.min(PREVIEW_SIZE_MAX)
     }
 }
 
@@ -789,9 +867,14 @@ pub struct Settings {
     pub show_hidden: bool,
     pub show_extensions: bool,
     pub item_checkboxes: bool,
-    pub navigation_pane: bool,
+    /// The left sidebar's state; it starts as the rail, as every app does.
+    pub sidebar: SidebarMode,
     pub preview_pane: bool,
     pub details_pane: bool,
+    /// The preview pane's width at the window's right (px; 0: the widget's default) and its
+    /// height at a phone's foot, as the user last dragged them.
+    pub preview_width: f32,
+    pub preview_height: f32,
     pub columns: ColumnLayout,
     pub pinned: Vec<Pinned>,
     /// Ask before a delete that cannot be undone (a cloud drive, Shift+Delete).
@@ -849,9 +932,11 @@ impl Default for Settings {
             show_hidden: false,
             show_extensions: true,
             item_checkboxes: false,
-            navigation_pane: true,
+            sidebar: SidebarMode::Rail,
             preview_pane: true,
             details_pane: false,
+            preview_width: 0.0,
+            preview_height: 0.0,
             columns: ColumnLayout::default(),
             pinned: Vec::new(),
             confirm_delete: true,
@@ -874,6 +959,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether the navigation pane (the expanded sidebar) shows.
+    #[must_use]
+    pub fn navigation_pane(&self) -> bool {
+        self.sidebar == SidebarMode::Expanded
+    }
+
+    /// The View tab's Navigation pane: the expanded sidebar closes to the rail, anything else
+    /// opens it.
+    pub fn toggle_navigation_pane(&mut self) {
+        self.sidebar = if self.navigation_pane() {
+            SidebarMode::Rail
+        } else {
+            SidebarMode::Expanded
+        };
+    }
+
     /// The largest file a cloud drive's index downloads (bytes, at least 1 MB); `None` while
     /// "Index files in the cloud" is off.
     #[must_use]
@@ -1150,7 +1251,8 @@ mod tests {
     #[test]
     fn the_defaults_are_the_users_final_settings() {
         let settings = Settings::default();
-        assert!(settings.navigation_pane);
+        assert_eq!(settings.sidebar, SidebarMode::Rail, "every app starts as the rail");
+        assert!(!settings.navigation_pane());
         assert!(settings.preview_pane);
         assert!(!settings.details_pane);
         assert!(settings.search_contents, "File contents is on");
@@ -1237,7 +1339,7 @@ mod tests {
 
     #[test]
     fn grouping_keeps_the_sorted_order_inside_each_group() {
-        let entries = vec![
+        let entries = [
             folder("zeta"),
             file("apple", 1, 0),
             file("Zoo", 1, 0),
@@ -1298,7 +1400,7 @@ mod tests {
     fn settings_round_trip_through_json_and_unknown_fields_fall_back_to_defaults() {
         let mut settings = Settings::default();
         assert_eq!(settings.layout, ViewLayout::Details);
-        assert!(settings.navigation_pane && settings.preview_pane && !settings.details_pane);
+        assert!(!settings.navigation_pane() && settings.preview_pane && !settings.details_pane);
         settings.layout = ViewLayout::LargeIcons;
         settings.group_by = GroupBy::Type;
         settings.sort = Sort {
@@ -1357,8 +1459,8 @@ mod tests {
         s.extend("a/z.txt", &order);
         let grid = s.positions(&order);
         assert_eq!(grid.keys.as_slice(), &[1, 2, 3]);
-        assert_eq!(grid.anchor.clone().into_option(), Some(1));
-        assert_eq!(grid.focus.clone().into_option(), Some(3));
+        assert_eq!(grid.anchor.into_option(), Some(1));
+        assert_eq!(grid.focus.into_option(), Some(3));
         // The grid selected its first item alone.
         let mut next = ListSelection::create();
         next.click(0);

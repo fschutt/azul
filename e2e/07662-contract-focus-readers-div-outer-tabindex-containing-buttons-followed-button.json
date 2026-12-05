@@ -1,0 +1,165 @@
+{
+  "_source_hash": "c006369b36882ab0",
+  "_source": "[contract/focus-readers] mount a div#outer tabindex=0 containing buttons #x and #y, followed by button #z, wait_frame, focus #z with focus_node, wait_frame, and assert every focus reader agrees: get_focused_node names #z, has_focus and is_node_focused on #z are true and on every other listed node false, is_node_focused_for_seat for seat 0 matches, and get_focus_state names the same node",
+  "name": "focus_readers_agree_on_focused_button_c006369b",
+  "description": "Mount div#outer tabindex=0 with buttons #x and #y, plus button #z; focus #z with focus_node and assert get_focused_node, has_focus, is_node_focused, is_node_focused_for_seat and get_focus_state all agree on #z.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\" tabindex=\"0\">",
+        "  <button id=\"x\">X</button>",
+        "  <button id=\"y\">Y</button>",
+        "</div>",
+        "<button id=\"z\">Z</button>"
+      ],
+      "css": [
+        "#outer { width: 200px; height: 60px; background: #eeeeee; }",
+        "button { width: 60px; height: 30px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#z"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#z"
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#z"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#x"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#y"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#z"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#x"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#y"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#z"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#x"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#y"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#outer"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "#z"
+    }
+  ]
+}

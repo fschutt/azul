@@ -1,0 +1,68 @@
+{
+  "_source_hash": "60813c0390573afc",
+  "_source": "[callback/bounded] call CallbackInfo::inspect_move_cursor_to_document_end from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "inspect_move_cursor_to_document_end_bounded_relayout_contenteditable_60813c03",
+  "description": "Call CallbackInfo::inspect_move_cursor_to_document_end from a callback on a contenteditable node and assert the event it runs in terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Hello world, this is some editable text</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 100px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "inspect_move_cursor_to_document_end",
+      "target": "#editor"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "inspect_move_cursor_to_document_end"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

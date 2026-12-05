@@ -1,0 +1,88 @@
+{
+  "_source_hash": "75321713e497e806",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its overflow from visible to hidden via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "overflow_hidden_repaint_sound_nested_div_chain_75321713",
+  "description": "Mount a 12-level nested div chain with one leaf, change the innermost box's overflow from visible to hidden with set_node_css_override, assert the damage covers every changed pixel (a Full repaint is allowed), and that the window then settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"d1\"><div id=\"d2\"><div id=\"d3\"><div id=\"d4\"><div id=\"d5\"><div id=\"d6\"><div id=\"d7\"><div id=\"d8\"><div id=\"d9\"><div id=\"d10\"><div id=\"d11\"><div id=\"d12\"><div id=\"leaf\"></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#d1 { width: 400px; height: 300px; background: white; }",
+        "#d2, #d3, #d4, #d5, #d6, #d7, #d8, #d9, #d10, #d11 { width: 200px; height: 100px; }",
+        "#d12 { width: 200px; height: 100px; background: red; overflow: visible; }",
+        "#leaf { width: 100px; height: 200px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#leaf"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#d12",
+      "property": "overflow",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

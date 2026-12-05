@@ -1,0 +1,100 @@
+{
+  "_source_hash": "933e763246fa8830",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a double click to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "double_click_repaints_patch_contenteditable_multiline_933e7632",
+  "description": "Mount a 40-line contenteditable multi-line textarea twice its own height, double click it, and assert non-empty damage, changed pixels, and a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "<div>alphabet betagamma deltaepsilon</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#editor { width: 200px; height: 240px; overflow: auto; background: #ffffcc; font-family: \"Azul Mock Mono\"; font-size: 12px; line-height: 12px; color: black; }",
+        "#editor div { height: 12px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "double_click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.9
+    }
+  ]
+}

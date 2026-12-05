@@ -1,0 +1,72 @@
+{
+  "_source_hash": "6eb4658ed7f761e3",
+  "_source": "[css/layout] mount a sticky header above a scrolling body and change its letter-spacing from 0px to 4px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "letter_spacing_override_one_layout_sticky_header_6eb4658e",
+  "description": "Mount a sticky header above a scrolling body, change the header's letter-spacing from 0px to 4px via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">Sticky Header Title</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\">Row one</div>",
+        "    <div class=\"row\">Row two</div>",
+        "    <div class=\"row\">Row three</div>",
+        "    <div class=\"row\">Row four</div>",
+        "    <div class=\"row\">Row five</div>",
+        "    <div class=\"row\">Row six</div>",
+        "    <div class=\"row\">Row seven</div>",
+        "    <div class=\"row\">Row eight</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 40px; background: red; color: white; font-family: \"Azul Mock Mono\"; font-size: 16px; letter-spacing: 0px; }",
+        "#body { height: 200px; overflow: auto; background: lightgray; }",
+        ".row { height: 50px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: blue; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "_source_hash": "4d5123b96857214d",
+  "_source": "[input/bounded] mount a single grey button with a :hover rule and deliver a mouse_move that enters the node to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "mouse_move_enter_work_bounded_hover_button_4d5123b9",
+  "description": "Mount a single grey button with a :hover rule, move the mouse into it, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and no depth-cap trip.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\" class=\"btn\">Hover me</button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".btn { width: 120px; height: 40px; background: grey; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

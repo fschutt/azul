@@ -1,0 +1,91 @@
+{
+  "_source_hash": "713cd14ed95877a2",
+  "_source": "[css/none] mount a box with a CSS transform applied and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
+  "name": "cursor_override_no_layout_transform_box_713cd14e",
+  "description": "Mount a box with a CSS transform, change its cursor from default to pointer via set_node_css_override and assert zero layout passes and an identical frame, then override its width as a positive control and assert a layout pass is spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"sib\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        "#box { width: 100px; height: 80px; background: red; cursor: default; transform: rotate(10deg); flex-shrink: 0; }",
+        "#sib { width: 60px; height: 80px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "width",
+      "value": "200px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

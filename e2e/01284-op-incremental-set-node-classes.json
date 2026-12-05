@@ -1,0 +1,82 @@
+{
+  "_source_hash": "be6c9059f3f0f1e6",
+  "_source": "[op/incremental] drive the set_node_classes debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "set_node_classes_repaint_is_rects_patch_flex_row_be6c9059",
+  "description": "Drive set_node_classes on one box of a mounted flex row with a colour-only class swap and assert the repaint is a Rects patch, not a full-window repaint, and covers every changed pixel.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box a\" id=\"a\"></div>",
+        "  <div class=\"box a\" id=\"b\"></div>",
+        "  <div class=\"box a\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; }",
+        ".a { background: blue; }",
+        ".hot { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#b",
+      "classes": [
+        "box",
+        "hot"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ]
+}

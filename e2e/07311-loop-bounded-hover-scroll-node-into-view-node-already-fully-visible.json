@@ -1,0 +1,113 @@
+{
+  "_source_hash": "62aab67c81454bc4",
+  "_source": "[loop/bounded] trigger a hover that responds by calling scroll_node_into_view on a node that is already fully visible, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "hover_scroll_into_view_visible_node_reaches_fixpoint_62aab67c",
+  "description": "Hover a node, call scroll_into_view on a node that is already fully visible, and assert the engine reaches a fixpoint: bounded relayouts, no depth cap, and no damage once settled.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"item\" id=\"vis\"></div>",
+        "    <div class=\"item\" id=\"b\"></div>",
+        "    <div class=\"item\" id=\"c\"></div>",
+        "    <div class=\"item\" id=\"d\"></div>",
+        "    <div class=\"item\" id=\"e\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 120px; overflow: auto; background: gray; }",
+        ".item { width: 150px; height: 40px; background: blue; flex-shrink: 0; }",
+        "#vis:hover { background: red; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#vis"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#vis"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

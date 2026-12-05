@@ -1,8 +1,8 @@
 //! decode(encode(x)) == x for every file of a corpus on disk (the measurement corpus: Silesia,
 //! photos, documents), with the upload and the idle options. The corpus is not in the
-//! repository: point `AZLIN_COMPRESS_CORPUS` at a folder and run the ignored test.
+//! repository: point `AZLIN_COMPRESS_CORPUS` at a folder and run the test with its feature.
 //!
-//!     AZLIN_COMPRESS_CORPUS=/path/to/corpus cargo test -p azlin-compress --test corpus -- --ignored
+//!     AZLIN_COMPRESS_CORPUS=/path/to/corpus cargo test -p azlin-compress --test corpus --features real-corpus-tests
 
 use std::path::{Path, PathBuf};
 
@@ -24,11 +24,10 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-#[ignore = "X-EDGE-C-2: needs a corpus folder in AZLIN_COMPRESS_CORPUS"]
+#[cfg_attr(not(feature = "real-corpus-tests"), ignore = "needs a corpus folder (not in the repository) named by AZLIN_COMPRESS_CORPUS")]
 fn every_corpus_file_round_trips() {
-    let Some(root) = std::env::var_os("AZLIN_COMPRESS_CORPUS") else {
-        return;
-    };
+    let root = std::env::var_os("AZLIN_COMPRESS_CORPUS")
+        .expect("AZLIN_COMPRESS_CORPUS names the folder of the corpus");
     let mut all = Vec::new();
     files(Path::new(&root), &mut all);
     assert!(!all.is_empty(), "no files under {root:?}");

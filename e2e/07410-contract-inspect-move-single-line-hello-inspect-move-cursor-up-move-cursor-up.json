@@ -1,0 +1,68 @@
+{
+  "_source_hash": "f23ae8956a32753d",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding the single line \"hello world\" (11 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 11} and wait_frame, then call inspect_move_cursor_up on #ed and keep its result, then call move_cursor_up {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_up predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_cursor_up_matches_inspect_single_line_contenteditable_f23ae895",
+  "description": "On a single-line contenteditable holding 'hello world', the cursor inspect_move_cursor_up predicts equals the cursor move_cursor_up actually leaves (same offset, same affinity).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 11
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_up",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "null"
+    },
+    {
+      "op": "move_cursor_up",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 11
+    }
+  ]
+}

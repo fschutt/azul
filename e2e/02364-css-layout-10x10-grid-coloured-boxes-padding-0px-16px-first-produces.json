@@ -1,0 +1,99 @@
+{
+  "_source_hash": "a1a2f71f27cf1e69",
+  "_source": "[css/layout] mount a 10x10 grid of coloured boxes and change its padding from 0px to 16px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "padding_override_damages_then_settles_grid_10x10_a1a2f71f",
+  "description": "Mount a 10x10 grid of coloured boxes, change the grid's padding from 0px to 16px via set_node_css_override, assert it first produces non-empty damage and pixel change, and then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div>",
+        "<div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div>",
+        "<div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div>",
+        "<div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div>",
+        "<div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div>",
+        "<div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div>",
+        "<div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div>",
+        "<div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div>",
+        "<div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div>",
+        "<div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div><div class=\"c r4\"></div><div class=\"c r0\"></div><div class=\"c r1\"></div><div class=\"c r2\"></div><div class=\"c r3\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 300px; height: 300px; padding: 0px; background: #dddddd; }",
+        "#grid .c { width: 30px; height: 30px; flex-shrink: 0; }",
+        ".r0 { background: red; }",
+        ".r1 { background: green; }",
+        ".r2 { background: blue; }",
+        ".r3 { background: orange; }",
+        ".r4 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".c",
+      "expected": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "padding",
+      "value": "16px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

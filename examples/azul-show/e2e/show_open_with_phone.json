@@ -1,0 +1,89 @@
+[
+  {
+    "name": "azshow_open_with_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzShow on a Pixel 8, the system hands it a .show file (simulate_open, as the share sheet or the file manager's Open with does): the deck opens in the window of the phone, the notice says which was opened.",
+    "steps": [
+      {
+        "op": "set_system_language",
+        "locale": "en-US"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-show/e2e_files/open_me.show"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 5000
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Handed over by the system, Saved\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opened Handed over by the system\""
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

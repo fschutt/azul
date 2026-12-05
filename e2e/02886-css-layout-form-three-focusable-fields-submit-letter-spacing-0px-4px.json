@@ -1,0 +1,91 @@
+{
+  "_source_hash": "c023b12d3f1db81f",
+  "_source": "[css/layout] mount a form with three focusable fields and a submit button and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "letter_spacing_override_damages_then_settles_form_c023b12d",
+  "description": "Mount a form with three focusable fields and a submit button, change letter-spacing from 0px to 4px via set_node_css_override, assert non-empty damage and changed pixels first, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <label id=\"l1\">Name</label>",
+        "  <input id=\"f1\" type=\"text\" value=\"Alice Smith\" />",
+        "  <label id=\"l2\">Email</label>",
+        "  <input id=\"f2\" type=\"text\" value=\"alice@example.com\" />",
+        "  <label id=\"l3\">City</label>",
+        "  <input id=\"f3\" type=\"text\" value=\"Springfield\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; letter-spacing: 0px; }",
+        "label { color: black; height: 20px; }",
+        "input { width: 200px; height: 24px; background: #ddeeff; color: black; }",
+        "button { width: 100px; height: 30px; background: #336699; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#form",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

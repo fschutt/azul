@@ -1,0 +1,73 @@
+{
+  "_source_hash": "353efd15a09060f6",
+  "_source": "[manager/permission] exercise the permission manager by requesting a permission from a callback, then assert it keeps exactly one entry per live node, never two",
+  "name": "permission_manager_one_entry_per_node_repeated_request_353efd15",
+  "description": "Request a permission from a callback twice, then assert the permission manager keeps exactly one entry per live node and never two, including after the node is deleted.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"box\"></div>",
+        "  <div id=\"other\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "request_notification_permission"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_notification_permission"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "permission"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "permission"
+      ]
+    }
+  ]
+}

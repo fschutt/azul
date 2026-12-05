@@ -1,0 +1,123 @@
+{
+  "_source_hash": "07bdb9c81b556e64",
+  "_source": "[compose/3] in one timeline, change the DPI, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "damage_pixel_identity_dpi_drag_hover_text_row_07bdb9c8",
+  "description": "Change the DPI, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"txt\"><p id=\"label\">Select this text by dragging across it</p></div>",
+        "  <div id=\"other\">Sibling</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#row { display: flex; flex-direction: row; }",
+        "#txt { width: 200px; height: 60px; background: #eeeeee; }",
+        "#other { width: 200px; height: 60px; background: #99ccff; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other:hover { background: #ff9933; }",
+        "#label { margin: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_dpi"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_dpi",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_drag"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 8
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 8
+    },
+    {
+      "op": "mouse_move",
+      "x": 90,
+      "y": 8
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 8
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_drag",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_hover"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#other"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before_hover",
+      "pixel_identity": true
+    }
+  ]
+}

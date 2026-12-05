@@ -1,0 +1,91 @@
+{
+  "_source_hash": "4155da273bad32c4",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_none_to_png_damage_pixel_identical_tree_view_4155da27",
+  "description": "Mount a tree view with expandable nodes, change its background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node open\" id=\"n1\">",
+        "      <div class=\"label\">Root</div>",
+        "      <div class=\"children\">",
+        "        <div class=\"node open\" id=\"n2\">",
+        "          <div class=\"label\">Folder A</div>",
+        "          <div class=\"children\">",
+        "            <div class=\"node\" id=\"n3\"><div class=\"label\">Leaf 1</div></div>",
+        "            <div class=\"node\" id=\"n4\"><div class=\"label\">Leaf 2</div></div>",
+        "          </div>",
+        "        </div>",
+        "        <div class=\"node\" id=\"n5\">",
+        "          <div class=\"label\">Folder B (collapsed)</div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: #dddddd; }",
+        "#tree { width: 300px; height: 200px; background-color: white; background-image: none; }",
+        ".node { display: flex; flex-direction: column; }",
+        ".children { margin-left: 16px; }",
+        ".label { height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tex4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "background-image",
+      "value": "url(\"tex4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

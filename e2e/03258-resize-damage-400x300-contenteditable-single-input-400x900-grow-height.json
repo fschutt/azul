@@ -1,0 +1,57 @@
+{
+  "_source_hash": "4efb483885ee12a6",
+  "_source": "[resize/damage] window starts at 400x300 with a contenteditable single-line input and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_height_damage_bounded_contenteditable_input_4efb4838",
+  "description": "Resize a 400x300 window holding a contenteditable single-line input to 400x900 and assert the resize spends a layout pass and a DOM regeneration, and that the repaint is a bounded patch (rects, not a full redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"field\" contenteditable=\"true\">Hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 40px; background: white; }",
+        "#field { width: 200px; height: 24px; background: #ddeeff; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; overflow: hidden; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.67
+    }
+  ]
+}

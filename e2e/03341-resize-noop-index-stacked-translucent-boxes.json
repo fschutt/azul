@@ -1,0 +1,91 @@
+{
+  "_source_hash": "48b736d93356a145",
+  "_source": "[resize/noop] window starts at 800x600 with two z-index stacked translucent boxes and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_noop_zindex_translucent_boxes_48b736d9",
+  "description": "Window at 800x600 with two z-index stacked translucent boxes is resized to 800x600: no event pass, zero layout passes, no paint damage, identical pixels; then a background-color override as a positive control produces damage and changes pixels.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\"></div>",
+        "  <div id=\"high\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 800px; height: 600px; background: white; }",
+        "#low { position: absolute; left: 100px; top: 100px; width: 300px; height: 300px; z-index: 1; background-color: rgba(255, 0, 0, 0.5); }",
+        "#high { position: absolute; left: 250px; top: 200px; width: 300px; height: 300px; z-index: 2; background-color: rgba(0, 0, 255, 0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#high",
+      "property": "background-color",
+      "value": "rgba(0, 200, 0, 0.5)"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "_source_hash": "5fe0baff72a17472",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a mouse_down without a matching mouse_up to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "mouse_down_without_up_repaints_patch_contenteditable_40_lines_5fe0baff",
+  "description": "Mount a contenteditable multi-line box holding 40 lines (twice its own height), deliver a mouse_down with no mouse_up, and assert non-empty damage, changed pixels, and a rects patch that is not a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "  <div class=\"l\">line 01 text</div>",
+        "  <div class=\"l\">line 02 text</div>",
+        "  <div class=\"l\">line 03 text</div>",
+        "  <div class=\"l\">line 04 text</div>",
+        "  <div class=\"l\">line 05 text</div>",
+        "  <div class=\"l\">line 06 text</div>",
+        "  <div class=\"l\">line 07 text</div>",
+        "  <div class=\"l\">line 08 text</div>",
+        "  <div class=\"l\">line 09 text</div>",
+        "  <div class=\"l\">line 10 text</div>",
+        "  <div class=\"l\">line 11 text</div>",
+        "  <div class=\"l\">line 12 text</div>",
+        "  <div class=\"l\">line 13 text</div>",
+        "  <div class=\"l\">line 14 text</div>",
+        "  <div class=\"l\">line 15 text</div>",
+        "  <div class=\"l\">line 16 text</div>",
+        "  <div class=\"l\">line 17 text</div>",
+        "  <div class=\"l\">line 18 text</div>",
+        "  <div class=\"l\">line 19 text</div>",
+        "  <div class=\"l\">line 20 text</div>",
+        "  <div class=\"l\">line 21 text</div>",
+        "  <div class=\"l\">line 22 text</div>",
+        "  <div class=\"l\">line 23 text</div>",
+        "  <div class=\"l\">line 24 text</div>",
+        "  <div class=\"l\">line 25 text</div>",
+        "  <div class=\"l\">line 26 text</div>",
+        "  <div class=\"l\">line 27 text</div>",
+        "  <div class=\"l\">line 28 text</div>",
+        "  <div class=\"l\">line 29 text</div>",
+        "  <div class=\"l\">line 30 text</div>",
+        "  <div class=\"l\">line 31 text</div>",
+        "  <div class=\"l\">line 32 text</div>",
+        "  <div class=\"l\">line 33 text</div>",
+        "  <div class=\"l\">line 34 text</div>",
+        "  <div class=\"l\">line 35 text</div>",
+        "  <div class=\"l\">line 36 text</div>",
+        "  <div class=\"l\">line 37 text</div>",
+        "  <div class=\"l\">line 38 text</div>",
+        "  <div class=\"l\">line 39 text</div>",
+        "  <div class=\"l\">line 40 text</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: #dddddd; }",
+        "#editor { width: 200px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 10px; color: black; }",
+        ".l { height: 10px; line-height: 10px; font-size: 10px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

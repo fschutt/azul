@@ -1,0 +1,144 @@
+{
+  "_source_hash": "6d09db14d9841d35",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_then_drag_select_hover_no_dead_manager_keys_6d09db14",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, hover a sibling while the drag is live, and assert at every checkpoint that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "  <div id=\"content\"><div id=\"panel_a\" class=\"panel\"><p id=\"text_a\">Alpha panel selectable text</p></div></div>",
+        "  <div id=\"sibling\">Sibling hover target</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #ddd; }",
+        ".tab { width: 60px; height: 30px; background: #bbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#content { height: 60px; }",
+        ".panel { height: 60px; background: #eef; }",
+        "#panel_a p, #panel_b p { margin: 0; height: 20px; width: 300px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#sibling { height: 40px; width: 300px; background: #fed; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "  <div id=\"content\"><div id=\"panel_b\" class=\"panel\"><p id=\"text_b\">Bravo panel selectable text</p></div></div>",
+        "  <div id=\"sibling\">Sibling hover target</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #ddd; }",
+        ".tab { width: 60px; height: 30px; background: #bbb; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#content { height: 60px; }",
+        ".panel { height: 60px; background: #eef; }",
+        "#panel_a p, #panel_b p { margin: 0; height: 20px; width: 300px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#sibling { height: 40px; width: 300px; background: #fed; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#sibling"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

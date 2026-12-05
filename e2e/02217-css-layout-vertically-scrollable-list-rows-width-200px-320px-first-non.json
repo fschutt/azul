@@ -1,0 +1,123 @@
+{
+  "_source_hash": "8782bfc578560f13",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its width from 200px to 320px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "css_width_override_damages_then_settles_scroll_list_8782bfc5",
+  "description": "Mount a vertically scrollable list of 40 rows, change its width from 200px to 320px via set_node_css_override, assert the change produces non-empty damage and pixel change first, then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div class=\"row r0\">Row 1</div>",
+        "<div class=\"row r1\">Row 2</div>",
+        "<div class=\"row r0\">Row 3</div>",
+        "<div class=\"row r1\">Row 4</div>",
+        "<div class=\"row r0\">Row 5</div>",
+        "<div class=\"row r1\">Row 6</div>",
+        "<div class=\"row r0\">Row 7</div>",
+        "<div class=\"row r1\">Row 8</div>",
+        "<div class=\"row r0\">Row 9</div>",
+        "<div class=\"row r1\">Row 10</div>",
+        "<div class=\"row r0\">Row 11</div>",
+        "<div class=\"row r1\">Row 12</div>",
+        "<div class=\"row r0\">Row 13</div>",
+        "<div class=\"row r1\">Row 14</div>",
+        "<div class=\"row r0\">Row 15</div>",
+        "<div class=\"row r1\">Row 16</div>",
+        "<div class=\"row r0\">Row 17</div>",
+        "<div class=\"row r1\">Row 18</div>",
+        "<div class=\"row r0\">Row 19</div>",
+        "<div class=\"row r1\">Row 20</div>",
+        "<div class=\"row r0\">Row 21</div>",
+        "<div class=\"row r1\">Row 22</div>",
+        "<div class=\"row r0\">Row 23</div>",
+        "<div class=\"row r1\">Row 24</div>",
+        "<div class=\"row r0\">Row 25</div>",
+        "<div class=\"row r1\">Row 26</div>",
+        "<div class=\"row r0\">Row 27</div>",
+        "<div class=\"row r1\">Row 28</div>",
+        "<div class=\"row r0\">Row 29</div>",
+        "<div class=\"row r1\">Row 30</div>",
+        "<div class=\"row r0\">Row 31</div>",
+        "<div class=\"row r1\">Row 32</div>",
+        "<div class=\"row r0\">Row 33</div>",
+        "<div class=\"row r1\">Row 34</div>",
+        "<div class=\"row r0\">Row 35</div>",
+        "<div class=\"row r1\">Row 36</div>",
+        "<div class=\"row r0\">Row 37</div>",
+        "<div class=\"row r1\">Row 38</div>",
+        "<div class=\"row r0\">Row 39</div>",
+        "<div class=\"row r1\">Row 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow-y: scroll; background: #dddddd; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".r0 { background: #3366cc; }",
+        ".r1 { background: #cc6633; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "width",
+      "value": "320px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

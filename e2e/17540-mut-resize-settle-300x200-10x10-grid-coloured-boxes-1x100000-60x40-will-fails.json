@@ -1,0 +1,142 @@
+{
+  "_source_hash": "83afc87da275ab67",
+  "_source": "[mut/resize/settle] window starts at 300x200 with a 10x10 grid of coloured boxes and is resized to 1x100000; HOSTILE VALUE: the window size `60x40` is replaced by 1x100000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic; the engine may refuse a size it will not allocate (the step fails cleanly under may_refuse) or honour it; either is fine, a hang or a panic is not. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "resize_hostile_size_settles_grid_boxes_83afc87d",
+  "description": "Window starts at 300x200 with a 10x10 grid of coloured boxes and is resized to the hostile size 1x100000; the engine may refuse or honour it, but must not panic or hang, and the window must still render, report finite rects, settle, keep manager invariants and respond to a mouse move.",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"grid\">",
+        "  <div class=\"row\"><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c7\"></div><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c8\"></div><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div></div>",
+        "  <div class=\"row\"><div class=\"c c9\"></div><div class=\"c c0\"></div><div class=\"c c1\"></div><div class=\"c c2\"></div><div class=\"c c3\"></div><div class=\"c c4\"></div><div class=\"c c5\"></div><div class=\"c c6\"></div><div class=\"c c7\"></div><div class=\"c c8\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { display: flex; flex-direction: column; }",
+        ".row { display: flex; flex-direction: row; }",
+        ".c { width: 20px; height: 15px; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }",
+        ".c5 { background: teal; }",
+        ".c6 { background: brown; }",
+        ".c7 { background: navy; }",
+        ".c8 { background: olive; }",
+        ".c9 { background: maroon; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "resize",
+      "width": 1,
+      "height": 100000,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "_source_hash": "d23c7014788289d8",
+  "_source": "[resize/damage] window starts at 300x200 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_shrink_bounded_patch_nested_scrollers_d23c7014",
+  "description": "Mount a 300x200 window with a 40-row scroll container nested in another 40-row scroll container, shrink it to 60x40, and assert the resize spends a layout pass and a DOM regeneration while the repaint stays a bounded patch rather than a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 300,
+    "window_height": 200,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"row\">o1</div><div class=\"row\">o2</div><div class=\"row\">o3</div><div class=\"row\">o4</div><div class=\"row\">o5</div>",
+        "<div class=\"row\">o6</div><div class=\"row\">o7</div><div class=\"row\">o8</div><div class=\"row\">o9</div><div class=\"row\">o10</div>",
+        "<div id=\"inner\">",
+        "<div class=\"row\">i1</div><div class=\"row\">i2</div><div class=\"row\">i3</div><div class=\"row\">i4</div><div class=\"row\">i5</div>",
+        "<div class=\"row\">i6</div><div class=\"row\">i7</div><div class=\"row\">i8</div><div class=\"row\">i9</div><div class=\"row\">i10</div>",
+        "<div class=\"row\">i11</div><div class=\"row\">i12</div><div class=\"row\">i13</div><div class=\"row\">i14</div><div class=\"row\">i15</div>",
+        "<div class=\"row\">i16</div><div class=\"row\">i17</div><div class=\"row\">i18</div><div class=\"row\">i19</div><div class=\"row\">i20</div>",
+        "<div class=\"row\">i21</div><div class=\"row\">i22</div><div class=\"row\">i23</div><div class=\"row\">i24</div><div class=\"row\">i25</div>",
+        "<div class=\"row\">i26</div><div class=\"row\">i27</div><div class=\"row\">i28</div><div class=\"row\">i29</div><div class=\"row\">i30</div>",
+        "<div class=\"row\">i31</div><div class=\"row\">i32</div><div class=\"row\">i33</div><div class=\"row\">i34</div><div class=\"row\">i35</div>",
+        "<div class=\"row\">i36</div><div class=\"row\">i37</div><div class=\"row\">i38</div><div class=\"row\">i39</div><div class=\"row\">i40</div>",
+        "</div>",
+        "<div class=\"row\">o11</div><div class=\"row\">o12</div><div class=\"row\">o13</div><div class=\"row\">o14</div><div class=\"row\">o15</div>",
+        "<div class=\"row\">o16</div><div class=\"row\">o17</div><div class=\"row\">o18</div><div class=\"row\">o19</div><div class=\"row\">o20</div>",
+        "<div class=\"row\">o21</div><div class=\"row\">o22</div><div class=\"row\">o23</div><div class=\"row\">o24</div><div class=\"row\">o25</div>",
+        "<div class=\"row\">o26</div><div class=\"row\">o27</div><div class=\"row\">o28</div><div class=\"row\">o29</div><div class=\"row\">o30</div>",
+        "<div class=\"row\">o31</div><div class=\"row\">o32</div><div class=\"row\">o33</div><div class=\"row\">o34</div><div class=\"row\">o35</div>",
+        "<div class=\"row\">o36</div><div class=\"row\">o37</div><div class=\"row\">o38</div><div class=\"row\">o39</div><div class=\"row\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#inner { width: 250px; height: 100px; overflow: auto; background: #cce0ff; }",
+        ".row { height: 20px; min-width: 200px; font-family: \"Azul Mock Mono\"; font-size: 12px; color: black; background: #dddddd; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 60,
+      "height": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ],
+  "expect": "fail"
+}

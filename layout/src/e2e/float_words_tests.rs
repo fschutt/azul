@@ -18,7 +18,8 @@ fn the_float_words_parse_in_any_case() {
     assert_eq!(parse_float_word("Infinity"), Some(f64::INFINITY));
     assert_eq!(parse_float_word("-inf"), Some(f64::NEG_INFINITY));
     assert_eq!(parse_float_word("-INFINITY"), Some(f64::NEG_INFINITY));
-    assert_eq!(parse_float_word("1.5"), None);
+    assert_eq!(parse_float_word("1.5"), Some(1.5));
+    assert_eq!(parse_float_word("1e30"), Some(1e30));
     assert_eq!(parse_float_word("bogus"), None);
 }
 

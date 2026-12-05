@@ -1,0 +1,95 @@
+{
+  "_source_hash": "a5913aa600877b02",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its white-space from normal to nowrap via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "white_space_override_one_layout_pass_scroll_list_a5913aa6",
+  "description": "Mount a vertically scrollable list of 40 rows and change its white-space from normal to nowrap via set_node_css_override, asserting at least one and at most one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 2 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 3 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 4 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 5 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 6 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 7 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 8 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 9 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 10 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 11 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 12 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 13 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 14 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 15 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 16 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 17 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 18 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 19 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 20 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 21 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 22 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 23 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 24 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 25 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 26 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 27 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 28 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 29 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 30 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 31 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 32 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 33 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 34 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 35 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 36 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 37 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 38 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 39 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "<div class=\"row\">Row 40 with some long text that wraps when white-space is normal and the line is wide enough to need it</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 300px; overflow-y: auto; overflow-x: hidden; white-space: normal; font-family: \"Azul Mock Mono\"; font-size: 14px; background: white; }",
+        ".row { background: lightblue; margin-bottom: 2px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "white-space",
+      "value": "nowrap"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

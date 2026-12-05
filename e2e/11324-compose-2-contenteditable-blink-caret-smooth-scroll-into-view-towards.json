@@ -1,0 +1,154 @@
+{
+  "_source_hash": "38ff59f27893b424",
+  "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "focus_blink_then_smooth_scroll_manager_invariants_contenteditable_38ff59f2",
+  "description": "Focus a contenteditable node and blink its caret, then start a smooth scroll_into_view towards an off-screen node, and assert after each step that no manager key points at a dead node. [known failure, E97: a smooth scroll_into_view toward a far node leaves its scroller at scroll_y 0 after 1150 ms while an editor holds the focus and its caret blinks]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"editor\" class=\"editor\" contenteditable=\"true\">hello caret</div>",
+        "  <div id=\"spacer\"></div>",
+        "  <div id=\"far\">far away</div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#editor { width: 300px; height: 40px; background: lightyellow; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#spacer { width: 100px; height: 1200px; background: lightgray; flex-shrink: 0; }",
+        "#far { width: 200px; height: 40px; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "center",
+      "behavior": "smooth"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ],
+  "expect": "fail"
+}

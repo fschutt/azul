@@ -1,0 +1,220 @@
+{
+  "_source_hash": "3e6fdcd65d79cb4f",
+  "_source": "[mut/compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag (the drag's mouse_move going to x = NaN, y = NaN) to start a text selection, then re-run the interaction against the subtree that replaced the old one; HOSTILE VALUE: the drag's target position, which the original line left at an ordinary value, is NaN (written as the JSON string \"NaN\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "tab_swap_nan_drag_selection_survives_tabbed_text_3e6fdcd6",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection with the drag's mouse_move going to NaN, re-run the interaction on the replacement subtree, then assert the window still works.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab_a\">Tab A</div>",
+        "  <div class=\"tab\" id=\"tab_b\">Tab B</div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <p id=\"old_text\">Old subtree text to select</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #ccccff; }",
+        "#panel { width: 400px; height: 200px; background: #eeeeee; }",
+        "#old_text { margin: 0; width: 300px; height: 40px; }",
+        "#new_text { margin: 0; width: 300px; height: 40px; color: darkred; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#tab_b"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab_a\">Tab A</div>",
+        "  <div class=\"tab\" id=\"tab_b\">Tab B</div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <p id=\"new_text\">New subtree text replaced</p>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: #ccccff; }",
+        "#panel { width: 400px; height: 200px; background: #eeeeee; }",
+        "#old_text { margin: 0; width: 300px; height: 40px; }",
+        "#new_text { margin: 0; width: 300px; height: 40px; color: darkred; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": "NaN",
+      "y": "NaN",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": "NaN",
+      "y": "NaN",
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 50,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 50,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 50,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

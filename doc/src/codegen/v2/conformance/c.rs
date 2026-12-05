@@ -215,7 +215,11 @@ pub fn render(plan: &ConformancePlan) -> String {
          static long failures = 0;\n\
          static long reps = 1;\n\
          static int quiet = 0; // the leak re-runs of a case check nothing else\n\
-         #define CHECK(cond, what) do {{ if (quiet) break; checks++; if (!(cond)) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }} }} while (0)\n\n\
+         static void check(int cond, const char* what) {{\n\
+             if (quiet) return;\n\
+             checks++;\n\
+             if (!cond) {{ if (failures < 200) fprintf(stderr, \"FAIL %s\\n\", what); failures++; }}\n\
+         }}\n\n\
          // What libazul holds (a DLL built with --features alloc-stats): net\n\
          // bytes allocated on this thread, and all bytes held process-wide.\n\
          extern DLLIMPORT int64_t AzDebug_threadLiveBytes(void);\n\
@@ -271,8 +275,10 @@ pub fn render(plan: &ConformancePlan) -> String {
     );
 
     // The host-invoker entry points libazul exports but azul.h does not declare.
+    // `DLLIMPORT` is azul.h's cross-platform macro (empty off Windows); a bare
+    // `dllimport` is a type name on every non-Windows compiler.
     for c in &plan.callbacks {
-        let _ = writeln!(o, "extern dllimport {} {}(uint64_t handle);", c_type(&c.wrapper), c.from_handle);
+        let _ = writeln!(o, "extern DLLIMPORT {} {}(uint64_t handle);", c_type(&c.wrapper), c.from_handle);
     }
     let _ = writeln!(o);
 
@@ -321,7 +327,7 @@ pub fn render(plan: &ConformancePlan) -> String {
         o,
         "int main(void) {{\n    \
          const char* n_env = getenv(\"AZ_MEMTEST_N\");\n    \
-         reps = n_env ? strtol(n_env, null, 10) : 1;\n    \
+         reps = n_env ? strtol(n_env, NULL, 10) : 1;\n    \
          if (reps < 1) reps = 1;\n    \
          run_plan();\n    \
          printf(\"conformance c: %ld run(s) per case, %ld checks, %ld failure(s); {} types have no generic constructor\\n\", reps, checks, failures);\n    \

@@ -378,6 +378,7 @@ class E2eVariantTest(unittest.TestCase):
                           "AzCode",
                           "AzCompanion",
                           "AzContacts",
+                          "AzDrive",
                           "AzMail",
                           "AzMaps",
                           "AzMeet",

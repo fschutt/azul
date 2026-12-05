@@ -1,0 +1,91 @@
+{
+  "_source_hash": "61f9207a5285f05a",
+  "_source": "[css/none] mount a form with three focusable fields and a submit button and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "cursor_override_no_damage_form_fields_61f9207a",
+  "description": "Mount a form with three focusable fields and a submit button, change a node's cursor from default to pointer via set_node_css_override and assert damage stays none, then change its background-color as a positive control and assert that produces damage and changed pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" tabindex=\"1\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" tabindex=\"2\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" tabindex=\"3\" />",
+        "  <button id=\"submit\" class=\"btn\" type=\"submit\" tabindex=\"4\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 30px; margin: 4px; background: #dddddd; cursor: default; font-family: \"Azul Mock Mono\"; }",
+        ".btn { width: 120px; height: 40px; margin: 4px; background: #3366cc; cursor: default; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#submit",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#submit",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

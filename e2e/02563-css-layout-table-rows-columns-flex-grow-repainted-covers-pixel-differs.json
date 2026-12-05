@@ -1,0 +1,87 @@
+{
+  "_source_hash": "85ff0cff08bdfab6",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its flex-grow from 0 to 1 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_grow_override_damage_sound_table_20x5_85ff0cff",
+  "description": "Mount a 20-row, 5-column flex table, change its flex-grow from 0 to 1 via set_node_css_override, then assert the change repaints, the damage covers every differing pixel, and no stale region is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "<div class=\"row\"><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div></div>",
+        "<div class=\"row\"><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div><div class=\"c\"></div><div class=\"c alt\"></div></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#table { display: flex; flex-direction: column; flex-grow: 0; width: 200px; height: 280px; background: #cc3333; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".c { flex: 1 1 0px; height: 14px; background: #3366cc; border-right: 1px solid white; }",
+        ".alt { background: #33aa55; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#table",
+      "property": "flex-grow",
+      "value": "1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "_source_hash": "3368a19522b8818c",
+  "_source": "[callback/effect] call CallbackInfo::clear_focus from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "clear_focus_refreshes_frame_focus_style_3368a195",
+  "description": "Call CallbackInfo::clear_focus on a focused node whose :focus style changes its background, and assert the resulting frame has non-empty damage and different pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"field\" tabindex=\"0\" class=\"field\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".field { width: 120px; height: 80px; background: blue; }",
+        ".field:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "clear_focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

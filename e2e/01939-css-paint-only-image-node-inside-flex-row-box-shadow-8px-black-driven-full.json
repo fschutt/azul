@@ -1,0 +1,81 @@
+{
+  "_source_hash": "e94b06cbc033cd6e",
+  "_source": "[css/paint-only] mount an image node inside a flex row and change its box-shadow from none to 0 0 8px black via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "box_shadow_override_damage_pixel_identity_image_flex_row_e94b06cb",
+  "description": "Mount an img node inside a flex row, change its box-shadow from none to 0 0 8px black via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"left\" class=\"side\"></div>",
+        "  <img id=\"pic\" />",
+        "  <div id=\"right\" class=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#row { display: flex; flex-direction: row; align-items: center; width: 400px; height: 300px; background: white; }",
+        ".side { width: 60px; height: 60px; background: green; margin: 20px; }",
+        "#pic { width: 80px; height: 80px; background-color: orange; margin: 20px; box-shadow: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 80,
+      "height": 80,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#pic",
+      "property": "box-shadow",
+      "value": "0 0 8px black"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

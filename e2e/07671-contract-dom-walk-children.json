@@ -1,0 +1,262 @@
+{
+  "_source_hash": "17f3b08d74587600",
+  "_source": "[contract/dom-walk] mount a div#root with children p#a, p#b, p#c, wait_frame, and assert the DOM walk ops agree with each other and with the markup: get_children_count on #root is 3, get_first_child is #a, get_last_child is #c, get_parent of every child is #root, get_next_sibling of each child is the next one (null after the last), get_previous_sibling mirrors it (null before the first), and the NodeId variants (get_parent_node, get_first_child_node, get_last_child_node, get_next_sibling_node, get_previous_sibling_node, get_all_children_nodes) return the same node indices",
+  "name": "dom_walk_ops_agree_with_markup_div_three_paragraphs_17f3b08d",
+  "description": "Mount div#root with p#a, p#b, p#c and assert that the DOM walk ops (children count, first/last child, parent, next/previous sibling, and the NodeId variants) agree with each other and with the markup.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"a\"></p>",
+        "  <p id=\"b\"></p>",
+        "  <p id=\"c\"></p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "p { width: 60px; height: 40px; margin: 0; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_children_count",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 3
+    },
+    {
+      "op": "get_first_child",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "get_last_child",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "get_parent",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "get_parent",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "get_parent",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "get_next_sibling",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "get_next_sibling",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "get_next_sibling",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_previous_sibling",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_previous_sibling",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "get_previous_sibling",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "get_first_child_node",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "get_last_child_node",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "get_parent_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "get_parent_node",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "get_parent_node",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#root"
+    },
+    {
+      "op": "get_next_sibling_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "get_next_sibling_node",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#c"
+    },
+    {
+      "op": "get_next_sibling_node",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_previous_sibling_node",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": null
+    },
+    {
+      "op": "get_previous_sibling_node",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#a"
+    },
+    {
+      "op": "get_previous_sibling_node",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "get_all_children_nodes",
+      "node_id": "#root"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 3
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].selector",
+      "contains": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[1].selector",
+      "contains": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result[2].selector",
+      "contains": "#c"
+    }
+  ]
+}

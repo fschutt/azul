@@ -1,0 +1,91 @@
+{
+  "_source_hash": "c50b857303835c05",
+  "_source": "[leak/parsed_fonts-control] snapshot the resource counters on an empty window, then mount a table with 20 rows and 5 columns and, WITHOUT unmounting it, assert the count of parsed font bytes in the FontManager is STRICTLY GREATER than that snapshot — the positive control for the whole parsed_fonts family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "parsed_fonts_grows_table_20x5_control_c50b8573",
+  "description": "Snapshot resource counters on an empty window, mount a 20-row, 5-column table of text, and assert parsed_fonts is strictly greater than the baseline without unmounting (positive control for the parsed_fonts family).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"empty\"></div>"
+      ],
+      "css": [
+        "#empty { width: 10px; height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"cell\">r0c0</div><div class=\"cell\">r0c1</div><div class=\"cell\">r0c2</div><div class=\"cell\">r0c3</div><div class=\"cell\">r0c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r1c0</div><div class=\"cell\">r1c1</div><div class=\"cell\">r1c2</div><div class=\"cell\">r1c3</div><div class=\"cell\">r1c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r2c0</div><div class=\"cell\">r2c1</div><div class=\"cell\">r2c2</div><div class=\"cell\">r2c3</div><div class=\"cell\">r2c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r3c0</div><div class=\"cell\">r3c1</div><div class=\"cell\">r3c2</div><div class=\"cell\">r3c3</div><div class=\"cell\">r3c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r4c0</div><div class=\"cell\">r4c1</div><div class=\"cell\">r4c2</div><div class=\"cell\">r4c3</div><div class=\"cell\">r4c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r5c0</div><div class=\"cell\">r5c1</div><div class=\"cell\">r5c2</div><div class=\"cell\">r5c3</div><div class=\"cell\">r5c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r6c0</div><div class=\"cell\">r6c1</div><div class=\"cell\">r6c2</div><div class=\"cell\">r6c3</div><div class=\"cell\">r6c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r7c0</div><div class=\"cell\">r7c1</div><div class=\"cell\">r7c2</div><div class=\"cell\">r7c3</div><div class=\"cell\">r7c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r8c0</div><div class=\"cell\">r8c1</div><div class=\"cell\">r8c2</div><div class=\"cell\">r8c3</div><div class=\"cell\">r8c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r9c0</div><div class=\"cell\">r9c1</div><div class=\"cell\">r9c2</div><div class=\"cell\">r9c3</div><div class=\"cell\">r9c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r10c0</div><div class=\"cell\">r10c1</div><div class=\"cell\">r10c2</div><div class=\"cell\">r10c3</div><div class=\"cell\">r10c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r11c0</div><div class=\"cell\">r11c1</div><div class=\"cell\">r11c2</div><div class=\"cell\">r11c3</div><div class=\"cell\">r11c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r12c0</div><div class=\"cell\">r12c1</div><div class=\"cell\">r12c2</div><div class=\"cell\">r12c3</div><div class=\"cell\">r12c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r13c0</div><div class=\"cell\">r13c1</div><div class=\"cell\">r13c2</div><div class=\"cell\">r13c3</div><div class=\"cell\">r13c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r14c0</div><div class=\"cell\">r14c1</div><div class=\"cell\">r14c2</div><div class=\"cell\">r14c3</div><div class=\"cell\">r14c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r15c0</div><div class=\"cell\">r15c1</div><div class=\"cell\">r15c2</div><div class=\"cell\">r15c3</div><div class=\"cell\">r15c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r16c0</div><div class=\"cell\">r16c1</div><div class=\"cell\">r16c2</div><div class=\"cell\">r16c3</div><div class=\"cell\">r16c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r17c0</div><div class=\"cell\">r17c1</div><div class=\"cell\">r17c2</div><div class=\"cell\">r17c3</div><div class=\"cell\">r17c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r18c0</div><div class=\"cell\">r18c1</div><div class=\"cell\">r18c2</div><div class=\"cell\">r18c3</div><div class=\"cell\">r18c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\">r19c0</div><div class=\"cell\">r19c1</div><div class=\"cell\">r19c2</div><div class=\"cell\">r19c3</div><div class=\"cell\">r19c4</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 60px; height: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "gt"
+    }
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "_source_hash": "3826ad3dcafc303e",
+  "_source": "[input/liveness] mount a horizontally scrollable strip of 40 cells and deliver a diagonal wheel scroll to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "wheel_diagonal_scroll_repaints_patch_horizontal_strip_3826ad3d",
+  "description": "Mount a horizontally scrollable strip of 40 cells, deliver a diagonal wheel scroll to it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell c0\">0</div><div class=\"cell c1\">1</div><div class=\"cell c0\">2</div><div class=\"cell c1\">3</div><div class=\"cell c0\">4</div><div class=\"cell c1\">5</div><div class=\"cell c0\">6</div><div class=\"cell c1\">7</div><div class=\"cell c0\">8</div><div class=\"cell c1\">9</div>",
+        "    <div class=\"cell c0\">10</div><div class=\"cell c1\">11</div><div class=\"cell c0\">12</div><div class=\"cell c1\">13</div><div class=\"cell c0\">14</div><div class=\"cell c1\">15</div><div class=\"cell c0\">16</div><div class=\"cell c1\">17</div><div class=\"cell c0\">18</div><div class=\"cell c1\">19</div>",
+        "    <div class=\"cell c0\">20</div><div class=\"cell c1\">21</div><div class=\"cell c0\">22</div><div class=\"cell c1\">23</div><div class=\"cell c0\">24</div><div class=\"cell c1\">25</div><div class=\"cell c0\">26</div><div class=\"cell c1\">27</div><div class=\"cell c0\">28</div><div class=\"cell c1\">29</div>",
+        "    <div class=\"cell c0\">30</div><div class=\"cell c1\">31</div><div class=\"cell c0\">32</div><div class=\"cell c1\">33</div><div class=\"cell c0\">34</div><div class=\"cell c1\">35</div><div class=\"cell c0\">36</div><div class=\"cell c1\">37</div><div class=\"cell c0\">38</div><div class=\"cell c1\">39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: auto; overflow-y: hidden; background: #eeeeee; }",
+        ".cell { flex-shrink: 0; width: 80px; height: 100px; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".c0 { background: red; }",
+        ".c1 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 50,
+      "delta_x": -120,
+      "delta_y": -40
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

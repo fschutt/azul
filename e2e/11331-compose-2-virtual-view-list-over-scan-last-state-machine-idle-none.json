@@ -1,0 +1,137 @@
+{
+  "_source_hash": "8a477f056684638d",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert after the last step every state machine is idle and the window reaches FrameDamage::None",
+  "name": "scroll_then_drag_select_idle_virtual_view_list_8a477f05",
+  "description": "Scroll a virtual-view list past its over-scan window, press and drag to start a text selection, then assert every state machine is idle and the last frame has no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n} selectable text</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 3000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 3000,
+      "tolerance": 2
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 30
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 30,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 220,
+      "y": 110
+    },
+    {
+      "op": "mouse_up",
+      "x": 220,
+      "y": 110,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

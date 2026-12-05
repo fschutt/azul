@@ -86,6 +86,10 @@ mod gamepad_ops;
 mod runner;
 pub use runner::{run_e2e_test, run_e2e_test_with_settings};
 
+// Process-wide RSS assertions run exclusively; other scenarios stay parallel.
+mod schedule;
+pub use schedule::ProcessRssScenarioGate;
+
 mod report;
 #[cfg(feature = "std")]
 pub use report::e2e_files;
@@ -179,6 +183,15 @@ mod popup_ops_tests;
 // A callback selects all the text of a field (`CallbackInfo::select_all_text`): typing then replaces it, through the real dispatcher.
 #[cfg(test)]
 mod select_all_ops_tests;
+
+// A toolbar button formats the editor at its caret when it stops its press; a press that is not stopped ends the session.
+#[cfg(test)]
+mod toolbar_format_tests;
+
+// The value and the states an app declares on a node in place (`set_accessibility_value`, `set_accessibility_state`) are in the
+// accessibility tree at once, through the real dispatcher.
+#[cfg(all(test, feature = "a11y"))]
+mod a11y_declaration_ops_tests;
 
 // A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
 // write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.

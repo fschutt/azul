@@ -1,0 +1,206 @@
+{
+  "_source_hash": "07eada658f070f43",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container inside a CSS transform, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
+  "name": "smooth_scroll_agrees_with_pixels_in_transformed_container_07eada65",
+  "description": "Smooth animated scroll of a scroll container nested in a CSS transform: the scroll offset and the rendered pixels agree, and no stale row is left at the old offset.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"wrap\">",
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\">Row 0</div>",
+        "<div class=\"row b\" id=\"r1\">Row 1</div>",
+        "<div class=\"row a\" id=\"r2\">Row 2</div>",
+        "<div class=\"row b\" id=\"r3\">Row 3</div>",
+        "<div class=\"row a\" id=\"r4\">Row 4</div>",
+        "<div class=\"row b\" id=\"r5\">Row 5</div>",
+        "<div class=\"row a\" id=\"r6\">Row 6</div>",
+        "<div class=\"row b\" id=\"r7\">Row 7</div>",
+        "<div class=\"row a\" id=\"r8\">Row 8</div>",
+        "<div class=\"row b\" id=\"r9\">Row 9</div>",
+        "<div class=\"row a\" id=\"r10\">Row 10</div>",
+        "<div class=\"row b\" id=\"r11\">Row 11</div>",
+        "<div class=\"row a\" id=\"r12\">Row 12</div>",
+        "<div class=\"row b\" id=\"r13\">Row 13</div>",
+        "<div class=\"row a\" id=\"r14\">Row 14</div>",
+        "<div class=\"row b\" id=\"r15\">Row 15</div>",
+        "<div class=\"row a\" id=\"r16\">Row 16</div>",
+        "<div class=\"row b\" id=\"r17\">Row 17</div>",
+        "<div class=\"row a\" id=\"r18\">Row 18</div>",
+        "<div class=\"row b\" id=\"r19\">Row 19</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#wrap { width: 220px; height: 120px; transform: translate(20px, 20px); background: gray; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: white; }",
+        ".row { width: 180px; height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r10",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 300
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

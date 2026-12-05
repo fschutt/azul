@@ -1,0 +1,76 @@
+{
+  "_source_hash": "e3526b528c2c84ff",
+  "_source": "[resize/damage] window starts at 400x300 with a form with three focusable fields and a submit button and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_height_bounded_patch_form_e3526b52",
+  "description": "Window at 400x300 holds a form with three focusable fields and a submit button; resizing to 400x900 (height only) must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" />",
+        "  <button id=\"submit\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#form { display: flex; flex-direction: column; width: 400px; }",
+        ".field { width: 200px; height: 30px; background: #dde; margin: 10px; }",
+        "#submit { width: 100px; height: 30px; background: #484; margin: 10px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 400,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 900
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.9
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.9
+    }
+  ]
+}

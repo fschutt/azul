@@ -40,19 +40,17 @@ If you haven't already, install the Scala Build Tool. You can use
 [SDKMAN!](https://sdkman.io/) (`sdk install sbt`), Homebrew (`brew install sbt`), 
 or follow the [official instructions](https://www.scala-sbt.org/download.html).
 
-Then, for a quick start, download the pre-configured `build.sbt` and `HelloWorld.scala`
-and run `sbt assembly`, where `sbt` handles mixed Java / Scala builds transparently: 
+Then, for a quick start, download `HelloWorld.scala` and run it with
+[Scala CLI](https://scala-cli.virtuslab.org/). It resolves `rs.azul:azul` and the native library
+(`rs.azul:azul-natives`) from the repository:
 
 ```sh
-curl -O https://azul.rs/ui/release/$VERSION/build.sbt
 curl -O https://azul.rs/ui/release/$VERSION/HelloWorld.scala
-sbt assembly
- # macOS: java -XstartOnFirstThread -jar ...
-java -jar target/scala-2.13/hello-world-assembly-1.0.0.jar
+scala-cli run HelloWorld.scala --dep rs.azul:azul:$VERSION --repository https://azul.rs/ui/maven
 ```
 
-The preconfigured `build.sbt` contains the following lines that are 
-necessary to add the `azul` dependency to your project (shown here for copy-pasting):
+To use the artifact from an `sbt` build, add the following lines to your `build.sbt`
+(shown here for copy-pasting):
 
 ```scala
 resolvers += "azul-rs" at "https://azul.rs/ui/maven"
@@ -68,27 +66,17 @@ For a manual install, you can build the Java bindings from source instead of usi
 use `-Djna.library.path=<path>`).
 
 Then, download the `azul-scala-$VERSION.tar.gz` bundle from the same release page. 
-This archive contains `HelloWorld.scala`, a pre-configured `build.sbt`, and all the raw `.java` 
-binding files.
+This archive contains `HelloWorld.scala` and all the raw `.java` binding files.
 
-Finally, extract the bundle and compile. Because `sbt` natively handles mixed Scala/Java projects, 
-running `sbt assembly` will automatically compile the Java bindings alongside your Scala code into 
-JVM `.class` files (under `target/scala-2.13/classes/`), and package them into an executable jar:
+Then extract the bundle and compile the Java bindings, as described below.
 
-```sh
-curl -LO https://azul.rs/ui/release/$VERSION/azul-scala-$VERSION.tar.gz
-tar xzf azul-scala-$VERSION.tar.gz
-sbt assembly
-java -Djna.library.path=. -jar target/scala-2.13/hello-world-assembly-1.0.0.jar
-```
+### Compile the bundle
 
-### Without sbt
-
-If you don't want to use `sbt`, you can manually compile the Java bindings using `javac` and 
+Compile the Java bindings from the bundle using `javac` and 
 run the project using [Scala CLI](https://scala-cli.virtuslab.org/) (which Scala 3.5+ installs as `scala`):
 
 ```sh
-curl -LO https://azul.rs/ui/release/$VERSION/azul-scala-$VERSION.tar.gz
+curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-scala-$VERSION.tar.gz
 tar xzf azul-scala-$VERSION.tar.gz
 
 # Download JNA (required to compile the Java bindings)
@@ -226,18 +214,16 @@ raw `AzOptionFilePath.ByValue`.
 
 ## Build and run
 
-Each release ships with an example `build.sbt`, so you can use it directly as your 
-project configuration. It bundles JNA into the output jar via `sbt-assembly` and 
-sets the main class, so a plain `java -jar` works with no manual classpath:
+Run the example with Scala CLI. The first command is for Linux and Windows. On macOS,
+`-XstartOnFirstThread` is REQUIRED so libazul's NSApplication loop pumps on the JVM main thread:
 
 ```sh
-sbt assembly
-# macOS — -XstartOnFirstThread is REQUIRED so libazul's NSApplication loop
-# pumps on the JVM main thread.
-java -XstartOnFirstThread -Djna.library.path=. -jar target/scala-2.13/hello-world-assembly-1.0.0.jar
+scala-cli run HelloWorld.scala --dep rs.azul:azul:$VERSION --repository https://azul.rs/ui/maven --java-opt -Djna.library.path=.
+# macOS:
+scala-cli run HelloWorld.scala --dep rs.azul:azul:$VERSION --repository https://azul.rs/ui/maven --java-opt -XstartOnFirstThread --java-opt -Djna.library.path=.
 ```
 
-On Linux/Windows you can drop `-XstartOnFirstThread`. `-Djna.library.path=.` points
+`-Djna.library.path=.` points
 JNA at the directory holding `libazul.dylib` / `libazul.so` / `azul.dll`.
 
 You should see the window pictured on the [hello-world landing page](../hello-world.md). 

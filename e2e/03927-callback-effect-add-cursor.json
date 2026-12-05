@@ -1,0 +1,64 @@
+{
+  "_source_hash": "1ccd36d5ed590b9e",
+  "_source": "[callback/effect] call CallbackInfo::add_cursor from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "add_cursor_refreshes_frame_contenteditable_1ccd36d5",
+  "description": "Call CallbackInfo::add_cursor (add a second cursor in an editable text node) after a click and assert the resulting frame has non-empty damage and different pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#editor { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "add_cursor",
+      "node_id": "#editor",
+      "cursor": {
+        "byte": 0
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

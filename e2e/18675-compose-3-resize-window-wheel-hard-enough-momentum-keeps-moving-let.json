@@ -1,0 +1,187 @@
+{
+  "_source_hash": "d6513fd9d657f813",
+  "_source": "[compose/3] in one timeline, resize the window, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "resize_then_wheel_momentum_pixel_identity_scroll_container_d6513fd9",
+  "description": "In one timeline, resize the window, then wheel-scroll the container hard enough that momentum keeps it moving, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row r0\"></div>",
+        "    <div class=\"row r1\"></div>",
+        "    <div class=\"row r2\"></div>",
+        "    <div class=\"row r3\"></div>",
+        "    <div class=\"row r4\"></div>",
+        "    <div class=\"row r5\"></div>",
+        "    <div class=\"row r6\"></div>",
+        "    <div class=\"row r7\"></div>",
+        "    <div class=\"row r8\"></div>",
+        "    <div class=\"row r9\"></div>",
+        "    <div class=\"row r10\"></div>",
+        "    <div class=\"row r11\"></div>",
+        "    <div class=\"row r12\"></div>",
+        "    <div class=\"row r13\"></div>",
+        "    <div class=\"row r14\"></div>",
+        "    <div class=\"row r15\"></div>",
+        "    <div class=\"row r16\"></div>",
+        "    <div class=\"row r17\"></div>",
+        "    <div class=\"row r18\"></div>",
+        "    <div class=\"row r19\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 40px; flex-shrink: 0; }",
+        ".r0, .r2, .r4, .r6, .r8, .r10, .r12, .r14, .r16, .r18 { background: red; }",
+        ".r1, .r3, .r5, .r7, .r9, .r11, .r13, .r15, .r17, .r19 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "start"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 260
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 360
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "start",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_resize"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "after_resize",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_changed",
+      "vs": "after_resize",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "rest"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "rest"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

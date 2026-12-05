@@ -1,0 +1,163 @@
+{
+  "_source_hash": "92838e0f981a2c01",
+  "_source": "[idle/noop-css] mount a container of 40 rows with a custom scrollbar that fades out then apply a set_node_css_override that re-sets flex-direction to row, the exact value its own stylesheet already declares, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the snapshot taken before the override; then override flex-direction to column in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_flex_direction_override_idle_then_column_control_scroll_rows_92838e0f",
+  "description": "Mount a 40-row flex container with a fading custom scrollbar, re-set flex-direction to its own declared value row and assert zero layout passes, no paint damage and an identical frame; then override to column as a positive control that spends a layout pass and produces damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { display: flex; flex-direction: row; width: 400px; height: 300px; overflow: auto; background: white; -azul-scrollbar-fade-delay: 100ms; -azul-scrollbar-fade-duration: 100ms; }",
+        ".row { width: 20px; height: 10px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-direction",
+      "value": "row"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

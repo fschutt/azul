@@ -1,0 +1,70 @@
+{
+  "_source_hash": "01ff1e79f6b793b0",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its height from 100px to 240px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "css_height_override_one_layout_pass_table_20x5_01ff1e79",
+  "description": "Mount a 20-row, 5-column table, change its height from 100px to 240px with set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and no event-processing pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#tbl { width: 300px; height: 100px; background: blue; border-collapse: collapse; }",
+        "td { width: 60px; height: 4px; background: lightgray; padding: 0px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "height",
+      "value": "240px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

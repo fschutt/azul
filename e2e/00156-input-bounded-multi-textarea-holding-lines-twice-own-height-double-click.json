@@ -1,0 +1,65 @@
+{
+  "_source_hash": "313982bab8197d3c",
+  "_source": "[input/bounded] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a double click to it, assert the work is EXACTLY what the event requires — exactly two event-processing passes, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "double_click_work_bounded_contenteditable_textarea_313982ba",
+  "description": "Mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height, deliver a double click to it, and assert exactly two event-processing passes, zero DOM regenerations, at least one layout pass, and the depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"ta\" contenteditable=\"true\">",
+        "    <p>line 1 lorem ipsum</p><p>line 2 lorem ipsum</p><p>line 3 lorem ipsum</p><p>line 4 lorem ipsum</p>",
+        "    <p>line 5 lorem ipsum</p><p>line 6 lorem ipsum</p><p>line 7 lorem ipsum</p><p>line 8 lorem ipsum</p>",
+        "    <p>line 9 lorem ipsum</p><p>line 10 lorem ipsum</p><p>line 11 lorem ipsum</p><p>line 12 lorem ipsum</p>",
+        "    <p>line 13 lorem ipsum</p><p>line 14 lorem ipsum</p><p>line 15 lorem ipsum</p><p>line 16 lorem ipsum</p>",
+        "    <p>line 17 lorem ipsum</p><p>line 18 lorem ipsum</p><p>line 19 lorem ipsum</p><p>line 20 lorem ipsum</p>",
+        "    <p>line 21 lorem ipsum</p><p>line 22 lorem ipsum</p><p>line 23 lorem ipsum</p><p>line 24 lorem ipsum</p>",
+        "    <p>line 25 lorem ipsum</p><p>line 26 lorem ipsum</p><p>line 27 lorem ipsum</p><p>line 28 lorem ipsum</p>",
+        "    <p>line 29 lorem ipsum</p><p>line 30 lorem ipsum</p><p>line 31 lorem ipsum</p><p>line 32 lorem ipsum</p>",
+        "    <p>line 33 lorem ipsum</p><p>line 34 lorem ipsum</p><p>line 35 lorem ipsum</p><p>line 36 lorem ipsum</p>",
+        "    <p>line 37 lorem ipsum</p><p>line 38 lorem ipsum</p><p>line 39 lorem ipsum</p><p>line 40 lorem ipsum</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 300px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        "p { margin: 0; height: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "double_click",
+      "selector": "#ta"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 2,
+      "exact_dom_regens": 0,
+      "min_relayouts": 1
+    }
+  ]
+}

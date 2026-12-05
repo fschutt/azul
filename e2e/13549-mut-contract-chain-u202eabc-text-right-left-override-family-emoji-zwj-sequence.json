@@ -1,0 +1,118 @@
+{
+  "_source_hash": "52e3c6641753bec1",
+  "_source": "[mut/contract/chain] mount a contenteditable div#ed holding \"\\u202Eabc👨‍👩‍👧‍👦\" with CSS .big { font-size: 24px }, wait_frame, then in ONE step each without a frame in between: set_css_property {\"node_id\": \"#ed\", \"property\": \"width: 180px\"}, move_cursor {\"node_id\": \"#ed\", \"cursor\": 3}, focus_node #ed; then wait_frame; HOSTILE VALUE: the text `\"hello world\"` is replaced by \"\\u202Eabc👨‍👩‍👧‍👦\" (a right-to-left override, then a family emoji ZWJ sequence); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on #ed answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "hostile_rtl_emoji_text_chain_survives_contenteditable_52e3c664",
+  "description": "Mount a contenteditable div#ed holding a right-to-left override plus a family emoji ZWJ sequence, then set width, move the cursor and focus in separate steps with no frame between, and assert the window still renders, answers sane rects, settles, keeps manager invariants and takes input.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" class=\"big\" contenteditable=\"true\">‮abc👨‍👩‍👧‍👦</div>"
+      ],
+      "css": [
+        ".big { font-size: 24px; font-family: \"Azul Mock Mono\"; }",
+        "#ed { background: white; height: 60px; }"
+      ],
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_css_property",
+      "node_id": "#ed",
+      "property": "width: 180px",
+      "may_refuse": true
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 3,
+      "may_refuse": true
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

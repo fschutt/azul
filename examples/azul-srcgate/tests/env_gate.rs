@@ -35,18 +35,13 @@
 //! so two clusters never edit the same lines: `W0` css, core and webrender; `W1` solver3 and text3;
 //! `W2` window, render and widgets; `W3` e2e, telemetry and services; `W4` the dll's app start and
 //! shells; `W5` the dll's Linux shell and extras; `W6` the tools (doc, the web-lift transpiler);
-//! `W7` the facades and process-level proofs that stay. To read what a file holds today:
-//!
-//! ```text
-//! cargo test -p azul-srcgate --test env_gate -- --ignored --nocapture print_reads
-//! ```
+//! `W7` the facades and process-level proofs that stay. A failing gate names every read no
+//! allowance takes (`file:line`) and every file whose count is not the code's, which is what the
+//! lists are written from.
 //!
 //! CI runs the whole package (`cargo test -p azul-srcgate --no-fail-fast`, see `ci_gate.rs`).
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use azul_srcgate::{
     files, hits, locate, self_test, strings, workspace, Allow, Budget, Hit, Located, Orphans, Root,
@@ -912,63 +907,6 @@ fn every_allowance_names_its_reason() {
             "{}: the file is gone, delete the allowance",
             a.file
         );
-    }
-}
-
-/// The cluster of the ledger that owns a file.
-fn cluster_of(rel: &str) -> &'static str {
-    let starts = |p: &str| rel.starts_with(p);
-    if starts("css/src/") || starts("core/src/") || starts("webrender/") {
-        "W0"
-    } else if starts("layout/src/solver3/")
-        || starts("layout/src/text3/")
-        || rel == "layout/src/glyph_cache.rs"
-        || rel == "layout/src/lib.rs"
-    {
-        "W1"
-    } else if starts("layout/src/e2e/")
-        || starts("layout/src/telemetry/")
-        || starts("layout/src/dialogs/")
-        || [
-            "request.rs",
-            "probe.rs",
-            "updater.rs",
-            "icon_remap.rs",
-            "tray_icon.rs",
-            "dom_lint.rs",
-            "file.rs",
-        ]
-        .iter()
-        .any(|f| rel == format!("layout/src/{f}"))
-        || rel == "layout/src/desktop/file_picker.rs"
-    {
-        "W3"
-    } else if starts("layout/src/") {
-        "W2"
-    } else if starts("dll/src/web/") || starts("doc/src/") {
-        "W6"
-    } else if starts("dll/src/desktop/shell2/linux/") || starts("dll/src/desktop/extra/") {
-        "W5"
-    } else {
-        "W4"
-    }
-}
-
-/// Prints every site as an allowance line, by cluster: `cargo test -p azul-srcgate --test
-/// env_gate -- --ignored --nocapture print_reads`, to write the lists above.
-#[test]
-#[ignore = "ENV-1: prints the reads; the lists above are written from it"]
-fn print_reads() {
-    let read = files(&workspace(), ROOTS, Orphans::Ignore).unwrap_or_else(|w| panic!("{w:#?}"));
-    let mut found = hits(&read, &rules());
-    found.retain(|h| !(h.rule == NAME && is_settings_file(&h.rel)));
-    let mut per: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
-    for h in &found {
-        *per.entry((cluster_of(&h.rel), h.rel.as_str(), h.rule.as_str()))
-            .or_default() += 1;
-    }
-    for ((cluster, file, rule), n) in per {
-        println!("ALLOW {cluster} {file} {rule} {n}");
     }
 }
 

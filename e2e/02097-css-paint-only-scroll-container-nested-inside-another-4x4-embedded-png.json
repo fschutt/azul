@@ -1,0 +1,78 @@
+{
+  "_source_hash": "fa73866fd751de8e",
+  "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "nested_scroll_bg_image_damage_pixel_identity_fa73866f",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, set the inner one's background-image from none to an embedded PNG via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"o\">O1</div><div class=\"o\">O2</div><div class=\"o\">O3</div><div class=\"o\">O4</div><div class=\"o\">O5</div>",
+        "<div class=\"o\">O6</div><div class=\"o\">O7</div><div class=\"o\">O8</div><div class=\"o\">O9</div><div class=\"o\">O10</div>",
+        "<div class=\"o\">O11</div><div class=\"o\">O12</div><div class=\"o\">O13</div><div class=\"o\">O14</div><div class=\"o\">O15</div>",
+        "<div class=\"o\">O16</div><div class=\"o\">O17</div><div class=\"o\">O18</div><div class=\"o\">O19</div><div class=\"o\">O20</div>",
+        "<div id=\"inner\">",
+        "<div class=\"i\">I1</div><div class=\"i\">I2</div><div class=\"i\">I3</div><div class=\"i\">I4</div><div class=\"i\">I5</div>",
+        "<div class=\"i\">I6</div><div class=\"i\">I7</div><div class=\"i\">I8</div><div class=\"i\">I9</div><div class=\"i\">I10</div>",
+        "<div class=\"i\">I11</div><div class=\"i\">I12</div><div class=\"i\">I13</div><div class=\"i\">I14</div><div class=\"i\">I15</div>",
+        "<div class=\"i\">I16</div><div class=\"i\">I17</div><div class=\"i\">I18</div><div class=\"i\">I19</div><div class=\"i\">I20</div>",
+        "<div class=\"i\">I21</div><div class=\"i\">I22</div><div class=\"i\">I23</div><div class=\"i\">I24</div><div class=\"i\">I25</div>",
+        "<div class=\"i\">I26</div><div class=\"i\">I27</div><div class=\"i\">I28</div><div class=\"i\">I29</div><div class=\"i\">I30</div>",
+        "<div class=\"i\">I31</div><div class=\"i\">I32</div><div class=\"i\">I33</div><div class=\"i\">I34</div><div class=\"i\">I35</div>",
+        "<div class=\"i\">I36</div><div class=\"i\">I37</div><div class=\"i\">I38</div><div class=\"i\">I39</div><div class=\"i\">I40</div>",
+        "</div>",
+        "<div class=\"o\">O21</div><div class=\"o\">O22</div><div class=\"o\">O23</div><div class=\"o\">O24</div><div class=\"o\">O25</div>",
+        "<div class=\"o\">O26</div><div class=\"o\">O27</div><div class=\"o\">O28</div><div class=\"o\">O29</div><div class=\"o\">O30</div>",
+        "<div class=\"o\">O31</div><div class=\"o\">O32</div><div class=\"o\">O33</div><div class=\"o\">O34</div><div class=\"o\">O35</div>",
+        "<div class=\"o\">O36</div><div class=\"o\">O37</div><div class=\"o\">O38</div><div class=\"o\">O39</div><div class=\"o\">O40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#outer { width: 300px; height: 280px; overflow: auto; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".o { height: 20px; flex-shrink: 0; }",
+        ".i { height: 20px; flex-shrink: 0; }",
+        "#inner { width: 200px; height: 150px; overflow: auto; background-color: #ffffff; background-image: none; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "background-image",
+      "value": "url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

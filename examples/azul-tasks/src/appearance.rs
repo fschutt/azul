@@ -90,7 +90,7 @@ mod tests {
             ..Args::default()
         };
         assert_eq!(effective(&system, &saved), (Theme::Flora, ModePref::System));
-        // A first run: every Az app starts in flora, following the system.
+        // A first run: the kit's default theme, following the system.
         assert_eq!(
             effective(&Args::default(), &AppSettings::default()),
             (Theme::Flora, ModePref::System)

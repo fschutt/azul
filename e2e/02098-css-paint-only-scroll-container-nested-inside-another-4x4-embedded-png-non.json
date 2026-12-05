@@ -1,0 +1,179 @@
+{
+  "_source_hash": "1ed5b98a37412206",
+  "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage immediately afterwards — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "background_image_set_damage_then_idle_nested_scrollers_1ed5b98a",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner one's background-image from none to a 4x4 image via set_node_css_override, assert the change produces damage and changed pixels first, then that the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"irow\">I 1</div>",
+        "<div class=\"irow\">I 2</div>",
+        "<div class=\"irow\">I 3</div>",
+        "<div class=\"irow\">I 4</div>",
+        "<div class=\"irow\">I 5</div>",
+        "<div class=\"irow\">I 6</div>",
+        "<div class=\"irow\">I 7</div>",
+        "<div class=\"irow\">I 8</div>",
+        "<div class=\"irow\">I 9</div>",
+        "<div class=\"irow\">I 10</div>",
+        "<div class=\"irow\">I 11</div>",
+        "<div class=\"irow\">I 12</div>",
+        "<div class=\"irow\">I 13</div>",
+        "<div class=\"irow\">I 14</div>",
+        "<div class=\"irow\">I 15</div>",
+        "<div class=\"irow\">I 16</div>",
+        "<div class=\"irow\">I 17</div>",
+        "<div class=\"irow\">I 18</div>",
+        "<div class=\"irow\">I 19</div>",
+        "<div class=\"irow\">I 20</div>",
+        "<div class=\"irow\">I 21</div>",
+        "<div class=\"irow\">I 22</div>",
+        "<div class=\"irow\">I 23</div>",
+        "<div class=\"irow\">I 24</div>",
+        "<div class=\"irow\">I 25</div>",
+        "<div class=\"irow\">I 26</div>",
+        "<div class=\"irow\">I 27</div>",
+        "<div class=\"irow\">I 28</div>",
+        "<div class=\"irow\">I 29</div>",
+        "<div class=\"irow\">I 30</div>",
+        "<div class=\"irow\">I 31</div>",
+        "<div class=\"irow\">I 32</div>",
+        "<div class=\"irow\">I 33</div>",
+        "<div class=\"irow\">I 34</div>",
+        "<div class=\"irow\">I 35</div>",
+        "<div class=\"irow\">I 36</div>",
+        "<div class=\"irow\">I 37</div>",
+        "<div class=\"irow\">I 38</div>",
+        "<div class=\"irow\">I 39</div>",
+        "<div class=\"irow\">I 40</div>",
+        "</div>",
+        "<div class=\"orow\">O 1</div>",
+        "<div class=\"orow\">O 2</div>",
+        "<div class=\"orow\">O 3</div>",
+        "<div class=\"orow\">O 4</div>",
+        "<div class=\"orow\">O 5</div>",
+        "<div class=\"orow\">O 6</div>",
+        "<div class=\"orow\">O 7</div>",
+        "<div class=\"orow\">O 8</div>",
+        "<div class=\"orow\">O 9</div>",
+        "<div class=\"orow\">O 10</div>",
+        "<div class=\"orow\">O 11</div>",
+        "<div class=\"orow\">O 12</div>",
+        "<div class=\"orow\">O 13</div>",
+        "<div class=\"orow\">O 14</div>",
+        "<div class=\"orow\">O 15</div>",
+        "<div class=\"orow\">O 16</div>",
+        "<div class=\"orow\">O 17</div>",
+        "<div class=\"orow\">O 18</div>",
+        "<div class=\"orow\">O 19</div>",
+        "<div class=\"orow\">O 20</div>",
+        "<div class=\"orow\">O 21</div>",
+        "<div class=\"orow\">O 22</div>",
+        "<div class=\"orow\">O 23</div>",
+        "<div class=\"orow\">O 24</div>",
+        "<div class=\"orow\">O 25</div>",
+        "<div class=\"orow\">O 26</div>",
+        "<div class=\"orow\">O 27</div>",
+        "<div class=\"orow\">O 28</div>",
+        "<div class=\"orow\">O 29</div>",
+        "<div class=\"orow\">O 30</div>",
+        "<div class=\"orow\">O 31</div>",
+        "<div class=\"orow\">O 32</div>",
+        "<div class=\"orow\">O 33</div>",
+        "<div class=\"orow\">O 34</div>",
+        "<div class=\"orow\">O 35</div>",
+        "<div class=\"orow\">O 36</div>",
+        "<div class=\"orow\">O 37</div>",
+        "<div class=\"orow\">O 38</div>",
+        "<div class=\"orow\">O 39</div>",
+        "<div class=\"orow\">O 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 300px; height: 250px; overflow: auto; background-color: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 200px; height: 120px; overflow: auto; background-color: #ffffff; background-image: none; }",
+        "#inner .irow { height: 20px; flex-shrink: 0; }",
+        ".orow { height: 20px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tex4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "background-image",
+      "value": "url(\"tex4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

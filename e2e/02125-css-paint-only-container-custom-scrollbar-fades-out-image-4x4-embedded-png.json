@@ -1,0 +1,124 @@
+{
+  "_source_hash": "112c10d6916675b5",
+  "_source": "[css/paint-only] mount a container of 40 rows with a custom scrollbar that fades out and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_set_damage_pixel_identical_scroll_fade_40_rows_112c10d6",
+  "description": "Mount a 40-row container with a fading custom scrollbar, change its background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\">r1</div><div class=\"row\">r2</div><div class=\"row\">r3</div><div class=\"row\">r4</div>",
+        "    <div class=\"row\">r5</div><div class=\"row\">r6</div><div class=\"row\">r7</div><div class=\"row\">r8</div>",
+        "    <div class=\"row\">r9</div><div class=\"row\">r10</div><div class=\"row\">r11</div><div class=\"row\">r12</div>",
+        "    <div class=\"row\">r13</div><div class=\"row\">r14</div><div class=\"row\">r15</div><div class=\"row\">r16</div>",
+        "    <div class=\"row\">r17</div><div class=\"row\">r18</div><div class=\"row\">r19</div><div class=\"row\">r20</div>",
+        "    <div class=\"row\">r21</div><div class=\"row\">r22</div><div class=\"row\">r23</div><div class=\"row\">r24</div>",
+        "    <div class=\"row\">r25</div><div class=\"row\">r26</div><div class=\"row\">r27</div><div class=\"row\">r28</div>",
+        "    <div class=\"row\">r29</div><div class=\"row\">r30</div><div class=\"row\">r31</div><div class=\"row\">r32</div>",
+        "    <div class=\"row\">r33</div><div class=\"row\">r34</div><div class=\"row\">r35</div><div class=\"row\">r36</div>",
+        "    <div class=\"row\">r37</div><div class=\"row\">r38</div><div class=\"row\">r39</div><div class=\"row\">r40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background-color: white; background-image: none; -azul-scrollbar-fade-delay: 300ms; -azul-scrollbar-fade-duration: 200ms; scrollbar-width: thin; scrollbar-color: #333333 #eeeeee; }",
+        ".row { height: 20px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tex4",
+      "width": 4,
+      "height": 4,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "background-image",
+      "value": "url(\"tex4\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

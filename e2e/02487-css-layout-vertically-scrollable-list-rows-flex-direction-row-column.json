@@ -1,0 +1,115 @@
+{
+  "_source_hash": "df4ed6ca6e29f17f",
+  "_source": "[css/layout] mount a vertically scrollable list of 40 rows and change its flex-direction from row to column via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_direction_row_to_column_damage_then_idle_scroll_list_df4ed6ca",
+  "description": "Mount a scrollable 40-row flex list, switch flex-direction from row to column with set_node_css_override, assert the change produces damage and changed pixels first, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row a\" id=\"r0\"></div>",
+        "<div class=\"row b\" id=\"r1\"></div>",
+        "<div class=\"row a\" id=\"r2\"></div>",
+        "<div class=\"row b\" id=\"r3\"></div>",
+        "<div class=\"row a\" id=\"r4\"></div>",
+        "<div class=\"row b\" id=\"r5\"></div>",
+        "<div class=\"row a\" id=\"r6\"></div>",
+        "<div class=\"row b\" id=\"r7\"></div>",
+        "<div class=\"row a\" id=\"r8\"></div>",
+        "<div class=\"row b\" id=\"r9\"></div>",
+        "<div class=\"row a\" id=\"r10\"></div>",
+        "<div class=\"row b\" id=\"r11\"></div>",
+        "<div class=\"row a\" id=\"r12\"></div>",
+        "<div class=\"row b\" id=\"r13\"></div>",
+        "<div class=\"row a\" id=\"r14\"></div>",
+        "<div class=\"row b\" id=\"r15\"></div>",
+        "<div class=\"row a\" id=\"r16\"></div>",
+        "<div class=\"row b\" id=\"r17\"></div>",
+        "<div class=\"row a\" id=\"r18\"></div>",
+        "<div class=\"row b\" id=\"r19\"></div>",
+        "<div class=\"row a\" id=\"r20\"></div>",
+        "<div class=\"row b\" id=\"r21\"></div>",
+        "<div class=\"row a\" id=\"r22\"></div>",
+        "<div class=\"row b\" id=\"r23\"></div>",
+        "<div class=\"row a\" id=\"r24\"></div>",
+        "<div class=\"row b\" id=\"r25\"></div>",
+        "<div class=\"row a\" id=\"r26\"></div>",
+        "<div class=\"row b\" id=\"r27\"></div>",
+        "<div class=\"row a\" id=\"r28\"></div>",
+        "<div class=\"row b\" id=\"r29\"></div>",
+        "<div class=\"row a\" id=\"r30\"></div>",
+        "<div class=\"row b\" id=\"r31\"></div>",
+        "<div class=\"row a\" id=\"r32\"></div>",
+        "<div class=\"row b\" id=\"r33\"></div>",
+        "<div class=\"row a\" id=\"r34\"></div>",
+        "<div class=\"row b\" id=\"r35\"></div>",
+        "<div class=\"row a\" id=\"r36\"></div>",
+        "<div class=\"row b\" id=\"r37\"></div>",
+        "<div class=\"row a\" id=\"r38\"></div>",
+        "<div class=\"row b\" id=\"r39\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { display: flex; flex-direction: row; width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { width: 100px; height: 20px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "_source_hash": "0bf57abbe8d512b9",
+  "_source": "[css/none] mount a tree view with expandable nodes and change its cursor from default to pointer via set_node_css_override, assert nothing is repainted at all and the damage stays kind \"none\", then change the node's background-color in the same timeline as a POSITIVE CONTROL and assert THAT does produce damage (so the none above is a real result and not a dead engine)",
+  "name": "cursor_override_no_damage_tree_view_0bf57abb",
+  "description": "Mount a tree view with expandable nodes, change a node's cursor from default to pointer via set_node_css_override and assert the damage stays none, then change its background-color as a positive control and assert that does produce damage and changed pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\">Root",
+        "    <div class=\"node child\" id=\"n2\">Child A</div>",
+        "    <div class=\"node child\" id=\"n3\">Child B",
+        "      <div class=\"node leaf\" id=\"n4\">Leaf</div>",
+        "    </div>",
+        "  </div>",
+        "  <div class=\"node\" id=\"n5\">Second root</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#tree { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { width: 200px; height: 40px; background: lightgray; cursor: default; color: black; }",
+        ".child { margin-left: 20px; width: 160px; background: lightgray; }",
+        ".leaf { margin-left: 20px; width: 140px; background: lightgray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

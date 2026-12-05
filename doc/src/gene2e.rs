@@ -192,6 +192,8 @@ pub struct GenE2eOptions {
     /// send nothing.
     pub show_prompt: bool,
     pub redo: bool,
+    /// Send the lines parked after [`MAX_FAILED_ATTEMPTS`] failures again.
+    pub retry_failed: bool,
     pub limit: Option<usize>,
     pub filter: Option<String>,
     /// Delete artifacts whose source line no longer exists in the corpus.
@@ -249,6 +251,7 @@ impl GenE2eOptions {
             dry_run: false,
             show_prompt: false,
             redo: false,
+            retry_failed: false,
             limit: None,
             filter: None,
             prune: false,
@@ -288,6 +291,7 @@ impl GenE2eOptions {
                     opts.dry_run = true;
                 }
                 "--redo" => opts.redo = true,
+                "--retry-failed" => opts.retry_failed = true,
                 "--prune" => opts.prune = true,
                 "--review-batch" => {
                     opts.review_batch = Some(next(args, &mut i, "--review-batch")?.parse()?);
@@ -1529,16 +1533,18 @@ Concretely:
   A cycle of SEVERAL steps repeated more than 20 times (mount then unmount, click then type):
   write it at most 5 times, sample at the first and the last, and add the top-level key
   "pending": "needs <N> iterations: <the count the line asked for> are not unrolled".
-  Likewise a line about `CallbackInfo::<method>` called INSIDE a callback: no op
-  attaches a callback or runs code inside one, so write the closest observable timeline (the
-  click that fires the callback, then the assertions) with a "pending": "no op calls
-  CallbackInfo::<method> from a callback". Never invent an op for it.
-- `"which": "present"` is for a control or a bound on boxes that are only MOVED by a blit. A
-  change that repaints pixels in place (padding, border, overflow, clip, background, size of the
-  painted box itself) is checked on PAINT damage: leave `which` out, and use
+  A line about `CallbackInfo::<method>` called from a callback ("from a click callback"): the
+  `<method>` op (callback API section) runs that method on a real `CallbackInfo`, exactly as a
+  callback would, so call it at the point the line names. "pending" only when the method has
+  no op: "pending": "no op calls CallbackInfo::<method>". Never invent an op for it.
+- `assert_damage_sound` and `assert_damage_covers_changes` judge a change by the PRESENT damage
+  (what reached the screen) unless `"which": "paint"` asks for the re-rasterised rects: a box a
+  neighbour only MOVES is moved by a blit, its pixels are right and they are in no re-rasterised
+  rect. Leave `which` out, and use
   `assert_damage_sound {{"vs": …, "forbid_full": true, "pixel_identity": true}}` when the line
-  says the damage covers every changed pixel or that nothing is left stale. `present` there
-  hides an under-paint.
+  says the damage covers every changed pixel or that no pixel is left stale: `pixel_identity`
+  is what catches a pixel a blit carried wrong. A control or a bound that reads the damage
+  (`assert_changed`, `assert_damage`) is on PAINT damage unless it says `"which": "present"`.
 - Add only the assertions the line names. An `assert_exists`, an extra `assert_idle_stable`
   or a bound the line did not state (`exact_dom_regens` next to `max_dom_regens`) is a step
   the line did not ask for.
@@ -1628,7 +1634,9 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
    A HOSTILE VALUE MAY BE REFUSED. When the line hands an op a boundary or junk value
    ("[edge/...]" lines), put `"may_refuse": true` on THAT step: an error answer then
    passes it and reads back as `{{"refused": "<error>"}}`. A panic still fails. Never
-   put it on any other step, and still assert everything after it the line asks for.
+   put it on any other step, and never on an `assert_*` step, even where the line says
+   "every later step": there it means the later ops. Still assert everything after it the
+   line asks for.
    JSON has no NaN or infinity, so write them as the strings `"NaN"`, `"inf"` and `"-inf"`
    wherever an op takes a number; an answer writes them the same way. Check a value
    that must stay finite with `{{"type": "finite"}}`.
@@ -1785,8 +1793,9 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
      frame reports zero paint damage" is therefore {{"op":"assert_damage","kind":"none","frame":"last"}};
      a plain `assert_damage none` after an input that legitimately repainted once (a :hover
      restyle, a scrollbar that appeared) fails on the repaint that was supposed to happen.
-   - `which` is exactly "paint" (default: the rects re-rasterised) or "present" (what changed
-     on screen) and `frame` is exactly "accumulated" (default) or "last"; any other value is
+   - `which` is exactly "paint" (the rects re-rasterised; the default of every damage assertion
+     but `assert_damage_sound` and `assert_damage_covers_changes`) or "present" (what changed
+     on screen; the default of those two) and `frame` is exactly "accumulated" (default) or "last"; any other value is
      refused, and "last" is a value of `frame`, never of `which`. A box displaced by a
      neighbour's size change is moved by a blit: it appears in PRESENT damage and not in PAINT
      damage, so for that case use "which":"present" on `assert_damage_covers_changes`, on
@@ -2514,14 +2523,24 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
         // A step that names a node needs a document that exists (G5), and an id
         // that is the element it means (G4). An assertion only READS, and `assert_not_exists`
         // before a mount is a question, not an address.
-        if !op.starts_with("assert_") && NODE_KEYS.iter().any(|k| given(s, k)) {
+        // A step marked `may_refuse` may address a node before a pending mount has landed on
+        // purpose (an edit racing a document swap): "Node N not found" is then a right answer.
+        let hostile = s.get("may_refuse").and_then(serde_json::Value::as_bool) == Some(true);
+        if !op.starts_with("assert_")
+            && NODE_KEYS.iter().any(|k| given(s, k))
+            && !(hostile && dom.pending.is_some())
+        {
             let nodes = dom.addressable(i, op)?;
             let selector_form = schema.known_op(op).is_some_and(|d| {
                 d.params
                     .iter()
                     .any(|(p, _)| p == "selector" || p == "parent_selector")
             });
-            check_node_ids(i, op, s, nodes, selector_form)?;
+            // A step marked `may_refuse` hands the op a hostile node on purpose (a text node, a
+            // deleted one, an id past the end): that is the input under test, not a miscount.
+            if !hostile {
+                check_node_ids(i, op, s, nodes, selector_form)?;
+            }
         }
         dom.apply(i, op, s);
         if FRAME_STEPS.contains(&op) {
@@ -2898,17 +2917,60 @@ fn is_generated_artifact(path: &std::path::Path) -> bool {
         && rest != ".json"
 }
 
-fn slug(tag: &str, desc: &str) -> String {
-    let base = format!("{tag} {desc}");
-    let mut s = String::new();
-    for c in base.chars() {
-        if c.is_ascii_alphanumeric() {
-            s.extend(c.to_lowercase());
-        } else if !s.ends_with('-') {
-            s.push('-');
+/// The words of a line worth a file name: the lowercase words of three or more
+/// characters, `snake_case` names kept whole.
+fn name_words(desc: &str) -> Vec<String> {
+    const FILLER: &[&str] = &[
+        "the", "and", "are", "its", "had", "has", "was", "were", "both", "unless", "then", "with",
+        "from", "that", "this", "into", "before", "after", "two", "each", "every", "one", "all",
+        "for", "not", "any", "but", "than", "when", "while", "still", "only", "must", "may",
+        "assert", "asserts", "call", "calls", "mount", "step", "steps", "earlier", "later",
+    ];
+    desc.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|w| w.trim_matches('_').to_ascii_lowercase())
+        .filter(|w| w.len() >= 3 && !FILLER.contains(&w.as_str()))
+        .collect()
+}
+
+/// A line's file name after its tag: the words that make it differ from the other lines of its
+/// tag. The lines of one family share a long opening ("mount a single grey button with a :hover
+/// rule and change its ..."), so the first characters name the family, not the line. Instead the
+/// words rarest within the tag (`df`: in how many of its lines each word occurs) are kept, in
+/// the line's own order, up to about 60 characters (`lines`: how many lines the tag has).
+fn slug(tag: &str, desc: &str, df: &BTreeMap<String, usize>, lines: usize) -> String {
+    const ROOM: usize = 60;
+    let words = name_words(desc);
+    let mut seen = BTreeSet::new();
+    let mut ranked: Vec<(usize, usize, &str)> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| seen.insert(w.as_str()))
+        .map(|(pos, w)| (df.get(w).copied().unwrap_or(0), pos, w.as_str()))
+        // a word every line of the family has says nothing about this one
+        .filter(|&(n, _, _)| lines < 2 || n < lines)
+        .collect();
+    ranked.sort();
+    let mut keep: Vec<(usize, &str)> = Vec::new();
+    let mut len = 0;
+    for (_, pos, w) in ranked {
+        if len + w.len() + 1 > ROOM {
+            continue;
         }
-        if s.len() >= 60 {
-            break;
+        len += w.len() + 1;
+        keep.push((pos, w));
+    }
+    keep.sort();
+    let mut s = String::new();
+    for part in std::iter::once(tag).chain(keep.iter().map(|(_, w)| *w)) {
+        for c in part.chars() {
+            if c.is_ascii_alphanumeric() {
+                s.push(c.to_ascii_lowercase());
+            } else if !s.ends_with('-') {
+                s.push('-');
+            }
+        }
+        if !s.ends_with('-') {
+            s.push('-');
         }
     }
     s.trim_matches('-').to_string()
@@ -2917,6 +2979,20 @@ fn slug(tag: &str, desc: &str) -> String {
 /// Corpus text -> work items. Blank / `#` lines are skipped. PURE (given the
 /// out-dir), so the id + filename scheme is unit-testable.
 pub fn parse_corpus(corpus: &str, out_dir: &Path) -> Vec<Work> {
+    // For the file names: in how many lines of each tag every word occurs.
+    let mut df: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut lines_of: BTreeMap<String, usize> = BTreeMap::new();
+    for line in corpus.lines().map(str::trim) {
+        let Some((tag, desc)) = line.strip_prefix('[').and_then(|r| r.split_once(']')) else {
+            continue;
+        };
+        *lines_of.entry(tag.to_string()).or_default() += 1;
+        let counts = df.entry(tag.to_string()).or_default();
+        for w in name_words(desc).into_iter().collect::<BTreeSet<_>>() {
+            *counts.entry(w).or_default() += 1;
+        }
+    }
+    let none = BTreeMap::new();
     let mut work = Vec::new();
     for (i, raw) in corpus.lines().enumerate() {
         let line = raw.trim();
@@ -2933,7 +3009,16 @@ pub fn parse_corpus(corpus: &str, out_dir: &Path) -> Vec<Work> {
         work.push(Work {
             index,
             hash: line_hash(line),
-            out: out_dir.join(format!("{:05}-{}.json", index, slug(&tag, desc))),
+            out: out_dir.join(format!(
+                "{:05}-{}.json",
+                index,
+                slug(
+                    &tag,
+                    desc,
+                    df.get(&tag).unwrap_or(&none),
+                    lines_of.get(&tag).copied().unwrap_or(0)
+                )
+            )),
             tag,
             line: line.to_string(),
         });
@@ -2957,6 +3042,13 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         bail!("gen-e2e: empty work list ({})", txt.display());
     }
     let corpus_hashes: BTreeSet<String> = all.iter().map(|w| w.hash.clone()).collect();
+    // A line the model failed on MAX_FAILED_ATTEMPTS times is parked: every
+    // further try costs a call and most likely fails the same way, so it waits
+    // for a fixed prompt or gate and `--retry-failed`.
+    fs::create_dir_all(&out_dir)?;
+    let failed_file = out_dir.join(FAILED_FILE);
+    let parked = parked_hashes(&fs::read_to_string(&failed_file).unwrap_or_default());
+    let mut parked_now = 0usize;
     let work: Vec<Work> = all
         .iter()
         .filter(|w| {
@@ -2964,8 +3056,20 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
                 .as_ref()
                 .is_none_or(|f| w.tag.contains(f.as_str()))
         })
+        .filter(|w| {
+            let park = !opts.retry_failed && !opts.redo && parked.contains(&w.hash);
+            parked_now += usize::from(park);
+            !park
+        })
         .cloned()
         .collect();
+    if parked_now > 0 {
+        println!(
+            "[gen-e2e] parked: {parked_now} lines failed {MAX_FAILED_ATTEMPTS} times and are not \
+             sent (listed in {}; --retry-failed sends them again)",
+            failed_file.display()
+        );
+    }
     if work.is_empty() {
         bail!(
             "gen-e2e: --filter {:?} matched no corpus line",
@@ -3207,6 +3311,12 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     let corpus_name = txt.display().to_string();
     let tracker = ApiCostTracker::default();
     let halt = std::sync::OnceLock::new();
+    let failed_out = Mutex::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&failed_file)?,
+    );
     let g = Generator {
         project_root,
         opts,
@@ -3218,6 +3328,7 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         corpus: &corpus_name,
         out_dir: &out_dir,
         halt: &halt,
+        failed_out: &failed_out,
     };
 
     let done_out = Mutex::new(
@@ -3311,6 +3422,10 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
                 }
                 return Some(HALTED.to_string());
             }
+            if let Ok(mut f) = g.failed_out.lock() {
+                let first = msg.lines().next().unwrap_or_default();
+                let _ = writeln!(f, "{}\t{:05}\t{first}", w.hash, w.index);
+            }
             println!(
                 "[fail] {:05} [{}] — {e:#}  (not marked done)",
                 w.index, w.tag
@@ -3318,6 +3433,30 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
             Some(format!("{e:#}"))
         }
     }
+}
+
+/// The file in the out-dir that lists every rejected attempt, one
+/// `<hash>\t<line>\t<first line of the error>` per failure.
+const FAILED_FILE: &str = ".failed-gen-e2e";
+
+/// After this many rejected attempts a line is parked: not sent again until
+/// `--retry-failed`.
+const MAX_FAILED_ATTEMPTS: usize = 3;
+
+/// The hashes listed at least [`MAX_FAILED_ATTEMPTS`] times in a
+/// [`FAILED_FILE`]'s text.
+fn parked_hashes(failed: &str) -> BTreeSet<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for hash in failed.lines().filter_map(|l| l.split('\t').next()) {
+        if !hash.is_empty() {
+            *counts.entry(hash).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|&(_, n)| n >= MAX_FAILED_ATTEMPTS)
+        .map(|(h, _)| h.to_string())
+        .collect()
 }
 
 /// The outcome of a line that was never sent because the run had stopped.
@@ -4158,6 +4297,8 @@ struct Generator<'a> {
     /// up, spend limit hit, key rejected): every later line is left for the
     /// next run instead of being sent.
     halt: &'a std::sync::OnceLock<String>,
+    /// Where each rejected line is appended (see [`parked_hashes`]).
+    failed_out: &'a Mutex<fs::File>,
 }
 
 /// Give every entry the result of ITS OWN test.
@@ -5627,6 +5768,29 @@ mod tests {
     /// `add_timer` a text node: an id of the wrong kind is refused with the
     /// right one named.
     #[test]
+    fn a_line_is_parked_after_three_failures() {
+        let failed = "aa\t00001\tx\nbb\t00002\ty\naa\t00001\tx\naa\t00001\tz\nbb\t00002\ty\n";
+        let parked = parked_hashes(failed);
+        assert!(parked.contains("aa"));
+        assert!(!parked.contains("bb"), "two failures are not enough");
+    }
+
+    #[test]
+    fn a_file_is_named_after_what_sets_its_line_apart_from_its_family() {
+        let corpus = "[css/none] mount a single grey button with a hover rule and change its cursor from default to pointer\n\
+                      [css/none] mount a single grey button with a hover rule and change its visibility from visible to hidden\n";
+        let w = parse_corpus(corpus, Path::new("/out"));
+        let names: Vec<String> = w
+            .iter()
+            .map(|w| w.out.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names[0].starts_with("00001-css-none-"), "{names:?}");
+        assert!(names[0].contains("cursor") && names[0].contains("pointer"), "{names:?}");
+        assert!(names[1].contains("visibility") && names[1].contains("hidden"), "{names:?}");
+        assert!(!names[0].contains("grey"), "the words every line shares say nothing: {names:?}");
+    }
+
+    #[test]
     fn the_gate_knows_which_kind_of_node_an_op_takes() {
         let s = parse_schema(&root()).unwrap();
         // html0 body1 #p2 "hi"3 #pic4
@@ -5648,6 +5812,28 @@ mod tests {
             &on(r#"{"op":"set_node_text","node_id":1,"text":"bye"}"#),
             "is `<body>`",
         );
+        // the same hostile node is the point of a `may_refuse` step: the engine must take it
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":1,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":99,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
+        // the same hostile node is the point of a `may_refuse` step: the engine must take it
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":1,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
+        validate(
+            &s,
+            &on(r#"{"op":"set_node_text","node_id":99,"text":"bye","may_refuse":true}"#),
+        )
+        .unwrap();
         validate(
             &s,
             &on(r##"{"op":"set_node_text","selector":"#p","text":"bye"}"##),
@@ -5781,6 +5967,9 @@ mod tests {
             &scenario_of(&[mount, wait_frame, mount, css, exists]),
             "step 2",
         );
+        // unless the step races the swap on purpose and may be refused for it
+        let racing = r##"{"op":"set_node_css_override","selector":"#a","property":"width","value":"1px","may_refuse":true}"##;
+        validate(&s, &scenario_of(&[mount, wait_frame, mount, racing, wait_frame, exists])).unwrap();
         // an unmount leaves no document
         refused(
             &s,

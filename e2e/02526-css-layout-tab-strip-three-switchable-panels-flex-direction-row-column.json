@@ -1,0 +1,97 @@
+{
+  "_source_hash": "22eaf0fb868f6f9b",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its flex-direction from row to column via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "flex_direction_override_damage_then_settles_tab_strip_22eaf0fb",
+  "description": "Mount a tab strip with three switchable panels, change its flex-direction from row to column via set_node_css_override, assert the change produces non-empty damage and the window then settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"t1\"></div>",
+        "    <div class=\"tab\" id=\"t2\"></div>",
+        "    <div class=\"tab\" id=\"t3\"></div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\"></div>",
+        "    <div class=\"panel hidden\" id=\"p2\"></div>",
+        "    <div class=\"panel hidden\" id=\"p3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        "#t1 { width: 60px; height: 30px; background: red; }",
+        "#t2 { width: 60px; height: 30px; background: green; }",
+        "#t3 { width: 60px; height: 30px; background: blue; }",
+        "#panels { width: 200px; height: 100px; background: yellow; }",
+        ".panel { width: 200px; height: 100px; background: orange; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

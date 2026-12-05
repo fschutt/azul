@@ -1,0 +1,114 @@
+{
+  "_source_hash": "761179f105c0b30e",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a single left click to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "click_settles_contenteditable_multiline_40_lines_761179f1",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines, twice its own height, deliver one left click, assert it first produces non-empty damage, that paint damage is back to zero within 5 frames, and that it stays at zero 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<div class=\"l\">line 1</div>",
+        "<div class=\"l\">line 2</div>",
+        "<div class=\"l\">line 3</div>",
+        "<div class=\"l\">line 4</div>",
+        "<div class=\"l\">line 5</div>",
+        "<div class=\"l\">line 6</div>",
+        "<div class=\"l\">line 7</div>",
+        "<div class=\"l\">line 8</div>",
+        "<div class=\"l\">line 9</div>",
+        "<div class=\"l\">line 10</div>",
+        "<div class=\"l\">line 11</div>",
+        "<div class=\"l\">line 12</div>",
+        "<div class=\"l\">line 13</div>",
+        "<div class=\"l\">line 14</div>",
+        "<div class=\"l\">line 15</div>",
+        "<div class=\"l\">line 16</div>",
+        "<div class=\"l\">line 17</div>",
+        "<div class=\"l\">line 18</div>",
+        "<div class=\"l\">line 19</div>",
+        "<div class=\"l\">line 20</div>",
+        "<div class=\"l\">line 21</div>",
+        "<div class=\"l\">line 22</div>",
+        "<div class=\"l\">line 23</div>",
+        "<div class=\"l\">line 24</div>",
+        "<div class=\"l\">line 25</div>",
+        "<div class=\"l\">line 26</div>",
+        "<div class=\"l\">line 27</div>",
+        "<div class=\"l\">line 28</div>",
+        "<div class=\"l\">line 29</div>",
+        "<div class=\"l\">line 30</div>",
+        "<div class=\"l\">line 31</div>",
+        "<div class=\"l\">line 32</div>",
+        "<div class=\"l\">line 33</div>",
+        "<div class=\"l\">line 34</div>",
+        "<div class=\"l\">line 35</div>",
+        "<div class=\"l\">line 36</div>",
+        "<div class=\"l\">line 37</div>",
+        "<div class=\"l\">line 38</div>",
+        "<div class=\"l\">line 39</div>",
+        "<div class=\"l\">line 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#ta { width: 300px; height: 150px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".l { height: 15px; line-height: 15px; width: 280px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#ta",
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

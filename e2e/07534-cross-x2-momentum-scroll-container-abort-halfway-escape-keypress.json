@@ -1,0 +1,83 @@
+{
+  "_source_hash": "67ad9f7c32e61f3f",
+  "_source": "[cross/X2] run a momentum scroll of the node's container and abort it halfway with an Escape keypress, then assert invariant X2 still holds: has_active_animations() is true exactly when some AnimatedScrollState has an animation and tick() asks for a repaint",
+  "name": "momentum_scroll_escape_abort_x2_invariant_scroll_list_67ad9f7c",
+  "description": "Run a momentum scroll of a container, abort it halfway with an Escape keypress, then assert cross-manager invariant X2 (active animations iff an AnimatedScrollState animates and tick asks for repaint) still holds.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r0\">Row 0</div>",
+        "  <div class=\"row\" id=\"r1\">Row 1</div>",
+        "  <div class=\"row\" id=\"r2\">Row 2</div>",
+        "  <div class=\"row\" id=\"r3\">Row 3</div>",
+        "  <div class=\"row\" id=\"r4\">Row 4</div>",
+        "  <div class=\"row\" id=\"r5\">Row 5</div>",
+        "  <div class=\"row\" id=\"r6\">Row 6</div>",
+        "  <div class=\"row\" id=\"r7\">Row 7</div>",
+        "  <div class=\"row\" id=\"r8\">Row 8</div>",
+        "  <div class=\"row\" id=\"r9\">Row 9</div>",
+        "  <div class=\"row\" id=\"r10\">Row 10</div>",
+        "  <div class=\"row\" id=\"r11\">Row 11</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 150px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".row { width: 280px; height: 50px; background: lightblue; font-size: 14px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "cross": [
+        "X2"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "_source_hash": "9db7d905102d1dcb",
+  "_source": "[manager/sensors] exercise the sensors manager by reading a sensor value from a callback, then assert it does not latch a permanently-dirty flag",
+  "name": "sensor_read_no_latched_dirty_flag_static_box_9db7d905",
+  "description": "Read a sensor value through get_sensor_reading from a callback, then assert the sensors manager does not latch a permanently-dirty flag: every state machine settles and the window returns to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"label\">sensor</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 80px; height: 40px; background: blue; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "mgr_before"
+    },
+    {
+      "op": "get_sensor_reading",
+      "kind": "accelerometer"
+    },
+    {
+      "op": "get_sensor_reading",
+      "kind": "accelerometer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": true
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

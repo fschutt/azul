@@ -24,6 +24,8 @@ tested: azul-doc                # azul_doc_tests (`--bins`: azul-doc has NO lib 
                                 #   so `--lib` ERRORS rather than running its 196 tests)
 
 # ── demo apps that carry real assertions
+# "dll_tests" here names the three jobs that replaced the one oversized job:
+# dll_tests (the DLL + C-ABI + first apps), azlin_tests and app_tests.
 tested: AzPaint              # dll_tests (reuses that job's azul-dll build)
 tested: AzSelfTest           # dll_tests (the QA self-test app: the report's numbered parts, the rendered rows; no window)
 tested: AzMaps               # dll_tests (the arrow-button projection math, pan_tests)

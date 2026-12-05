@@ -1,0 +1,115 @@
+{
+  "_source_hash": "38c166d4bf8e5faf",
+  "_source": "[op/interleave] drive the simulate_webview_load_finished debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "webview_load_finished_during_smooth_scroll_settles_38c166d4",
+  "description": "Fire simulate_webview_load_finished while a wheel-driven smooth scroll glide is still running, then assert the scroll reaches its target, the web view reports loaded, and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"list\">",
+        "    <div id=\"kid\"></div>",
+        "  </div>",
+        "  <webview id=\"web\" src=\"https://example.com/\"></webview>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: lightgray; }",
+        "#kid { width: 150px; height: 1000px; background: blue; flex-shrink: 0; }",
+        "#web { width: 150px; height: 150px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "simulate_webview_load_finished"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "\"loading\":true"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "settled"
+    }
+  ]
+}

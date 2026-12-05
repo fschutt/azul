@@ -1,0 +1,203 @@
+{
+  "_source_hash": "6176112e50980140",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_scrollbar_drag_hover_incremental_panels_6176112e",
+  "description": "Switch a tab so a whole subtree is replaced, drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"panelA\" class=\"panel on\"><div class=\"tall a\"></div></div>",
+        "  <div id=\"panelB\" class=\"panel off\"><div class=\"tall b\"></div></div>",
+        "  <div id=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".panel { position: absolute; left: 0px; top: 0px; width: 200px; height: 200px; overflow-y: scroll; background: #dddddd; }",
+        ".on { display: block; }",
+        ".off { display: none; }",
+        ".tall { width: 150px; height: 600px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: orange; }",
+        "#side { position: absolute; left: 250px; top: 50px; width: 80px; height: 80px; background: green; }",
+        "#side:hover { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "tab_before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel",
+        "off"
+      ],
+      "id": "panelA"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel",
+        "on"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "tab_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "tab_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "drag_before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "drag_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "drag_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "hover_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#side"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "hover_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "hover_before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_up",
+      "x": 290,
+      "y": 90,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    }
+  ],
+  "expect": "fail"
+}

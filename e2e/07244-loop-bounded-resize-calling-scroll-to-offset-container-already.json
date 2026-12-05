@@ -1,0 +1,123 @@
+{
+  "_source_hash": "498721f72d28a0c6",
+  "_source": "[loop/bounded] trigger a window resize that responds by calling scroll_to with the offset the container is already at, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "resize_scroll_to_same_offset_fixpoint_scroll_container_498721f7",
+  "description": "Resize the window, then call scroll_to with the offset the scroll container is already at; the engine must reach a fixpoint: bounded relayouts, no depth cap hit, and no damage once settled.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: white; }",
+        "#tall { width: 250px; height: 800px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 260
+    },
+    {
+      "op": "scroll_to",
+      "node_id": "#scroller",
+      "position": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 360
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 260
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2,
+      "min_layout_passes": 1,
+      "max_layout_passes": 4
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

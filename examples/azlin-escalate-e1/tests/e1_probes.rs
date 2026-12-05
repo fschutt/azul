@@ -1,7 +1,5 @@
 //! Probes: attacks on the engine that go beyond the cells of the authority table (planning/architecture.md
-//! section 12 E1; ARCH29 9.13 X-D-54). A probe that fails is a finding; a probe marked `#[ignore]` only
-//! prints what the production does in a corner the plan does not decide (run with
-//! `-- --ignored --nocapture`).
+//! section 12 E1; ARCH29 9.13 X-D-54). A probe that fails is a finding.
 
 use std::collections::BTreeSet;
 
@@ -24,7 +22,6 @@ fn set<T: Ord + Copy>(items: &[T]) -> BTreeSet<T> {
 /// again (`RestoreEpoch::next` of `u64::MAX` is `None`), so the next restore cannot be announced. The
 /// production admits the entry (finding X-DELTA-W1S47A-3, class BUG).
 #[test]
-#[ignore = "X-DELTA-W1S47A-3: any member's entry can raise the chain's restore epoch to u64::MAX"]
 fn story_member_claims_a_restore_epoch_from_the_future() -> R {
     let mut w = World::team()?;
     let (m, o) = (w.member, w.owner);
@@ -51,48 +48,6 @@ fn story_member_claims_a_restore_epoch_from_the_future() -> R {
     );
     w.s.admit("the owner's next entry is admitted", e)?;
     Ok(())
-}
-
-/// Prints what follows an entry that raised the epoch: the next honest entries.
-#[test]
-#[ignore = "X-DELTA-W1S47A-3: probe: prints what follows an entry with a far restore epoch"]
-fn probe_far_epoch_consequences() {
-    let mut w = World::team().expect("the world");
-    let (m, o) = (w.member, w.owner);
-    let mut e = w.s.e(
-        m.dev,
-        MOp::App {
-            name: AppId(1),
-            body_len: 8,
-        },
-    );
-    e.epoch = EpochSpec::Far;
-    w.s.tick(1);
-    let r1 = w.s.rig.step(&e, w.s.now);
-    println!(
-        "far epoch entry: model {:?}, production {:?}, replay {:?}, applied {}",
-        r1.model, r1.prod, r1.replay, r1.applied
-    );
-    for i in 0..3 {
-        let mut e = w.s.e(
-            o.dev,
-            MOp::MemberRole {
-                member: m.mem,
-                role: if i == 1 { Role::Guest } else { Role::Member },
-                scope: None,
-            },
-        );
-        if i == 0 {
-            // the owner's device has not heard of the jump: it still signs with the epoch it knew (0)
-            e.epoch = EpochSpec::At(0);
-        }
-        w.s.tick(1);
-        let r = w.s.rig.step(&e, w.s.now);
-        println!(
-            "the owner's next entry {i}: model {:?}, production {:?} ({:?}), replay {:?}",
-            r.model, r.prod, r.prod_refusal, r.replay
-        );
-    }
 }
 
 /// An invite secret is spent by the entry that carries it (the entry is logged and public). Somebody who
@@ -262,85 +217,4 @@ fn story_a_delegation_ends_at_its_stamp() -> R {
     let e = invite(&mut w, 3);
     w.s.admit("the key invites again", e)?;
     Ok(())
-}
-
-/// Prints what the production does with the same entry delivered twice: to the metadata group, and in the
-/// log a device replays.
-#[test]
-#[ignore = "X-DELTA-W1S47A-22: probe: prints what a duplicate delivery does"]
-fn probe_a_duplicate_in_the_log() {
-    let mut w = World::team().expect("the world");
-    let (o, m) = (w.owner, w.member);
-    let e = w.s.e(
-        o.dev,
-        MOp::MemberRole {
-            member: m.mem,
-            role: Role::Helpdesk,
-            scope: Some(w.eng),
-        },
-    );
-    w.s.admit("E", e).expect("E is admitted");
-    let (raw, at) = w.s.rig.log.last().cloned().expect("the log");
-    w.s.tick(1);
-    let again = w.s.probe_production(&raw, w.s.now);
-    println!("the group is offered E again at its own position: {again:?}");
-    let mut entries: Vec<_> = w.s.rig.log.iter().map(|(e, _)| e.clone()).collect();
-    let mut stamps: Vec<Stamp> = w.s.rig.log.iter().map(|(_, s)| *s).collect();
-    println!(
-        "the log replays: {:?}",
-        w.s.rig.replay_log(&entries, &stamps).map(|_| "ok")
-    );
-    entries.push(raw);
-    stamps.push(at);
-    println!(
-        "the log with E twice replays: {:?}",
-        w.s.rig.replay_log(&entries, &stamps).map(|_| "ok")
-    );
-}
-
-/// Prints how the stamps a device replays with decide what it accepts: the leader's stamps are an input of
-/// `replay`, and nothing in the entry binds them. A delegate key that is live at the true stamp of its
-/// entry is expired at a later stamp, and the device stops at that entry.
-#[test]
-#[ignore = "X-DELTA-W1S47A-15: probe: prints what other stamps do to a device's replay"]
-fn probe_the_stamps_a_device_replays_with_decide_what_it_accepts() {
-    let mut w = World::team().expect("the world");
-    let (o, m) = (w.owner, w.member);
-    let key = Key(1);
-    w.s.tick(1);
-    let expires = Stamp::from_secs(w.s.now.as_secs() + 600);
-    let e = w.s.e(
-        o.dev,
-        MOp::Delegate {
-            key,
-            ops: set(&[OpKind::MemberSuspend]),
-            expires: Some(expires),
-        },
-    );
-    w.s.admit("delegate", e).expect("delegate");
-    w.s.tick(60);
-    let e = w.s.e_delegate(key, MOp::MemberSuspend { member: m.mem });
-    w.s.admit("suspend by the delegate, 60 s later", e)
-        .expect("suspend");
-    let entries: Vec<_> = w.s.rig.log.iter().map(|(e, _)| e.clone()).collect();
-    let stamps: Vec<Stamp> = w.s.rig.log.iter().map(|(_, s)| *s).collect();
-    println!(
-        "true stamps: {:?}",
-        w.s.rig.replay_log(&entries, &stamps).map(|_| "ok")
-    );
-    let later: Vec<Stamp> = stamps
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            if i + 1 == stamps.len() {
-                Stamp::from_secs(s.as_secs() + 7200)
-            } else {
-                *s
-            }
-        })
-        .collect();
-    println!(
-        "the last entry's stamp two hours later: {:?}",
-        w.s.rig.replay_log(&entries, &later).map(|_| "ok")
-    );
 }

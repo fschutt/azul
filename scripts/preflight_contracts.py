@@ -25,6 +25,7 @@ after an hour of building artifacts nobody can publish.
 Exit 0 = all contracts hold. Exit 1 = at least one is broken, with the reason.
 """
 
+import fnmatch
 import json
 import pathlib
 import re
@@ -563,6 +564,78 @@ def check_mode_naming() -> None:
                 )
 
 
+# --------------------------------------------------------------------------
+# 10. A download URL names the place the file is.
+#
+# The trim step of rust.yml moves some files of release/<version>/ from Pages to the GitHub Release
+# (the LARGE collector), and deploy.rs links them through asset_url(). The install steps of api.json
+# and the guides write their URLs by hand. A step that still names Pages for a moved file is a 404
+# the day the site goes live, and the post-release checks find it after a three hour run.
+#
+# So: a Pages URL (`/ui/release/<version>/<file>`) in api.json or in a guide must not name a file the
+# collector moves, and a Release URL must name one the collector moves.
+# --------------------------------------------------------------------------
+RELEASE_DOWNLOAD = re.compile(
+    r"https://github\.com/fschutt/azul/releases/download/(?:\$VERSION|%VERSION%|[0-9][0-9.]*)/([A-Za-z0-9_.\-$%]+)"
+)
+PAGES_RELEASE = re.compile(
+    r"(?:\$HOSTNAME|%HOSTNAME%|https://azul\.rs)/ui/release/(?:\$VERSION|%VERSION%|[0-9][0-9.]*)/([A-Za-z0-9_.\-/$%]+)"
+)
+
+
+def collector_patterns(workflow: str) -> tuple[list[str], list[str]]:
+    """(names the collector moves, names it keeps) from the `find` of the LARGE collector in rust.yml."""
+    start = workflow.index("LARGE=()")
+    end = workflow.index("UPLOADED_NAMES=()", start)
+    moves, keeps = [], []
+    for m in re.finditer(r"(!\s*)?-name '([^']+)'", workflow[start:end]):
+        (keeps if m.group(1) else moves).append(m.group(2))
+    return moves, keeps
+
+
+def collector_moves(name: str, moves: list[str], keeps: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(name, p) for p in moves) and not any(
+        fnmatch.fnmatchcase(name, p) for p in keeps
+    )
+
+
+def file_name(raw: str) -> str:
+    """The file a URL names, with the version marker of the docs filled in."""
+    return raw.replace("$VERSION", "0.2.0").replace("%VERSION%", "0.2.0")
+
+
+def release_url_problems(text: str, where: str, moves: list[str], keeps: list[str]) -> list[str]:
+    problems = []
+    for m in PAGES_RELEASE.finditer(text):
+        name = file_name(m.group(1))
+        if "/" not in name and collector_moves(name, moves, keeps):
+            problems.append(
+                f"{where}: {m.group(0)} names Pages, but the trim step moves {name} to the GitHub Release"
+            )
+    for m in RELEASE_DOWNLOAD.finditer(text):
+        name = file_name(m.group(1))
+        # `libazul-<label>.a.tar.gz`, the mobile libraries and the demos are uploaded by their own steps.
+        if name.startswith(("libazul-", "Az")):
+            continue
+        if not collector_moves(name, moves, keeps):
+            problems.append(
+                f"{where}: {m.group(0)} names the GitHub Release, but the trim step leaves {name} on Pages"
+            )
+    return problems
+
+
+def check_release_urls() -> None:
+    workflow = (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8")
+    moves, keeps = collector_patterns(workflow)
+    if len(moves) < 30:
+        fail("release-urls", f"the LARGE collector of rust.yml lists only {len(moves)} patterns: was it renamed?")
+        return
+    sources = [ROOT / "api.json", *sorted((ROOT / "doc/guide").rglob("*.md"))]
+    for f in sources:
+        for problem in release_url_problems(f.read_text(encoding="utf-8"), str(f.relative_to(ROOT)), moves, keeps):
+            fail("release-urls", problem)
+
+
 def main() -> int:
     check_api_json_parses()
     check_demo_naming()
@@ -573,6 +646,7 @@ def main() -> int:
     check_sparse_checkout()
     check_miri_cache_secrets()
     check_mode_naming()
+    check_release_urls()
 
     if FAILURES:
         print("preflight contracts FAILED:\n", file=sys.stderr)
@@ -582,7 +656,7 @@ def main() -> int:
     print(
         "preflight contracts OK (naming, widget wiring, override latch, "
         "demo round-trip, demo a11y, sparse checkout, api.json, miri/cache/secrets, "
-        "mode naming)"
+        "mode naming, release URLs)"
     )
     return 0
 

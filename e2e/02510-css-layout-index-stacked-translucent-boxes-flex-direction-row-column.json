@@ -1,0 +1,70 @@
+{
+  "_source_hash": "0567305ad542cc9e",
+  "_source": "[css/layout] mount two z-index stacked translucent boxes and change its flex-direction from row to column via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "flex_direction_override_one_layout_pass_zindex_translucent_boxes_0567305a",
+  "description": "Mount two z-index stacked translucent boxes in a flex row, change flex-direction to column via set_node_css_override, and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"stack\">",
+        "    <div class=\"box\" id=\"a\"></div>",
+        "    <div class=\"box\" id=\"b\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#stack { display: flex; flex-direction: row; width: 400px; height: 300px; }",
+        ".box { width: 100px; height: 80px; flex-shrink: 0; }",
+        "#a { background: rgba(255, 0, 0, 0.5); position: relative; z-index: 1; }",
+        "#b { background: rgba(0, 0, 255, 0.5); position: relative; z-index: 2; margin-left: -20px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#stack",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "which": "present"
+    }
+  ]
+}

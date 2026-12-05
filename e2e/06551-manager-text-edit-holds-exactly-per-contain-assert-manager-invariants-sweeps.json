@@ -1,0 +1,63 @@
+{
+  "_source_hash": "6b5ce78e85dc59a5",
+  "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it",
+  "name": "manager_invariants_text_edit_contenteditable_6b5ce78e",
+  "description": "Type into a contenteditable node, then sweep the text_edit manager with assert_manager_invariants to check it holds exactly one key per live node and none for a node the DOM lacks.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"other\">static</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#other { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "text_input",
+      "text": "abc"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_edit"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

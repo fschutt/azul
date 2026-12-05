@@ -1,0 +1,100 @@
+{
+  "_source_hash": "accf7d40208c49ef",
+  "_source": "[mut/contract/chain] mount a contenteditable div#ed holding \"hello world\" with CSS .big { font-size: 24px }, wait_frame, then in ONE step each without a frame in between: move_cursor {\"node_id\": \"#ed\", \"cursor\": 0}, delete_backward {\"target\": \"#ed\"}, clear_focus; then wait_frame; HOSTILE VALUE: the \"cursor\" byte offset `3` is replaced by 0; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "hostile_cursor_zero_chain_survives_contenteditable_accf7d40",
+  "description": "Mount a contenteditable div#ed with 'hello world', run move_cursor (hostile cursor 0), delete_backward and clear_focus in separate steps without a frame between, then verify the window still works: body rect finite numbers, idle, manager invariants, and a mouse_move renders.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" class=\"big\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        ".big { font-size: 24px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 0,
+      "may_refuse": true
+    },
+    {
+      "op": "delete_backward",
+      "target": "#ed",
+      "may_refuse": true
+    },
+    {
+      "op": "clear_focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

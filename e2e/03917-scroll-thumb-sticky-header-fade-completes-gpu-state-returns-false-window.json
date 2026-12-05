@@ -1,0 +1,128 @@
+{
+  "_source_hash": "44208619251d260c",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a scroll container with a sticky header, assert the scrollbar fade completes and gpu_state.scrollbar_fade_active returns to false so the window stops generating frames",
+  "name": "scrollbar_thumb_drag_fade_completes_sticky_header_44208619",
+  "description": "Drag the scrollbar thumb of a scroll container with a sticky header, then assert the scrollbar fade completes, scrollbar_fade_active returns to false and the window stops producing frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div class=\"row\">Row one</div>",
+        "  <div class=\"row\">Row two</div>",
+        "  <div class=\"row\">Row three</div>",
+        "  <div class=\"row\">Row four</div>",
+        "  <div class=\"row\">Row five</div>",
+        "  <div class=\"row\">Row six</div>",
+        "  <div class=\"row\">Row seven</div>",
+        "  <div class=\"row\">Row eight</div>",
+        "  <div class=\"row\">Row nine</div>",
+        "  <div class=\"row\">Row ten</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#header { position: sticky; top: 0; height: 30px; background: navy; color: white; }",
+        ".row { height: 100px; background: #cceecc; border-bottom: 1px solid green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 80
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 80,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": true
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16
+    }
+  ]
+}

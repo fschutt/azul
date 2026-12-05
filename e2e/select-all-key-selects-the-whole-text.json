@@ -1,0 +1,101 @@
+{
+  "name": "select_all_key_selects_the_whole_text",
+  "description": "A click puts a caret in a contenteditable block and the select-all key (primary modifier with A) turns it into one range over the whole text: the headless runner dropped the shortcut, so the selection stayed a caret. Typing then replaces the text and a second block is not touched.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"ed\" contenteditable=\"true\">Hello World</div>",
+        "  <div id=\"other\" contenteditable=\"true\">Untouched</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#ed, #other { width: 300px; height: 30px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 0
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 11
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#ed",
+      "expected": "x"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#other",
+      "expected": "Untouched"
+    }
+  ]
+}

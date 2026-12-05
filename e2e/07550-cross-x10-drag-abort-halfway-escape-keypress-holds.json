@@ -1,0 +1,92 @@
+{
+  "_source_hash": "2a7b53021c988234",
+  "_source": "[cross/X10] run a node drag on the node and abort it halfway with an Escape keypress, then assert invariant X10 still holds: no manager key refers to a node that no longer exists",
+  "name": "cross_x10_drag_abort_escape_node_draggable_2a7b5302",
+  "description": "Run a node drag on a draggable node, abort it halfway with Escape, then assert cross-manager invariant X10 (no manager key refers to a deleted node) holds.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"src\" draggable=\"true\"></div>",
+        "  <div id=\"dst\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#src { width: 100px; height: 100px; background: blue; }",
+        "#dst { width: 100px; height: 100px; background: green; margin-left: 100px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#src"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X10"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

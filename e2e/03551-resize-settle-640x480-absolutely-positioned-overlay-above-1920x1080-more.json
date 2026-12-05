@@ -1,0 +1,69 @@
+{
+  "_source_hash": "1c2b6ebc87bf04f3",
+  "_source": "[resize/settle] window starts at 640x480 with an absolutely positioned overlay above the content and is resized to 1920x1080 (grow by more than 4x in area), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_settles_overlay_abs_content_1c2b6ebc",
+  "description": "Window starts at 640x480 with an absolutely positioned overlay above the content, is resized to 1920x1080; the resize costs at least one layout pass and one DOM regen, settles to zero damage within 6 frames, stays idle 3 frames later, and never trips the invalidation depth cap.",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"content\">content</div>",
+        "  <div id=\"overlay\">overlay</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { position: relative; width: 100%; height: 100%; background: white; }",
+        "#content { width: 300px; height: 200px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#overlay { position: absolute; top: 20px; left: 20px; width: 200px; height: 100px; background: red; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": null,
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

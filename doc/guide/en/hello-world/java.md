@@ -67,7 +67,7 @@ Alternatively, compile the generated sources yourself:
    sources as a second source root (the pom's `from-codegen` profile):
 
    ```sh
-   curl -LO https://azul.rs/ui/release/$VERSION/azul-java-$VERSION.tar.gz
+   curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-java-$VERSION.tar.gz
    tar xzf azul-java-$VERSION.tar.gz
    mvn -q package -Dazul.codegen.dir=azul-java
    java -Djna.library.path=. -jar target/hello-world-1.0.0.jar

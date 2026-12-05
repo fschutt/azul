@@ -1,0 +1,83 @@
+{
+  "_source_hash": "7608db22c02b6918",
+  "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it acquires state on the first relevant event",
+  "name": "media_player_acquires_state_on_first_event_video_7608db22",
+  "description": "Call media_play, media_seek and media_pause on a <video> node and assert the media_player manager acquires state on the first relevant event while its invariants hold.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <video id=\"vid\" class=\"player\"></video>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".player { width: 200px; height: 120px; background: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "media_play",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [
+        "media_player"
+      ],
+      "min_populated": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "media_player"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "media_seek",
+      "node": "#vid",
+      "position_s": 1.5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_pause",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "media_player"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

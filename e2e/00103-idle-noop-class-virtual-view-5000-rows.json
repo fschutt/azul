@@ -1,0 +1,110 @@
+{
+  "_source_hash": "e9b6a5540fd73937",
+  "_source": "[idle/noop-class] mount a virtual-view list with 5000 virtual rows then call set_node_classes with exactly the class list AND the exact id the node already has, assert the engine recognises the no-op: ZERO layout passes, the accumulated paint damage stays kind \"none\" and no pixel differs from the pre-call snapshot; then set a class the stylesheet styles differently as a POSITIVE CONTROL and assert THAT does spend a layout pass and does produce damage",
+  "name": "noop_set_node_classes_recognised_virtual_view_list_e9b6a554",
+  "description": "Mount a 5000-row virtual-view list, call set_node_classes with the class list and id the host already has and assert zero layout passes, no paint damage and no pixel change; then add a class the stylesheet styles differently as a positive control that must spend a layout pass and produce damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\" class=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width: 300px; height: 200px; overflow: auto; background: lightgray; }",
+        ".alt { width: 200px; background: red; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#list",
+      "classes": [
+        "list"
+      ],
+      "id": "list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#list",
+      "classes": [
+        "list",
+        "alt"
+      ],
+      "id": "list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

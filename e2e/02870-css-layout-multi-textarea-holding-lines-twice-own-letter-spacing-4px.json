@@ -1,0 +1,97 @@
+{
+  "_source_hash": "50cd1c4f11a8ad6a",
+  "_source": "[css/layout] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its letter-spacing from 0px to 4px via set_node_css_override, assert exactly one layout pass is spent — at least one, because the property changes geometry, and no more than one — with zero DOM regenerations and no event-processing pass at all",
+  "name": "letter_spacing_override_one_layout_pass_contenteditable_textarea_50cd1c4f",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines of text, twice its own height, change letter-spacing from 0px to 4px via set_node_css_override and assert exactly one layout pass, zero DOM regenerations and zero event passes.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<p>Line 1 of text</p>",
+        "<p>Line 2 of text</p>",
+        "<p>Line 3 of text</p>",
+        "<p>Line 4 of text</p>",
+        "<p>Line 5 of text</p>",
+        "<p>Line 6 of text</p>",
+        "<p>Line 7 of text</p>",
+        "<p>Line 8 of text</p>",
+        "<p>Line 9 of text</p>",
+        "<p>Line 10 of text</p>",
+        "<p>Line 11 of text</p>",
+        "<p>Line 12 of text</p>",
+        "<p>Line 13 of text</p>",
+        "<p>Line 14 of text</p>",
+        "<p>Line 15 of text</p>",
+        "<p>Line 16 of text</p>",
+        "<p>Line 17 of text</p>",
+        "<p>Line 18 of text</p>",
+        "<p>Line 19 of text</p>",
+        "<p>Line 20 of text</p>",
+        "<p>Line 21 of text</p>",
+        "<p>Line 22 of text</p>",
+        "<p>Line 23 of text</p>",
+        "<p>Line 24 of text</p>",
+        "<p>Line 25 of text</p>",
+        "<p>Line 26 of text</p>",
+        "<p>Line 27 of text</p>",
+        "<p>Line 28 of text</p>",
+        "<p>Line 29 of text</p>",
+        "<p>Line 30 of text</p>",
+        "<p>Line 31 of text</p>",
+        "<p>Line 32 of text</p>",
+        "<p>Line 33 of text</p>",
+        "<p>Line 34 of text</p>",
+        "<p>Line 35 of text</p>",
+        "<p>Line 36 of text</p>",
+        "<p>Line 37 of text</p>",
+        "<p>Line 38 of text</p>",
+        "<p>Line 39 of text</p>",
+        "<p>Line 40 of text</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 300px; height: 100px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; letter-spacing: 0px; }",
+        "p { margin: 0px; height: 5px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#ta",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "_source_hash": "bb0f4b991edb5dea",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its letter-spacing from 0px to 4px via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "letter_spacing_override_damages_then_settles_table_20x5_bb0f4b99",
+  "description": "Mount a 20-row, 5-column table, change its letter-spacing from 0px to 4px via set_node_css_override, assert the change produces non-empty damage and changed pixels, then assert the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<table id=\"tbl\">",
+        "<tr><td>R01A</td><td>R01B</td><td>R01C</td><td>R01D</td><td>R01E</td></tr>",
+        "<tr><td>R02A</td><td>R02B</td><td>R02C</td><td>R02D</td><td>R02E</td></tr>",
+        "<tr><td>R03A</td><td>R03B</td><td>R03C</td><td>R03D</td><td>R03E</td></tr>",
+        "<tr><td>R04A</td><td>R04B</td><td>R04C</td><td>R04D</td><td>R04E</td></tr>",
+        "<tr><td>R05A</td><td>R05B</td><td>R05C</td><td>R05D</td><td>R05E</td></tr>",
+        "<tr><td>R06A</td><td>R06B</td><td>R06C</td><td>R06D</td><td>R06E</td></tr>",
+        "<tr><td>R07A</td><td>R07B</td><td>R07C</td><td>R07D</td><td>R07E</td></tr>",
+        "<tr><td>R08A</td><td>R08B</td><td>R08C</td><td>R08D</td><td>R08E</td></tr>",
+        "<tr><td>R09A</td><td>R09B</td><td>R09C</td><td>R09D</td><td>R09E</td></tr>",
+        "<tr><td>R10A</td><td>R10B</td><td>R10C</td><td>R10D</td><td>R10E</td></tr>",
+        "<tr><td>R11A</td><td>R11B</td><td>R11C</td><td>R11D</td><td>R11E</td></tr>",
+        "<tr><td>R12A</td><td>R12B</td><td>R12C</td><td>R12D</td><td>R12E</td></tr>",
+        "<tr><td>R13A</td><td>R13B</td><td>R13C</td><td>R13D</td><td>R13E</td></tr>",
+        "<tr><td>R14A</td><td>R14B</td><td>R14C</td><td>R14D</td><td>R14E</td></tr>",
+        "<tr><td>R15A</td><td>R15B</td><td>R15C</td><td>R15D</td><td>R15E</td></tr>",
+        "<tr><td>R16A</td><td>R16B</td><td>R16C</td><td>R16D</td><td>R16E</td></tr>",
+        "<tr><td>R17A</td><td>R17B</td><td>R17C</td><td>R17D</td><td>R17E</td></tr>",
+        "<tr><td>R18A</td><td>R18B</td><td>R18C</td><td>R18D</td><td>R18E</td></tr>",
+        "<tr><td>R19A</td><td>R19B</td><td>R19C</td><td>R19D</td><td>R19E</td></tr>",
+        "<tr><td>R20A</td><td>R20B</td><td>R20C</td><td>R20D</td><td>R20E</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tbl { font-family: \"Azul Mock Mono\"; font-size: 10px; color: black; letter-spacing: 0px; }",
+        "td { padding: 1px; background: lightgray; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "tr",
+      "expected": 20
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tbl",
+      "property": "letter-spacing",
+      "value": "4px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

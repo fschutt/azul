@@ -1,0 +1,72 @@
+{
+  "_source_hash": "dff68c7f6069e94b",
+  "_source": "[manager/media_player] exercise the media_player manager by calling media_play, media_seek and media_pause on a <video> node, then assert it holds exactly one key per live node and no key for a node the DOM does not contain, as assert_manager_invariants sweeps it",
+  "name": "media_player_one_key_per_live_node_video_dff68c7f",
+  "description": "Call media_play, media_seek and media_pause on a <video> node, then assert the media_player manager holds exactly one key per live node and none for a node the DOM does not contain, via assert_manager_invariants.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <video id=\"vid\" class=\"player\"></video>",
+        "  <div id=\"other\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".player { width: 200px; height: 120px; background: black; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "media_play",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_seek",
+      "node": "#vid",
+      "position_s": 1.5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "media_pause",
+      "node": "#vid"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#vid"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "media_player"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

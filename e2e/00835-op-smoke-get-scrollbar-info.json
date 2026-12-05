@@ -1,0 +1,66 @@
+{
+  "_source_hash": "8c44b6b00afa5e85",
+  "_source": "[op/smoke] drive the get_scrollbar_info debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_scrollbar_info_accepted_scroll_container_8c44b6b0",
+  "description": "Drive the get_scrollbar_info debug op against a mounted DOM with a scrollable container and assert the op is accepted, does not panic, and the window stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\">Row one</div>",
+        "    <div class=\"row\">Row two</div>",
+        "    <div class=\"row\">Row three</div>",
+        "    <div class=\"row\">Row four</div>",
+        "    <div class=\"row\">Row five</div>",
+        "    <div class=\"row\">Row six</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_response",
+      "type": "scrollbar_info"
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller",
+      "orientation": "vertical"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 6
+    }
+  ]
+}

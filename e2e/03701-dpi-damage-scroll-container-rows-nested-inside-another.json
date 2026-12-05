@@ -1,0 +1,173 @@
+{
+  "_source_hash": "5fac6918ace2a3c0",
+  "_source": "[dpi/damage] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change the DPI scale from 1.0 to 1.5 via dpi_changed, assert the engine treats it as the geometry change it is: at least one layout pass and at least one DOM regeneration are spent, the reported damage kind is FULL rather than a stale patch of the old scale, and the window then settles to zero damage",
+  "name": "dpi_change_full_damage_nested_scrollers_5fac6918",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change DPI 1.0 to 1.5, and assert layout and DOM regeneration run, damage is FULL, and the window settles to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"o1\" class=\"orow\">Outer 1</div>",
+        "  <div id=\"o2\" class=\"orow\">Outer 2</div>",
+        "  <div id=\"o3\" class=\"orow\">Outer 3</div>",
+        "  <div id=\"o4\" class=\"orow\">Outer 4</div>",
+        "  <div id=\"o5\" class=\"orow\">Outer 5</div>",
+        "  <div id=\"o6\" class=\"orow\">Outer 6</div>",
+        "  <div id=\"o7\" class=\"orow\">Outer 7</div>",
+        "  <div id=\"o8\" class=\"orow\">Outer 8</div>",
+        "  <div id=\"o9\" class=\"orow\">Outer 9</div>",
+        "  <div id=\"o10\" class=\"orow\">Outer 10</div>",
+        "  <div id=\"o11\" class=\"orow\">Outer 11</div>",
+        "  <div id=\"o12\" class=\"orow\">Outer 12</div>",
+        "  <div id=\"o13\" class=\"orow\">Outer 13</div>",
+        "  <div id=\"o14\" class=\"orow\">Outer 14</div>",
+        "  <div id=\"o15\" class=\"orow\">Outer 15</div>",
+        "  <div id=\"o16\" class=\"orow\">Outer 16</div>",
+        "  <div id=\"o17\" class=\"orow\">Outer 17</div>",
+        "  <div id=\"o18\" class=\"orow\">Outer 18</div>",
+        "  <div id=\"o19\" class=\"orow\">Outer 19</div>",
+        "  <div id=\"o20\" class=\"orow\">Outer 20</div>",
+        "  <div id=\"inner\">",
+        "    <div id=\"i1\" class=\"irow\">Inner 1</div>",
+        "    <div id=\"i2\" class=\"irow\">Inner 2</div>",
+        "    <div id=\"i3\" class=\"irow\">Inner 3</div>",
+        "    <div id=\"i4\" class=\"irow\">Inner 4</div>",
+        "    <div id=\"i5\" class=\"irow\">Inner 5</div>",
+        "    <div id=\"i6\" class=\"irow\">Inner 6</div>",
+        "    <div id=\"i7\" class=\"irow\">Inner 7</div>",
+        "    <div id=\"i8\" class=\"irow\">Inner 8</div>",
+        "    <div id=\"i9\" class=\"irow\">Inner 9</div>",
+        "    <div id=\"i10\" class=\"irow\">Inner 10</div>",
+        "    <div id=\"i11\" class=\"irow\">Inner 11</div>",
+        "    <div id=\"i12\" class=\"irow\">Inner 12</div>",
+        "    <div id=\"i13\" class=\"irow\">Inner 13</div>",
+        "    <div id=\"i14\" class=\"irow\">Inner 14</div>",
+        "    <div id=\"i15\" class=\"irow\">Inner 15</div>",
+        "    <div id=\"i16\" class=\"irow\">Inner 16</div>",
+        "    <div id=\"i17\" class=\"irow\">Inner 17</div>",
+        "    <div id=\"i18\" class=\"irow\">Inner 18</div>",
+        "    <div id=\"i19\" class=\"irow\">Inner 19</div>",
+        "    <div id=\"i20\" class=\"irow\">Inner 20</div>",
+        "    <div id=\"i21\" class=\"irow\">Inner 21</div>",
+        "    <div id=\"i22\" class=\"irow\">Inner 22</div>",
+        "    <div id=\"i23\" class=\"irow\">Inner 23</div>",
+        "    <div id=\"i24\" class=\"irow\">Inner 24</div>",
+        "    <div id=\"i25\" class=\"irow\">Inner 25</div>",
+        "    <div id=\"i26\" class=\"irow\">Inner 26</div>",
+        "    <div id=\"i27\" class=\"irow\">Inner 27</div>",
+        "    <div id=\"i28\" class=\"irow\">Inner 28</div>",
+        "    <div id=\"i29\" class=\"irow\">Inner 29</div>",
+        "    <div id=\"i30\" class=\"irow\">Inner 30</div>",
+        "    <div id=\"i31\" class=\"irow\">Inner 31</div>",
+        "    <div id=\"i32\" class=\"irow\">Inner 32</div>",
+        "    <div id=\"i33\" class=\"irow\">Inner 33</div>",
+        "    <div id=\"i34\" class=\"irow\">Inner 34</div>",
+        "    <div id=\"i35\" class=\"irow\">Inner 35</div>",
+        "    <div id=\"i36\" class=\"irow\">Inner 36</div>",
+        "    <div id=\"i37\" class=\"irow\">Inner 37</div>",
+        "    <div id=\"i38\" class=\"irow\">Inner 38</div>",
+        "    <div id=\"i39\" class=\"irow\">Inner 39</div>",
+        "    <div id=\"i40\" class=\"irow\">Inner 40</div>",
+        "  </div>",
+        "  <div id=\"o21\" class=\"orow\">Outer 21</div>",
+        "  <div id=\"o22\" class=\"orow\">Outer 22</div>",
+        "  <div id=\"o23\" class=\"orow\">Outer 23</div>",
+        "  <div id=\"o24\" class=\"orow\">Outer 24</div>",
+        "  <div id=\"o25\" class=\"orow\">Outer 25</div>",
+        "  <div id=\"o26\" class=\"orow\">Outer 26</div>",
+        "  <div id=\"o27\" class=\"orow\">Outer 27</div>",
+        "  <div id=\"o28\" class=\"orow\">Outer 28</div>",
+        "  <div id=\"o29\" class=\"orow\">Outer 29</div>",
+        "  <div id=\"o30\" class=\"orow\">Outer 30</div>",
+        "  <div id=\"o31\" class=\"orow\">Outer 31</div>",
+        "  <div id=\"o32\" class=\"orow\">Outer 32</div>",
+        "  <div id=\"o33\" class=\"orow\">Outer 33</div>",
+        "  <div id=\"o34\" class=\"orow\">Outer 34</div>",
+        "  <div id=\"o35\" class=\"orow\">Outer 35</div>",
+        "  <div id=\"o36\" class=\"orow\">Outer 36</div>",
+        "  <div id=\"o37\" class=\"orow\">Outer 37</div>",
+        "  <div id=\"o38\" class=\"orow\">Outer 38</div>",
+        "  <div id=\"o39\" class=\"orow\">Outer 39</div>",
+        "  <div id=\"o40\" class=\"orow\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        "#inner { width: 360px; height: 120px; overflow: auto; background: #cde; }",
+        ".orow { height: 24px; font-size: 14px; font-family: \"Azul Mock Mono\"; background: #eee; }",
+        ".irow { height: 20px; font-size: 12px; font-family: \"Azul Mock Mono\"; background: #9cf; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#inner"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "dpi",
+      "expected": 144
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "full"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

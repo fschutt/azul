@@ -1,0 +1,82 @@
+{
+  "_source_hash": "36d4c90b721e0538",
+  "_source": "[resize/damage] window starts at 640x480 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_grow_bounded_patch_nested_scrollers_36d4c90b",
+  "description": "A 640x480 window holding a 40-row scroll container nested in another 40-row scroll container is resized to 1920x1080; the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a full-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"inner\">",
+        "<div class=\"r\">i0</div><div class=\"r\">i1</div><div class=\"r\">i2</div><div class=\"r\">i3</div><div class=\"r\">i4</div><div class=\"r\">i5</div><div class=\"r\">i6</div><div class=\"r\">i7</div><div class=\"r\">i8</div><div class=\"r\">i9</div>",
+        "<div class=\"r\">i10</div><div class=\"r\">i11</div><div class=\"r\">i12</div><div class=\"r\">i13</div><div class=\"r\">i14</div><div class=\"r\">i15</div><div class=\"r\">i16</div><div class=\"r\">i17</div><div class=\"r\">i18</div><div class=\"r\">i19</div>",
+        "<div class=\"r\">i20</div><div class=\"r\">i21</div><div class=\"r\">i22</div><div class=\"r\">i23</div><div class=\"r\">i24</div><div class=\"r\">i25</div><div class=\"r\">i26</div><div class=\"r\">i27</div><div class=\"r\">i28</div><div class=\"r\">i29</div>",
+        "<div class=\"r\">i30</div><div class=\"r\">i31</div><div class=\"r\">i32</div><div class=\"r\">i33</div><div class=\"r\">i34</div><div class=\"r\">i35</div><div class=\"r\">i36</div><div class=\"r\">i37</div><div class=\"r\">i38</div><div class=\"r\">i39</div>",
+        "</div>",
+        "<div class=\"r\">o0</div><div class=\"r\">o1</div><div class=\"r\">o2</div><div class=\"r\">o3</div><div class=\"r\">o4</div><div class=\"r\">o5</div><div class=\"r\">o6</div><div class=\"r\">o7</div><div class=\"r\">o8</div><div class=\"r\">o9</div>",
+        "<div class=\"r\">o10</div><div class=\"r\">o11</div><div class=\"r\">o12</div><div class=\"r\">o13</div><div class=\"r\">o14</div><div class=\"r\">o15</div><div class=\"r\">o16</div><div class=\"r\">o17</div><div class=\"r\">o18</div><div class=\"r\">o19</div>",
+        "<div class=\"r\">o20</div><div class=\"r\">o21</div><div class=\"r\">o22</div><div class=\"r\">o23</div><div class=\"r\">o24</div><div class=\"r\">o25</div><div class=\"r\">o26</div><div class=\"r\">o27</div><div class=\"r\">o28</div><div class=\"r\">o29</div>",
+        "<div class=\"r\">o30</div><div class=\"r\">o31</div><div class=\"r\">o32</div><div class=\"r\">o33</div><div class=\"r\">o34</div><div class=\"r\">o35</div><div class=\"r\">o36</div><div class=\"r\">o37</div><div class=\"r\">o38</div><div class=\"r\">o39</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#outer { width: 600px; height: 440px; overflow: auto; background: #dde; }",
+        "#inner { width: 400px; height: 200px; overflow: auto; background: #ded; }",
+        ".r { height: 20px; width: 300px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #fff; border-bottom: 1px solid #888; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 1920
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.86
+    }
+  ],
+  "expect": "fail"
+}

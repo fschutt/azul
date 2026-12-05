@@ -1,0 +1,176 @@
+{
+  "_source_hash": "1c52131c0a51fd2c",
+  "_source": "[resize/noop] window starts at 800x600 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 800x600 (resize to the exact same size), assert the engine recognises the no-op: no event-processing pass runs at all, ZERO layout passes are spent, the accumulated paint damage stays kind \"none\" and the frame is pixel-identical to the one before the event, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "resize_same_size_is_noop_nested_scroll_containers_1c52131c",
+  "description": "An 800x600 window with a 40-row scroll container nested in another 40-row scroll container is resized to 800x600; the engine runs no event pass, no layout and no repaint, and a background-color override afterwards is a positive control that does produce damage and changes pixels.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div id=\"marker\"></div>",
+        "<div id=\"inner\">",
+        "<div class=\"r\">Row 1</div>",
+        "<div class=\"r\">Row 2</div>",
+        "<div class=\"r\">Row 3</div>",
+        "<div class=\"r\">Row 4</div>",
+        "<div class=\"r\">Row 5</div>",
+        "<div class=\"r\">Row 6</div>",
+        "<div class=\"r\">Row 7</div>",
+        "<div class=\"r\">Row 8</div>",
+        "<div class=\"r\">Row 9</div>",
+        "<div class=\"r\">Row 10</div>",
+        "<div class=\"r\">Row 11</div>",
+        "<div class=\"r\">Row 12</div>",
+        "<div class=\"r\">Row 13</div>",
+        "<div class=\"r\">Row 14</div>",
+        "<div class=\"r\">Row 15</div>",
+        "<div class=\"r\">Row 16</div>",
+        "<div class=\"r\">Row 17</div>",
+        "<div class=\"r\">Row 18</div>",
+        "<div class=\"r\">Row 19</div>",
+        "<div class=\"r\">Row 20</div>",
+        "<div class=\"r\">Row 21</div>",
+        "<div class=\"r\">Row 22</div>",
+        "<div class=\"r\">Row 23</div>",
+        "<div class=\"r\">Row 24</div>",
+        "<div class=\"r\">Row 25</div>",
+        "<div class=\"r\">Row 26</div>",
+        "<div class=\"r\">Row 27</div>",
+        "<div class=\"r\">Row 28</div>",
+        "<div class=\"r\">Row 29</div>",
+        "<div class=\"r\">Row 30</div>",
+        "<div class=\"r\">Row 31</div>",
+        "<div class=\"r\">Row 32</div>",
+        "<div class=\"r\">Row 33</div>",
+        "<div class=\"r\">Row 34</div>",
+        "<div class=\"r\">Row 35</div>",
+        "<div class=\"r\">Row 36</div>",
+        "<div class=\"r\">Row 37</div>",
+        "<div class=\"r\">Row 38</div>",
+        "<div class=\"r\">Row 39</div>",
+        "<div class=\"r\">Row 40</div>",
+        "</div>",
+        "<div class=\"o\">Outer 1</div>",
+        "<div class=\"o\">Outer 2</div>",
+        "<div class=\"o\">Outer 3</div>",
+        "<div class=\"o\">Outer 4</div>",
+        "<div class=\"o\">Outer 5</div>",
+        "<div class=\"o\">Outer 6</div>",
+        "<div class=\"o\">Outer 7</div>",
+        "<div class=\"o\">Outer 8</div>",
+        "<div class=\"o\">Outer 9</div>",
+        "<div class=\"o\">Outer 10</div>",
+        "<div class=\"o\">Outer 11</div>",
+        "<div class=\"o\">Outer 12</div>",
+        "<div class=\"o\">Outer 13</div>",
+        "<div class=\"o\">Outer 14</div>",
+        "<div class=\"o\">Outer 15</div>",
+        "<div class=\"o\">Outer 16</div>",
+        "<div class=\"o\">Outer 17</div>",
+        "<div class=\"o\">Outer 18</div>",
+        "<div class=\"o\">Outer 19</div>",
+        "<div class=\"o\">Outer 20</div>",
+        "<div class=\"o\">Outer 21</div>",
+        "<div class=\"o\">Outer 22</div>",
+        "<div class=\"o\">Outer 23</div>",
+        "<div class=\"o\">Outer 24</div>",
+        "<div class=\"o\">Outer 25</div>",
+        "<div class=\"o\">Outer 26</div>",
+        "<div class=\"o\">Outer 27</div>",
+        "<div class=\"o\">Outer 28</div>",
+        "<div class=\"o\">Outer 29</div>",
+        "<div class=\"o\">Outer 30</div>",
+        "<div class=\"o\">Outer 31</div>",
+        "<div class=\"o\">Outer 32</div>",
+        "<div class=\"o\">Outer 33</div>",
+        "<div class=\"o\">Outer 34</div>",
+        "<div class=\"o\">Outer 35</div>",
+        "<div class=\"o\">Outer 36</div>",
+        "<div class=\"o\">Outer 37</div>",
+        "<div class=\"o\">Outer 38</div>",
+        "<div class=\"o\">Outer 39</div>",
+        "<div class=\"o\">Outer 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#outer { width: 800px; height: 600px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#marker { width: 200px; height: 40px; background: blue; flex-shrink: 0; }",
+        "#inner { width: 600px; height: 300px; overflow: auto; background: #dddddd; flex-shrink: 0; }",
+        ".r { height: 24px; background: #aaccee; flex-shrink: 0; }",
+        ".o { height: 24px; background: #eeccaa; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#marker",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

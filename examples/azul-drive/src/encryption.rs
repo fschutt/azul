@@ -679,7 +679,7 @@ extern "C" fn on_recompress_timer(mut data: RefAny, info: TimerCallbackInfo) -> 
         spawn(
             &mut callback_info,
             &app,
-            &mut *s,
+            &mut s,
             Job::Encryption(EncryptionJob::Maintain { drive_id, auto }),
         );
         return TimerCallbackReturn::continue_unchanged();
@@ -701,7 +701,7 @@ extern "C" fn on_recompress_timer(mut data: RefAny, info: TimerCallbackInfo) -> 
     spawn(
         &mut callback_info,
         &app,
-        &mut *s,
+        &mut s,
         Job::Encryption(EncryptionJob::Recompress {
             drive_id,
             auto,
@@ -725,7 +725,7 @@ static MAINTAINED_AT: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new())
 /// Whether a drive's index is due for a maintenance round at `now`: none running, and none
 /// started from this computer in the last [`MAINTAIN_EVERY_SECS`] (`last`).
 fn maintenance_due(now: u64, last: Option<u64>, running: bool) -> bool {
-    !running && last.map_or(true, |last| now.saturating_sub(last) >= MAINTAIN_EVERY_SECS)
+    !running && last.is_none_or(|last| now.saturating_sub(last) >= MAINTAIN_EVERY_SECS)
 }
 
 /// When the round of the drive `drive_id`'s index last started from this computer.
@@ -2389,19 +2389,17 @@ pub(crate) extern "C" fn on_typed(
         return keep;
     };
     let text = Zeroizing::new(state.get_text().as_str().to_string());
-    match s.popup.as_mut() {
-        Some(Popup::Encryption(
-            Dialog::Unlock { typed, error, .. }
-            | Dialog::RecoveryLockdown { typed, error, .. }
-            | Dialog::CancelLockdown { typed, error, .. }
-            | Dialog::GetDriveBack { typed, error, .. }
-            | Dialog::ConfirmRotate { typed, error, .. }
-            | Dialog::Drill { typed, error, .. },
-        )) => {
-            *typed = text;
-            error.clear();
-        }
-        _ => {}
+    if let Some(Popup::Encryption(
+        Dialog::Unlock { typed, error, .. }
+        | Dialog::RecoveryLockdown { typed, error, .. }
+        | Dialog::CancelLockdown { typed, error, .. }
+        | Dialog::GetDriveBack { typed, error, .. }
+        | Dialog::ConfirmRotate { typed, error, .. }
+        | Dialog::Drill { typed, error, .. },
+    )) = s.popup.as_mut()
+    {
+        *typed = text;
+        error.clear();
     }
     keep
 }
@@ -4422,54 +4420,54 @@ pub(crate) fn on_outcome(
             drive_id,
             new_drive,
             result,
-        } => match {
+        } => {
             new_code_asked().retain(|d| *d != drive_id);
-            result
-        } {
-            Ok(code) => code_made_sheet(info, app, s, &drive_id, new_drive, code),
-            Err(why) => {
-                // The marker the job's first step left ([`setup_marker`]) goes again for a drive
-                // that holds no key here: nothing was made.
-                let state = s
-                    .slot_index(&drive_id)
-                    .and_then(|index| s.slots[index].auto.as_ref())
-                    .map_or(EncState::Undecided, |auto| auto.state());
-                if marker_after_failure(
-                    MarkedJob::SetUp { state },
-                    &mut s.settings.recovery.drives,
-                    &drive_id,
-                ) {
-                    crate::save_settings(info, app, s);
-                }
-                if matches!(
-                    s.popup.as_ref(),
-                    Some(Popup::Encryption(Dialog::Busy { .. }))
-                ) {
-                    s.popup.close();
-                }
-                if why == ENCRYPTED_ELSEWHERE {
-                    println!("AZDRIVE_ENCRYPTED_ELSEWHERE {drive_id}");
-                    let name = drive_name(s, &drive_id);
-                    s.info(Phrase::new(ENCRYPTED_ELSEWHERE).arg("name", name));
-                } else {
-                    let shows_as_dialog = set_up_failure_shows_as_dialog(&why, s.popup.as_ref());
-                    let why = t_label(&why);
-                    let text = if new_drive {
-                        t_args("azdrive-enc-new-drive-not-encrypted", &[("why", Arg::from(why))])
+            match result {
+                Ok(code) => code_made_sheet(info, app, s, &drive_id, new_drive, code),
+                Err(why) => {
+                    // The marker the job's first step left ([`setup_marker`]) goes again for a drive
+                    // that holds no key here: nothing was made.
+                    let state = s
+                        .slot_index(&drive_id)
+                        .and_then(|index| s.slots[index].auto.as_ref())
+                        .map_or(EncState::Undecided, |auto| auto.state());
+                    if marker_after_failure(
+                        MarkedJob::SetUp { state },
+                        &mut s.settings.recovery.drives,
+                        &drive_id,
+                    ) {
+                        crate::save_settings(info, app, s);
+                    }
+                    if matches!(
+                        s.popup.as_ref(),
+                        Some(Popup::Encryption(Dialog::Busy { .. }))
+                    ) {
+                        s.popup.close();
+                    }
+                    if why == ENCRYPTED_ELSEWHERE {
+                        println!("AZDRIVE_ENCRYPTED_ELSEWHERE {drive_id}");
+                        let name = drive_name(s, &drive_id);
+                        s.info(Phrase::new(ENCRYPTED_ELSEWHERE).arg("name", name));
                     } else {
-                        why
-                    };
-                    if shows_as_dialog {
-                        s.popup.open(Popup::Encryption(Dialog::Message {
-                            title: t("azdrive-enc-not-encrypted"),
-                            text,
-                        }));
-                    } else {
-                        s.warn(text);
+                        let shows_as_dialog = set_up_failure_shows_as_dialog(&why, s.popup.as_ref());
+                        let why = t_label(&why);
+                        let text = if new_drive {
+                            t_args("azdrive-enc-new-drive-not-encrypted", &[("why", Arg::from(why))])
+                        } else {
+                            why
+                        };
+                        if shows_as_dialog {
+                            s.popup.open(Popup::Encryption(Dialog::Message {
+                                title: t("azdrive-enc-not-encrypted"),
+                                text,
+                            }));
+                        } else {
+                            s.warn(text);
+                        }
                     }
                 }
             }
-        },
+        }
         EncryptionOutcome::NewCode { drive_id, result } => {
             new_code_asked().retain(|d| *d != drive_id);
             match result {

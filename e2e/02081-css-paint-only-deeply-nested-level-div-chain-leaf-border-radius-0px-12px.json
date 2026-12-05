@@ -1,0 +1,65 @@
+{
+  "_source_hash": "e12ef01ed765a1fa",
+  "_source": "[css/paint-only] mount a deeply nested 12-level div chain with one leaf and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "border_radius_override_pixel_identity_nested_chain_e12ef01e",
+  "description": "Mount a 12-level nested div chain with one leaf, change the leaf's border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "<div class=\"n\" id=\"n1\"><div class=\"n\" id=\"n2\"><div class=\"n\" id=\"n3\"><div class=\"n\" id=\"n4\"><div class=\"n\" id=\"n5\"><div class=\"n\" id=\"n6\"><div class=\"n\" id=\"n7\"><div class=\"n\" id=\"n8\"><div class=\"n\" id=\"n9\"><div class=\"n\" id=\"n10\"><div class=\"n\" id=\"n11\"><div class=\"n\" id=\"n12\">",
+        "<div id=\"leaf\"></div>",
+        "</div></div></div></div></div></div></div></div></div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".n { padding: 4px; background: #dddddd; }",
+        "#leaf { width: 120px; height: 100px; background: red; border-radius: 0px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#leaf",
+      "property": "border-radius",
+      "value": "12px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

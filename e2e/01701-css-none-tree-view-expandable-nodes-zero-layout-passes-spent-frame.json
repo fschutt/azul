@@ -1,0 +1,96 @@
+{
+  "_source_hash": "5b2c1be226855896",
+  "_source": "[css/none] mount a tree view with expandable nodes and change its cursor from default to pointer via set_node_css_override, assert ZERO layout passes are spent and the frame is pixel-identical to the snapshot before the override, then override the node's width in the same timeline as a POSITIVE CONTROL and assert THAT does spend a layout pass",
+  "name": "cursor_override_zero_layout_tree_view_5b2c1be2",
+  "description": "Mount an expandable tree view, change a node's cursor from default to pointer via set_node_css_override and assert zero layout passes and a pixel-identical frame, then override its width as a positive control and assert that spends a layout pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tree\">",
+        "  <div class=\"node\" id=\"n1\"><span class=\"label\">Root</span></div>",
+        "  <div class=\"children\" id=\"c1\">",
+        "    <div class=\"node\" id=\"n2\"><span class=\"label\">Child A</span></div>",
+        "    <div class=\"children\" id=\"c2\">",
+        "      <div class=\"node\" id=\"n3\"><span class=\"label\">Leaf A1</span></div>",
+        "      <div class=\"node\" id=\"n4\"><span class=\"label\">Leaf A2</span></div>",
+        "    </div>",
+        "    <div class=\"node\" id=\"n5\"><span class=\"label\">Child B</span></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tree { width: 300px; display: flex; flex-direction: column; }",
+        ".node { width: 200px; height: 24px; background: #3366cc; cursor: default; }",
+        ".children { margin-left: 20px; display: flex; flex-direction: column; }",
+        ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "cursor",
+      "value": "pointer"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#n1",
+      "property": "width",
+      "value": "120px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    }
+  ]
+}

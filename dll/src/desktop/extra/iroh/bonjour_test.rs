@@ -1,4 +1,5 @@
-//! Tests for system Bonjour discovery and manual macOS mDNS interop (wire codec in `dns_wire_test.rs`).
+//! Tests for system Bonjour discovery (wire codec in `dns_wire_test.rs`). The lookup against a Mac's own
+//! Bonjour needs a network that carries multicast and the Local Network permission, and is not tested.
 
 use azul_css::AzString;
 
@@ -9,8 +10,11 @@ use crate::desktop::extra::iroh::{
 };
 
 fn config() -> IrohConfig {
+    // Local discovery is off by default since 2e3f7fe856 (the Local Network prompt comes with a user gesture): this
+    // test is about what the lookup does once it is asked for.
     IrohConfig::create(AzString::from_const_str("azul/iroh-bonjour-test/1"))
         .with_relay_mode(IrohRelayMode::Disabled)
+        .with_local_discovery(true)
 }
 
 #[test]
@@ -21,12 +25,14 @@ fn an_iphone_looks_for_the_mac_and_announces_nothing() {
     assert!(status.starts_with("on, looking only"), "{status}");
 }
 
-/// Manual macOS test: verifies Bonjour resolves an mDNS-announced endpoint ID to its bound addresses.
+/// macOS test, off by default (`real-network-tests`): verifies Bonjour resolves an mDNS-announced endpoint ID to its bound addresses.
 ///
 /// Requires a multicast network; the first run triggers the terminal's Local Network permission prompt.
+///
+/// Run with `cargo test -p azul-dll --lib --features iroh,real-network-tests -- bonjour_finds_what_the_mdns`.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "X-EDGE-C-2: needs a Mac on a network that carries multicast and the Local Network permission: run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture bonjour_finds_what_the_mdns_lookup_announces"]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs a Mac on a network that carries multicast, and the Local Network permission")]
 fn bonjour_finds_what_the_mdns_lookup_announces() {
     use n0_future::StreamExt;
 
@@ -63,12 +69,14 @@ fn bonjour_finds_what_the_mdns_lookup_announces() {
     );
 }
 
-/// Manual macOS test: verifies the read-only Bonjour watch lists mDNS-announced endpoints, TXT updates, and departures.
+/// macOS test, off by default (`real-network-tests`): verifies the read-only Bonjour watch lists mDNS-announced endpoints, TXT updates, and departures.
 ///
 /// The first run triggers the terminal's Local Network permission prompt.
+///
+/// Run with `cargo test -p azul-dll --lib --features iroh,real-network-tests -- bonjour_lists_what_the_mdns`.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "X-EDGE-C-2: needs a Mac on a network that carries multicast and the Local Network permission: run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture bonjour_lists_what_the_mdns_lookup_announces_with_its_text"]
+#[cfg_attr(not(feature = "real-network-tests"), ignore = "needs a Mac on a network that carries multicast, and the Local Network permission")]
 fn bonjour_lists_what_the_mdns_lookup_announces_with_its_text() {
     let host = Engine::bind(
         &config().with_advertised(AzString::from_const_str("azreview/1;p=ab12;n=Studio Mac")),

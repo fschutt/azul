@@ -1,26 +1,30 @@
 //! AzDrive: a file manager on the public azul API that looks and works like
 //! Windows 8's File Explorer, with a Finder window for its body.
 //!
-//! The window is the S5 `BrowserShell` without a title row: the ribbon (`ui_ribbon`: File - a
-//! mini backstage in a popup under its tab -, Home, Share, View; Computer at This PC) whose tab
-//! strip is the window's title bar - its tabs are buttons on the leather whose content opens
-//! while a tab is hovered and locks on a double click, and its right end holds the location
-//! tabs' button -, over the address row (round Back / Forward, Up, the
-//! breadcrumb box - a chevron per crumb dropping its folders, the first crumbs folded into «
-//! when the path is long, a click on its empty part for the typed path -, Refresh, "Search
-//! <folder>"). The strip shows no title; the window's title (the open place's path) is what the
-//! system's window list names it by. Under it the body is a Finder window in the app theme
-//! (`look`: flora's linen, leaves and Calmet UI's capitals; Office 2010's silver in flat): the
-//! navigation pane is Finder's source list (`ui_sidebar`: FAVORITES - Quick access, the
-//! standard folders, the pins -, LOCATIONS - This PC and the drives on this computer, their
-//! folders listed when a row opens -, CLOUD - the S3 drives with their state -, and its foot:
-//! + and the gear, and two pies for the sync and the drive's space, `ui_pies`); the content is
-//! a leaf on the page (This PC's drive tiles, Quick access's pinned folders, or a folder in one
-//! of Explorer's eight layouts - Details by default, the icon layouts on azul's IconGrid -
-//! grouped or not, with check boxes or not); the preview pane OR the details pane at the
-//! right, a leaf too. There is no status bar: no path bar, no status line, no item count or
-//! free space anywhere; the pies' popover has the numbers. The Options and About are the
-//! backstage (File > Options, File > About).
+//! The window is azul's `AppFrame` (`ui_frame`), the frame every heavy app shares, with no title
+//! bar: the left sidebar full height (`ui_sidebar`, azul's Sidebar: FAVORITES - Quick access,
+//! the standard folders, the pins -, LOCATIONS - This PC and the drives on this computer, their
+//! folders listed when a row opens -, CLOUD - the S3 drives with their state -; it starts as the
+//! icon rail, the toggle at its foot opens it, the OS's window controls sit over its top; the two
+//! pies of the sync and the drive's space are its status slot, `ui_pies`), the ribbon over
+//! the rest of the width (`ui_ribbon`: File - the location, `ui_location`: the parents of the
+//! open place as links over the folder's name, big and bold, the pen turning it into a field that
+//! narrows the folder and takes a path -, Home, Share, View; Computer at This PC) whose tab strip
+//! is the window's title bar - its tabs are buttons on the leather, and its right end holds the
+//! location tabs' button -, the body under it, and the command line at the foot
+//! (`ui_command_bar`: how the folder stands at rest, a `?` search, a path, a `:` command or a
+//! shell command when typed in). The body is a Finder window in the app theme (`look`: flora's
+//! linen, leaves and Calmet UI's capitals; Office 2010's silver in flat): the content is a leaf
+//! on the page (This PC's drive tiles, Quick access's pinned folders, or a folder in one of
+//! Explorer's eight layouts - Details by default, the icon layouts on azul's IconGrid - grouped
+//! or not, with check boxes or not); the preview (`ui_preview`, azul's Preview) is docked at its
+//! right - the item itself, what there is to say about it behind a (?) - and, on a phone, at its
+//! foot, following the item at the list's top edge; a long press on a row there is the
+//! quick-action sheet (`ui_sheet`). The window's title (the open place's path) is what the
+//! system's window list names it by. There is no status bar and no path bar: the command line
+//! says how the folder stands, the location says where it is, the pies' popover has the
+//! numbers. The Options and About are the backstage (the dots beside the location's pen, `ui_more`,
+//! hold what File did: New tab, New window, Options, About, Close).
 //!
 //! The window has location tabs (`location_tabs`, `ui_tabs`): Ctrl+T opens one on the folder
 //! in view, Ctrl+W closes one, Ctrl+Tab and Ctrl+1..9 switch, the strip's tab button (or
@@ -84,7 +88,9 @@
 //! - `--data-dir <dir>` (`$AZLIN_DATA`): the data root (azul-appkit).
 //! - `--dialogs inline` (`$AZDRIVE_DIALOGS=inline`): show the dialogs as a sheet inside the
 //!   window instead of a modal dialog window (scripts: the debug server drives the main window).
-//! - `--open <path>`: open at a place as the address bar names it (File > Open new window).
+//! - `--open <path>`: open at a place as the location names it (the dots > New window).
+//! - `--form <auto|desktop|phone>` (`$AZDRIVE_FORM`): the layout the window is built for (the
+//!   phone's has the sidebar as a drawer and the preview at the foot); a desktop shows it so.
 //! - `--pick`: answer another app's file request (one JSON line on stdin) as its file picker:
 //!   one `AZPICK <json>` line on stdout, then the run ends (`picker`).
 //!
@@ -103,7 +109,8 @@
 //! `AZDRIVE_VOUCHER [new] <drive id> [<days>]`, `AZDRIVE_RECOVERY_KEY <drive id>`,
 //! `AZDRIVE_RECOVERY_LOCKDOWN <drive id>`, `AZDRIVE_SPACE <drive id> <used> <quota>` (the
 //! node's HeadBucket count of stored bytes, `-` what it did not say),
-//! `AZDRIVE_TITLE <window title>`, `AZDRIVE_RIBBON_TAB <tab>`, `AZDRIVE_FILE_MENU <action>`,
+//! `AZDRIVE_TITLE <window title>`, `AZDRIVE_RIBBON_TAB <tab>`, `AZDRIVE_SIDEBAR <state>`,
+//! `AZDRIVE_SHEET <what>`, `AZDRIVE_CLI_COMMAND|SEARCH <what>`,
 //! `AZDRIVE_NEW_WINDOW <path>`, `AZDRIVE_SEARCHING <text>`,
 //! `AZDRIVE_SEARCHED <results> names|contents <text>`, `AZDRIVE_SEARCH_CLEARED` (Escape emptied
 //! the box; the search view stays), `AZDRIVE_SEARCH_CLOSED`, `AZDRIVE_SEARCH_SCOPE
@@ -160,6 +167,12 @@
 //! <key>`, `AZDRIVE_SYNC_FETCHED <drive id>` (cloud-only files a copy, move or download of a
 //! plain drive's own listing waited for).
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
+
+// `azul_storage::DriveError` and `azcloud_kit::CloudResult` are large (the service's answer sits in them inline), so
+// every function of the app that returns one trips `result_large_err`. Boxing the error is the storage crate's and the
+// kit's change, not something 33 signatures of the app can do alone (the kit carries ~1,000 of these itself, see
+// lints/clippy.toml): the gate lets them pass here and the finding is the storage / kit owner's.
+#![allow(clippy::result_large_err)]
 
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
@@ -337,8 +350,18 @@ mod ui_dialogs;
 /// The search's results in the folder view.
 mod ui_find;
 mod ui_panes;
+mod follow;
+mod share;
+mod ui_frame;
+mod ui_location;
+mod ui_preview;
+mod ui_more;
+mod ui_sheet;
+mod ui_status;
 /// The navigation pane's two pies (the sync, the drive's space) and their popover.
 mod ui_pies;
+/// The quick-access strip of the collapsed rail: Search, Undo, Paste, New folder.
+mod ui_quick;
 /// Windows 8's ribbon and its File menu.
 mod ui_ribbon;
 /// The location tabs in the window: the keys' commands, the tab overview.
@@ -365,6 +388,12 @@ mod git_repo_tests;
 mod command_line;
 #[cfg(test)]
 mod command_line_tests;
+#[cfg(test)]
+mod command_line_search_test;
+#[cfg(test)]
+mod model_sidebar_test;
+#[cfg(test)]
+mod args_form_test;
 /// The command bar's "/" actions: a registry later macros and agent actions join.
 mod micro_actions;
 #[cfg(test)]
@@ -388,12 +417,11 @@ use std::{
 };
 
 use azul::{
-    callbacks::ShellOnPaneResizeCallbackType,
     css::DarkLightMode,
     error::KeyringResult,
     file::FilePath,
     prelude::*,
-    shells::{BrowserShell, ShellPane, ShellPaneKind, ShellThemeScope},
+    shells::ShellThemeScope,
     str::String as AzString,
     url::Url,
     widgets::{AlertKind, Dialog, IconGridView, ToastKind},
@@ -995,7 +1023,6 @@ pub(crate) struct ClipboardItems {
 pub(crate) struct Renaming {
     pub key: String,
     pub text: String,
-    pub is_folder: bool,
 }
 
 /// What Ctrl+Z takes back.
@@ -1084,6 +1111,9 @@ pub(crate) struct PropertiesState {
 }
 
 /// The dialog (or the inline sheet) open over the window.
+// A window has one popup at a time, moved whole; boxing the Add drive dialog would put a pointer in front of each of
+// the places that read it.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Popup {
     /// "Add drive": Buy storage or Connect data source (or new secrets for a drive whose keyring
     /// entry is gone: the dialog's `editing`).
@@ -1287,9 +1317,6 @@ pub(crate) struct DriveState {
     /// The overview row the keyboard highlights (`usize::MAX`: none); the widget reports each
     /// move and the window is rebuilt with it.
     pub tab_overview_highlight: usize,
-    /// The ribbon's reveal machine (a hovered tab opens its commands, a double click locks them
-    /// open): one handle kept for the window's life, so a rebuild keeps what is open.
-    pub ribbon_reveal: azul::widgets::TabReveal,
     /// The search view is open: from the first key typed into the search box until Escape on
     /// an empty box (or another place). An empty query shows the recent and saved searches.
     pub search_open: bool,
@@ -1302,7 +1329,30 @@ pub(crate) struct DriveState {
     pub quick_look_when_listed: bool,
     /// The command palette, while it is open (Cmd+K): what was typed, the hot row.
     pub palette: Option<ui_overlays::PaletteState>,
+    /// The location block's pen is open: its field takes the typed text (`location_text`), and
+    /// the folder's rows narrow to the names holding it.
     pub editing_path: bool,
+    /// What the location's field holds while `editing_path`.
+    pub location_text: String,
+    /// The layout the window is built for (`--form`): `Auto` asks the window.
+    pub form: azul::widgets::FormFactor,
+    /// Whether the last build was the phone's layout (`form` answered by the window): what the
+    /// callbacks, which cannot ask the window, go by.
+    pub phone: bool,
+    /// The room the OS's window controls take at the window's top: how far from its left edge
+    /// (px) and how tall the band is, as the last build read them from the system.
+    pub controls: (f32, f32),
+    /// The phone's quick-action sheet: the key of the item it is open for.
+    pub sheet: Option<ui_sheet::Sheet>,
+    /// The platform has a share sheet (asked at the long press that opens the item's sheet): the
+    /// sheet's Share row (`share`).
+    pub can_share: bool,
+    /// What the folder view's scroll remembers: a phone's selection and preview follow the row at
+    /// its top edge (`follow`).
+    pub follow: follow::Follow,
+    /// The system's text scale as the last build read it (1.0 the default): the lists whose lines are
+    /// fixed boxes grow their lines with it (`model::grown`), the text itself the engine scales.
+    pub text_scale: f32,
     pub renaming: Option<Renaming>,
     pub column_drag: Option<ColumnDrag>,
     /// The items being dragged in the window (their drive, their items).
@@ -1315,11 +1365,6 @@ pub(crate) struct DriveState {
     /// The icon layouts' grid as its last event left it: the first row in view, a rubber band
     /// in progress (its selection is the app's, handed in on every build).
     pub grid_view: IconGridView,
-    /// The panes' widths as the user dragged their splitters, in px: the navigation pane's and
-    /// the right pane's (preview or details); `0.0` until a splitter moves, the panes then at
-    /// the design's widths ([`DriveState::pane_widths`]). The engine keeps them through a resize
-    /// (fixed-size panes): the content takes the change.
-    pub pane_widths: (f32, f32),
     /// The backstage, open on its page (0 the Options, 1 About).
     pub backstage: Option<usize>,
     /// The ribbon's tab chosen last (the place shows it where it has it).
@@ -1519,19 +1564,31 @@ impl DriveState {
         }
     }
 
+    /// Whether the open folder shows `e`: hidden items only when asked, the search box's text,
+    /// the location's field while it is typed in (the names that hold its text) and a picker's
+    /// type filter (folders, and the files it lets through).
+    fn shows_entry(&self, e: &Entry) -> bool {
+        (self.settings.show_hidden || !e.is_hidden())
+            && browse::matches_search(e, &self.search)
+            && (!self.editing_path || browse::matches_search(e, &self.location_text))
+            && self.picker.as_ref().is_none_or(|p| p.shows(&e.name, e.is_folder))
+    }
+
     /// The rows shown: the search's results while a search is open (the walk left the hidden
     /// items out unless they show), else the open folder's rows - hidden items only when asked.
     pub fn visible_entries(&self) -> Vec<&Entry> {
         if let Some(find) = &self.find {
             return find.shown();
         }
-        self.entries
-            .iter()
-            .filter(|e| self.settings.show_hidden || !e.is_hidden())
-            .filter(|e| browse::matches_search(e, &self.search))
-            // A picker's type filter: folders, and the files it lets through.
-            .filter(|e| self.picker.as_ref().map_or(true, |p| p.shows(&e.name, e.is_folder)))
-            .collect()
+        self.entries.iter().filter(|e| self.shows_entry(e)).collect()
+    }
+
+    /// The first row shown ([`Self::visible_entries`] without building them all).
+    pub fn first_visible(&self) -> Option<&Entry> {
+        if let Some(find) = &self.find {
+            return find.shown().into_iter().next();
+        }
+        self.entries.iter().find(|e| self.shows_entry(e))
     }
 
     /// The layout the folder view draws: the search's results always in Details (a row each,
@@ -1587,6 +1644,13 @@ impl DriveState {
     pub fn single_selected(&self) -> Option<&Entry> {
         let key = self.selection.single()?;
         self.entry(key)
+    }
+
+    /// The item the preview shows: the selected one (the first of several), else the folder's
+    /// first item. On a phone the selection is the row at the top edge of the folder view - it
+    /// follows the list's scroll (`follow`) - so the preview does too.
+    pub fn preview_subject(&self) -> Option<&Entry> {
+        follow::subject(self.selected_entries().into_iter().next(), self.first_visible())
     }
 
     /// The row of `key`: a search's result while a search is open, else the open folder's.
@@ -1703,45 +1767,92 @@ impl DriveState {
         self.view_layout().columns_in(width - 32.0 - LEAF_FRAME_X)
     }
 
-    /// The navigation pane's and the right pane's widths in px: the ones the user dragged, else
-    /// the design's 228 px and 300 px (SPEC 2.7, 2.9), whatever the window's width.
-    pub fn pane_widths(&self) -> (f32, f32) {
-        let nav = if self.pane_widths.0 > 0.0 {
-            self.pane_widths.0
-        } else {
-            NAV_PANE_PX
-        };
-        let right = if self.pane_widths.1 > 0.0 {
-            self.pane_widths.1
-        } else {
-            RIGHT_PANE_PX
-        };
-        (nav, right)
+    /// The left sidebar's state as the widget names it.
+    pub fn sidebar_state(&self) -> azul::widgets::SidebarState {
+        use azul::widgets::SidebarState;
+        match self.settings.sidebar {
+            model::SidebarMode::Expanded => SidebarState::Expanded,
+            model::SidebarMode::Rail => SidebarState::Rail,
+            model::SidebarMode::Handle => SidebarState::Handle,
+        }
     }
 
-    /// What the content pane has of a window `width` px wide: the window less the panes
-    /// shown beside it and their splitters.
-    pub fn content_pane_width(&self, width: f32) -> f32 {
-        let (nav, right) = self.pane_widths();
-        let mut width = width;
-        if self.settings.navigation_pane {
-            width -= nav + PANE_SPLITTER_PX;
+    /// The layout of the last build, answered: a phone's or a desktop's (`form` itself may still
+    /// say `Auto`, which only a build can answer).
+    pub fn form_now(&self) -> azul::widgets::FormFactor {
+        if self.phone {
+            azul::widgets::FormFactor::Phone
+        } else {
+            azul::widgets::FormFactor::Desktop
         }
-        if self.settings.preview_pane || self.settings.details_pane {
-            width -= right + PANE_SPLITTER_PX;
+    }
+
+    /// The height of a row of the folder view, px: the user's density on a desktop, a touch
+    /// target (48 px) on a phone, either one grown for the system's text size (`text_scale`).
+    pub fn row_px(&self) -> f32 {
+        self.settings.density.row_px_for(self.phone, self.text_scale)
+    }
+
+    /// The height of a group's header line in the folder view, px: [`listing::HEADER_PX`] grown for the
+    /// system's text size.
+    pub fn header_px(&self) -> f32 {
+        model::grown(listing::HEADER_PX, 1.0, self.text_scale)
+    }
+
+    /// How wide the left sidebar's column is, px: what the main view lies beside. 0 where the
+    /// sidebar pushes the main view aside instead of narrowing it (a phone's open drawer).
+    pub fn sidebar_px(&self) -> f32 {
+        let column = ui_sidebar::with_controls(
+            azul::widgets::Sidebar::create()
+                .with_state(self.sidebar_state())
+                .with_form(self.form_now()),
+            self.controls,
+        )
+        .column();
+        if column.percent > 0.0 {
+            0.0
+        } else {
+            column.px
+        }
+    }
+
+    /// The preview pane's size, px: its width at the right (a desktop), its height at the foot
+    /// (a phone) - as the user dragged it, else the widget's default.
+    pub fn preview_px(&self) -> f32 {
+        let (dragged, default) = if self.phone {
+            (self.settings.preview_height, PREVIEW_HEIGHT_PX)
+        } else {
+            (self.settings.preview_width, PREVIEW_WIDTH_PX)
+        };
+        if dragged > 0.0 {
+            dragged
+        } else {
+            default
+        }
+    }
+
+    /// Whether the preview pane (or the details pane, which takes its place) shows.
+    pub fn preview_shown(&self) -> bool {
+        self.settings.preview_pane || self.settings.details_pane
+    }
+
+    /// What the content pane has of a window `width` px wide: the window less the sidebar's
+    /// column and, on a desktop, the preview pane beside it.
+    pub fn content_pane_width(&self, width: f32) -> f32 {
+        let mut width = width - self.sidebar_px();
+        if !self.phone && self.preview_shown() {
+            width -= self.preview_px();
         }
         width
     }
 
     /// The px the content pane has, for the icon grid (which draws exactly its viewport): the
-    /// window less the panes beside it (their shares as the splitters left them), the chrome
-    /// over it and the leaf's frame and foot around it. An estimate that errs small - an empty
-    /// strip, never a clipped row.
+    /// window less the sidebar and the preview pane beside it (their sizes as the user left
+    /// them), the ribbon over it and the leaf's frame and the command line around it. An
+    /// estimate that errs small - an empty strip, never a clipped row.
     pub fn content_size(&self, window: (f32, f32)) -> (f32, f32) {
-        /// The ribbon (its tab strip in the title bar, its band) and the address row.
-        const CHROME_PX: f32 = 172.0;
-        /// A splitter and the pane's edges.
-        const SPLITTER_PX: f32 = 8.0;
+        /// The ribbon: its tab row (the window's title bar) and its band.
+        const CHROME_PX: f32 = 138.0;
         let (mut width, mut height) = window;
         if width <= 0.0 {
             width = self.window_width;
@@ -1753,8 +1864,11 @@ impl DriveState {
                 760.0
             };
         }
-        width = self.content_pane_width(width) - 2.0 * (SPLITTER_PX - PANE_SPLITTER_PX);
+        width = self.content_pane_width(width);
         height -= CHROME_PX + LEAF_FRAME_Y + ui_command_bar::height(self);
+        if self.phone && self.preview_shown() {
+            height -= self.preview_px();
+        }
         width -= LEAF_FRAME_X;
         if self.message.is_some() {
             height -= 52.0;
@@ -2486,13 +2600,16 @@ pub(crate) fn go(
     s.place = place;
     s.clear_notice();
     s.editing_path = false;
+    s.location_text.clear();
+    s.sheet = None;
+    s.follow.reset();
     s.renaming = None;
     // A search ends where its folder is left (a result's folder opens without it): the box
     // empties too - what was typed there outranks the rebuild until the app sets it.
     let searching = stop_find(s);
     if searching || !s.search.is_empty() {
         println!("AZDRIVE_SEARCH_CLOSED");
-        actions::clear_search_box(info);
+        ui_command_bar::clear_search(info, s);
     }
     s.search.clear();
     s.refines = find::Refines::default();
@@ -3112,6 +3229,13 @@ fn scanned(
     let keys = s.visible_keys();
     let order: Vec<&str> = keys.iter().map(String::as_str).collect();
     s.selection.retain(&order);
+    // A phone's list opens with its top row selected (the selection follows the top edge).
+    if follow::follows_scroll(s.phone) && s.selection.is_empty() {
+        if let Some(first) = keys.first() {
+            s.selection.click(first);
+            s.print_selection();
+        }
+    }
     // A location tab that came back: its view where it was left.
     if let Some(y) = s.scroll_when_listed.take() {
         ui_view::scroll_view_to(info, s, y);
@@ -3424,7 +3548,6 @@ pub(crate) extern "C" fn on_job_done(
                 println!("AZDRIVE_RENAMING {key}");
                 s.renaming = Some(Renaming {
                     text: key::last_segment(&key).to_string(),
-                    is_folder: key.ends_with('/'),
                     key,
                 });
                 let prefix = s.prefix().to_string();
@@ -3818,61 +3941,17 @@ pub(crate) fn with_state(
     let Some(mut guard) = data.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
-    f(info, &app, &mut *guard);
+    f(info, &app, &mut guard);
     // A dialog that waited for the one the user just closed.
     guard.popup.show_waiting();
     Update::RefreshDom
 }
 
-/// Explorer's address row under the ribbon (Back, Forward, Recent, Up, the breadcrumb box with
-/// Refresh, "Search <folder>"): the shell's address bar slot (the `shell-address-bar` host).
-fn chrome(s: &DriveState, app: &RefAny, width: f32) -> Dom {
-    Dom::create_div()
-        .with_id(ids::CHROME)
-        .with_css("display: flex; flex-direction: column;")
-        .with_child(ui_git::address_row(s, app, ui_panes::address_bar(s, app, width)))
-}
-
-/// The DOM id of the details pane, which shares the right side with the preview pane.
-const DETAILS_PANE_ID: &str = "shell-details";
-
-/// The navigation pane's width until its splitter is dragged (SPEC 2.7).
-const NAV_PANE_PX: f32 = 228.0;
-/// The right pane's (preview or details) width until its splitter is dragged (SPEC 2.9).
-const RIGHT_PANE_PX: f32 = 300.0;
-/// A splitter's own width between two panes.
-const PANE_SPLITTER_PX: f32 = 4.0;
-
-/// A splitter was dragged: the pane it sizes keeps its new width (the navigation pane's, the
-/// right pane's - both are panes of fixed size, so the splitter reports px), handed back on
-/// every rebuild - and the icon grid takes the new width.
-extern "C" fn on_pane_resize(
-    mut data: RefAny,
-    _info: CallbackInfo,
-    pane: usize,
-    width: f32,
-) -> Update {
-    let Some(mut s) = data.downcast_mut::<DriveState>() else {
-        return Update::DoNothing;
-    };
-    if !width.is_finite() || width <= 0.0 {
-        return Update::DoNothing;
-    }
-    // The index counts the panes shown: the navigation pane first, when it is.
-    let nav = s.settings.navigation_pane;
-    if nav && pane == 0 {
-        s.pane_widths.0 = width;
-    } else if (nav && pane == 1) || (!nav && pane == 0) {
-        s.pane_widths.1 = width;
-    } else {
-        return Update::DoNothing;
-    }
-    if ui_view::uses_icon_grid(&s) {
-        Update::RefreshDom
-    } else {
-        Update::DoNothing
-    }
-}
+/// The preview pane's width at the window's right until it is dragged (px): the widget's
+/// default, for the estimates of what the content pane has.
+const PREVIEW_WIDTH_PX: f32 = 320.0;
+/// The preview pane's height at a phone's foot until it is dragged (px).
+const PREVIEW_HEIGHT_PX: f32 = 168.0;
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for the text that is no DOM text node (titles, tooltips, menus);
@@ -3881,55 +3960,57 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode makes a light / dark switch rebuild the window.
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
     let window = (info.get_window_width(), info.get_window_height());
+    // What only a build can answer, kept for the callbacks (they cannot ask the window): which
+    // layout this is, and how much room the OS's window controls take at the window's top.
+    let insets = azul_appkit::ui::title_insets(&info);
+    {
+        let Some(mut guard) = data.downcast_mut::<DriveState>() else {
+            return Dom::create_body();
+        };
+        let phone = ui_frame::is_phone(guard.form, window.0, ui_frame::touch_platform());
+        guard.phone = phone;
+        guard.controls = (insets.left, insets.height);
+        // The user's text size: the text the engine scales by itself, the lines of the lists that are
+        // fixed boxes follow it here (reading it makes a change of the system's text size rebuild).
+        let asked = info
+            .get_accessibility_preferences()
+            .text_scale
+            .into_option()
+            .unwrap_or(1.0);
+        let scale = model::box_scale(asked);
+        if (scale - guard.text_scale).abs() > f32::EPSILON {
+            if asked.is_finite() && asked > model::MAX_BOX_SCALE {
+                eprintln!(
+                    "[azdrive] the system's text scale {asked} is read as {} for the lines of the lists",
+                    model::MAX_BOX_SCALE
+                );
+            }
+            guard.text_scale = scale;
+        }
+    }
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<DriveState>() else {
         return Dom::create_body();
     };
     let s = &*guard;
-    let width = if window.0 > 0.0 {
-        window.0
-    } else {
-        s.window_width
-    };
 
-    // Finder's body under the ribbon: the source list, the content as a leaf on the page, the
-    // right pane a leaf too.
-    let backstage = s.backstage_shown();
-    let mut browser = BrowserShell::create(
-        chrome(s, &app, width),
-        ui_sidebar::sidebar(s, &app),
-        ui_view::content(s, &app, s.content_size(window)),
-    )
-    .with_tree_visible(s.settings.navigation_pane)
-    .with_tree_width(s.pane_widths().0)
-    .with_preview_width(s.pane_widths().1);
-    if s.settings.preview_pane {
-        browser = browser.with_preview(ui_view::on_page(ui_panes::preview_pane(s, &app, dark)));
-    }
-    // Windows 8's ribbon over the address row; its tab strip is the window's title bar.
-    if backstage.is_none() {
-        browser = browser.with_ribbon(ui_ribbon::ribbon(s, &app));
-    }
-    let mut shell = browser.office_shell();
-    // Explorer 10's right side: the preview pane OR the details pane.
-    if s.settings.details_pane && !s.settings.preview_pane {
-        shell.add_pane(
-            ShellPane::create(DETAILS_PANE_ID, ui_view::on_page(ui_panes::details_pane(s)))
-                .with_kind(ShellPaneKind::Side)
-                .with_size(s.pane_widths().1)
-                .with_label(azul_appkit::l10n::label("azdrive-pane-details")),
-        );
-    }
-    // No title row while the ribbon shows - its tabs are the title bar; the backstage (the
-    // Options, About), which has no ribbon, keeps azul's title row to move the window by. There
-    // is no status bar: the navigation pane's pies say the sync and the space.
-    let mut shell =
-        shell.with_on_pane_resize(app.clone(), on_pane_resize as ShellOnPaneResizeCallbackType);
-    if let Some(page) = backstage {
-        shell = shell
-            .with_title_row(azul_appkit::ui::title_row(&window_title(s)))
-            .with_backstage(ui_dialogs::backstage(s, &app, page));
-    }
+    // The sidebar full height at the left (the window controls over its top), the ribbon over
+    // the rest, the folder view with the preview beside it, the command line at the foot
+    // (`ui_frame`). No title row while the frame shows - the ribbon's tabs are the title bar; the
+    // backstage (the Options, About), which has no ribbon, keeps azul's title row to move the
+    // window by.
+    let main = match s.backstage_shown() {
+        Some(page) => ui_frame::backstage_window(s, &app, page),
+        None => ui_frame::frame(
+            s,
+            &app,
+            &ui_frame::Look {
+                window,
+                dark,
+                insets,
+            },
+        ),
+    };
     let mut body = Dom::create_body()
         // The design's typeface under flora: Calmet UI everywhere (EB Garamond for what it
         // lacks), 15 px on 1.3, tabular figures so sizes and dates line up.
@@ -3942,7 +4023,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-                .with_child(ShellThemeScope::create(shell.dom()).dom()),
+                .with_child(ShellThemeScope::create(main).dom()),
         )
         // The keyring's answers arrive as a window event.
         .with_callback(
@@ -4298,6 +4379,18 @@ pub fn start() {
     if settings.preview_pane && settings.details_pane {
         settings.details_pane = false;
     }
+    // A pane size from the file is capped, never trusted: a number that is no size is the widget's
+    // default, one beyond the limit is the limit (the widget keeps the pane inside the window).
+    for (name, size) in [
+        ("preview_width", &mut settings.preview_width),
+        ("preview_height", &mut settings.preview_height),
+    ] {
+        let kept = model::clamped_preview_size(*size);
+        if kept.to_bits() != size.to_bits() {
+            eprintln!("[azdrive] the setting {name} ({size}) is out of range: {kept} is used");
+            *size = kept;
+        }
+    }
 
     let mut slots = vec![
         Slot::new(DriveEntry {
@@ -4468,15 +4561,24 @@ pub fn start() {
         tabs: location_tabs::LocationTabs::new(first_tab),
         tab_overview: false,
         tab_overview_highlight: usize::MAX,
-        ribbon_reveal: azul::widgets::TabReveal::create(
-            azul::widgets::TabClickBehaviour::HoverRevealDoubleClickLock,
-        ),
         search_open: false,
         search_cleared_now: false,
         quick_look: false,
         quick_look_when_listed: false,
         palette: None,
         editing_path: false,
+        location_text: String::new(),
+        form: match args.form.unwrap_or_default() {
+            args::FormArg::Auto => azul::widgets::FormFactor::Auto,
+            args::FormArg::Desktop => azul::widgets::FormFactor::Desktop,
+            args::FormArg::Phone => azul::widgets::FormFactor::Phone,
+        },
+        phone: args.form == Some(args::FormArg::Phone),
+        controls: (0.0, 0.0),
+        sheet: None,
+        can_share: false,
+        follow: follow::Follow::default(),
+        text_scale: 1.0,
         renaming: None,
         column_drag: None,
         dragging: None,
@@ -4490,7 +4592,6 @@ pub fn start() {
         standard_folders: Vec::new(),
         groups_closed: HashSet::new(),
         grid_view: IconGridView::create(),
-        pane_widths: (0.0, 0.0),
         backstage: (args.screen == args::Screen::Settings).then_some(0),
         ribbon_tab: ui_ribbon::RibbonTabKind::default(),
         settings_found: None,

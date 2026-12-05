@@ -1,0 +1,64 @@
+{
+  "_source_hash": "c0bd0c7092dad08e",
+  "_source": "[css/layout] mount a paragraph of selectable text and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "border_width_change_repaints_sound_paragraph_c0bd0c70",
+  "description": "Mount a paragraph of selectable text with a 2px border, change its border-width to 10px via set_node_css_override, and assert the change is repainted, damage covers every differing pixel, and no stale region remains.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"para\">Selectable paragraph text that sits inside a bordered box.</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#para { width: 200px; margin: 20px; padding: 8px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; background: yellow; border-style: solid; border-width: 2px; border-color: blue; user-select: text; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#para",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

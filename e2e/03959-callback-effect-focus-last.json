@@ -1,0 +1,76 @@
+{
+  "_source_hash": "3dbe14a90b297fcf",
+  "_source": "[callback/effect] call CallbackInfo::focus_last from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "focus_last_refreshes_frame_focus_ring_buttons_3dbe14a9",
+  "description": "Call CallbackInfo::focus_last from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" tabindex=\"0\" class=\"btn\"></div>",
+        "  <div id=\"b\" tabindex=\"0\" class=\"btn\"></div>",
+        "  <div id=\"c\" tabindex=\"0\" class=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".btn { width: 80px; height: 60px; background: #cccccc; margin: 10px; }",
+        ".btn:focus { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "focus_last"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

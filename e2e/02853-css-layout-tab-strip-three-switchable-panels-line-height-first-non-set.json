@@ -1,0 +1,99 @@
+{
+  "_source_hash": "de4eb31def74cff3",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "line_height_override_damages_then_settles_tab_strip_de4eb31d",
+  "description": "Mount a tab strip with three switchable panels, change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change first produces non-empty damage and then the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"t1\">One</div>",
+        "    <div class=\"tab\" id=\"t2\">Two</div>",
+        "    <div class=\"tab\" id=\"t3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel\" id=\"p1\">Panel one text</div>",
+        "    <div class=\"panel hidden\" id=\"p2\">Panel two text</div>",
+        "    <div class=\"panel hidden\" id=\"p3\">Panel three text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#strip { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; line-height: 1.0; }",
+        "#tabs { display: flex; flex-direction: row; }",
+        "#tabs .tab { width: 80px; background: #3366cc; color: white; }",
+        "#panels { background: #ffcc00; margin-top: 10px; }",
+        "#panels .panel { width: 300px; background: #cc3333; color: white; }",
+        "#panels .hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

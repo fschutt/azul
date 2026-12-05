@@ -1,0 +1,79 @@
+{
+  "_source_hash": "0b71e9797d557ec9",
+  "_source": "[css/structural] mount a deeply nested 12-level div chain with one leaf and change its position from static to absolute via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_override_position_one_layout_no_regen_nested_chain_0b71e979",
+  "description": "Mount a 12-level nested div chain with one leaf, override the leaf's position from static to absolute with set_node_css_override, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"lvl\" id=\"l1\">",
+        "<div class=\"lvl\" id=\"l2\">",
+        "<div class=\"lvl\" id=\"l3\">",
+        "<div class=\"lvl\" id=\"l4\">",
+        "<div class=\"lvl\" id=\"l5\">",
+        "<div class=\"lvl\" id=\"l6\">",
+        "<div class=\"lvl\" id=\"l7\">",
+        "<div class=\"lvl\" id=\"l8\">",
+        "<div class=\"lvl\" id=\"l9\">",
+        "<div class=\"lvl\" id=\"l10\">",
+        "<div class=\"lvl\" id=\"l11\">",
+        "<div class=\"lvl\" id=\"l12\"></div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        ".lvl { padding: 4px; background: #dddddd; position: static; }",
+        "#l12 { width: 60px; height: 40px; background: red; padding: 0; position: static; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".lvl",
+      "expected": 12
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#l12",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    }
+  ]
+}

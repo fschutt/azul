@@ -1,0 +1,77 @@
+{
+  "_source_hash": "39fe49d9ab2cf102",
+  "_source": "[css/layout] mount a tab strip with three switchable panels and change its border-width from 2px to 10px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "border_width_override_repaint_sound_tab_strip_39fe49d9",
+  "description": "Mount a tab strip with three switchable panels, change its border-width from 2px to 10px via set_node_css_override, and assert the change is repainted, damage covers every changed pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\">One</div>",
+        "    <div class=\"tab\" id=\"tab2\">Two</div>",
+        "    <div class=\"tab\" id=\"tab3\">Three</div>",
+        "  </div>",
+        "  <div id=\"panels\">",
+        "    <div class=\"panel on\" id=\"panel1\">Panel one</div>",
+        "    <div class=\"panel\" id=\"panel2\">Panel two</div>",
+        "    <div class=\"panel\" id=\"panel3\">Panel three</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 300px; height: 40px; background: #3366cc; border: 2px solid black; }",
+        "  .tab { width: 80px; height: 30px; background: #99bbff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#panels { width: 300px; height: 100px; background: #eeeeee; }",
+        ".panel { display: none; width: 300px; height: 100px; background: #ffddaa; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".panel.on { display: block; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tabs",
+      "property": "border-width",
+      "value": "10px"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

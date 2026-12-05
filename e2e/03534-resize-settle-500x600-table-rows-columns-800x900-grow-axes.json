@@ -1,0 +1,121 @@
+{
+  "_source_hash": "76d9e680407b8f06",
+  "_source": "[resize/settle] window starts at 500x600 with a table with 20 rows and 5 columns and is resized to 800x900 (grow both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_grow_settles_table_20x5_76d9e680",
+  "description": "Window starts at 500x600 with a 20-row, 5-column table and is resized to 800x900; the resize costs at least one layout pass and one DOM regeneration, damage returns to none within 6 frames and stays none 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 500,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<table id=\"tbl\">",
+        "<tr class=\"r\"><td class=\"c\">A1</td><td class=\"c\">B1</td><td class=\"c\">C1</td><td class=\"c\">D1</td><td class=\"c\">E1</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A2</td><td class=\"c\">B2</td><td class=\"c\">C2</td><td class=\"c\">D2</td><td class=\"c\">E2</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A3</td><td class=\"c\">B3</td><td class=\"c\">C3</td><td class=\"c\">D3</td><td class=\"c\">E3</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A4</td><td class=\"c\">B4</td><td class=\"c\">C4</td><td class=\"c\">D4</td><td class=\"c\">E4</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A5</td><td class=\"c\">B5</td><td class=\"c\">C5</td><td class=\"c\">D5</td><td class=\"c\">E5</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A6</td><td class=\"c\">B6</td><td class=\"c\">C6</td><td class=\"c\">D6</td><td class=\"c\">E6</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A7</td><td class=\"c\">B7</td><td class=\"c\">C7</td><td class=\"c\">D7</td><td class=\"c\">E7</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A8</td><td class=\"c\">B8</td><td class=\"c\">C8</td><td class=\"c\">D8</td><td class=\"c\">E8</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A9</td><td class=\"c\">B9</td><td class=\"c\">C9</td><td class=\"c\">D9</td><td class=\"c\">E9</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A10</td><td class=\"c\">B10</td><td class=\"c\">C10</td><td class=\"c\">D10</td><td class=\"c\">E10</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A11</td><td class=\"c\">B11</td><td class=\"c\">C11</td><td class=\"c\">D11</td><td class=\"c\">E11</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A12</td><td class=\"c\">B12</td><td class=\"c\">C12</td><td class=\"c\">D12</td><td class=\"c\">E12</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A13</td><td class=\"c\">B13</td><td class=\"c\">C13</td><td class=\"c\">D13</td><td class=\"c\">E13</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A14</td><td class=\"c\">B14</td><td class=\"c\">C14</td><td class=\"c\">D14</td><td class=\"c\">E14</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A15</td><td class=\"c\">B15</td><td class=\"c\">C15</td><td class=\"c\">D15</td><td class=\"c\">E15</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A16</td><td class=\"c\">B16</td><td class=\"c\">C16</td><td class=\"c\">D16</td><td class=\"c\">E16</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A17</td><td class=\"c\">B17</td><td class=\"c\">C17</td><td class=\"c\">D17</td><td class=\"c\">E17</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A18</td><td class=\"c\">B18</td><td class=\"c\">C18</td><td class=\"c\">D18</td><td class=\"c\">E18</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A19</td><td class=\"c\">B19</td><td class=\"c\">C19</td><td class=\"c\">D19</td><td class=\"c\">E19</td></tr>",
+        "<tr class=\"r\"><td class=\"c\">A20</td><td class=\"c\">B20</td><td class=\"c\">C20</td><td class=\"c\">D20</td><td class=\"c\">E20</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 100%; height: 100%; background: white; }",
+        "#tbl { display: table; width: 100%; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        ".r { display: table-row; }",
+        ".c { display: table-cell; height: 20px; background: #def; border: 1px solid #447; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 900
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 7
+    }
+  ]
+}

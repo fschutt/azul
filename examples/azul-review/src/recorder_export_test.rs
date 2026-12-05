@@ -1229,34 +1229,6 @@ mod e2e {
         eprintln!("cli: {last}; {} progress lines", percents.len());
     }
 
-    /// What an export costs per hour of recording, measured with this machine's real ffmpeg on a made-up
-    /// session of a minute at a 1920 x 1248 display and a 720p camera: with the camera over the screen (the
-    /// pictures are composed and encoded once) and without it (the screen's files are copied). Run it by
-    /// hand: `cargo test --release -p AzReview --lib -- --ignored --nocapture an_export_is_timed`.
-    #[test]
-    #[ignore = "X-EDGE-C-2: a measurement, run by hand: cargo test --release -p AzReview --lib -- --ignored --nocapture an_export_is_timed"]
-    fn an_export_is_timed_per_hour_of_recording() {
-        let Some(rig) = rig_sized("timed", (1920, 1248), (1280, 720)) else { return };
-        for (camera, what) in [(true, "the screen with the camera over it and the voice (the pictures encoded once)"), (false, "the screen and the voice alone (the pictures copied)")] {
-            let started = record_blocks(&rig, 20, false, camera);
-            let manifest = Manifest::parse(&fs::read_to_string(started.dir.join("manifest.json")).unwrap()).unwrap();
-            let edl = identity_edl(&manifest, &[]);
-            let plan = build_plan(&manifest, &edl, &started.dir, &rig.tmp.0.join(format!("work-{camera}")), &rig.tmp.0.join(format!("export/{camera}.mp4")), rig.caps).unwrap();
-            let recorded = edl.duration_us() as f64 / 1e6;
-            let t0 = std::time::Instant::now();
-            let report = run(&plan, &rig.ffmpeg, &AtomicBool::new(false), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
-            let took = t0.elapsed().as_secs_f64();
-            eprintln!(
-                "export of {what}: {recorded:.0} s recorded, {} commands, {} bytes, made in {took:.1} s = {:.0} s ({:.1} min) per hour of recording, {:.1}x real time",
-                plan.commands.len(),
-                report.bytes,
-                took / recorded * 3600.0,
-                took / recorded * 60.0,
-                recorded / took
-            );
-        }
-    }
-
     /// The packets of the first video stream of `file`, and its codec, as ffprobe counts them.
     fn video_packets(rig: &Rig, file: &Path) -> (u64, String) {
         let o = Process::new(&rig.ffprobe)

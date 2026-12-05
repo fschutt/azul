@@ -330,7 +330,11 @@ azshow-too-many-slides = A deck holds at most { $count } slides.
 azshow-open-file = Open a file...
 azshow-importing = Opening { $path }...
 azshow-imported = Opened { $name }
+azshow-imported-missing = { $count ->
+    [one] Opened { $name }: { $count } picture is missing from the file and shows as a placeholder.
+   *[other] Opened { $name }: { $count } pictures are missing from the file and show as placeholders.
+ }
 azshow-import-failed = Could not open the file: { $why }
 azshow-show-files = AzShow presentations
-azshow-export-deck-about = Save a copy of the deck as a .show file in show/exports/: a file another AzShow opens (its pictures stay in the data folder).
+azshow-export-deck-about = Save a copy of the deck as a .show file in show/exports/: a file another AzShow opens, with its pictures.
 azshow-save-copy = Save a Copy as .show

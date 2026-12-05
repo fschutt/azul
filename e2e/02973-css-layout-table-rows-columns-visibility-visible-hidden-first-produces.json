@@ -1,0 +1,94 @@
+{
+  "_source_hash": "4a456a50ae675e76",
+  "_source": "[css/layout] mount a table with 20 rows and 5 columns and change its visibility from visible to hidden via set_node_css_override, assert the change FIRST produces a non-empty damage set and the window THEN settles back to zero damage — the settle half alone is satisfied by an engine that ignored the override",
+  "name": "visibility_hidden_damages_then_settles_table_20x5_4a456a50",
+  "description": "Mount a 20-row, 5-column table, set its visibility from visible to hidden via set_node_css_override, assert the change first produces non-empty damage and changed pixels, then that the window settles back to zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "<tr><td></td><td></td><td></td><td></td><td></td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { visibility: visible; background: white; }",
+        "td { width: 60px; height: 12px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "visibility",
+      "value": "hidden"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    }
+  ]
+}

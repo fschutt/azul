@@ -1,0 +1,82 @@
+{
+  "_source_hash": "42ef8e28b3c4dbc9",
+  "_source": "[css/paint-only] mount a 10x10 grid of coloured boxes and change its background-image from none to a 4x4 embedded PNG via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
+  "name": "background_image_override_pixel_identity_box_grid_42ef8e28",
+  "description": "Mount a 10x10 grid of coloured boxes, change the grid's background-image from none to a 4x4 image via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div>",
+        "<div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div>",
+        "<div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div><div class=\"b\"></div><div class=\"a\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 340px; height: 280px; background-color: white; background-image: none; }",
+        ".a { width: 30px; height: 24px; margin: 2px; background: red; }",
+        ".b { width: 30px; height: 24px; margin: 2px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "tile",
+      "width": 4,
+      "height": 4,
+      "color": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#grid",
+      "property": "background-image",
+      "value": "url(\"tile\")"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

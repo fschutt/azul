@@ -123,8 +123,6 @@ pub struct WavSamples {
 }
 
 impl WavSamples {
-    /// How long the sound plays.
-    #[must_use]
     /// Frames (one sample per channel each).
     #[must_use]
     pub fn frames(&self) -> u64 {
@@ -134,6 +132,8 @@ impl WavSamples {
         (self.samples.len() / usize::from(self.channels)) as u64
     }
 
+    /// How long the sound plays.
+    #[must_use]
     pub fn seconds(&self) -> f64 {
         if self.sample_rate == 0 || self.channels == 0 {
             return 0.0;

@@ -1,0 +1,166 @@
+{
+  "_source_hash": "d405b36f8b28099b",
+  "_source": "[contract/focus-readers] mount buttons #a tabindex=3, #b (no tabindex), #c tabindex=1, #d tabindex=2 in document order, wait_frame, focus #b with focus_node, wait_frame, and assert every focus reader agrees: get_focused_node names #b, has_focus and is_node_focused on #b are true and on every other listed node false, is_node_focused_for_seat for seat 0 matches, and get_focus_state names the same node",
+  "name": "focus_readers_agree_on_focused_button_tabindex_mix_d405b36f",
+  "description": "Mount buttons #a (tabindex 3), #b (no tabindex), #c (tabindex 1), #d (tabindex 2), focus #b with focus_node, and assert get_focused_node, has_focus, is_node_focused, is_node_focused_for_seat (seat 0) and get_focus_state all agree it is #b.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"a\" tabindex=\"3\">A</button>",
+        "  <button id=\"b\">B</button>",
+        "  <button id=\"c\" tabindex=\"1\">C</button>",
+        "  <button id=\"d\" tabindex=\"2\">D</button>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "button { width: 60px; height: 40px; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focused_node"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "#b"
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "has_focus",
+      "node_id": "#d"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused",
+      "node_id": "#d"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#c"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "is_node_focused_for_seat",
+      "seat_id": 0,
+      "node_id": "#d"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "#b"
+    }
+  ]
+}

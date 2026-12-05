@@ -18,26 +18,16 @@ azdrive-transfer-left = { $count ->
 
 ## Menüband und Datei-Menü
 azdrive-file-about = Info zu AzDrive
-azdrive-file-about-about = Version, Lizenz, Danksagungen.
 azdrive-file-azterm = AzTerm
-azdrive-file-azterm-about = Azlins Terminal im geöffneten Ordner.
 azdrive-file-back-forward = Zurück und Vor
-azdrive-file-back-forward-about = Vergisst, wohin „Zurück“ und „Vor“ führen.
 azdrive-file-delete-history = Verlauf löschen
 azdrive-file-everything = Alles
-azdrive-file-everything-about = Beides.
-azdrive-file-frequent-places = Häufig besuchte Orte
 azdrive-file-help = Hilfe
 azdrive-file-new-window = Neues Fenster öffnen
-azdrive-file-new-window-about = Ein weiteres AzDrive-Fenster an diesem Ort.
-azdrive-file-new-tab-about = Ein Tab mit diesem Ordner (Strg+T)
-azdrive-file-options-about = Was AzDrive zeigt und tut, die Laufwerke, das Aussehen
 azdrive-file-recent-places = Zuletzt besuchte Orte
 azdrive-file-shortcuts = Tastenkombinationen
-azdrive-file-shortcuts-about = Alle Tasten, die AzDrive kennt (F1).
 azdrive-file-terminal = Terminal
 azdrive-file-terminal-here = Terminal hier öffnen
-azdrive-file-terminal-system = Das Terminal des Systems im geöffneten Ordner.
 azdrive-group-clipboard = Zwischenablage
 azdrive-group-cloud = Cloud
 azdrive-group-current-view = Aktuelle Ansicht
@@ -131,7 +121,6 @@ azdrive-tab-view = Ansicht
 azdrive-undo = Rückgängig
 azdrive-ribbon-history-why = Frühere Versionen brauchen einen versionierten Bucket; AzDrive behält eine Version jeder Datei.
 azdrive-ribbon-advanced-security-why = Wer ein Cloud-Laufwerk lesen darf, legt seine Bucket-Richtlinie fest; bei einem lokalen Ordner die Freigabeeinstellungen des Systems.
-azdrive-file-recent-places-about = Vergisst die Orte, die „Zuletzt besuchte Orte“ und „Häufig besuchte Orte“ sich merken (die angehefteten bleiben).
 azdrive-refine-chosen = { $name }: { $chosen }
 
 ## Commands, menus and their messages
@@ -218,7 +207,6 @@ azdrive-pick-local-drive = Ordner als Laufwerk hinzufügen
 azdrive-new-folder-name = Neuer Ordner
 azdrive-new-text-document-name = Neues Textdokument.txt
 azdrive-new-file-name = Neue Datei
-azdrive-no-recent-places = Noch keine besuchten Orte.
 azdrive-history-cleared-all = Die besuchten Orte und der Verlauf von „Zurück“ und „Vor“ sind gelöscht.
 azdrive-history-cleared-recent = Die besuchten Orte sind gelöscht (die angehefteten bleiben).
 azdrive-history-cleared-back-forward = „Zurück“ und „Vor“ beginnen ab hier.
@@ -918,9 +906,6 @@ azdrive-status-items-so-far = { $count ->
         [one] bisher { $n } Element
        *[other] bisher { $n } Elemente
     }
-azdrive-search-placeholder = { $place } durchsuchen
-azdrive-no-subfolders = Dieser Ordner hat keine Unterordner.
-azdrive-listing-folder = Der Ordner wird aufgelistet…
 azdrive-no-drive-for = Es gibt kein Laufwerk für „{ $path }“.
 azdrive-status-selected = { $n } ausgewählt
 azdrive-status-drives = { $count ->
@@ -1072,20 +1057,14 @@ azdrive-side-pinned = { $count ->
         [one] Ein Ordner wurde
        *[other] { $count } Ordner wurden
     } an die Favoriten angeheftet.
-azdrive-side-unpin-place = „{ $name }“ aus den Favoriten entfernen
-azdrive-side-pin-place = „{ $name }“ an die Favoriten anheften
 azdrive-side-state-busy = Wird synchronisiert
 azdrive-side-state-locked = Seine Schlüssel liegen im Schlüsselbund
 azdrive-side-state-connected = Verbunden
 azdrive-side-state-not-opened = Noch nicht geöffnet
-azdrive-side-collapse = Zuklappen
-azdrive-side-expand = Aufklappen
-azdrive-side-eject = „{ $name }“ entfernen
 azdrive-side-activity-progress = { $done } von { $total ->
         [one] einer Datei
        *[other] { $total } Dateien
     } ({ $percent } %)
-azdrive-side-add = Laufwerk hinzufügen oder Ordner anheften
 azdrive-side-sources = Quellen
 
 ## Keyring, results of the file operations
@@ -2511,7 +2490,6 @@ azdrive-add-pay-cash = Mit Bargeld per Post bezahlen…
 
 azdrive-home-drive = Persönlicher Ordner
 azdrive-session-not-saved = Die neue Sitzung von „{ $name }“ konnte nicht im Schlüsselbund gespeichert werden: { $why }. AzDrive behält sie, bis es geschlossen wird; danach muss das Laufwerk erneut hinzugefügt werden.
-azdrive-preview-cut = [… die ersten 64 KB der Datei]
 azdrive-meta-location = Ort
 azdrive-meta-created = Erstellt
 azdrive-meta-read-only = Schreibgeschützt
@@ -2669,10 +2647,9 @@ azdrive-git-back = Zurück
 azdrive-git-back-tip = Geht ohne Wechsel zurück zur Liste der Branches.
 
 ## Die Befehlszeile am Fuß eines Ordners
-azdrive-cli-placeholder = Einen Befehl in { $folder } ausführen ({ $keys }), oder /help tippen
 azdrive-cli-field = Befehl
 azdrive-cli-folder-tip = Befehle laufen in { $folder }.
-azdrive-cli-info = Die Befehlszeile führt einen Befehl nach dem anderen im gezeigten Ordner aus, in deiner eigenen Shell: deiner Login-Shell, mit deinen Rechten und deinen Einstellungen, nicht mehr. Die Ausgabe erscheint über der Zeile, Strg+C hält einen Befehl an, und die Pfeiltasten holen frühere Zeilen zurück. Eine Zeile, die mit / beginnt, führt eine von AzDrives eigenen Aktionen aus; /help listet sie. Programme, die den ganzen Bildschirm brauchen, etwa vim oder less, brauchen ein echtes Terminal: Öffne dafür eins mit Im Terminal öffnen.
+azdrive-cli-info = Die Befehlszeile am Fuß des Fensters nimmt eine Suche, einen Pfad oder einen Befehl. Eine Zeile, die mit ? beginnt, durchsucht den Ordner und alles darunter, während du tippst; ein Pfad wie Home/Documents oder ~/Pictures geht dorthin; eine Zeile, die mit : beginnt, ist ein Befehl des Fensters (:options, :new window, :about, :sign in, :exit; Tab ergänzt den Namen); eine Zeile, die mit / beginnt, führt eine von AzDrives eigenen Aktionen aus (/help listet sie). Alles andere läuft, ein Befehl nach dem anderen, im gezeigten Ordner, in deiner eigenen Shell: deiner Login-Shell, mit deinen Rechten und deinen Einstellungen, nicht mehr. Die Ausgabe erscheint über der Zeile, Strg+C hält einen Befehl an, und die Pfeiltasten holen frühere Zeilen zurück. Programme, die den ganzen Bildschirm brauchen, etwa vim oder less, brauchen ein echtes Terminal: Öffne dafür eins mit Im Terminal öffnen.
 azdrive-cli-run = Ausführen
 azdrive-cli-run-tip = Führt den Befehl in { $folder } aus (Eingabetaste).
 azdrive-cli-why-empty = Tippe zuerst einen Befehl.
@@ -2712,3 +2689,29 @@ azdrive-cli-action-switch = Öffnet den Schnellwechsler, gefiltert nach dem, was
 azdrive-cli-action-clear = Leert die Ausgabe.
 azdrive-cli-action-terminal = Öffnet das Terminal deines Systems in diesem Ordner.
 azdrive-cli-action-unknown = Es gibt keine Aktion /{ $name }. Tippe /help, um sie zu listen.
+
+## Der Rahmen: Seitenleiste, Ort, Vorschau, Befehlszeile (die Seitenleisten-Familie)
+azdrive-pie-sync-label = Abgleich
+azdrive-pie-space-label = Speicher
+azdrive-side-help = Hilfe
+azdrive-location-placeholder = Tippe einen Namen, um den Ordner einzugrenzen, oder einen Pfad, um dorthin zu gehen
+azdrive-bar-placeholder = ? sucht, ein Pfad geht dorthin, : ist ein Befehl ({ $keys })
+azdrive-bar-tip = Suche im Ordner mit ?, gehe zu einem Pfad, führe mit : einen Befehl des Fensters aus (:options, :new window, :about, :sign in, :exit), mit / eine Aktion oder irgendeinen Befehl im Ordner ({ $keys }).
+azdrive-cmd-unknown = Es gibt keinen Befehl :{ $name }. Die Befehle sind { $names }.
+azdrive-group-navigate = Navigieren
+azdrive-ribbon-back = Zurück
+azdrive-ribbon-forward = Vor
+azdrive-ribbon-up = Nach oben
+azdrive-why-no-back = Es gibt nichts, wohin du zurückgehen könntest.
+azdrive-why-no-forward = Es gibt nichts, wohin du vorwärts gehen könntest.
+azdrive-why-no-up = Das ist die oberste Ebene: darüber liegt kein Ordner.
+azdrive-preview-title = Vorschau
+azdrive-preview-details = Über dieses Element
+azdrive-sheet-preview = Vorschau
+azdrive-sheet-trash = In den Papierkorb verschieben
+azdrive-sync-state-error-short = Nicht abgeglichen
+azdrive-sheet-share = Teilen
+azdrive-share-unavailable = Dieses Gerät hat keine Teilen-Ansicht, der die Datei übergeben werden könnte.
+azdrive-share-not-shown = Die Datei konnte nicht geteilt werden: { $why }
+azdrive-preview-cut-banner = Nur der Anfang der Datei wird gezeigt
+azdrive-preview-cut-detail = Diese Datei ist { $size } groß: die Vorschau zeigt ihren Anfang. Öffne die Datei, um sie ganz zu lesen.

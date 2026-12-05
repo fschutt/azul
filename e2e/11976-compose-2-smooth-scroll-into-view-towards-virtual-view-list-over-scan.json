@@ -1,0 +1,201 @@
+{
+  "_source_hash": "4dc1f24f1744a67d",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then scroll a virtual-view list past its over-scan window, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "scroll_into_view_then_virtual_list_incremental_damage_pane_and_list_4dc1f24f",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then scroll a virtual-view list past its over-scan window, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"pane\">",
+        "    <div class=\"blk a\"></div>",
+        "    <div class=\"blk b\"></div>",
+        "    <div class=\"blk a\"></div>",
+        "    <div class=\"blk b\"></div>",
+        "    <div class=\"blk a\"></div>",
+        "    <div class=\"blk b\"></div>",
+        "    <div class=\"blk a\"></div>",
+        "    <div class=\"blk b\"></div>",
+        "    <div class=\"blk a\"></div>",
+        "    <div class=\"blk b\"></div>",
+        "    <div class=\"blk a\"></div>",
+        "    <div class=\"blk b\"></div>",
+        "    <div id=\"target\"></div>",
+        "  </div>",
+        "  <div class=\"list\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#pane { width: 120px; height: 150px; overflow: auto; display: flex; flex-direction: column; margin-right: 20px; background: #eeeeee; }",
+        ".blk { width: 100px; height: 60px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: green; }",
+        "#target { width: 100px; height: 60px; flex-shrink: 0; background: red; }",
+        ".list { width: 120px; height: 150px; overflow: auto; background: #dddddd; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; background: orange; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "behavior": "smooth",
+      "block": "end"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 2000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 2000
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ],
+  "expect": "fail"
+}

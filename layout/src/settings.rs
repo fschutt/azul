@@ -40,7 +40,7 @@ pub mod platform;
 pub mod services;
 pub mod telemetry;
 
-pub use e2e::E2eSettings;
+pub use e2e::{E2eSettings, SHOT_DIR_VAR};
 pub use platform::PlatformEnv;
 pub use render::{PaintSwitches, RenderSettings};
 pub use services::ServiceSettings;
