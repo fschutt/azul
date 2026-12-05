@@ -29,6 +29,7 @@ beforeEach(() => {
   fake.db.exec("DELETE FROM subscribers");
   fake.requests.length = 0;
   fake.fail = null;
+  fake.redirectTo = null;
   fake.delayMs = 0;
   fake.token = "test-token";
   logged.length = 0;
@@ -479,6 +480,24 @@ test("a database that cannot be reached gives a plain 503", async () => {
 test("a database that is too slow gives a plain 503", async () => {
   fake.delayMs = 400;
   assertNoLeak(await call(post(valid()), env({ DB_TIMEOUT_MS: "50" })));
+});
+
+test("a database that redirects is not followed and the token goes nowhere else", async () => {
+  const elsewhere = await startFakeTurso();
+  fake.redirectTo = `${elsewhere.url}/v2/pipeline`;
+  try {
+    assertNoLeak(await call(post(valid())));
+    assert.equal(elsewhere.requests.length, 0, "the other address was asked");
+  } finally {
+    await elsewhere.close();
+  }
+});
+
+test("the fetch of the Worker uses only what Cloudflare Workers support", () => {
+  // Workers know the redirect modes "follow" and "manual". "error" is a TypeError there.
+  const source = readFileSync(new URL("../turso.js", import.meta.url), "utf8");
+  const modes = [...source.matchAll(/redirect:\s*"([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(modes, ["manual"]);
 });
 
 test("a wrong token gives a plain 503", async () => {

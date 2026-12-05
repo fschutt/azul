@@ -63,7 +63,9 @@ export async function storeSignup(env, signup, cap, now = new Date()) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
-    redirect: "error",
+    // Workers do not know redirect "error". "manual" hands a redirect back as a 3xx answer, which fails
+    // the check below, and the token is never sent to another address.
+    redirect: "manual",
     signal: AbortSignal.timeout(Number.parseInt(env.DB_TIMEOUT_MS, 10) || DEFAULT_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`database answered ${response.status}`);

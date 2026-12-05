@@ -31,7 +31,7 @@ function typed(value) {
 export async function startFakeTurso({ token = "test-token" } = {}) {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(MIGRATION, "utf8"));
-  const state = { db, requests: [], token, fail: null, delayMs: 0 };
+  const state = { db, requests: [], token, fail: null, delayMs: 0, redirectTo: null };
 
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -39,6 +39,11 @@ export async function startFakeTurso({ token = "test-token" } = {}) {
     const body = Buffer.concat(chunks).toString("utf8");
     state.requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization, body });
     if (state.delayMs) await new Promise((r) => setTimeout(r, state.delayMs));
+    if (state.redirectTo) {
+      res.writeHead(307, { Location: state.redirectTo });
+      res.end();
+      return;
+    }
     if (state.fail) {
       res.writeHead(state.fail, { "Content-Type": "text/plain" });
       res.end("internal detail that must not reach a visitor: /var/lib/db secret-host.internal");
