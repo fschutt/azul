@@ -69,7 +69,7 @@
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
 pub use azmail_core::{
     account, args, auth, azlin, dkim, folders, mail_drive, message, mutf7, oauth, pending_code,
-    send, store, submit,
+    search, send, store, submit, thread,
 };
 
 pub mod azlin_sync;
@@ -304,6 +304,12 @@ pub(crate) struct MailApp {
     pub(crate) window: Option<sync::Window>,
     /// How many messages the shown folder has on the server that are not downloaded (its state file).
     pub(crate) not_downloaded: u64,
+    /// Group the messages of a folder by conversation: one row each, the newest message (`thread.rs`).
+    pub(crate) threads: bool,
+    /// The conversation shown open, by its oldest message's UID: all its messages have a row.
+    pub(crate) thread_open: Option<u32>,
+    /// For each collapsed conversation's row (its newest message's UID), how many messages it holds.
+    pub(crate) thread_counts: HashMap<u32, usize>,
 
     // -- compose windows --
     pub(crate) composes: Vec<ui_compose::Compose>,
@@ -542,6 +548,9 @@ impl MailApp {
             ask: None,
             window: Some(sync::Window::RECENT),
             not_downloaded: 0,
+            threads: true,
+            thread_open: None,
+            thread_counts: HashMap::new(),
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,
@@ -758,6 +767,12 @@ impl MailApp {
             .filter(|e| !unread_only || !self.flags.is_read(e))
             .cloned()
             .collect();
+        // Conversations: one row each, until the user opens one. A search, the unread filter and the Outbox
+        // list messages, not conversations.
+        self.thread_counts.clear();
+        if self.threads && self.search.is_empty() && !unread_only && self.folder.as_deref() != Some(listing::OUTBOX_KEY) {
+            view = self.collapse_conversations(view);
+        }
         listing::sort_by_date(&mut view, self.newest_first);
         let today = chrono::NaiveDate::from_ymd_opt(
             self.today.0 as i32,
@@ -770,6 +785,32 @@ impl MailApp {
         if self.first_row >= self.rows.len() {
             self.first_row = 0;
         }
+    }
+
+    /// `view` with each conversation of more than one message cut to its newest, except the open one; the sizes
+    /// of the cut ones are noted in `thread_counts`.
+    fn collapse_conversations(&mut self, view: Vec<IndexEntry>) -> Vec<IndexEntry> {
+        let mut keep: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(view.len());
+        for group in thread::conversations(&view) {
+            match group.as_slice() {
+                [first, ..] if Some(*first) == self.thread_open => keep.extend(group),
+                [_] => keep.extend(group),
+                [_, .., newest] => {
+                    keep.insert(*newest);
+                    self.thread_counts.insert(*newest, group.len());
+                }
+                [] => {}
+            }
+        }
+        view.into_iter().filter(|entry| keep.contains(&entry.uid)).collect()
+    }
+
+    /// The oldest message's UID of the conversation that has the message `uid` (its key for `thread_open`).
+    pub(crate) fn conversation_of(&self, uid: u32) -> Option<u32> {
+        thread::conversations(&self.entries)
+            .into_iter()
+            .find(|group| group.contains(&uid))
+            .and_then(|group| group.first().copied())
     }
 
     /// The message of list row `index`, if it is a message.

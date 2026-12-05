@@ -22,6 +22,7 @@
 //! - [`search`]: searching the files of an account (the senders, the subjects and the text of the messages).
 //! - [`send`]: sending: the outbox, the route, DKIM, the per-domain policy, the Sent folder.
 //! - [`store`]: the mail store's files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`).
+//! - [`thread`]: the conversations of a folder (what answers what).
 //! - [`submit`]: signed-in submission to an account's own outgoing server.
 //!
 //! Every call that touches the network or the disk blocks: call it from a worker thread (an azul
@@ -42,6 +43,7 @@ pub mod search;
 pub mod send;
 pub mod store;
 pub mod submit;
+pub mod thread;
 pub mod tls;
 
 /// Test helpers: this crate's tests, and AzMail's through the `testing` feature.

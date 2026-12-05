@@ -989,6 +989,7 @@ pub fn outbox_index(entries: &[OutboxEntry]) -> Vec<IndexEntry> {
             path: format!("{OUTBOX_DIR}/{}.eml", entry.id),
             remote: String::new(),
             on_drive_since: None,
+            references: Vec::new(),
         })
         .collect()
 }

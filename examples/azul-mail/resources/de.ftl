@@ -636,3 +636,6 @@ azmail-notice-copied = { $count ->
    *[other] { $count } Nachrichten nach { $folder } kopiert.
  }
 azmail-notice-not-copied = Kopieren nach { $folder } ist fehlgeschlagen: { $why }
+azmail-option-threads = Nachrichten nach Unterhaltung gruppieren
+azmail-cmd-conversation = Unterhaltung öffnen
+azmail-list-conversation = { $who } ({ $count })

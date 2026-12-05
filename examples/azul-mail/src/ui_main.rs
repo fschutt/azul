@@ -88,6 +88,7 @@ pub(crate) const SET_PLAIN_TEXT: &str = "plain_text";
 pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
 /// Download only recent mail at the first Send/Receive of a folder (default on), how many months and how
 /// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
+pub(crate) const SET_THREADS: &str = "threads";
 pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
 pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
 pub(crate) const SET_WINDOW_MAX: &str = "window_max";
@@ -136,6 +137,7 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.show_reading = view(SET_READING_PANE, true);
     s.show_todo = view(SET_TODO_BAR, true);
     s.plain_text = view(SET_PLAIN_TEXT, false);
+    s.threads = view(SET_THREADS, true);
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
         settings.get(SET_WINDOW_MONTHS),
@@ -423,6 +425,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 ),
                 check("azmail-newest-on-top", s.newest_first, Action::ReverseSort, ids::OPTION_NEWEST_FIRST),
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
+                check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
@@ -535,6 +538,11 @@ pub(crate) enum Action {
     DeleteAll,
     /// Home > Copy to: the menu of the folders to copy the selected messages into.
     CopyMenu,
+    /// Group the messages of a folder by conversation (the Mail options' switch).
+    ToggleThreads,
+    /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
+    /// are folded to the newest again.
+    ToggleConversation,
     /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
     RecentOnly,
     /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
@@ -1198,6 +1206,25 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
                 s.plain_text = !s.plain_text;
                 remember(s, info, SET_PLAIN_TEXT, s.plain_text);
             }
+            Action::ToggleThreads => {
+                s.threads = !s.threads;
+                s.thread_open = None;
+                s.selection = azul::widgets::ListSelection::create();
+                s.first_row = 0;
+                s.rebuild_view();
+                remember(s, info, SET_THREADS, s.threads);
+            }
+            Action::ToggleConversation => {
+                let uid = selected_uids(s).first().copied().or_else(|| s.open.as_ref().map(|o| o.entry.uid));
+                match uid.and_then(|uid| s.conversation_of(uid)) {
+                    Some(key) => {
+                        s.thread_open = if s.thread_open == Some(key) { None } else { Some(key) };
+                        s.selection = azul::widgets::ListSelection::create();
+                        s.rebuild_view();
+                    }
+                    None => s.notice = t("azmail-notice-select-first"),
+                }
+            }
             Action::RecentOnly => {
                 let on = s.window.is_none();
                 s.window = window_setting(on, None, None);
@@ -1597,7 +1624,8 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_fram
         .with_group(
             RibbonGroup::create(label("azmail-group-properties"))
                 .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties))
-                .with_item(big("download", "azmail-cmd-load-older", Action::LoadOlder)),
+                .with_item(big("download", "azmail-cmd-load-older", Action::LoadOlder))
+                .with_item(big("unfold_more", "azmail-cmd-conversation", Action::ToggleConversation)),
         );
 
     // View: Arrangement | Layout | Message.
@@ -1975,6 +2003,11 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                     t("azmail-no-subject")
                 } else {
                     entry.subject.clone()
+                };
+                // A folded conversation says how many messages it holds.
+                let who = match s.thread_counts.get(uid) {
+                    Some(count) => t_args("azmail-list-conversation", &[("who", Arg::from(who)), ("count", Arg::from(*count))]),
+                    None => who,
                 };
                 let read = s.flags.is_read(entry);
                 let icon = match role {

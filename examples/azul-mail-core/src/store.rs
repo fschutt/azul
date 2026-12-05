@@ -646,6 +646,11 @@ pub struct IndexEntry {
     /// before the field, which a restore pass treats as it always did (the mail goes back).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_drive_since: Option<i64>,
+    /// The Message-IDs of the messages this one answers, oldest first, the one it replies to last (its
+    /// References and In-Reply-To headers): what the conversation view groups by (`thread.rs`). Empty for a
+    /// message that answers none, and for a line from before the field (the subject groups it then).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
 }
 
 /// The index file: one JSON object per line, by UID, one line per UID (the later entry wins).
@@ -756,6 +761,7 @@ mod tests {
             path: message_key("inbox", 2026, 9, uid),
             remote: String::new(),
             on_drive_since: None,
+            references: Vec::new(),
         }
     }
 

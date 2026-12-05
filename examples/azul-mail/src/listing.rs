@@ -443,6 +443,7 @@ mod tests {
             path: format!("mail/inbox/2026/09/{uid}.eml"),
             remote: String::new(),
             on_drive_since: None,
+            references: Vec::new(),
         }
     }
 
