@@ -121693,6 +121693,14 @@
                                         "the scroll report names the row at the top edge exactly. Off: the rows are as tall as their",
                                         "content and the heights are estimates."
                                     ]
+                                },
+                                "header": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The search row and the sort header stand over the rows (the default). Off: the list is",
+                                        "its rows only, for a phone whose search is the command line at its foot and whose order is",
+                                        "a command of its ribbon."
+                                    ]
                                 }
                             }
                         ],
@@ -122654,6 +122662,37 @@
                                     "type": "SummaryList"
                                 },
                                 "fn_body": "object.with_group_slots(group_slots)"
+                            },
+                            "set_header": {
+                                "doc": [
+                                    "Shows the search row and the sort header over the rows (the default) or leaves them out."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "header": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_header(header)"
+                            },
+                            "with_header": {
+                                "doc": [
+                                    "Builder method for `set_header`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "header": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_header(header)"
                             }
                         },
                         "repr": "C"

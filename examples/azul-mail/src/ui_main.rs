@@ -32,7 +32,8 @@ use azul::{
         ModalOnCloseCallbackType, SummaryListOnEventCallbackType,
         ResumeCallbackType, RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType,
         SliderOnValueChangeCallbackType,
-        StandardDialogOnEventCallbackType, ToDoBarOnEventCallbackType, WriteBackCallbackType,
+        StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType, ToDoBarOnEventCallbackType,
+        WriteBackCallbackType,
     },
     dom::VirtualKeyCode,
     error::ResultRawImageDecodeImageError,
@@ -51,7 +52,8 @@ use azul::{
         Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonGallery,
         RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
         StatusBar, SliderState, StatusBarSegment, StatusBarSync, StatusBarSyncKind, StatusBarZoom,
-        TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
+        OnTextInputReturn, TabStyle, TextInput, TextInputState, TextInputValid, ToDoBar, ToDoBarEvent,
+        ToDoBarEventKind, ToDoTask,
     },
 };
 
@@ -1472,6 +1474,9 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
 // ==== The status bar ====
 
 pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
+    if phone {
+        return phone_footer(s, app);
+    }
     let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
     let mut segments = Vec::new();
     if !s.search.is_empty() || s.scope == 1 {
@@ -1496,16 +1501,59 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         on_action as ButtonOnClickCallbackType,
     ));
     // Outlook's zoom at the right end: the reading pane's, `-` / `+` by ten, the slider over the
-    // buttons' whole range. A phone has no room for it (the counts would shrink to "I. U"): its zoom
-    // is the View tab's.
-    if phone {
-        return bar.dom();
-    }
+    // buttons' whole range. A phone has another footer (`phone_footer`); its zoom is the View tab's.
     let zoom = StatusBarZoom::create(s.zoom, ZOOM_MIN, ZOOM_MAX)
         .with_on_zoom_out(action_ref(app, Action::ZoomOut), on_action as ButtonOnClickCallbackType)
         .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
         .with_on_slider_change(app.clone(), on_zoom_slider as SliderOnValueChangeCallbackType);
     bar.with_zoom(zoom).dom()
+}
+
+/// The phone's footer, the wireframe's command line: the search of the shown folder, with how
+/// many messages it lists at its right, and over it - only while there is one - the notice the last
+/// command left (what a status bar's segment said on a desktop). The sync and the unread mail are
+/// the rail's status slot; the list has no search row of its own on a phone.
+fn phone_footer(s: &MailApp, app: &RefAny) -> Dom {
+    let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-module-mail"));
+    let field = TextInput::create_search()
+        .with_text(s.search.as_str())
+        .with_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
+        .with_on_text_input(app.clone(), on_footer_search as TextInputOnTextInputCallbackType)
+        .dom()
+        .with_id(ids::SEARCH)
+        .with_css("flex-grow: 1; min-width: 0px;");
+    let count = Dom::create_span_with_text(t_args("azmail-status-items", &[("count", Arg::from(s.view.len()))]))
+        .with_css("flex-shrink: 0; margin-left: 8px; font-size: 0.75rem; color: system:secondary-text; white-space: nowrap;");
+    let mut footer = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; min-width: 0px;");
+    if !s.notice.is_empty() {
+        footer.add_child(
+            Dom::create_span_with_text(s.notice.as_str())
+                .with_css("padding: 4px 12px 0px 12px; font-size: 0.75rem; color: system:secondary-text;"),
+        );
+    }
+    footer.with_child(
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: row; align-items: center; min-width: 0px; padding: 4px 12px;")
+            .with_child(field)
+            .with_child(count),
+    )
+}
+
+/// The footer's search field changed: the folder's list is searched, from its top.
+extern "C" fn on_footer_search(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let update = with_app(&mut data, |s, _| {
+        s.search = state.get_text().as_str().to_string();
+        s.first_row = 0;
+        s.selection = azul::widgets::ListSelection::create();
+        s.rebuild_view();
+        Update::RefreshDom
+    })
+    .unwrap_or(Update::DoNothing);
+    OnTextInputReturn {
+        update,
+        valid: TextInputValid::Yes,
+    }
 }
 
 /// The status bar's sync line: a running Send / Receive's step, else what the last one came
@@ -1757,6 +1805,8 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
         .with_group_height(GROUP_HEIGHT)
         .with_group_slots(crate::nav::group_slots(&s.rows))
         .with_fixed_heights(true)
+        // a phone's search is the footer's field, its order a command of the View tab
+        .with_header(!s.phone)
         .with_search(s.search.as_str())
         .with_search_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
         .with_sort(

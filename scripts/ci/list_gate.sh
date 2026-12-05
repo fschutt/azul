@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# list_gate.sh: the gate of the summary list's fixed heights (the exact scroll report: summary_list.rs and its slot map) on one
+# list_gate.sh: the gate of the summary list (summary_list.rs, its slot map and its header option) on one
 # Ubuntu runner, every step with its REAL exit code. One dispatch per SHA:
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/list_gate.sh' --codegen --artifacts $'api.json\napi.diff'
@@ -41,9 +41,10 @@ tests() {
   AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$features" --no-fail-fast -- \
     summary_list list_view widgets:: dom_lint 2>&1 | tee list-tests.txt
   local code="${PIPESTATUS[0]}"
-  # the new tests ran (a filter that matches nothing passes): the slot map's and the widget's
+  # the new tests ran (a filter that matches nothing passes): the slot map's, the fixed heights' and the header's
   grep -c "summary_list_slots_test::" list-tests.txt
   grep -c "summary_list_fixed_test::" list-tests.txt
+  grep -c "summary_list_header_test::" list-tests.txt
   return "$code"
 }
 run tests tests
@@ -63,12 +64,8 @@ run clippy clippy
 # api.json: `autofix add` stages the functions (a plain `autofix` syncs TYPES only), the patches are applied until the scan finds none,
 # and the tree is normalized. The functions are the ones the change added to the API.
 api_functions=(
-  SummaryList.set_group_height
-  SummaryList.with_group_height
-  SummaryList.set_group_slots
-  SummaryList.with_group_slots
-  SummaryList.set_fixed_heights
-  SummaryList.with_fixed_heights
+  SummaryList.set_header
+  SummaryList.with_header
 )
 
 autofix_round() {

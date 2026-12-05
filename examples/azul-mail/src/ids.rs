@@ -18,6 +18,8 @@ pub const FOLDER_PANE: AzString = AzString::from_const_str("__azmail_folder_pane
 pub const PREVIEW: AzString = AzString::from_const_str("__azmail_preview");
 /// The window's frame (azul's AppFrame).
 pub const FRAME: AzString = AzString::from_const_str("__azmail_frame");
+/// A phone's footer: the search of the shown folder.
+pub const SEARCH: AzString = AzString::from_const_str("__azmail_search");
 /// The message list.
 pub const MESSAGE_LIST: AzString = AzString::from_const_str("__azmail_message_list");
 /// The list's empty state while there is no account ("No account yet", Add Account...).
