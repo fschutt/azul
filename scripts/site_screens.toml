@@ -17,29 +17,29 @@
 schema = 1
 
 # The window of a platform, in logical points. `scale` is the device pixels per point (1 or 2).
-# A phone window is the size of a current phone (390 x 844 points, the aspect of an iPhone, at 2x). It is made to
+# A phone window is a Pixel 8 (412 x 915 points at 2x; one preset for every picture of the site). It is made to
 # look like a phone (`preset`): the apps then use their phone layout. The preset keeps
 # the status bar and the gesture bar clear, and the engine leaves those two bands empty because the system draws
 # them. `crop_top` and `crop_bottom` cut them from the picture. They are the insets of the preset
 # (ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs); a test holds them to it.
 # `quality` is the lossy WebP quality; `max_bytes` is the budget of one picture.
 [platform.mobile]
-width = 390
-height = 844
+width = 412
+height = 915
 scale = 2
 preset = "pixel8"
 crop_top = 48
 crop_bottom = 24
-quality = 80
-max_bytes = 120000
+quality = 75
+max_bytes = 100000
 
 [platform.desktop]
 width = 1280
 height = 800
 scale = 2
 preset = "off"
-quality = 80
-max_bytes = 200000
+quality = 72
+max_bytes = 150000
 
 # The bytes of all pictures of one app. The three first apps stay under 1.5 MB together.
 [budget]
@@ -61,28 +61,37 @@ sample = false
 platform = "mobile"
 name = "Document"
 alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
-open = "scripts/site_screens/samples/docs.md"
+args = ["scripts/site_screens/samples/docs.md"]
 
 [[app.scene]]
 platform = "mobile"
 name = "Sidebar"
 alt = "The sidebar on a phone, with the open documents, the outline and the styles."
-open = "scripts/site_screens/samples/docs.md"
+args = ["scripts/site_screens/samples/docs.md"]
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Home"
+alt = "The Home tab of the ribbon on a phone above the trip plan."
+args = ["scripts/site_screens/samples/docs.md"]
+steps = [
+  { op = "click", selector = ".__azul-native-tabs-icon-pill:nth-child(2)" },
 ]
 
 [[app.scene]]
 platform = "desktop"
 name = "Document"
 alt = "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
-open = "scripts/site_screens/samples/docs.md"
+args = ["scripts/site_screens/samples/docs.md"]
 
 [[app.scene]]
 platform = "desktop"
 name = "Home"
 alt = "The Home tab of the ribbon with the styles gallery above the trip plan."
-open = "scripts/site_screens/samples/docs.md"
+args = ["scripts/site_screens/samples/docs.md"]
 steps = [
   { op = "click", text = "HOME" },
 ]
@@ -90,8 +99,8 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Pages"
-alt = "The trip plan laid out as pages."
-open = "scripts/site_screens/samples/docs.md"
+alt = "The trip plan laid out as a page."
+args = ["scripts/site_screens/samples/docs.md"]
 steps = [
   { op = "click", x = 680.0, y = 14.0 },
   { op = "click", text = "Page layout" },
@@ -121,31 +130,10 @@ steps = [
 
 [[app.scene]]
 platform = "mobile"
-name = "Chart"
-alt = "The chart pane on a phone, with the chart types and a preview of the selected range."
+name = "Monthly"
+alt = "The monthly sheet of the budget workbook on a phone."
 steps = [
-  { op = "click", selector = "#__azsheets_grid" },
-  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
-  { op = "key_up", key = "Home" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Right", modifiers = { shift = true } },
-  { op = "key_up", key = "Right" },
-  { op = "key_down", key = "Right", modifiers = { shift = true } },
-  { op = "key_up", key = "Right" },
-  { op = "key_down", key = "Right", modifiers = { shift = true } },
-  { op = "key_up", key = "Right" },
-  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+  { op = "click", text = "Monthly" },
 ]
 
 [[app.scene]]
@@ -225,6 +213,18 @@ package = "AzShow"
 slug = "present"
 name = "Azlin Present"
 sample = false
+# Opening the deck leaves "Opened <title>" in the status bar until the next notice. Switching a deck's collaboration on and
+# off clears it (the switch is a UI-only state, it is off again afterwards). A phone shows the switch in the open drawer.
+prelude_desktop = [
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+]
+prelude_mobile = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+  { op = "click", selector = ".__azul-native-sidebar-collab" },
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
 
 [[app.scene]]
 platform = "mobile"
@@ -234,17 +234,32 @@ open = "scripts/site_screens/samples/present.show"
 
 [[app.scene]]
 platform = "mobile"
-name = "Sorter"
-alt = "The slides of a deck as a grid of thumbnails on a phone."
+name = "Notes"
+alt = "The speaker notes on a phone, in a pane under the slide."
 open = "scripts/site_screens/samples/present.show"
-args = ["--screen", "sorter"]
+steps = [
+  { op = "key_down", key = "n", modifiers = { ctrl = true, meta = true, shift = true } },
+  { op = "key_up", key = "n", modifiers = { ctrl = true, meta = true, shift = true } },
+]
 
 [[app.scene]]
 platform = "mobile"
-name = "Outline"
-alt = "The outline of a deck on a phone."
+name = "Sorter"
+alt = "The slides of a deck as a grid of thumbnails on a phone."
 open = "scripts/site_screens/samples/present.show"
-args = ["--screen", "outline"]
+steps = [
+  { op = "click", selector = ".__azul-native-tabs-icon-pill:nth-child(5)" },
+  { op = "click", text = "Slide Sorter" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The list of slides on a phone."
+open = "scripts/site_screens/samples/present.show"
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
 
 [[app.scene]]
 platform = "desktop"
@@ -269,4 +284,14 @@ open = "scripts/site_screens/samples/present.show"
 steps = [
   { op = "click", text = "Three days on the waterfront" },
   { op = "click", text = "NOTES (HIDDEN)" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Sorter"
+alt = "The slides of the deck as a grid of thumbnails."
+open = "scripts/site_screens/samples/present.show"
+steps = [
+  { op = "click", text = "PRESENT" },
+  { op = "click", text = "Slide Sorter" },
 ]

@@ -124,6 +124,10 @@ class Data(unittest.TestCase):
     def test_a_scene_without_alt_text_is_refused(self):
         self.assert_refused(broken('alt = "A document."', ""), "needs a alt")
 
+    def test_a_prelude_may_not_take_the_picture(self):
+        text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_mobile = [ { op = "take_screenshot" } ]')
+        self.assert_refused(text, "the scenario takes the picture")
+
     def test_a_scene_may_not_take_its_own_picture(self):
         self.assert_refused(broken('{ op = "click", text = "INSERT" }', '{ op = "take_screenshot" }'), "the scenario's own")
 
@@ -190,6 +194,14 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(steps[2], {"op": "dpi_changed", "dpi": 96})
         at = [s["op"] for s in steps].index("click")
         self.assertEqual([s["op"] for s in steps[at + 1:at + 4]], ["wait_frame", "wait_frame", "wait_settled"])
+
+    def test_the_prelude_of_a_platform_comes_before_the_steps_of_the_scene(self):
+        text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_desktop = [ { op = "click", selector = ".quiet" } ]')
+        m = small(text)
+        app = m["app"][0]
+        ops = lambda scene: [(s["op"], s.get("selector") or s.get("text")) for s in ss.scenario(m, app, scene)[0]["steps"] if s["op"] == "click"]
+        self.assertEqual(ops(app["scene"][2]), [("click", ".quiet"), ("click", "INSERT")])
+        self.assertEqual(ops(app["scene"][0]), [])
 
     def test_the_command_line_names_the_window_and_the_look(self):
         m = small()

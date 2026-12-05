@@ -2199,7 +2199,7 @@ fn action_ref(app: &RefAny, action: Action) -> RefAny {
     })
 }
 
-fn status_bar(s: &AppState, app: &RefAny) -> Dom {
+fn status_bar(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     let state = if s.in_flight > 0 { "azsheets-calculating" } else { "azsheets-ready" };
     let mut segments = vec![StatusBarSegment::create(label(state))];
     if !s.message.is_empty() {
@@ -2207,6 +2207,11 @@ fn status_bar(s: &AppState, app: &RefAny) -> Dom {
     }
     for text in model::stats_segments(&s.cache.snapshot.stats) {
         segments.push(StatusBarSegment::create(AzString::from(text)));
+    }
+    // A phone shows the state and the numbers and nothing to press, as AzWriter and AzShow do: the zoom's keys and slider are 20 px
+    // controls, none of them a finger's. With them the segments ran out of a 390 point window and read "RE...", "Cou...", "Sum: ...".
+    if phone {
+        return StatusBar::create(segments).dom();
     }
     // The slider spans the buttons' whole range: a fixed 10..190 window
     // pinned a 400 % zoom's thumb to its end (DEDUP_OFFICE D28).

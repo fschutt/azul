@@ -1,0 +1,89 @@
+[
+  {
+    "name": "azsheets_status_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets on a simulated phone (390 x 844): the status bar has the state and the numbers and no zoom (its keys and slider are 20 px controls, and four segments beside them ran out of the width and read 'RE...', 'Cou...'). The same window as a desktop keeps the zoom.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 390,
+        "height": 844
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-statusbar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-statusbar-segment"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-statusbar-zoom"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-statusbar-zoom"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

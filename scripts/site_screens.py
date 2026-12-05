@@ -55,7 +55,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # Per-scene keys a scene may set.
 SCENE_KEYS = {"platform", "name", "alt", "steps", "args", "open", "theme", "mode"}
-APP_KEYS = {"package", "slug", "name", "sample", "scene"}
+APP_KEYS = {"package", "slug", "name", "sample", "prelude_mobile", "prelude_desktop", "scene"}
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
@@ -128,6 +128,12 @@ def load(path=SCENES):
             errors.append("%s needs a name" % where)
         if not isinstance(app.get("sample", True), bool):
             errors.append("%s: sample is true or false" % where)
+        for key in ("prelude_mobile", "prelude_desktop"):
+            for step in app.get(key, []):
+                if not isinstance(step, dict) or "op" not in step:
+                    errors.append("%s: a step of %s is a table with an op" % (where, key))
+                elif step["op"] in FORBIDDEN_OPS:
+                    errors.append("%s: %s has the step %s, the scenario takes the picture" % (where, key, step["op"]))
         counts = {p: 0 for p in PLATFORMS}
         for scene in app.get("scene", []):
             platform = scene.get("platform")
@@ -220,7 +226,9 @@ def scenario(m, app, scene):
         # The system hands the app a file, as a share sheet or "Open with" does: the sample content of the scene.
         steps.append({"op": "simulate_open", "files": [str(ROOT / scene["open"])]})
         steps += settle
-    for step in scene.get("steps", []):
+    # The steps every scene of the app and platform starts with: they bring the app to a clean state (a status notice
+    # such as "Opened <file>" is cleared by switching a UI-only state on and off).
+    for step in app.get("prelude_" + scene["platform"], []) + scene.get("steps", []):
         steps.append(dict(step))
         steps += settle
     steps.append({"op": "take_screenshot"})
