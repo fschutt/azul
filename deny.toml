@@ -40,7 +40,7 @@ ignore = [
     # on a CPU with avx512ifma + avx512vl selects it; nothing here builds with nightly, `-C target-cpu=native`, an avx512 target
     # feature or `--cfg curve25519_dalek_backend` (checked in .cargo, build scripts and every workflow, 2026-12-02), so the serial
     # backend is what ships. Revisit when the 4.x users move to the 5.x line. ──
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: wrong scalar multiplication in the AVX-512 backend, which only a nightly build on an avx512ifma + avx512vl CPU selects. All builds here are stable (1.91) without avx512 target features or the backend cfg, so the serial backend runs. The 5.x line is patched (5.1.0) in Cargo.lock; 4.x has no fix." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: wrong scalar multiplication in the AVX-512 backend, which only a nightly build on an avx512ifma + avx512vl CPU selects. All builds here are stable (1.100) without avx512 target features or the backend cfg, so the serial backend runs. The 5.x line is patched (5.1.0) in Cargo.lock; 4.x has no fix." },
     # ── Unmaintained — no known vulnerability; deep-transitive in third-party
     # crates we don't own. Tracked, with fix paths noted. ──
     { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3/2.0.1 — team ceased development; 1.3.3 is declared a complete/stable release. Transitive via webrender 0.62, hyphenation (build dep), and rust-fontconfig. Migrating off it (postcard/…) needs upstream changes in those crates." },

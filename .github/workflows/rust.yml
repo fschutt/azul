@@ -79,7 +79,7 @@ env:
   CACHE_BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}
   # Every build here starts cold. The 10 GB cache limit of the repository evicts a target directory
   # before the next run restores it. Incremental compilation then only adds work: 29 percent in a cold
-  # dev test build. Cargo 1.99 and later turn it off in CI by themselves. Cargo 1.91 does not.
+  # dev test build. Cargo 1.99 and later turn it off in CI by themselves. The setting stays, so the run does not rely on that.
   CARGO_INCREMENTAL: "0"
   # Dev and test builds keep line tables, so a backtrace still names file and line. The debug info
   # of variables cost 16 percent of a cold test build, and nothing in CI reads it.
@@ -122,7 +122,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - uses: ./.github/actions/supply-chain-preflight
 
   content_state_lint:
@@ -315,7 +315,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Cache the azul-doc binary
         id: doc-bin-cache
@@ -499,7 +499,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Cache the azul-doc binary
         id: doc-bin-cache
@@ -572,7 +572,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Cache the azul-doc binary
         id: doc-bin-cache
@@ -646,7 +646,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Check crates
         run: |
@@ -683,7 +683,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Check azul-layout with every consumer's feature set
         run: ./scripts/check_layout_features.sh
@@ -708,7 +708,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: aarch64-unknown-none
 
       - name: Check azul-css and azul-core without std
@@ -732,7 +732,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Ubuntu)
         run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev
@@ -787,7 +787,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Download the azul-doc binary
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -839,7 +839,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Ubuntu)
         # `fonts-dejavu-core`: AzWriter's pagination tests MEASURE text - a
@@ -1013,7 +1013,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Ubuntu)
         run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev fonts-dejavu-core
@@ -1145,7 +1145,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Ubuntu)
         run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev fonts-dejavu-core
@@ -1471,7 +1471,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Ubuntu)
         run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev
@@ -1502,7 +1502,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Download generated bindings (built once per OS)
         uses: ./.github/actions/codegen-tree
@@ -1549,7 +1549,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Download generated bindings (built once per OS)
         uses: ./.github/actions/codegen-tree
@@ -1598,7 +1598,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: cargo check azul-storage and azcloud-kit (every target, no warning)
         shell: bash
@@ -1631,7 +1631,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: wasm32-unknown-unknown
 
       - name: Download generated bindings (built once per OS)
@@ -1709,7 +1709,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - name: Download generated bindings (built once per OS)
@@ -1814,7 +1814,7 @@ jobs:
             artifact_name: azul-macos-x86_64
             use_cross: false
             artifact_ext: dylib
-            # Intel Macs: the oldest macOS rustc 1.91 builds for (it raises anything lower to
+            # Intel Macs: the oldest macOS rustc 1.100 builds for (it raises anything lower to
             # 10.12: its std calls clock_gettime, 10.12). Without it the C parts (cc-rs) target
             # the runner's own macOS, and the Intel demos linked against this libazul.a would not
             # start on an older Intel Mac.
@@ -1879,7 +1879,7 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: Cache cross
         id: cache-cross
@@ -1982,7 +1982,7 @@ jobs:
       - name: Install Rust (for bootstrap + rustup)
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Clone rust9x source (for std + toolchain link)
         shell: bash
@@ -2117,7 +2117,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2195,7 +2195,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install Miri
         run: |
@@ -2221,7 +2221,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Download generated bindings (built once per OS)
         uses: ./.github/actions/codegen-tree
         with:
@@ -2296,7 +2296,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2359,7 +2359,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2406,7 +2406,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Linux)
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev fonts-dejavu-core fonts-noto-core
@@ -2466,7 +2466,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2538,7 +2538,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Install dependencies (Ubuntu)
         if: matrix.os == 'ubuntu-22.04'
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang lldb libv4l-dev
@@ -2660,7 +2660,7 @@ jobs:
         if: steps.icu-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Run ICU parity tests (${{ matrix.backend.feature }})
         if: steps.icu-cache.outputs.cache-hit != 'true' && matrix.backend.run
@@ -2701,7 +2701,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install clang (Ubuntu)
         if: runner.os == 'Linux'
@@ -2771,7 +2771,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install toolchains (clang/c++/python + headless GL deps)
         run: |
@@ -2853,7 +2853,7 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install clang (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
@@ -3093,7 +3093,7 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install clang (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
@@ -3209,7 +3209,7 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - name: Install clang (Linux)
@@ -3611,7 +3611,7 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
@@ -3730,7 +3730,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install dependencies (Linux)
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev fonts-dejavu-core
@@ -3869,7 +3869,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Rust build cache
         if: matrix.family.key == 'rust'
@@ -4278,7 +4278,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Rust build cache
         if: matrix.family.key == 'rust'
@@ -4675,7 +4675,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: Check mobile build artifact cache
         id: build-cache
@@ -5212,7 +5212,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Download generated bindings (built once per OS)
         uses: ./.github/actions/codegen-tree
@@ -6399,9 +6399,9 @@ jobs:
           - channel: bindings
             image: python:3.12-bookworm@sha256:581429e3df12d76e6af4be5ab7d0e7fc2013eb57dc23d2de691411c8efdbb970
           - channel: rust
-            image: rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33
+            image: rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
           - channel: cargo
-            image: rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33
+            image: rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
           - channel: doclinks
             image: python:3.12-bookworm@sha256:581429e3df12d76e6af4be5ab7d0e7fc2013eb57dc23d2de691411c8efdbb970
     steps:
@@ -6557,7 +6557,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Cache cargo-deny
         id: cache-cargo-deny
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -6625,7 +6625,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Download generated bindings (built once per OS)
         uses: ./.github/actions/codegen-tree
         with:
@@ -6704,7 +6704,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           components: clippy
 
       - name: clippy (extreme lints - enforced as -D warnings)
@@ -6794,7 +6794,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       # The sanitizer flags cargo-fuzz sets are unstable: a nightly, PINNED to a date like the miri
       # and TSan jobs, so a new nightly cannot turn this job red on its own.
       - name: Install nightly (pinned)
@@ -6833,7 +6833,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       # PINNED, AND PINNED TOGETHER WITH THE NIGHTLY BELOW.
       #
       # TSan links Rust-instrumented code against clang's compiler-rt TSan
@@ -6864,7 +6864,7 @@ jobs:
 
       # TSan requires Rust instrumentation to avoid false positives with futex-based Mutexes.
       # `-Zsanitizer` and `-Zbuild-std` are unstable, so this half cannot move to
-      # stable; the ASan/UBSan runs below already use the stable 1.91.0 build.
+      # stable; the ASan/UBSan runs below already use the stable 1.100.1 build.
       # PINNED to a date for the reason given on the clang step above.
       - name: Install nightly (pinned, for -Zsanitizer)
         run: rustup toolchain install nightly-2026-09-03 --component rust-src
@@ -7005,7 +7005,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Download generated bindings (built once per OS)
         uses: ./.github/actions/codegen-tree
         with:
@@ -7052,7 +7052,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Check docs PDF cache
         id: pdf-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -7100,7 +7100,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Install build dependencies
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev
 
@@ -7166,7 +7166,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install build dependencies
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev
@@ -7211,12 +7211,12 @@ jobs:
       CIBW_BEFORE_ALL_LINUX: >
         yum install -y clang mesa-libGL-devel libX11-devel ||
         (apt-get update && apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev);
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.91.0 --profile minimal
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal
       # The generated python_api.rs is ~540,000 lines with ~24,000 lint warnings. The wheel
       # builds prod-release, not release, so a CARGO_PROFILE_RELEASE_* override would not
       # apply to it; prod-release already has debug = 0 and strip = "symbols". Only the lint
       # output is capped here.
-      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.91.0 RUSTFLAGS="--cap-lints allow"'
+      CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.100.1 RUSTFLAGS="--cap-lints allow"'
       CIBW_TEST_COMMAND: >
         python -c "import azul; c = azul.ColorU.create(1, 2, 3, 4); del c;
         a = azul.AppConfig.create(); del a;
@@ -7231,7 +7231,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -8008,7 +8008,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Install build dependencies + LuaRocks
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev lua5.1 luarocks

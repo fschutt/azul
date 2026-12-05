@@ -4,7 +4,7 @@
 //! the chunk hashes are read with `decode_secret` and written through a `SecretValue` (rule R17), and
 //! nothing that holds a chunk hash has `Clone`.
 //!
-//! `cargo clippy --all-targets -- -D warnings`, the build on Rust 1.91 and on 1.99, `cargo check --target
+//! `cargo clippy --all-targets -- -D warnings`, the build on Rust 1.100, `cargo check --target
 //! wasm32-unknown-unknown` and `rustfmt --check` are the lane's holds: cargo cannot run inside `cargo test`.
 
 mod pointer_common;
