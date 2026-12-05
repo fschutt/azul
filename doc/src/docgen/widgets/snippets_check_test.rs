@@ -156,6 +156,10 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
         }
     }
 
+    let codegen = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("target")
+        .join("codegen");
     for check in CHECKS {
         if !has(check.tool, check.probe) {
             report.push(format!(
@@ -163,6 +167,16 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
                 check.lang, check.tool
             ));
             continue;
+        }
+        if let Some(needed) = check.needs {
+            if !codegen.join(needed).is_file() {
+                report.push(format!(
+                    "{}: skipped, no {needed} in {} (run `azul-doc codegen all`)",
+                    check.lang,
+                    codegen.display()
+                ));
+                continue;
+            }
         }
         let mut checked = 0usize;
         for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
