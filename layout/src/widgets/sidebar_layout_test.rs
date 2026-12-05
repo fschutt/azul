@@ -51,19 +51,33 @@ fn the_default_state_is_the_rail() {
 // ---- the left column ----
 
 #[test]
-fn the_rail_is_18_wide_on_a_desktop_and_on_a_phone() {
-    for form in [FormFactor::Desktop, FormFactor::Phone] {
-        assert!(near(column_width(SidebarState::Rail, form, 0.0, 0.0).px, 18.0), "{form:?}");
-    }
-    assert!(near(RAIL_WIDTH, 18.0));
+fn the_rail_is_18_wide_on_a_desktop_and_29_on_a_phone() {
+    assert!(near(column_width(SidebarState::Rail, FormFactor::Desktop, 0.0, 0.0).px, 18.0));
+    assert!(near(column_width(SidebarState::Rail, FormFactor::Phone, 0.0, 0.0).px, 29.0));
+    assert!(near(RAIL_WIDTH, 18.0) && near(RAIL_WIDTH_PHONE, 29.0));
+    assert!(near(rail_width(false), 18.0) && near(rail_width(true), 29.0));
+}
+
+#[test]
+fn a_phone_s_rail_has_the_proportions_of_the_wireframe_not_its_pixels() {
+    // the wireframe draws a phone 252 px wide with an 18 px rail, 12 px glyphs and 11 px pies; a phone is 412 pt wide
+    const DRAWING: f32 = 252.0;
+    const PHONE: f32 = 412.0;
+    let share = |px: f32, whole: f32| px / whole;
+    assert!(near(PHONE_SCALE, PHONE / DRAWING));
+    assert!((share(RAIL_WIDTH_PHONE, PHONE) - share(18.0, DRAWING)).abs() < 0.003, "the rail");
+    assert!((share(RAIL_ICON_PX_PHONE, PHONE) - share(12.0, DRAWING)).abs() < 0.005, "the glyphs");
+    assert!((share(RAIL_STATUS_PX_PHONE, PHONE) - share(11.0, DRAWING)).abs() < 0.003, "the pies");
+    assert!(near(rail_icon_px(true), RAIL_ICON_PX_PHONE) && near(rail_icon_px(false), RAIL_ICON_PX));
+    assert!(near(rail_status_px(true), RAIL_STATUS_PX_PHONE) && near(rail_status_px(false), RAIL_STATUS_PX));
 }
 
 #[test]
 fn the_window_controls_overhang_the_rail_they_do_not_widen_it() {
-    // the macOS traffic lights are 78 px of room: the rail stays 18 and the tab row clears the rest
-    for form in [FormFactor::Desktop, FormFactor::Phone] {
+    // the macOS traffic lights are 78 px of room: the rail keeps its width and the tab row clears the rest
+    for (form, width) in [(FormFactor::Desktop, 18.0), (FormFactor::Phone, 29.0)] {
         for lights in [78.0, f32::NAN, -30.0, 0.0] {
-            assert!(near(column_width(SidebarState::Rail, form, 0.0, lights).px, 18.0), "{form:?} {lights}");
+            assert!(near(column_width(SidebarState::Rail, form, 0.0, lights).px, width), "{form:?} {lights}");
         }
     }
     assert!(near(header_left_pad(78.0, RAIL_WIDTH), 60.0));
@@ -79,11 +93,14 @@ fn a_drag_inward_of_24_px_that_is_mostly_horizontal_opens_the_drawer() {
     assert!(!swipe_opens(f32::NAN, 0.0) && !swipe_opens(40.0, f32::INFINITY));
 }
 
-// what is drawn is 18 px with 13 px icons; what is hit reaches 18 px further inward, and a drag
-// inward of 24 px opens the drawer: checked when this compiles
+// what is drawn is 18 px with 13 px icons on a desktop and 29 pt with 20 pt icons on a phone; what is hit reaches 18 px
+// further inward, and a drag inward of 24 px opens the drawer: checked when this compiles
 const _: () = assert!(RAIL_ICON_PX >= 12.0 && RAIL_ICON_PX <= 14.0);
+const _: () = assert!(RAIL_ICON_PX_PHONE >= 18.0 && RAIL_ICON_PX_PHONE <= 22.0);
 const _: () = assert!(RAIL_SLOP >= 16.0 && RAIL_SLOP <= 20.0);
-const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH);
+const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH && RAIL_ICON_PX_PHONE < RAIL_WIDTH_PHONE);
+// the slot of a finger is 48 wide: the drawn rail and its slop reach it
+const _: () = assert!(RAIL_WIDTH_PHONE + RAIL_SLOP >= 44.0);
 const _: () = assert!(EDGE_SWIPE_PX > 8.0 && EDGE_SWIPE_PX < 64.0);
 const _: () = assert!(RAIL_BUTTON_PHONE >= 44.0, "a finger needs 44 px along the rail");
 

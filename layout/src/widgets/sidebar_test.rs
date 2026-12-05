@@ -516,11 +516,11 @@ fn the_handle_column_is_16_px() {
 // ---- form factor, window controls, surface ----
 
 #[test]
-fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_18_like_the_desktops() {
+fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_29_the_desktops_18() {
     let drawer = mail().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).column();
     assert!((drawer.percent - 76.0).abs() < 0.001 && (drawer.max_px - 360.0).abs() < 0.001);
     let rail = mail().with_form(FormFactor::Phone).with_state(SidebarState::Rail).column();
-    assert!((rail.px - 18.0).abs() < 0.001);
+    assert!((rail.px - 29.0).abs() < 0.001);
     let desktop = mail().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).column();
     assert!((desktop.px - 18.0).abs() < 0.001);
     let dom = mail().with_form(FormFactor::Phone).dom();
@@ -532,13 +532,14 @@ fn a_phone_row_is_a_finger_tall_and_a_desktop_row_is_not() {
     let phone = Ctx {
         edge: Edge::Left,
         state: SidebarState::Expanded,
+        phone: true,
         touch: true,
         look: SidebarSurface::Theme.look(),
         on_event: OptionSidebarOnEvent::None,
         stop: 0,
     };
     assert!((phone.row_h() - 48.0).abs() < 0.001 && (phone.slot_h() - 48.0).abs() < 0.001);
-    let desktop = Ctx { touch: false, ..phone };
+    let desktop = Ctx { phone: false, touch: false, ..phone };
     assert!((desktop.row_h() - 28.0).abs() < 0.001 && (desktop.slot_h() - 30.0).abs() < 0.001);
 }
 
@@ -889,6 +890,51 @@ fn every_button_of_the_rail_has_a_slop_that_reaches_inward() {
     assert_eq!(buttons.len(), 4);
     assert!(first(buttons[0], SIDEBAR_SLOP_CLASS).is_some());
     assert!(first(buttons[3], SIDEBAR_SLOP_CLASS).is_none(), "the disabled one");
+}
+
+/// The declared `font-size` of a node in px, the last one declared.
+fn font_px(dom: &Dom) -> Option<f32> {
+    dom.root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(p, _)| match p {
+            CssProperty::FontSize(v) => v.get_property().map(|size| size.inner.number.get()),
+            _ => None,
+        })
+        .last()
+}
+
+/// The declared `width` of a node in px, the last one declared.
+fn width_px(dom: &Dom) -> Option<f32> {
+    root_width(dom).and_then(|(metric, px)| (metric == SizeMetric::Px).then_some(px))
+}
+
+#[test]
+fn a_phones_rail_is_29_wide_with_20_pt_glyphs_and_keeps_its_48_pt_slots() {
+    let dom = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
+    assert!((width_px(&dom).expect("the rail's width") - 29.0).abs() < 0.001);
+    for class in [SIDEBAR_LIST_CLASS, SIDEBAR_QUICK_CLASS, SIDEBAR_FOOT_CLASS] {
+        let group = first(&dom, class).expect("a group");
+        assert!((width_px(group).expect("a width") - (29.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
+    }
+    for class in [SIDEBAR_BUTTON_CLASS, SIDEBAR_QUICK_BUTTON_CLASS] {
+        for button in all(&dom, class) {
+            assert!((width_px(button).expect("a face") - 27.0).abs() < 0.001, "{class}: the column less 2");
+            let glyph = button.children.as_ref().first().expect("the glyph");
+            assert!((font_px(glyph).expect("a glyph size") - 20.0).abs() < 0.001, "{class}: 20 pt glyphs");
+        }
+    }
+}
+
+#[test]
+fn a_desktops_rail_keeps_its_18_px_and_13_px_glyphs() {
+    let dom = writer().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).dom();
+    assert!((width_px(&dom).expect("the rail's width") - 18.0).abs() < 0.001);
+    for button in all(&dom, SIDEBAR_QUICK_BUTTON_CLASS) {
+        assert!((width_px(button).expect("a face") - 16.0).abs() < 0.001);
+        let glyph = button.children.as_ref().first().expect("the glyph");
+        assert!((font_px(glyph).expect("a glyph size") - 13.0).abs() < 0.001);
+    }
 }
 
 #[test]

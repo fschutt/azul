@@ -17,13 +17,24 @@
 //!
 //! # The rail
 //!
-//! Collapsed, the sidebar is a strip [`RAIL_WIDTH`] (18 px) wide - "a compromise, neither too big
-//! nor too hard to hit" - with icons of [`RAIL_ICON_PX`] (13 px). What a finger or a pointer may
-//! hit is wider than what is drawn: every button of the rail reaches [`RAIL_SLOP`] (18 px)
+//! Collapsed, the sidebar is a strip [`RAIL_WIDTH`] (18 px) wide on a desktop - "a compromise,
+//! neither too big nor too hard to hit" - with icons of [`RAIL_ICON_PX`] (13 px). On a phone
+//! it keeps the wireframe's proportion instead of its pixels: [`RAIL_WIDTH_PHONE`] (29 pt) wide
+//! with icons of [`RAIL_ICON_PX_PHONE`] (20 pt), see [`PHONE_SCALE`]. What a finger or a pointer
+//! may hit is wider than what is drawn: every button of the rail reaches [`RAIL_SLOP`] (18 px)
 //! inward over the main view, invisibly, and a swipe inward from the rail opens the drawer
 //! ([`EDGE_SWIPE_PX`]). The rail holds two groups: NAVIGATION icons at the top and the app's
 //! QUICK ACCESS buttons at the bottom, above the status slot and the toggle, where the thumb of a
 //! right-handed user holding the phone upright reaches.
+//!
+//! # The phone's proportions
+//!
+//! The wireframe draws a phone 252 px wide, a Pixel 8 is 412 pt wide: every size of the drawing
+//! is [`PHONE_SCALE`] times smaller than the phone it stands for. A phone's chrome takes the
+//! drawing's RELATIVE sizes (the rail is 7 percent of the width, not 4 percent), so a pixel
+//! number of the drawing is multiplied by [`PHONE_SCALE`]. The touch floor does not move: a row,
+//! a slot of the rail and a button stay 48 pt tall, the height the drawing's rows already come
+//! to when they are scaled.
 //!
 //! # The OS's window controls
 //!
@@ -217,11 +228,49 @@ pub const fn preview_edge(hand: Handedness) -> Edge {
 
 // ---- the left sidebar ----
 
-/// The icon rail's width, in logical px, on a desktop AND on a phone: "a compromise, neither too
-/// big nor too hard to hit" (the user: the hit slop and the edge swipe make up for it).
+/// How many times a phone is larger than the wireframe's drawing of it: the drawing is 252 px
+/// wide, a Pixel 8 412 pt (the one preset of the pictures, host, devices and site: 412 x 915).
+pub const PHONE_SCALE: f32 = 412.0 / 252.0;
+/// The icon rail's width on a desktop, in logical px: "a compromise, neither too big nor too
+/// hard to hit" (the user: the hit slop and the edge swipe make up for it).
 pub const RAIL_WIDTH: f32 = 18.0;
-/// The size of the icons in the rail, px (12 to 14 in the wireframe).
+/// The size of the icons in the rail on a desktop, px (12 to 14 in the wireframe).
 pub const RAIL_ICON_PX: f32 = 13.0;
+/// The icon rail's width on a phone, pt: [`RAIL_WIDTH`] at [`PHONE_SCALE`] (29.4).
+pub const RAIL_WIDTH_PHONE: f32 = 29.0;
+/// The size of the icons in the rail on a phone, pt: [`RAIL_ICON_PX`] at [`PHONE_SCALE`] (21).
+pub const RAIL_ICON_PX_PHONE: f32 = 20.0;
+
+/// The rail's width: [`RAIL_WIDTH_PHONE`] on a phone, [`RAIL_WIDTH`] elsewhere.
+#[must_use]
+pub const fn rail_width(phone: bool) -> f32 {
+    if phone {
+        RAIL_WIDTH_PHONE
+    } else {
+        RAIL_WIDTH
+    }
+}
+
+/// The size of the rail's icons: [`RAIL_ICON_PX_PHONE`] on a phone, [`RAIL_ICON_PX`] elsewhere.
+#[must_use]
+pub const fn rail_icon_px(phone: bool) -> f32 {
+    if phone {
+        RAIL_ICON_PX_PHONE
+    } else {
+        RAIL_ICON_PX
+    }
+}
+
+/// The size of a status indicator in the rail: [`RAIL_STATUS_PX_PHONE`] on a phone,
+/// [`RAIL_STATUS_PX`] elsewhere.
+#[must_use]
+pub const fn rail_status_px(phone: bool) -> f32 {
+    if phone {
+        RAIL_STATUS_PX_PHONE
+    } else {
+        RAIL_STATUS_PX
+    }
+}
 /// The most the user's text size (the system's accessibility setting) may grow the TEXT of the family's chrome:
 /// the glyphs and digits of the collapsed rail (an 18 px column of 16 px faces), the bottom pane's bar (a 28 px
 /// detent) and the location block of the tab band (106 px). Their boxes are fixed px, a glyph at three times its
@@ -315,8 +364,10 @@ pub const MAX_STATUSES: usize = 6;
 /// The status pie's disc in the expanded sidebar, in logical px: larger than the pie marker's
 /// 11 px so the glance reads at arm's length.
 pub const STATUS_PIE_PX: f32 = 18.0;
-/// The status indicator's size in the rail, px: the icons' size.
+/// The status indicator's size in the rail on a desktop, px: the icons' size.
 pub const RAIL_STATUS_PX: f32 = 13.0;
+/// The status indicator's size in the rail on a phone, pt: the wireframe's 11 px pie at [`PHONE_SCALE`].
+pub const RAIL_STATUS_PX_PHONE: f32 = 18.0;
 
 /// A wanted expanded width held to its limits; no number is the default.
 #[must_use]
@@ -364,9 +415,9 @@ impl SidebarColumnWidth {
     }
 }
 
-/// The width of the left sidebar's column: the rail's ([`RAIL_WIDTH`], the same on a desktop and
-/// on a phone, and narrower than the OS's window controls: they overhang it), the handle's or the
-/// expanded one's (a phone's drawer is a share of the frame).
+/// The width of the left sidebar's column: the rail's ([`rail_width`]: narrower than the OS's
+/// window controls on a desktop, they overhang it), the handle's or the expanded one's (a phone's
+/// drawer is a share of the frame).
 #[must_use]
 pub fn column_width(
     state: SidebarState,
@@ -376,7 +427,7 @@ pub fn column_width(
 ) -> SidebarColumnWidth {
     match state {
         SidebarState::Handle => SidebarColumnWidth::px(HANDLE_WIDTH),
-        SidebarState::Rail => SidebarColumnWidth::px(RAIL_WIDTH),
+        SidebarState::Rail => SidebarColumnWidth::px(rail_width(form.is_phone())),
         SidebarState::Expanded if form.is_phone() => SidebarColumnWidth {
             px: 0.0,
             percent: DRAWER_PERCENT,

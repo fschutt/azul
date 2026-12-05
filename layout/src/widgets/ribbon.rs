@@ -3944,13 +3944,15 @@ impl Ribbon {
         // other one is the one band of every tab (`TAB_BAND_PX`).
         let own_band = self.style.content_style.is_some();
         // The window's one chevron, if this ribbon asks for it and no strip built before it has it.
+        // A phone's row of icon squares is taller than a row of text pills.
+        let base_row = crate::widgets::tabs::touch_row(touch && !matches!(mode, RibbonChromeMode::Mobile) && self.icon_pills_wanted());
         let chevron = if self.content_toggle {
             let row = if touch {
                 // less the line at the leather's foot
                 self.status_bar
                     .as_ref()
                     .filter(|band| band.is_in_band())
-                    .map_or(crate::widgets::tab_strip::TOUCH_ROW, |band| band.height.max(crate::widgets::tab_strip::TOUCH_ROW))
+                    .map_or(base_row, |band| band.height.max(base_row))
                     - 2.0
             } else if pills {
                 #[allow(clippy::cast_precision_loss)] // a few px
@@ -3986,7 +3988,7 @@ impl Ribbon {
                 .and_then(|p| p.positions.as_ref())
                 .and_then(|positions| positions.first().copied())
                 .unwrap_or(strip.lead + chevron_px);
-            self.style = touch_row_style(self.style, theme, lead, strip.trail);
+            self.style = touch_row_style(self.style, theme, lead, strip.trail, base_row);
         } else if pills {
             // The tab row of the theme's buttons, on one leather surface
             // with the content; a part the caller set stays the caller's.
@@ -4024,11 +4026,9 @@ impl Ribbon {
         self.build_chrome(mode, theme, &curves, scales, view, pills, touch, overflows && !own_band, icon_pills, chevron)
     }
 
-    /// The pills of this ribbon's tab row as icons: the application button (if there is one) and
-    /// the tabs, each by its icon, where [`Self::labels`] asks for it (see
-    /// [`crate::widgets::tabs::resolve_icon_pills`]); `None`: text.
-    fn icon_pills(&self, reserved_left: f32) -> Option<crate::widgets::tabs::IconPills> {
-        let band = self.status_bar.as_ref().filter(|band| band.is_in_band());
+    /// The names and the icons of the pills of this ribbon's tab row: the application button (if
+    /// there is one) and the tabs.
+    fn pill_names_and_icons(&self) -> (Vec<&str>, Vec<&str>) {
         let mut names: Vec<&str> = Vec::with_capacity(self.tabs.len() + 1);
         let mut icons: Vec<&str> = Vec::with_capacity(self.tabs.len() + 1);
         if let Some(button) = self.app_button.as_ref() {
@@ -4039,6 +4039,22 @@ impl Ribbon {
             names.push(tab.label.as_str());
             icons.push(tab.icon.as_str());
         }
+        (names, icons)
+    }
+
+    /// Whether [`Self::labels`] makes the pills of the tab row icons (see
+    /// [`crate::widgets::tabs::icon_pills_wanted`]).
+    fn icon_pills_wanted(&self) -> bool {
+        let (names, icons) = self.pill_names_and_icons();
+        crate::widgets::tabs::icon_pills_wanted(self.labels, &names, &icons)
+    }
+
+    /// The pills of this ribbon's tab row as icons: the application button (if there is one) and
+    /// the tabs, each by its icon, where [`Self::labels`] asks for it (see
+    /// [`crate::widgets::tabs::resolve_icon_pills`]); `None`: text.
+    fn icon_pills(&self, reserved_left: f32) -> Option<crate::widgets::tabs::IconPills> {
+        let band = self.status_bar.as_ref().filter(|band| band.is_in_band());
+        let (names, icons) = self.pill_names_and_icons();
         crate::widgets::tabs::resolve_icon_pills(self.labels, &names, &icons, band, reserved_left)
     }
 
@@ -4239,7 +4255,7 @@ impl Ribbon {
                 d.add_child(match icon_pills.as_ref() {
                     Some(pills) => crate::widgets::tabs::icon_hit_extender(
                         pills.side,
-                        crate::widgets::tab_strip::TOUCH_ROW,
+                        crate::widgets::tabs::touch_row(true),
                     ),
                     None => crate::widgets::tabs::hit_extender(),
                 });
@@ -4351,7 +4367,7 @@ impl Ribbon {
                 d.add_child(match icon_pills.as_ref() {
                     Some(pills) => crate::widgets::tabs::icon_hit_extender(
                         pills.side,
-                        crate::widgets::tab_strip::TOUCH_ROW,
+                        crate::widgets::tabs::touch_row(true),
                     ),
                     None => crate::widgets::tabs::hit_extender(),
                 });
@@ -5182,11 +5198,11 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
     s
 }
 
-/// `s` with its tab row made of `theme`'s touch pills (`TabStyle::TouchPills`): a 48 px row of
-/// 32 px pills 8 px apart, `lead` before the first and `trail` after the last, that does not
+/// `s` with its tab row made of `theme`'s touch pills (`TabStyle::TouchPills`): a row `row_px` tall
+/// (48 px of 32 px text pills, 62 px of icon squares) of pills 8 px apart, `lead` before the first and `trail` after the last, that does not
 /// shrink and scrolls (the caller adds the overflow); the parts the caller left `None`. No leather:
 /// a strip in the status bar's band is covered by the window's own background.
-fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32) -> RibbonStyle {
+fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, row_px: f32) -> RibbonStyle {
     use crate::widgets::{
         button::ButtonType,
         tabs::{touch_pill, TOUCH_GAP},
@@ -5194,7 +5210,7 @@ fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32) ->
     let some = |v: Vec<Cond>| OptionCssPropertyWithConditionsVec::Some(CssPropertyWithConditionsVec::from_vec(v));
     if s.tab_bar_style.is_none() {
         #[allow(clippy::cast_possible_truncation)] // a few px
-        let row = crate::widgets::tab_strip::TOUCH_ROW as isize;
+        let row = row_px as isize;
         let mut v = vec![
             cond_border_box(),
             Cond::simple(P::const_display(LayoutDisplay::Flex)),
