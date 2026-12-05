@@ -44,6 +44,9 @@ static WANTED_TOML: &str = include_str!("../../../scripts/site_scenes_wanted.tom
 /// The most sections of an app.
 pub const SECTIONS_MAX: usize = 6;
 
+/// The fewest sections of an app on the front page.
+pub const FRONT_SECTIONS_MIN: usize = 3;
+
 /// The most words of a section heading.
 pub const TITLE_MAX_WORDS: usize = 6;
 
@@ -524,6 +527,7 @@ fn is_plain(text: &str) -> bool {
 fn section_problems(
     package: &str,
     copy: &AppCopy,
+    front: bool,
     scenes: &Scenes,
     out: &mut Vec<String>,
 ) {
@@ -532,6 +536,11 @@ fn section_problems(
         out.push(format!(
             "{package} sections: {} sections, at most {SECTIONS_MAX}",
             sections.len()
+        ));
+    }
+    if front && sections.len() < FRONT_SECTIONS_MIN {
+        out.push(format!(
+            "{package} sections: an app of the front page needs at least {FRONT_SECTIONS_MIN} sections"
         ));
     }
     let mut titles = BTreeSet::new();
@@ -712,7 +721,8 @@ pub fn problems_with(
         if copy.changelog.is_empty() {
             out.push(format!("{}: needs an entry", what("changelog")));
         }
-        section_problems(package, copy, scenes, &mut out);
+        let front = map.front_apps.iter().any(|f| f.package == *package);
+        section_problems(package, copy, front, scenes, &mut out);
         line_problems(&what("card"), &copy.card, &mut out);
         line_problems(&what("description"), &copy.description, &mut out);
         line_problems(&what("docs"), &copy.docs, &mut out);
