@@ -13439,11 +13439,15 @@ fn check_x1_target_is_visible(
         ));
         return out;
     }
-    let target_id = azul_core::dom::DomNodeId {
-        dom: tdom,
-        node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(tnode)),
-    };
-    let Some(anc) = lw.find_scrollable_ancestor(target_id) else {
+    // The boxes `scroll_into_view` moves are the ANCESTORS of the target. A target that scrolls its own content (a
+    // list) is no container of itself: the page around it is the one that has to show it.
+    let Some(anc) = lw
+        .scroll_box_of_node(tdom, tnode, azul_core::spaces::Inclusivity::AncestorsOnly)
+        .map(|node| azul_core::dom::DomNodeId {
+            dom: tdom,
+            node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
+        })
+    else {
         out.push(format!(
             "X1: the scroll_into_view target ({}, {}) has NO scrollable ancestor, so nothing \
              could have scrolled and there is no containment to check. Point the op at a node \
