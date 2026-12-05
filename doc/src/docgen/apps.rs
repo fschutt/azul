@@ -112,6 +112,30 @@ pub struct Screen {
     /// What the picture shows, from the scene definition of the screenshot job.
     #[serde(default)]
     pub alt: String,
+    /// The name of the scene in the screenshot job.
+    #[serde(default)]
+    pub name: String,
+    /// The key of the scene: the feature the picture shows. Unique for a platform in an app.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Whether the picture is for the strip of the page. A picture that only a section of the
+    /// page uses says `false`.
+    #[serde(default = "yes")]
+    pub strip: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Screen {
+    /// The key of the scene, else its name in lower case, else the empty string.
+    pub fn scene_key(&self) -> String {
+        match &self.key {
+            Some(key) if !key.is_empty() => key.clone(),
+            _ => super::app_copy::key_of_name(&self.name),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,7 +190,7 @@ pub fn placeholder_files() -> Vec<(String, String)> {
 }
 
 /// The pictures an app shows until the screenshot job has run: a phone and a desktop placeholder.
-fn placeholder_screens() -> Vec<Screen> {
+pub fn placeholder_screens() -> Vec<Screen> {
     vec![
         Screen {
             platform: "mobile".to_string(),
@@ -174,6 +198,9 @@ fn placeholder_screens() -> Vec<Screen> {
             width: PHONE_SIZE.0,
             height: PHONE_SIZE.1,
             alt: String::new(),
+            name: String::new(),
+            key: None,
+            strip: true,
         },
         Screen {
             platform: "desktop".to_string(),
@@ -181,6 +208,9 @@ fn placeholder_screens() -> Vec<Screen> {
             width: DESKTOP_SIZE.0,
             height: DESKTOP_SIZE.1,
             alt: String::new(),
+            name: String::new(),
+            key: None,
+            strip: true,
         },
     ]
 }
