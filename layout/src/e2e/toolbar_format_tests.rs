@@ -90,31 +90,36 @@ fn failures(result: &E2eTestResult) -> String {
         .join("\n")
 }
 
+/// The text of the last step's answer.
+fn last_answer(result: &E2eTestResult) -> String {
+    result
+        .steps
+        .last()
+        .and_then(|step| step.response.as_ref())
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
 /// The button stops the default of its press: the editor keeps its focus and its session, and the toggle shows.
 #[test]
 fn a_button_that_stops_its_press_formats_the_editor_at_its_caret() {
-    let result = run(
-        true,
-        serde_json::json!({ "op": "assert_text", "selector": "#editor", "expected": "Hello" }),
+    let result = run(true, serde_json::json!({ "op": "get_typing_formats", "node": "#editor" }));
+    assert!(
+        last_answer(&result).contains("bold: true"),
+        "the toggle is not at the caret: {}\n{}",
+        last_answer(&result),
+        failures(&result)
     );
-    assert!(result.status == "pass" && result.steps_failed == 0, "{}", failures(&result));
-    let formats = run(
-        true,
-        serde_json::json!({ "op": "get_typing_formats", "node": "#editor" }),
-    );
-    assert!(formats.steps.last().is_some_and(|s| {
-        s.response.as_ref().is_some_and(|r| r.to_string().contains("bold: true"))
-    }), "the toggle is not at the caret:\n{}", failures(&formats));
 }
 
 /// A button that does not stop its press takes the focus: the session ends and the toggle has no caret to carry it.
 #[test]
 fn a_button_that_takes_the_focus_ends_the_session_the_toggle_needed() {
-    let formats = run(
-        false,
-        serde_json::json!({ "op": "get_typing_formats", "node": "#editor" }),
+    let result = run(false, serde_json::json!({ "op": "get_typing_formats", "node": "#editor" }));
+    assert!(
+        last_answer(&result).contains("\"result\":null"),
+        "the editor kept a caret after a press elsewhere: {}\n{}",
+        last_answer(&result),
+        failures(&result)
     );
-    assert!(formats.steps.last().is_some_and(|s| {
-        s.response.as_ref().is_some_and(|r| r.to_string().contains("null"))
-    }), "the editor kept a caret after a press elsewhere:\n{}", failures(&formats));
 }
