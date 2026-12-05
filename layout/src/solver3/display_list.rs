@@ -2550,7 +2550,7 @@ fn parse_dash_array(value: Option<&str>) -> Vec<(f32, f32)> {
     if period < 1e-3 || lengths.len() > 32 {
         return Vec::new();
     }
-    lengths.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)).collect()
+    lengths.as_chunks::<2>().0.iter().map(|p| (*p).into()).collect()
 }
 
 /// A command in the display list. Can be either a drawing primitive or a
