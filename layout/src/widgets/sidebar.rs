@@ -42,9 +42,10 @@
 //!   In the collapsed rail the tools sit at the bottom, where the thumb of a right-handed user
 //!   reaches. The app lists them in the order they are drawn and puts the most used one LAST.
 //!   Each tool has an icon, a tooltip and a state (plain, a toggle off or on, disabled). It may
-//!   carry a colour bar and may be left out of the rail (`with_pinned(false)`). In the expanded
-//!   sidebar and in the phone's drawer the tools are a grid of buttons under the list, in groups
-//!   (`with_group`). The grid takes at most half of the column's height and scrolls inside itself.
+//!   carry a colour bar. A tool shows in the rail, in the tools zone or in both (`with_place`; the
+//!   default is the rail only). In the expanded sidebar and in the phone's drawer the tools zone is
+//!   a grid of buttons under the list, in groups (`with_group`). The zone takes at most half of the
+//!   column's height and scrolls inside itself.
 //! - DOCUMENT ROWS (`AzWriter`, `AzSheets`, `AzShow` list their open documents here): a row may
 //!   carry its own sync PIE and a COLLABORATION icon (off / on, a click asks to switch it,
 //!   [`SidebarCollab`]); in the rail the document keeps its icon and a small pie at its corner.
@@ -891,6 +892,33 @@ pub enum SidebarQuickState {
     Disabled,
 }
 
+/// Where a tool shows.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(C)]
+pub enum SidebarToolPlace {
+    /// Only in the collapsed rail. The expanded sidebar leaves the tool out.
+    #[default]
+    Rail,
+    /// Only in the tools zone of the expanded sidebar and the drawer.
+    Zone,
+    /// In the rail and in the tools zone.
+    Both,
+}
+
+impl SidebarToolPlace {
+    /// Whether the collapsed rail shows a tool with this place.
+    #[must_use]
+    pub(crate) const fn in_rail(self) -> bool {
+        matches!(self, Self::Rail | Self::Both)
+    }
+
+    /// Whether the tools zone shows a tool with this place.
+    #[must_use]
+    pub(crate) const fn in_zone(self) -> bool {
+        matches!(self, Self::Zone | Self::Both)
+    }
+}
+
 /// A tool of the sidebar: a button of the collapsed rail and of the tools zone of the expanded sidebar.
 ///
 /// The tools are the bottom-aligned half of the sidebar.
@@ -917,8 +945,8 @@ pub struct SidebarQuickAction {
     /// Tools that follow each other with the same group form one group.
     /// An empty group has no title. The rail shows no titles.
     pub group: AzString,
-    /// Whether the rail shows the tool. A tool that is not pinned shows only in the expanded sidebar.
-    pub pinned: bool,
+    /// Where the tool shows: in the rail only (the default), in the tools zone only, or in both.
+    pub place: SidebarToolPlace,
 }
 
 impl_option!(SidebarQuickAction, OptionSidebarQuickAction, copy = false, [Debug, Clone, PartialEq]);
@@ -955,7 +983,7 @@ impl SidebarQuickAction {
             state: SidebarQuickState::Plain,
             swatch: OptionColorU::None,
             group: AzString::from_const_str(""),
-            pinned: true,
+            place: SidebarToolPlace::Rail,
         }
     }
 
@@ -1007,16 +1035,15 @@ impl SidebarQuickAction {
         self
     }
 
-    /// Whether the rail shows the tool (`true` is the default).
-    /// A tool that is not pinned shows only in the expanded sidebar.
-    pub const fn set_pinned(&mut self, pinned: bool) {
-        self.pinned = pinned;
+    /// Where the tool shows: in the rail only (the default), in the tools zone only, or in both.
+    pub const fn set_place(&mut self, place: SidebarToolPlace) {
+        self.place = place;
     }
 
-    /// [`Self::set_pinned`] for the builder chain.
+    /// [`Self::set_place`] for the builder chain.
     #[must_use]
-    pub const fn with_pinned(mut self, pinned: bool) -> Self {
-        self.set_pinned(pinned);
+    pub const fn with_place(mut self, place: SidebarToolPlace) -> Self {
+        self.set_place(place);
         self
     }
 }
@@ -1131,8 +1158,8 @@ pub struct Sidebar {
     /// has none of its own.
     pub statuses: SidebarStatusVec,
     /// The tools (held to `MAX_TOOLS`).
-    /// The rail draws the first `MAX_QUICK_ACTIONS` pinned ones at the bottom, the last nearest to the thumb.
-    /// The expanded sidebar draws all of them as a grid under the list.
+    /// The rail draws the first `MAX_QUICK_ACTIONS` of its tools at the bottom, the last nearest to the thumb.
+    /// The expanded sidebar draws the tools of its zone as a grid under the list.
     pub quick_access: SidebarQuickActionVec,
     /// The landmark's accessible name.
     pub label: AzString,
@@ -2476,7 +2503,7 @@ fn tool_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
 /// The tools zone of the expanded sidebar and the drawer, between the list and the foot.
 /// The tools are a grid of buttons, each group under its title.
 /// The zone takes at most [`TOOLS_MAX_SHARE`] of the column's height and scrolls inside itself beyond it.
-fn tools_zone(ctx: &Ctx, tools: &[SidebarQuickAction]) -> Dom {
+fn tools_zone(ctx: &Ctx, tools: &[(usize, &SidebarQuickAction)]) -> Dom {
     let mut groups: Vec<Dom> = Vec::new();
     let mut run: Vec<Dom> = Vec::new();
     let mut title: &str = "";
@@ -2505,7 +2532,7 @@ fn tools_zone(ctx: &Ctx, tools: &[SidebarQuickAction]) -> Dom {
             "display: flex; flex-direction: row; flex-wrap: wrap; flex-shrink: 0; align-items: center;",
         ));
     };
-    for (index, tool) in tools.iter().enumerate() {
+    for &(index, tool) in tools {
         if tool.group.as_str() != title {
             close(&mut groups, &mut run, title);
             title = tool.group.as_str();
@@ -2775,18 +2802,23 @@ fn limited_tools(mut tools: Vec<SidebarQuickAction>) -> Vec<SidebarQuickAction> 
     tools
 }
 
-/// The tools the rail shows: the pinned ones, held to [`MAX_QUICK_ACTIONS`] with one diagnostic.
+/// The tools the rail shows, held to [`MAX_QUICK_ACTIONS`] with one diagnostic.
 /// Each comes with its place in the list the app gave, which is the index of its event.
 fn rail_tools(tools: &[SidebarQuickAction]) -> Vec<(usize, &SidebarQuickAction)> {
-    let mut pinned: Vec<(usize, &SidebarQuickAction)> = tools.iter().enumerate().filter(|(_, t)| t.pinned).collect();
-    if pinned.len() > MAX_QUICK_ACTIONS {
-        let extra = pinned.len() - MAX_QUICK_ACTIONS;
-        pinned.truncate(MAX_QUICK_ACTIONS);
+    let mut shown: Vec<(usize, &SidebarQuickAction)> = tools.iter().enumerate().filter(|(_, t)| t.place.in_rail()).collect();
+    if shown.len() > MAX_QUICK_ACTIONS {
+        let extra = shown.len() - MAX_QUICK_ACTIONS;
+        shown.truncate(MAX_QUICK_ACTIONS);
         azul_core::diagnostics::emit_once(0x51de_ba04, || {
-            format!("Sidebar: {extra} pinned tool(s) past the rail's limit of {MAX_QUICK_ACTIONS} were left out of the rail")
+            format!("Sidebar: {extra} tool(s) past the rail's limit of {MAX_QUICK_ACTIONS} were left out of the rail")
         });
     }
-    pinned
+    shown
+}
+
+/// The tools the tools zone shows, each with its place in the list the app gave.
+fn zone_tools(tools: &[SidebarQuickAction]) -> Vec<(usize, &SidebarQuickAction)> {
+    tools.iter().enumerate().filter(|(_, t)| t.place.in_zone()).collect()
 }
 
 /// What the app handed in, held to the limits (with one diagnostic per kind).
@@ -3125,9 +3157,10 @@ fn build(sb: Sidebar) -> Dom {
     );
 
     // ---- the tools zone: the bottom-aligned half, the app's buttons in groups ----
-    if !tools.is_empty() {
+    let zone = zone_tools(&tools);
+    if !zone.is_empty() {
         kids.push(rule("width: calc(100% - 20px);"));
-        kids.push(tools_zone(&ctx, &tools));
+        kids.push(tools_zone(&ctx, &zone));
     }
 
     // ---- the foot: help, the status indicators, the toggle ----

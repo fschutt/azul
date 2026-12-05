@@ -167674,8 +167674,8 @@
                                     "type": "SidebarQuickActionVec",
                                     "doc": [
                                         "The tools (held to `MAX_TOOLS`).",
-                                        "The rail draws the first `MAX_QUICK_ACTIONS` pinned ones at the bottom, the last nearest to the thumb.",
-                                        "The expanded sidebar draws all of them as a grid under the list."
+                                        "The rail draws the first `MAX_QUICK_ACTIONS` of its tools at the bottom, the last nearest to the thumb.",
+                                        "The expanded sidebar draws the tools of its zone as a grid under the list."
                                     ]
                                 },
                                 "label": {
@@ -168594,10 +168594,10 @@
                                         "An empty group has no title. The rail shows no titles."
                                     ]
                                 },
-                                "pinned": {
-                                    "type": "bool",
+                                "place": {
+                                    "type": "SidebarToolPlace",
                                     "doc": [
-                                        "Whether the rail shows the tool. A tool that is not pinned shows only in the expanded sidebar."
+                                        "Where the tool shows: in the rail only (the default), in the tools zone only, or in both."
                                     ]
                                 }
                             }
@@ -168647,20 +168647,19 @@
                                 ],
                                 "fn_body": "object.set_group(group)"
                             },
-                            "set_pinned": {
+                            "set_place": {
                                 "doc": [
-                                    "Whether the rail shows the tool (`true` is the default).",
-                                    "A tool that is not pinned shows only in the expanded sidebar."
+                                    "Where the tool shows: in the rail only (the default), in the tools zone only, or in both."
                                 ],
                                 "fn_args": [
                                     {
                                         "self": "refmut"
                                     },
                                     {
-                                        "pinned": "bool"
+                                        "place": "SidebarToolPlace"
                                     }
                                 ],
-                                "fn_body": "object.set_pinned(pinned)"
+                                "fn_body": "object.set_place(place)"
                             },
                             "set_state": {
                                 "doc": [
@@ -168721,22 +168720,22 @@
                                 },
                                 "fn_body": "object.with_group(group)"
                             },
-                            "with_pinned": {
+                            "with_place": {
                                 "doc": [
-                                    "[`Self::set_pinned`] for the builder chain."
+                                    "[`Self::set_place`] for the builder chain."
                                 ],
                                 "fn_args": [
                                     {
                                         "self": "value"
                                     },
                                     {
-                                        "pinned": "bool"
+                                        "place": "SidebarToolPlace"
                                     }
                                 ],
                                 "returns": {
                                     "type": "SidebarQuickAction"
                                 },
-                                "fn_body": "object.with_pinned(pinned)"
+                                "fn_body": "object.with_place(place)"
                             },
                             "with_state": {
                                 "doc": [
@@ -170057,6 +170056,43 @@
                                     "doc": [
                                         "A badge: a few characters in a pill of the tone's colour (a count of unread, \"!\"); no text",
                                         "is a dot."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "SidebarToolPlace": {
+                        "doc": [
+                            "Where a tool shows."
+                        ],
+                        "external": "azul_layout::widgets::sidebar::SidebarToolPlace",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Rail": {
+                                    "doc": [
+                                        "Only in the collapsed rail. The expanded sidebar leaves the tool out."
+                                    ]
+                                },
+                                "Zone": {
+                                    "doc": [
+                                        "Only in the tools zone of the expanded sidebar and the drawer."
+                                    ]
+                                },
+                                "Both": {
+                                    "doc": [
+                                        "In the rail and in the tools zone."
                                     ]
                                 }
                             }
