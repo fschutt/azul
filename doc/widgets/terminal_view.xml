@@ -1,0 +1,6 @@
+<widget class="TerminalView">
+  <field name="accessibility_name"/>
+  <field name="font_size"/>
+  <field name="id"/>
+  <field name="line_height"/>
+</widget>

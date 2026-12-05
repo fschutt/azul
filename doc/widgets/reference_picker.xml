@@ -1,0 +1,13 @@
+<widget class="ReferencePicker">
+  <!-- TODO: constructor argument items: ReferencePickerItemVec -->
+  <field name="accessibility_name"/>
+  <field name="create_label"/>
+  <field name="debounce_ms"/>
+  <field name="filter"/>
+  <field name="loading"/>
+  <field name="max_rows"/>
+  <field name="placeholder"/>
+  <field name="query"/>
+  <field name="selected"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

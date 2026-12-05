@@ -1,0 +1,7 @@
+<widget class="ThumbnailStrip">
+  <!-- TODO: constructor argument items: ThumbnailItemVec -->
+  <field name="active"/>
+  <field name="layout"/>
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

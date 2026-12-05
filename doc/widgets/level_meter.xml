@@ -1,0 +1,6 @@
+<widget class="LevelMeter">
+  <field name="level" value="0.5"/>
+  <field name="accessibility_name"/>
+  <field name="orientation"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

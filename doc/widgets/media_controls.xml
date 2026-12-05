@@ -1,0 +1,8 @@
+<widget class="MediaControls">
+  <field name="playing" value="false"/>
+  <field name="accessibility_name"/>
+  <field name="show_skip"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="volume"/>
+  <field name="size"/>
+</widget>

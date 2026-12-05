@@ -1,0 +1,5 @@
+<widget class="Segmented">
+  <field name="labels" value="One|Two|Three"/>
+  <field name="selected_index"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

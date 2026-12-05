@@ -1,0 +1,8 @@
+<widget class="MessageBox">
+  <field name="kind" value="Info"/>
+  <field name="title" value="Title"/>
+  <field name="text" value="Text"/>
+  <field name="detail"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="steps"/>
+</widget>

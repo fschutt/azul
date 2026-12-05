@@ -1,0 +1,4 @@
+<widget class="RibbonFileMenu">
+  <!-- TODO: constructor argument commands: RibbonFileMenuCommandVec -->
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

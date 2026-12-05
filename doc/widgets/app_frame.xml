@@ -1,0 +1,7 @@
+<widget class="AppFrame">
+  <!-- TODO: constructor argument header: Dom -->
+  <!-- TODO: constructor argument body: Dom -->
+  <field name="dom_id"/>
+  <field name="form"/>
+  <field name="rail_top"/>
+</widget>

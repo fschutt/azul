@@ -1,0 +1,11 @@
+<widget class="Dialog">
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="anchor"/>
+  <field name="close_button"/>
+  <field name="closed_by"/>
+  <field name="modal"/>
+  <field name="open"/>
+  <field name="return_value"/>
+  <field name="title"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

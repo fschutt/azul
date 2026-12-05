@@ -1,0 +1,6 @@
+<widget class="Frame">
+  <field name="title" value="Title"/>
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="flex_grow"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

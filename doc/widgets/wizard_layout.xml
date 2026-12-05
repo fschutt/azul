@@ -1,0 +1,13 @@
+<widget class="WizardLayout">
+  <field name="title" value="Title"/>
+  <field name="steps" value="One|Two|Three"/>
+  <field name="current_step"/>
+  <field name="can_go_next"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="can_go_back"/>
+  <field name="validation"/>
+  <field name="subtitle"/>
+  <field name="icon"/>
+  <field name="style"/>
+  <field name="size"/>
+</widget>

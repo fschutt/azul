@@ -1,0 +1,8 @@
+<widget class="ProgressDialog">
+  <field name="title" value="Title"/>
+  <field name="percent" value="0.5"/>
+  <field name="text"/>
+  <field name="detail"/>
+  <field name="indeterminate"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

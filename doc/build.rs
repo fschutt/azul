@@ -1,0 +1,328 @@
+//! Build script of azul-doc: the dispatch table of the widget evaluator.
+//!
+//! The widgets page builds each widget from the codegen IR of its XML definition, with the
+//! real widget constructors. Rust has no reflection, so this script reads `api.json` and writes
+//! one `match` arm per constructor and builder method (`create`, `with_*`, `dom`) of every
+//! widget class and of `Dom`, using the `fn_body` of api.json. A new widget in api.json gets its
+//! arms with the next build; nothing is listed by hand.
+//!
+//! Only calls whose arguments the evaluator can convert get an arm: text, bool, numbers,
+//! enums without payload, text lists and `Dom`. The rest (callbacks, styles, structs) is
+//! left out and listed nowhere, so a definition naming it fails its test instead of the build.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    fmt::Write as _,
+    fs,
+    path::PathBuf,
+};
+
+use serde_json::Value as Json;
+
+/// Argument words that cannot be a local variable name.
+const KEYWORDS: &[&str] = &[
+    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+    "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where",
+    "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
+];
+
+/// How the evaluator converts one argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Bool,
+    /// An integer of this Rust type.
+    Int(String),
+    /// A float of this Rust type.
+    Float(String),
+    /// An enum without payload, by api.json name.
+    Enum(String),
+    TextList,
+    Dom,
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../api.json");
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let text = fs::read_to_string(manifest.join("..").join("api.json")).expect("read api.json");
+    let root: Json = serde_json::from_str(&text).expect("parse api.json");
+    let out = generate(&root);
+    let dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(dir.join("widget_dispatch.rs"), out).expect("write widget_dispatch.rs");
+}
+
+/// One class of api.json with the module it lives in.
+struct Class<'a> {
+    name: &'a str,
+    json: &'a Json,
+}
+
+fn generate(root: &Json) -> String {
+    let versions = root.as_object().expect("api.json is an object");
+    let version = versions.keys().max().expect("api.json has a version");
+    let api = root[version.as_str()]["api"]
+        .as_object()
+        .expect("api.json has an api");
+
+    let mut types: BTreeMap<&str, Class<'_>> = BTreeMap::new();
+    for module in api.values() {
+        if let Some(classes) = module["classes"].as_object() {
+            for (name, json) in classes {
+                types.entry(name.as_str()).or_insert(Class {
+                    name: name.as_str(),
+                    json,
+                });
+            }
+        }
+    }
+
+    // The widget classes: those of the `widgets` module that build a `Dom`; plus `Dom` itself.
+    let mut classes: Vec<&Class<'_>> = Vec::new();
+    if let Some(widgets) = api["widgets"]["classes"].as_object() {
+        for name in widgets.keys() {
+            let c = &types[name.as_str()];
+            if c.json["functions"]["dom"].is_object() {
+                classes.push(c);
+            }
+        }
+    }
+    if let Some(dom) = types.get("Dom") {
+        classes.push(dom);
+    }
+    classes.sort_by_key(|c| c.name);
+
+    let mut construct = String::new();
+    let mut apply = String::new();
+    let mut debug_arms = String::new();
+    let mut supported = String::new();
+    let mut enums_used: BTreeSet<String> = BTreeSet::new();
+    let mut class_names = String::new();
+
+    for class in &classes {
+        let external = class.json["external"].as_str().unwrap_or_default();
+        if external.is_empty() {
+            continue;
+        }
+        let _ = writeln!(class_names, "    {:?},", class.name);
+        if class.json["derive"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|x| x == "Debug"))
+        {
+            let _ = writeln!(
+                debug_arms,
+                "        {:?} => obj.downcast_ref::<{external}>().map(|o| format!(\"{{:#?}}\", o)),",
+                class.name
+            );
+        }
+
+        if let Some(ctors) = class.json["constructors"].as_object() {
+            for (method, f) in ctors {
+                if let Some(arm) = arm(class, external, method, f, true, &types, &mut enums_used) {
+                    construct.push_str(&arm);
+                    let _ = writeln!(supported, "    ({:?}, {:?}),", class.name, method);
+                }
+            }
+        }
+        if let Some(funcs) = class.json["functions"].as_object() {
+            for (method, f) in funcs {
+                if let Some(arm) = arm(class, external, method, f, false, &types, &mut enums_used) {
+                    apply.push_str(&arm);
+                    let _ = writeln!(supported, "    ({:?}, {:?}),", class.name, method);
+                }
+            }
+        }
+    }
+
+    let mut enum_fns = String::new();
+    let mut enum_table = String::new();
+    for name in &enums_used {
+        let Some(c) = types.get(name.as_str()) else {
+            continue;
+        };
+        let external = c.json["external"].as_str().unwrap_or_default();
+        let variants = unit_variants(c.json).unwrap_or_default();
+        let _ = writeln!(
+            enum_fns,
+            "fn e_{name}(v: &str) -> Result<{external}, String> {{\n    match v {{"
+        );
+        for v in &variants {
+            let _ = writeln!(enum_fns, "        {v:?} => Ok({external}::{v}),");
+        }
+        let _ = writeln!(
+            enum_fns,
+            "        other => Err(format!(\"{name} has no variant {{other}}\")),\n    }}\n}}"
+        );
+        let list = variants
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(enum_table, "    ({name:?}, &[{list}]),");
+    }
+
+    let mut out = String::new();
+    out.push_str("// Generated by doc/build.rs from api.json. Do not edit.\n\n");
+    let _ = writeln!(
+        out,
+        "/// The classes the evaluator can build (api.json names).\npub const CLASSES: &[&str] = &[\n{class_names}];\n"
+    );
+    let _ = writeln!(
+        out,
+        "/// Every `(class, method)` with an arm below.\npub const SUPPORTED: &[(&str, &str)] = &[\n{supported}];\n"
+    );
+    let _ = writeln!(
+        out,
+        "/// The enums the arms take, with their variants in api.json order.\npub const ENUM_VARIANTS: &[(&str, &[&str])] = &[\n{enum_table}];\n"
+    );
+    out.push_str(&enum_fns);
+    out.push('\n');
+    let _ = writeln!(
+        out,
+        "/// Calls the constructor `class::method`.\npub fn construct(class: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {{\n    match (class, method) {{\n{construct}        _ => Err(format!(\"the evaluator has no constructor {{class}}::{{method}}\")),\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "/// Calls the by-value method `class::method` on `recv`.\npub fn apply(class: &str, method: &str, recv: Box<dyn core::any::Any>, args: Vec<Value>) -> Result<Value, String> {{\n    match (class, method) {{\n{apply}        _ => Err(format!(\"the evaluator has no method {{class}}::{{method}}\")),\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "/// The pretty `Debug` text of a widget `obj` of api.json class `class`.\npub fn debug_of(class: &str, obj: &dyn core::any::Any) -> Option<String> {{\n    match class {{\n{debug_arms}        _ => None,\n    }}\n}}"
+    );
+    out
+}
+
+/// The variant names of an enum whose variants all lack a payload; `None` for any other type.
+fn unit_variants(class: &Json) -> Option<Vec<String>> {
+    let entries = class["enum_fields"].as_array()?;
+    let mut out = Vec::new();
+    for entry in entries {
+        for (name, variant) in entry.as_object()? {
+            if variant.get("type").is_some() {
+                return None;
+            }
+            out.push(name.clone());
+        }
+    }
+    Some(out)
+}
+
+fn kind_of(ty: &str, types: &BTreeMap<&str, Class<'_>>) -> Option<Kind> {
+    Some(match ty {
+        "String" => Kind::Text,
+        "bool" => Kind::Bool,
+        "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" => {
+            Kind::Int(ty.to_string())
+        }
+        "f32" | "f64" => Kind::Float(ty.to_string()),
+        "StringVec" => Kind::TextList,
+        "Dom" => Kind::Dom,
+        other => {
+            let c = types.get(other)?;
+            unit_variants(c.json).filter(|v| !v.is_empty())?;
+            c.json["external"].as_str().filter(|e| !e.is_empty())?;
+            Kind::Enum(other.to_string())
+        }
+    })
+}
+
+/// The `match` arm of one function, or `None` if the evaluator cannot call it.
+fn arm(
+    class: &Class<'_>,
+    external: &str,
+    method: &str,
+    f: &Json,
+    constructor: bool,
+    types: &BTreeMap<&str, Class<'_>>,
+    enums_used: &mut BTreeSet<String>,
+) -> Option<String> {
+    let fn_args = f["fn_args"].as_array()?;
+    let mut args: Vec<(String, Kind)> = Vec::new();
+    let mut has_self = false;
+    for (i, a) in fn_args.iter().enumerate() {
+        let (name, ty) = a.as_object()?.iter().next()?;
+        let ty = ty.as_str()?;
+        if name == "self" {
+            if i != 0 || ty != "value" {
+                return None;
+            }
+            has_self = true;
+            continue;
+        }
+        if KEYWORDS.contains(&name.as_str())
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return None;
+        }
+        args.push((name.clone(), kind_of(ty, types)?));
+    }
+    if constructor == has_self {
+        return None;
+    }
+
+    // Only the plain shapes: `<external>::name(a, b)` and `object.name(a, b)`.
+    let body = f["fn_body"].as_str()?;
+    let returns = f["returns"]["type"].as_str()?;
+    if returns != class.name && returns != "Dom" {
+        return None;
+    }
+    let call_args = if constructor {
+        let rest = body.strip_prefix(external)?.strip_prefix("::")?;
+        rest.split_once('(')?.1.strip_suffix(')')?
+    } else {
+        let rest = body.strip_prefix("object.")?;
+        rest.split_once('(')?.1.strip_suffix(')')?
+    };
+    let call_names: Vec<&str> = call_args
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let want: Vec<&str> = args.iter().map(|(n, _)| n.as_str()).collect();
+    if call_names != want {
+        return None;
+    }
+    let callee_ok = body.split('(').next().is_some_and(|c| {
+        c.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' || ch == '.')
+    });
+    if !callee_ok {
+        return None;
+    }
+
+    let ctx = format!("{}::{method}", class.name);
+    let mut s = String::new();
+    let _ = writeln!(s, "        ({:?}, {:?}) => {{", class.name, method);
+    let _ = writeln!(s, "            let mut __a = Args::new(args, {ctx:?});");
+    if !constructor {
+        let _ = writeln!(
+            s,
+            "            let object = take::<{external}>(recv, {:?})?;",
+            class.name
+        );
+    }
+    for (name, kind) in &args {
+        let conv = match kind {
+            Kind::Text => "__a.text()?".to_string(),
+            Kind::Bool => "__a.bool()?".to_string(),
+            Kind::Int(t) => format!("__a.int::<{t}>()?"),
+            Kind::Float(t) => format!("__a.float::<{t}>()?"),
+            Kind::TextList => "__a.text_list()?".to_string(),
+            Kind::Dom => "__a.dom()?".to_string(),
+            Kind::Enum(e) => {
+                enums_used.insert(e.clone());
+                format!("e_{e}(&__a.variant({e:?})?)?")
+            }
+        };
+        let _ = writeln!(s, "            let {name} = {conv};");
+    }
+    let _ = writeln!(s, "            __a.finish()?;");
+    let _ = writeln!(s, "            Ok(Value::obj({body}))");
+    let _ = writeln!(s, "        }}");
+    Some(s)
+}

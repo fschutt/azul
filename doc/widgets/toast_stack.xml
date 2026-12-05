@@ -1,0 +1,4 @@
+<widget class="ToastStack">
+  <field name="bottom_inset"/>
+  <field name="max_visible"/>
+</widget>

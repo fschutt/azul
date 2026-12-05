@@ -1,0 +1,12 @@
+<widget class="Ribbon">
+  <!-- TODO: constructor argument tabs: RibbonTabVec -->
+  <field name="active_tab"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="available_width"/>
+  <field name="tab_style"/>
+  <field name="flip"/>
+  <field name="content_inset"/>
+  <field name="content_toggle"/>
+  <field name="button_face"/>
+  <field name="labels"/>
+</widget>

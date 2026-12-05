@@ -1,0 +1,8 @@
+<widget class="WizardProgressPage">
+  <field name="percent" value="0.5"/>
+  <field name="status"/>
+  <field name="current_item"/>
+  <field name="log"/>
+  <field name="show_log"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

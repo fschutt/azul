@@ -1,0 +1,5 @@
+<widget class="Toolbar">
+  <field name="accessibility_name" value="Accessibility Name"/>
+  <field name="available_width"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

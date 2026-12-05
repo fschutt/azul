@@ -1,0 +1,12 @@
+<widget class="CodeView">
+  <field name="line_count" value="0"/>
+  <field name="accessibility_name"/>
+  <field name="font_size"/>
+  <field name="highlight_current_line"/>
+  <field name="id"/>
+  <field name="line_height"/>
+  <field name="read_only"/>
+  <field name="show_line_numbers"/>
+  <field name="tab_width"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

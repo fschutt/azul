@@ -1,0 +1,14 @@
+<widget class="DataTable">
+  <!-- TODO: constructor argument columns: DataTableColumnVec -->
+  <field name="row_count" value="0"/>
+  <field name="accessibility_name"/>
+  <field name="font_size"/>
+  <field name="frozen_columns"/>
+  <field name="id"/>
+  <field name="read_only"/>
+  <field name="row_height"/>
+  <field name="show_filter_row"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="rows_draggable"/>
+  <field name="text_scale"/>
+</widget>

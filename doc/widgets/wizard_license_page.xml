@@ -1,0 +1,6 @@
+<widget class="WizardLicensePage">
+  <field name="text" value="Text"/>
+  <field name="intro"/>
+  <field name="accepted"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

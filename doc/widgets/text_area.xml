@@ -1,0 +1,6 @@
+<widget class="TextArea">
+  <field name="text"/>
+  <field name="placeholder"/>
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

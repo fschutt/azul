@@ -1,0 +1,6 @@
+<widget class="Alert">
+  <field name="message" value="Message"/>
+  <field name="alert_kind"/>
+  <field name="dismissible"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

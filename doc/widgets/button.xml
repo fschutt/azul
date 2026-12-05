@@ -1,0 +1,10 @@
+<widget class="Button">
+  <field name="label" value="Label"/>
+  <field name="button_type"/>
+  <field name="icon"/>
+  <field name="trailing_icon"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="form_action"/>
+  <field name="toggled"/>
+  <field name="disabled"/>
+</widget>

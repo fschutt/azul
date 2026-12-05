@@ -9,6 +9,7 @@ mod search;
 pub mod site_map;
 pub mod site_nav;
 pub mod site_urls;
+pub mod widgets;
 pub use site_urls::{absolute_url, site_relative};
 use std::{collections::BTreeMap, path::Path};
 

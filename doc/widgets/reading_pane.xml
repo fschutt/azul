@@ -1,0 +1,7 @@
+<widget class="ReadingPane">
+  <field name="subject" value="Subject"/>
+  <field name="sender" value="Sender"/>
+  <field name="date"/>
+  <field name="attachments"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

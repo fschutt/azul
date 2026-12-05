@@ -1,0 +1,3 @@
+<widget class="MicrophoneWidget">
+  <!-- TODO: constructor argument config: AudioConfig -->
+</widget>

@@ -1,0 +1,7 @@
+<widget class="DateRangePicker">
+  <!-- TODO: constructor argument view: DateRangePickerView -->
+  <!-- TODO: constructor argument today: DatePickerState -->
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="week_start"/>
+</widget>

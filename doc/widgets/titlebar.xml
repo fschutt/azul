@@ -1,0 +1,4 @@
+<widget class="Titlebar">
+  <field name="title" value="Title"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

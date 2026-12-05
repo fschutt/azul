@@ -1,0 +1,9 @@
+<widget class="SeekBar">
+  <field name="position_s" value="0.5"/>
+  <field name="duration_s" value="0.5"/>
+  <field name="accessibility_name"/>
+  <field name="buffered"/>
+  <field name="show_times"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="chapter_titles"/>
+</widget>

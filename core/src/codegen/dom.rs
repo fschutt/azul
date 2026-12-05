@@ -672,15 +672,47 @@ fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr
         ),
         ComponentFieldType::F32 => r.parse::<f32>().map_or_else(|_| default_value(f), Expr::f32),
         ComponentFieldType::F64 => r.parse::<f64>().map_or_else(|_| default_value(f), Expr::f64),
+        ComponentFieldType::EnumRef(name) => enum_value(name.as_str(), r),
+        ComponentFieldType::VecType(item) if matches!(item.as_ref(), ComponentFieldType::String) => {
+            text_list(raw)
+        }
         other => Expr::unsupported(&format!(
-            "a {other} value for `{}` (only text, bool and number fields are passed)",
+            "a {other} value for `{}` (only text, bool, number, enum and text list fields are \
+             passed)",
             f.name.as_str()
         )),
     }
 }
 
+/// A variant of an enum without payload, by its api.json type name.
+fn enum_value(ty: &str, variant: &str) -> Expr {
+    Expr::unit(ty, EnumShape::CLike, variant)
+}
+
+/// The items of a text list field: `a|b|c`, each item trimmed, empty items dropped.
+fn text_list(raw: &str) -> Expr {
+    let items = raw
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Expr::str)
+        .collect();
+    Expr::vec("StringVec", "String", items)
+}
+
 /// A field's default as a typed value.
 fn default_value(f: &ComponentDataField) -> Expr {
+    if let OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s)) = &f.default_value {
+        match &f.field_type {
+            ComponentFieldType::EnumRef(name) => return enum_value(name.as_str(), s.as_str().trim()),
+            ComponentFieldType::VecType(item)
+                if matches!(item.as_ref(), ComponentFieldType::String) =>
+            {
+                return text_list(s.as_str());
+            }
+            _ => {}
+        }
+    }
     match &f.default_value {
         OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s)) => Expr::str(s.as_str()),
         OptionComponentDefaultValue::Some(ComponentDefaultValue::Bool(b)) => Expr::Bool(*b),

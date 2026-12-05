@@ -1,0 +1,6 @@
+<widget class="LoginDialog">
+  <field name="title" value="Title"/>
+  <field name="message"/>
+  <field name="error"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

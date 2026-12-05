@@ -1,0 +1,8 @@
+<widget class="AboutDialog">
+  <field name="name" value="Name"/>
+  <field name="version" value="Version"/>
+  <field name="icon"/>
+  <field name="description"/>
+  <field name="copyright"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

@@ -1,0 +1,5 @@
+<widget class="Badge">
+  <field name="string" value="String"/>
+  <field name="badge_kind"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

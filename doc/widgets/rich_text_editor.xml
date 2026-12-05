@@ -1,0 +1,12 @@
+<widget class="RichTextEditor">
+  <!-- TODO: constructor argument state: RichTextEditorState -->
+  <field name="id"/>
+  <field name="accessibility_name"/>
+  <field name="font_size"/>
+  <field name="paragraph_spacing"/>
+  <field name="markdown_shortcuts"/>
+  <field name="read_only"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="line_height"/>
+  <field name="body_points"/>
+</widget>

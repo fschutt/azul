@@ -1,0 +1,6 @@
+<widget class="WizardComponentsPage">
+  <!-- TODO: constructor argument components: WizardComponentVec -->
+  <field name="intro"/>
+  <field name="total_label"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

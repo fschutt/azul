@@ -1,0 +1,5 @@
+<widget class="QuickAccessBar">
+  <field name="title" value="Title"/>
+  <field name="top_inset"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

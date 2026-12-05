@@ -1,0 +1,11 @@
+<widget class="LocationBar">
+  <field name="name" value="Name"/>
+  <field name="editable"/>
+  <field name="form"/>
+  <field name="more"/>
+  <field name="placeholder"/>
+  <field name="separator"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="name_as_placeholder"/>
+  <field name="dom_id"/>
+</widget>

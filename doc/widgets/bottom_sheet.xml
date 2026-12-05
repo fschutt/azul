@@ -1,0 +1,15 @@
+<widget class="BottomSheet">
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="bottom_inset"/>
+  <field name="collapsed_height"/>
+  <field name="container_height"/>
+  <field name="detent"/>
+  <field name="grab_height"/>
+  <field name="grip_label"/>
+  <field name="highest"/>
+  <field name="label"/>
+  <field name="lowest"/>
+  <field name="peek_height"/>
+  <field name="safe_bottom"/>
+  <field name="top_margin"/>
+</widget>

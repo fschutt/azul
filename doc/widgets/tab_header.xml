@@ -1,0 +1,10 @@
+<widget class="TabHeader">
+  <field name="tabs" value="One|Two|Three"/>
+  <field name="active_tab"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="style"/>
+  <field name="flip"/>
+  <field name="content_toggle"/>
+  <field name="icons"/>
+  <field name="labels"/>
+</widget>

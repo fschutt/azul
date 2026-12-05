@@ -1,0 +1,6 @@
+<widget class="PieMarker">
+  <field name="fraction" value="0.5"/>
+  <field name="tone" value="Accent"/>
+  <field name="label"/>
+  <field name="size"/>
+</widget>

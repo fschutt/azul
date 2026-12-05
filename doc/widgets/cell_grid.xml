@@ -1,0 +1,14 @@
+<widget class="CellGrid">
+  <field name="row_count" value="0"/>
+  <field name="column_count" value="0"/>
+  <field name="id"/>
+  <field name="accessibility_name"/>
+  <field name="zoom"/>
+  <field name="font_size"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="show_headers"/>
+  <field name="show_grid_lines"/>
+  <field name="fill_handle"/>
+  <field name="read_only"/>
+  <field name="grid_dots"/>
+</widget>

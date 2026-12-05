@@ -1,0 +1,6 @@
+<widget class="ActionSheet">
+  <field name="form"/>
+  <field name="open"/>
+  <field name="surface"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

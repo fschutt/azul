@@ -1,0 +1,10 @@
+<widget class="TokenInput">
+  <field name="tokens" value="One|Two|Three"/>
+  <field name="accessibility_name" value="Accessibility Name"/>
+  <field name="allow_duplicates"/>
+  <field name="max_suggestions"/>
+  <field name="placeholder"/>
+  <field name="suggestions"/>
+  <field name="text"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

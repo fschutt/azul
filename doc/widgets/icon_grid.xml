@@ -1,0 +1,8 @@
+<widget class="IconGrid">
+  <field name="count" value="0"/>
+  <field name="width" value="0.5"/>
+  <field name="height" value="0.5"/>
+  <field name="accessibility_name"/>
+  <field name="id"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

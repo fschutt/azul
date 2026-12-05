@@ -1,0 +1,7 @@
+<widget class="WizardDestinationPage">
+  <field name="path" value="/home/user/file.txt"/>
+  <field name="required_bytes" value="0"/>
+  <field name="available"/>
+  <field name="intro"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

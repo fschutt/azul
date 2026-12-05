@@ -1,0 +1,4 @@
+<widget class="ListView">
+  <field name="columns" value="One|Two|Three"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

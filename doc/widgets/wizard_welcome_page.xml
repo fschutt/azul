@@ -1,0 +1,6 @@
+<widget class="WizardWelcomePage">
+  <field name="title" value="Title"/>
+  <field name="text" value="Text"/>
+  <field name="logo"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

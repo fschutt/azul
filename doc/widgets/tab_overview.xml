@@ -1,0 +1,6 @@
+<widget class="TabOverview">
+  <!-- TODO: constructor argument items: TabOverviewItemVec -->
+  <field name="current" value="0"/>
+  <field name="highlighted"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

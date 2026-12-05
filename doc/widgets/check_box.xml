@@ -1,0 +1,5 @@
+<widget class="CheckBox">
+  <field name="checked" value="false"/>
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

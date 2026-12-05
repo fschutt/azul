@@ -1,0 +1,6 @@
+<widget class="DetailsPane">
+  <field name="title" value="Title"/>
+  <field name="icon"/>
+  <field name="subtitle"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

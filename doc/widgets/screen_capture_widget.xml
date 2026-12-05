@@ -1,0 +1,4 @@
+<widget class="ScreenCaptureWidget">
+  <!-- TODO: constructor argument config: ScreenCaptureConfig -->
+  <field name="excluded_app"/>
+</widget>

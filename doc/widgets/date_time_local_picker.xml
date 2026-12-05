@@ -1,0 +1,11 @@
+<widget class="DateTimeLocalPicker">
+  <field name="year" value="0"/>
+  <field name="month" value="0"/>
+  <field name="day" value="0"/>
+  <field name="hour" value="0"/>
+  <field name="minute" value="0"/>
+  <field name="24h"/>
+  <field name="accessibility_name"/>
+  <field name="name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

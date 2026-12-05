@@ -1,0 +1,7 @@
+<widget class="Toast">
+  <field name="message" value="Message"/>
+  <field name="toast_kind"/>
+  <field name="dismissible"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="auto_dismiss"/>
+</widget>

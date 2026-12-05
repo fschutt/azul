@@ -1,0 +1,14 @@
+<widget class="Gauge">
+  <field name="value" value="0.5"/>
+  <field name="min" value="0.5"/>
+  <field name="max" value="0.5"/>
+  <field name="accessibility_name"/>
+  <field name="kind"/>
+  <field name="label"/>
+  <field name="show_bands"/>
+  <field name="size"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="thickness"/>
+  <field name="unit"/>
+  <field name="value_text"/>
+</widget>

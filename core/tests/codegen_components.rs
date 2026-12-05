@@ -14,12 +14,13 @@ use azul_core::{
     xml::{
         register_builtin_components, user_defined_render_fn, ComponentCallCodegen,
         ComponentCodegen, ComponentDataField, ComponentDataModel, ComponentDef,
-        ComponentDefaultValue, ComponentFieldType, ComponentId, ComponentLibrary, ComponentMap,
+        ComponentDefaultValue, ComponentFieldType, ComponentFieldTypeBox, ComponentId,
+        ComponentLibrary, ComponentMap,
         ComponentSource, OptionComponentDefaultValue, XmlAttributeMap, XmlNode, XmlNodeChild,
     },
 };
 use azul_css::{
-    codegen::ir::{Expr, Ident, Item, ItemParam, Module},
+    codegen::ir::{EnumShape, Expr, Ident, Item, ItemParam, Module},
     AzString, StringVec,
 };
 
@@ -509,4 +510,127 @@ fn python_prints_one_function_per_component_and_calls() {
     has(&py, ".with_child(render_card(\"Hi\", \"Beta\"))");
     has(&py, ".with_child(Button.create(\"OK\").dom())");
     assert_eq!(py.matches("create_span_with_text").count(), 1, "{py}");
+}
+
+// Widget fields that are not text, bool or numbers
+
+/// `widgets:segmented(labels: text list, theme: enum)`, a widget made of
+/// `Segmented::create(labels).with_theme(theme).dom()`.
+fn segmented_map() -> ComponentMap {
+    let labels = ComponentDataField {
+        name: AzString::from("labels"),
+        field_type: ComponentFieldType::VecType(ComponentFieldTypeBox::new(
+            ComponentFieldType::String,
+        )),
+        default_value: OptionComponentDefaultValue::Some(ComponentDefaultValue::String(
+            AzString::from("A|B"),
+        )),
+        required: false,
+        description: AzString::from(""),
+    };
+    let theme = ComponentDataField {
+        name: AzString::from("theme"),
+        field_type: ComponentFieldType::EnumRef(AzString::from("UiTheme")),
+        default_value: OptionComponentDefaultValue::Some(ComponentDefaultValue::String(
+            AzString::from("Flat"),
+        )),
+        required: false,
+        description: AzString::from(""),
+    };
+    let segmented = def(
+        "widgets",
+        "segmented",
+        "Segmented",
+        vec![labels, theme],
+        ComponentCodegen::Call(ComponentCallCodegen {
+            class: AzString::from("Segmented"),
+            constructor: AzString::from("create"),
+            args: StringVec::from_vec(vec![AzString::from("labels")]),
+            setters: StringPairVec::from_vec(vec![AzStringPair {
+                key: AzString::from("theme"),
+                value: AzString::from("with_theme"),
+            }]),
+            finish: AzString::from("dom"),
+        }),
+    );
+    ComponentMap {
+        libraries: vec![register_builtin_components(), library("widgets", vec![segmented])].into(),
+    }
+}
+
+fn lowered_segmented(attrs: &[(&str, &str)]) -> Expr {
+    let map = segmented_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el("widgets:segmented", attrs, vec![])];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    item(&m, "render_x").value.clone()
+}
+
+#[test]
+fn a_text_list_field_is_the_trimmed_items_of_its_attribute_and_an_enum_field_is_a_variant() {
+    assert_eq!(
+        lowered_segmented(&[("labels", "Red | Green|Blue"), ("theme", "Flora")]),
+        Expr::method(
+            Expr::method(
+                Expr::call(
+                    "Segmented",
+                    "create",
+                    vec![Expr::vec(
+                        "StringVec",
+                        "String",
+                        vec![Expr::str("Red"), Expr::str("Green"), Expr::str("Blue")]
+                    )]
+                ),
+                "Segmented",
+                "with_theme",
+                vec![Expr::unit("UiTheme", EnumShape::CLike, "Flora")]
+            ),
+            "Segmented",
+            "dom",
+            vec![]
+        )
+    );
+}
+
+#[test]
+fn a_missing_text_list_argument_is_its_default_list() {
+    assert_eq!(
+        lowered_segmented(&[]),
+        Expr::method(
+            Expr::call(
+                "Segmented",
+                "create",
+                vec![Expr::vec(
+                    "StringVec",
+                    "String",
+                    vec![Expr::str("A"), Expr::str("B")]
+                )]
+            ),
+            "Segmented",
+            "dom",
+            vec![]
+        )
+    );
+}
+
+#[test]
+fn rust_prints_a_text_list_and_an_enum_variant_of_a_widget() {
+    let map = segmented_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:segmented",
+        &[("labels", "Red|Green"), ("theme", "Flora")],
+        vec![],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    let rust = backend("rust").expect("rust").emit_module(&m);
+    has(&rust, "Segmented::create(");
+    has(&rust, "UiTheme::Flora");
+    has(&rust, "\"Green\"");
 }

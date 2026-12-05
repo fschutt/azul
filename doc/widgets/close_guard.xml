@@ -1,0 +1,8 @@
+<widget class="CloseGuard">
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="document" value="Document"/>
+  <field name="dirty"/>
+  <field name="asking"/>
+  <field name="title"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

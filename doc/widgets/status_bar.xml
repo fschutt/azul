@@ -1,0 +1,4 @@
+<widget class="StatusBar">
+  <!-- TODO: constructor argument segments: StatusBarSegmentVec -->
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

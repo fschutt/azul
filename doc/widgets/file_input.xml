@@ -1,0 +1,8 @@
+<widget class="FileInput">
+  <!-- TODO: constructor argument path: OptionString -->
+  <field name="default_text"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="paths"/>
+  <field name="accept"/>
+  <field name="multiple"/>
+</widget>

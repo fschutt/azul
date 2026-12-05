@@ -1,0 +1,7 @@
+<widget class="Modal">
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="title"/>
+  <field name="open"/>
+  <field name="close_button"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

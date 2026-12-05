@@ -1,0 +1,12 @@
+<widget class="SelectionAdorner">
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="width" value="0.5"/>
+  <field name="height" value="0.5"/>
+  <field name="scale"/>
+  <field name="editing"/>
+  <field name="snap"/>
+  <field name="snap_distance"/>
+  <field name="nudge"/>
+  <field name="accessibility_name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

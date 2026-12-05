@@ -1,0 +1,12 @@
+<widget class="Sidebar">
+  <field name="dom_id"/>
+  <field name="expanded_width"/>
+  <field name="form"/>
+  <field name="frame_width"/>
+  <field name="handle_in_cycle"/>
+  <field name="help"/>
+  <field name="label"/>
+  <field name="state"/>
+  <field name="surface"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

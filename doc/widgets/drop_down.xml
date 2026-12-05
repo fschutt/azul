@@ -1,0 +1,6 @@
+<widget class="DropDown">
+  <field name="choices" value="One|Two|Three"/>
+  <field name="accessibility_name"/>
+  <field name="selected"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

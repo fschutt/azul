@@ -1,0 +1,5 @@
+<widget class="HiddenInput">
+  <field name="name" value="Name"/>
+  <field name="value" value="Value"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

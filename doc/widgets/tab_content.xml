@@ -1,0 +1,7 @@
+<widget class="TabContent">
+  <!-- TODO: constructor argument content: Dom -->
+  <field name="padding"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="content_inset"/>
+  <field name="content_toggle"/>
+</widget>
