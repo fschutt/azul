@@ -2000,8 +2000,10 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
             ),
         )
     };
-    let (range_box, range_text_style) = bare("0.85rem", 600, "system:accent", 22);
-    let (formula_box, formula_text_style) = bare("1.4rem", 700, "system:text", 36);
+    // The sizes of the location block of the other document apps: the trail small, the name big (a phone's are larger, as its chrome is).
+    let (range_px, formula_px, range_h, formula_h) = if phone { (20, 36, 28, 44) } else { (13, 26, 20, 34) };
+    let (range_box, range_text_style) = bare(&format!("{range_px}px"), 600, "system:accent", range_h);
+    let (formula_box, formula_text_style) = bare(&format!("{formula_px}px"), 700, "system:text", formula_h);
     let name_box = field(app, Field::NameBox, &range, "azsheets-name-box")
         .with_accessibility_name(label("azsheets-name-box"))
         .with_container_style(range_box)
@@ -2012,7 +2014,9 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
         .with_child(
             Dom::create_p_with_text(label("azsheets-range"))
-                .with_css("margin: 0px 6px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: 0.85rem; color: system:accent;"),
+                .with_css(format!(
+                    "margin: 0px 6px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: {range_px}px; color: system:accent;"
+                )),
         )
         .with_child(
             Dom::create_div()
