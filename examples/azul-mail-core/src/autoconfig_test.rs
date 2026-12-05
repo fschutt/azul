@@ -129,20 +129,20 @@ impl World {
     fn run(&mut self, email: &str, options: Options) -> Option<Found> {
         let documents = self.documents.clone();
         let srv = self.srv.clone();
-        let mut asked = Vec::new();
+        let asked = std::cell::RefCell::new(Vec::new());
         let found = discover_with(
             email,
             options,
             &mut |url| {
-                asked.push(url.to_string());
+                asked.borrow_mut().push(url.to_string());
                 documents.iter().find(|(u, _)| u == url).map(|(_, xml)| xml.clone())
             },
             &mut |name| {
-                asked.push(name.to_string());
+                asked.borrow_mut().push(name.to_string());
                 srv.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone()).unwrap_or_default()
             },
         );
-        self.asked = asked;
+        self.asked = asked.into_inner();
         found
     }
 }
