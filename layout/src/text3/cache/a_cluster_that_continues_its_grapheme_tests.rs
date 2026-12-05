@@ -7,7 +7,10 @@ use super::ClusterFlags;
 /// Whether the character at byte `at` of `text`, as a cluster of its own, continues the grapheme before it.
 fn continues(text: &str, at: usize) -> bool {
     let len = text[at..].chars().next().map_or(0, char::len_utf8);
-    ClusterFlags::classify_in(text, at, &text[at..at + len]).has(ClusterFlags::GRAPHEME_CONTINUATION)
+    let piece = &text[at..at + len];
+    ClusterFlags::classify(piece)
+        .with_grapheme_context(text, at, piece)
+        .has(ClusterFlags::GRAPHEME_CONTINUATION)
 }
 
 #[test]
@@ -41,4 +44,12 @@ fn plain_letters_and_a_text_start_continue_no_grapheme() {
     assert!(!continues("ab", 1));
     assert!(!continues("\u{00E9}\u{00E9}", 2));
     assert!(!continues("\u{1F469}", 0), "the first character of a text begins a grapheme");
+}
+
+#[test]
+fn a_cluster_outside_the_text_is_no_continuation_and_the_check_does_not_panic() {
+    let piece = "\u{1F469}";
+    let flags = ClusterFlags::classify(piece);
+    assert!(!flags.with_grapheme_context("ab", 9, piece).has(ClusterFlags::GRAPHEME_CONTINUATION));
+    assert!(!flags.with_grapheme_context("ab", u32::MAX as usize, piece).has(ClusterFlags::GRAPHEME_CONTINUATION));
 }
