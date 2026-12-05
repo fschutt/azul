@@ -1,26 +1,24 @@
 //! The Option, Vec, slice and Result classes of the Python binding are plain Python values, not
 //! pyclasses. These tests read what the generator writes for them.
 
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::collections::BTreeSet;
 
 use super::*;
 use crate::codegen::v2::bug_classes::ir;
 
-fn output() -> &'static str {
-    static OUT: OnceLock<String> = OnceLock::new();
-    OUT.get_or_init(|| {
-        PythonGenerator
-            .generate_python(ir(), &PythonConfig::python_extension())
-            .expect("python generates")
-    })
+/// The whole generated binding. Writing it takes seconds, so one test writes it once and hands it to
+/// the checks below.
+fn generate() -> String {
+    PythonGenerator
+        .generate_python(ir(), &PythonConfig::python_extension())
+        .expect("python generates")
 }
 
 fn config() -> PythonConfig {
     PythonConfig::python_extension()
 }
 
-fn assert_contains(wanted: &[&str]) {
-    let out = output();
+fn assert_contains(out: &str, wanted: &[&str]) {
     let missing: Vec<&&str> = wanted.iter().filter(|w| !out.contains(**w)).collect();
     assert!(missing.is_empty(), "python_api.rs lacks:\n{missing:#?}");
 }
@@ -45,9 +43,7 @@ fn the_api_has_every_kind_of_collection() {
     );
 }
 
-#[test]
-fn a_collection_gets_no_pyclass() {
-    let out = output();
+fn check_a_collection_gets_no_pyclass(out: &str) {
     let with_class: Vec<String> = collections()
         .into_iter()
         .map(|(name, _)| name)
@@ -65,9 +61,8 @@ fn a_collection_gets_no_pyclass() {
     assert!(registered.is_empty(), "these are still wrapped:\n{registered:#?}");
 }
 
-#[test]
-fn an_option_is_none_or_the_value_in_both_directions() {
-    assert_contains(&[
+fn check_an_option_is_none_or_the_value_in_both_directions(out: &str) {
+    assert_contains(out, &[
         "py_option_out!(__dll_api_inner::dll::AzOptionString, __dll_api_inner::dll::AzString);",
         "py_option_in!(__dll_api_inner::dll::AzOptionString, __dll_api_inner::dll::AzString);",
         "py_option_out!(__dll_api_inner::dll::AzOptionFilePath, AzFilePath);",
@@ -76,9 +71,8 @@ fn an_option_is_none_or_the_value_in_both_directions() {
     ]);
 }
 
-#[test]
-fn a_vec_is_a_list_and_a_u8_vec_is_bytes() {
-    assert_contains(&[
+fn check_a_vec_is_a_list_and_a_u8_vec_is_bytes(out: &str) {
+    assert_contains(out, &[
         "py_vec_out!(__dll_api_inner::dll::AzRibbonTabVec, azul_layout::widgets::ribbon::RibbonTabVec, AzRibbonTab);",
         "py_vec_in!(__dll_api_inner::dll::AzRibbonTabVec, azul_layout::widgets::ribbon::RibbonTabVec, AzRibbonTab);",
         "py_bytes_vec_out!(__dll_api_inner::dll::AzU8Vec, azul_css::corety::U8Vec);",
@@ -87,9 +81,8 @@ fn a_vec_is_a_list_and_a_u8_vec_is_bytes() {
     ]);
 }
 
-#[test]
-fn a_result_returns_its_ok_value_or_raises_the_exception_of_its_error() {
-    assert_contains(&[
+fn check_a_result_returns_its_ok_value_or_raises_the_exception_of_its_error(out: &str) {
+    assert_contains(out, &[
         "py_result_out!(__dll_api_inner::dll::AzResultUrlUrlParseError, ok(AzUrl), err(AzUrlParseError), \"UrlParseErrorException\");",
         // an error of type String raises the base class itself
         "py_result_out!(__dll_api_inner::dll::AzResultU8VecString, ok(__dll_api_inner::dll::AzU8Vec), err(__dll_api_inner::dll::AzString), \"AzulError\");",
@@ -100,15 +93,12 @@ fn a_result_returns_its_ok_value_or_raises_the_exception_of_its_error() {
     ]);
 }
 
-#[test]
-fn a_result_never_comes_back_in() {
-    let out = output();
+fn check_a_result_never_comes_back_in(out: &str) {
     assert!(!out.contains("py_result_in!"), "a result has no way in");
 }
 
-#[test]
-fn a_method_names_the_c_abi_type_of_a_collection() {
-    assert_contains(&[
+fn check_a_method_names_the_c_abi_type_of_a_collection(out: &str) {
+    assert_contains(out, &[
         "fn parse(s: String) -> AzResultUrlUrlParseError {",
         "fn open_directory(py: Python<'_>, title: String, default_path: AzOptionString, data: Py<PyAny>, on_result: Py<PyAny>) -> AzRequestId {",
         "fn __get_light(&self) -> __dll_api_inner::dll::AzOptionString {",
@@ -116,22 +106,18 @@ fn a_method_names_the_c_abi_type_of_a_collection() {
     ]);
 }
 
-#[test]
-fn a_string_is_checked_on_its_way_out() {
-    assert_contains(&[
+fn check_a_string_is_checked_on_its_way_out(out: &str) {
+    assert_contains(out, &[
         "fn az_utf8(bytes: &[u8]) -> PyResult<&str> {",
         "fn az_str(input: &azul_css::corety::AzString) -> PyResult<String> {",
         "-> PyResult<String> { az_str(unsafe {",
     ]);
-    let out = output();
     assert!(!out.contains("from_utf8_lossy"), "no lossy conversion is left in the binding");
     assert!(!out.contains("into_library_owned_string"), "a string is read through az_str");
     assert!(!out.contains(".as_str().to_string()"), "a string is read through az_str");
 }
 
-#[test]
-fn the_hand_written_vec_conversions_are_gone() {
-    let out = output();
+fn check_the_hand_written_vec_conversions_are_gone(out: &str) {
     for gone in [
         "fn az_vecu8_to_py_vecu8",
         "fn az_stringvec_to_py_stringvec",
@@ -146,8 +132,7 @@ fn the_hand_written_vec_conversions_are_gone() {
 
 /// A slice never crosses as a value, because it only borrows. An argument is lent for the call, and a
 /// return value is copied out inside the method, before its owner goes away.
-#[test]
-fn a_slice_is_lent_in_and_copied_out() {
+fn check_a_slice_is_lent_in_and_copied_out(out: &str) {
     let ir = ir();
     let config = config();
     let generator = PythonGenerator;
@@ -168,7 +153,6 @@ fn a_slice_is_lent_in_and_copied_out() {
                 .is_some_and(|t| native_kind(t, ir) == Some(NativeKind::Slice)),
         );
     }
-    let out = output();
     if lent > 0 {
         assert!(out.contains(": crate::python_native::Lent<"), "{lent} slice arguments, none lent");
         assert!(out.contains("let __lent_"), "a lent slice is bound for the call");
@@ -217,4 +201,20 @@ fn report_the_collections_that_cannot_cross() {
         .collect();
     eprintln!("{} collections cannot cross: {:?}", blocked_types.len(), blocked_types);
     eprintln!("{} methods name one: {:?}", blocked_fns.len(), blocked_fns);
+}
+
+/// Everything the generator writes for the collections, checked on one run of the generator.
+#[test]
+fn the_generated_binding_treats_the_collections_as_plain_values() {
+    let out = generate();
+    let out = out.as_str();
+    check_a_collection_gets_no_pyclass(out);
+    check_an_option_is_none_or_the_value_in_both_directions(out);
+    check_a_vec_is_a_list_and_a_u8_vec_is_bytes(out);
+    check_a_result_returns_its_ok_value_or_raises_the_exception_of_its_error(out);
+    check_a_result_never_comes_back_in(out);
+    check_a_method_names_the_c_abi_type_of_a_collection(out);
+    check_a_string_is_checked_on_its_way_out(out);
+    check_the_hand_written_vec_conversions_are_gone(out);
+    check_a_slice_is_lent_in_and_copied_out(out);
 }
