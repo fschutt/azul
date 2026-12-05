@@ -14881,6 +14881,12 @@ struct CompositionTrace {
     samples: usize,
 }
 
+/// Whether the held left button drags out a text selection: a range is selected while it is down, and no scrollbar
+/// thumb holds it. A thumb held while a range stays selected is a scroll drag.
+const fn is_text_selection_drag(left_down: bool, thumb_held: bool, range_selected: bool) -> bool {
+    left_down && !thumb_held && range_selected
+}
+
 /// What X8 has to go on: the two samples it compares, or why it has none.
 #[cfg(feature = "std")]
 enum X8Samples {
@@ -15010,15 +15016,16 @@ fn e2e_record_composition_sample(
         // The engine has no text-selection gesture drag: a drag is a live
         // range selection while the left button is held, which is the state
         // the shells keep. A caret alone is not a drag.
-        text_selection_drag: callback_info.get_current_window_state().mouse_state.left_down
-            // A scrollbar thumb held while a range is selected is no selection drag.
-            && lw.currently_dragging_thumb.is_none()
-            && (lw.text_edit_manager.get_cross_block_selection().is_some()
+        text_selection_drag: is_text_selection_drag(
+            callback_info.get_current_window_state().mouse_state.left_down,
+            lw.currently_dragging_thumb.is_some(),
+            lw.text_edit_manager.get_cross_block_selection().is_some()
                 || lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
                     mc.selections.iter().any(|s| {
                         matches!(s.selection, azul_core::selection::Selection::Range(_))
                     })
-                })),
+                }),
+        ),
     };
 
     let mut guard = scratch(callback_info);
@@ -15121,6 +15128,14 @@ mod composition_trace_tests {
             ..CompositionTrace::default()
         };
         assert!(matches!(trace.x8_samples(), X8Samples::NoDrag));
+    }
+
+    #[test]
+    fn a_range_with_the_button_down_is_a_selection_drag_unless_a_thumb_holds_it() {
+        assert!(is_text_selection_drag(true, false, true));
+        assert!(!is_text_selection_drag(true, true, true), "a scrollbar thumb is held");
+        assert!(!is_text_selection_drag(false, false, true), "the button is up");
+        assert!(!is_text_selection_drag(true, false, false), "a caret alone is no drag");
     }
 
     #[test]
