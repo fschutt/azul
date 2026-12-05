@@ -32,6 +32,7 @@ betteroffice = ["dep:betteroffice-docx", "dep:betteroffice-xlsx", "dep:betteroff
 bo_pptx_parse = ["dep:betteroffice-pptx-parse"]
 pptxrs = ["dep:ppt-rs"]
 samples = ["dep:azul-office-core", "dep:rust_xlsxwriter"]
+azoffice = ["dep:azul-office-core"]
 
 [dependencies]
 serde_json = { version = "1", features = ["unbounded_depth"] }
@@ -52,7 +53,7 @@ betteroffice-xlsx = { version = "=0.6.0", default-features = false, optional = t
 betteroffice-pptx = { version = "=0.6.0", default-features = false, optional = true }
 betteroffice-pptx-parse = { version = "=0.6.0", optional = true }
 ppt-rs = { version = "=0.2.38", optional = true }
-azul-office-core = { path = "../../examples/azul-office-core", optional = true }
+azul-office-core = { path = "../../examples/azul-office-core", optional = true, features = ["docx", "pptx"] }
 
 [profile.release]
 opt-level = "s"

@@ -146,6 +146,14 @@ fn run(lib: &str, op: &str, input: &str, bytes: &[u8], output: Option<&str>) -> 
         }
         #[cfg(feature = "ironcalc")]
         ("ironcalc_xlsx", "sample") => ironcalc_probe::sample(output),
+        #[cfg(feature = "azoffice")]
+        ("azoffice_docx", "read") => azoffice::docx_read::read(bytes, &azoffice::package::STANDARD)
+            .map(|r| format!("blocks={} images={} lost={}", r.document.blocks.len(), r.document.images.len(), r.report.dropped.len()))
+            .map_err(|refusal| format!("refused: {}", refusal.key())),
+        #[cfg(feature = "azoffice")]
+        ("azoffice_pptx", "read") => azoffice::pptx_read::read(bytes, &azoffice::package::STANDARD)
+            .map(|r| format!("slides={} shapes={} images={} lost={}", r.deck.slides.len(), r.deck.slides.iter().map(|s| s.shapes.len()).sum::<usize>(), r.deck.images.len(), r.report.dropped.len()))
+            .map_err(|refusal| format!("refused: {}", refusal.key())),
         #[cfg(feature = "ooxmlsdk")]
         ("ooxmlsdk_docx", "read" | "rt") => ooxmlsdk_probe::docx(input, output),
         #[cfg(feature = "ooxmlsdk")]
