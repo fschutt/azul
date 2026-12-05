@@ -27,3 +27,14 @@ fn a_save_state_says_itself_in_words() {
     assert_eq!(save_text(SaveState::Saving(3)), "Saving 3...");
     assert_eq!(save_text(SaveState::Failed(2)), "2 not saved - retry");
 }
+
+#[test]
+fn a_phone_has_no_standing_status_line_and_speaks_only_while_a_write_fails() {
+    assert!(is_silent(true, SaveState::Saved));
+    assert!(is_silent(true, SaveState::Saving(2)));
+    assert!(is_silent(true, SaveState::Reading));
+    assert!(!is_silent(true, SaveState::Failed(1)));
+    for state in [SaveState::Saved, SaveState::Failed(1)] {
+        assert!(!is_silent(false, state), "a desktop keeps its status line");
+    }
+}

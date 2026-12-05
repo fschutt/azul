@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_phone_the_import_preview_and_the_merge_screen_stack_their_rows_and_fit_the_window",
-    "description": "The screens that replace the list on a phone: the import preview of a vCard file (each person on a few lines, no table) and the merge screen (each field's two values side by side, the picker under them) are as wide as the view beside the rail; the status line's link to the possible duplicates opens the merge screen.",
+    "description": "The screens that replace the list on a phone: the import preview of a vCard file (each person on a few lines, no table) and the merge screen (each field's two values side by side, the picker under them) are as wide as the view beside the rail; Mod+D opens the merge screen (a phone has no status line: the rail's badge and the sidebar's Possible duplicates lead there too).",
     "only_on": [
       "linux",
       "windows",

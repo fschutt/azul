@@ -94,8 +94,18 @@ pub fn status_text(s: &Tasks, now: NaiveDateTime) -> String {
     .join(" \u{b7} ")
 }
 
+/// Whether the footer has nothing to say. A phone has no standing status line (the sidebar's slot holds
+/// the save state and the overdue badge): its footer speaks only while a write is failing.
+#[must_use]
+pub fn is_silent(phone: bool, state: SaveState) -> bool {
+    phone && !matches!(state, SaveState::Failed(_))
+}
+
 /// The footer: the status, in the danger ink while a write is failing.
 pub fn footer(s: &Tasks, now: NaiveDateTime) -> Dom {
+    if is_silent(s.phone, save_state(s)) {
+        return Dom::create_div();
+    }
     let ink = if matches!(save_state(s), SaveState::Failed(_)) {
         "system:danger"
     } else {
