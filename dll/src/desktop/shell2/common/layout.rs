@@ -690,11 +690,17 @@ pub fn regenerate_layout(
         layout_window.current_window_state.mode != current_window_state.mode;
     // Decoration mode flips (e.g. compositor switching between SSD and CSD) add or remove titlebar
     // nodes in step 3 while leaving the app DOM identical, so they must bypass the skip.
-    let csd_changed_precheck = csd::csd_injection_changed(
-        layout_window.current_window_state.flags.has_decorations,
-        layout_window.current_window_state.flags.decorations,
-        current_window_state.flags.has_decorations,
-        current_window_state.flags.decorations,
+    let csd_changed_precheck = csd::csd_injection_changed_for_device(
+        (
+            layout_window.current_window_state.flags.has_decorations,
+            layout_window.current_window_state.flags.decorations,
+            layout_window.current_window_state.flags.display_preset.is_simulated(),
+        ),
+        (
+            current_window_state.flags.has_decorations,
+            current_window_state.flags.decorations,
+            current_window_state.flags.display_preset.is_simulated(),
+        ),
     );
     // Re-running `layout()` retires acked text/structural edits via `layout_new_generation`.
     let overlay_retires = layout_window.rebuild_must_lay_out();
@@ -1265,9 +1271,10 @@ pub fn regenerate_layout(
         && !theme_rebuild
         && !csd_changed_precheck
         && matches!(
-            csd::csd_injection_for(
+            csd::csd_injection_for_device(
                 current_window_state.flags.has_decorations,
                 current_window_state.flags.decorations,
+                current_window_state.flags.display_preset.is_simulated(),
             ),
             csd::CsdInjection::None
         )
@@ -1350,12 +1357,13 @@ pub fn regenerate_layout(
     azul_layout::probe::emit_phase_heap("after_create_from_dom");
     phases.mark("after_create_from_dom");
 
-    // 3. Inject Client-Side Decorations (CSD) via `csd::csd_injection_for` before state migration
+    // 3. Inject Client-Side Decorations (CSD) via `csd::csd_injection_for_device` before state migration
     // so old and new trees have matching titlebar node offsets, and update `drawn_titlebar` for `env(titlebar-area-*)`.
     let span_csd = azul_layout::probe::Probe::span("regen_csd");
-    let injection = csd::csd_injection_for(
+    let injection = csd::csd_injection_for_device(
         current_window_state.flags.has_decorations,
         current_window_state.flags.decorations,
+        current_window_state.flags.display_preset.is_simulated(),
     );
     // Every injection appends a styled tree to the user's (`append_child`).
     let decorations_appended = !matches!(injection, csd::CsdInjection::None);
@@ -1469,9 +1477,10 @@ pub fn regenerate_layout(
             }
             if csd_changed_precheck
                 || !matches!(
-                    csd::csd_injection_for(
+                    csd::csd_injection_for_device(
                         current_window_state.flags.has_decorations,
                         current_window_state.flags.decorations,
+                        current_window_state.flags.display_preset.is_simulated(),
                     ),
                     csd::CsdInjection::None
                 )
