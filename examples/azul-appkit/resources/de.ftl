@@ -283,3 +283,101 @@ kit-update-later = Später
 kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
 kit-update-no-manager = AzInstallManager wurde nicht gefunden. Schließen Sie die App und öffnen Sie AzInstallManager, um das Update abzuschließen.
+
+## Office-Dateien (office.rs: was die Apps sagen, wenn eine Word-, Excel- oder PowerPoint-Datei hereinkommt)
+kit-office-refuse-empty = Die Datei ist leer.
+kit-office-refuse-ole = Diese Datei ist mit einem Passwort geschützt, oder sie ist eine alte Office-Datei (.doc, .xls oder .ppt). Speichern Sie eine Kopie als .docx, .xlsx oder .pptx ohne Passwort und öffnen Sie diese.
+kit-office-refuse-not-zip = Das ist keine Office-Datei.
+kit-office-refuse-unreadable = Die Datei ist beschädigt und ließ sich nicht lesen: { $why }
+kit-office-refuse-file-large = Die Datei ist { $size } MiB groß. Mehr als { $max } MiB öffnet diese App nicht.
+kit-office-refuse-entries = Die Datei besteht aus { $count } Teilen. Mehr als { $max } öffnet diese App nicht.
+kit-office-refuse-part-large = Ein Teil der Datei ({ $part }) ist größer als die { $max } MiB, die diese App öffnet.
+kit-office-refuse-total-large = Entpackt ist die Datei größer als die { $max } MiB, die diese App öffnet.
+kit-office-refuse-bomb = Ein Teil der Datei ({ $part }) wird unvernünftig groß, wenn man ihn entpackt. Die App hat sie nicht geöffnet.
+kit-office-refuse-wrong-kind = Das ist eine { $found }-Datei, nicht die Art, die diese App öffnet.
+kit-office-lost-intro = Aus dieser Datei nicht übernommen: { $list }.
+kit-office-lost-notes = { $count ->
+    [one] 1 Fuß- oder Endnote
+   *[other] { $count } Fuß- und Endnoten
+ }
+kit-office-lost-comments = { $count ->
+    [one] 1 Kommentar
+   *[other] { $count } Kommentare
+ }
+kit-office-lost-tracked-changes = { $count ->
+    [one] 1 nachverfolgte Änderung (der endgültige Text wird gezeigt)
+   *[other] { $count } nachverfolgte Änderungen (der endgültige Text wird gezeigt)
+ }
+kit-office-lost-headers-footers = { $count ->
+    [one] 1 Kopf- oder Fußzeile
+   *[other] { $count } Kopf- und Fußzeilen
+ }
+kit-office-lost-text-boxes = { $count ->
+    [one] 1 Textfeld
+   *[other] { $count } Textfelder
+ }
+kit-office-lost-charts = { $count ->
+    [one] 1 Diagramm
+   *[other] { $count } Diagramme
+ }
+kit-office-lost-diagrams = { $count ->
+    [one] 1 SmartArt-Grafik
+   *[other] { $count } SmartArt-Grafiken
+ }
+kit-office-lost-equations = { $count ->
+    [one] 1 Formel
+   *[other] { $count } Formeln
+ }
+kit-office-lost-embedded-objects = { $count ->
+    [one] 1 eingebettetes Objekt
+   *[other] { $count } eingebettete Objekte
+ }
+kit-office-lost-macros = Makros (werden nie ausgeführt und nie behalten)
+kit-office-lost-fields = { $count ->
+    [one] 1 Feld (sein angezeigter Text bleibt)
+   *[other] { $count } Felder (ihr angezeigter Text bleibt)
+ }
+kit-office-lost-content-controls = { $count ->
+    [one] 1 Formularfeld (sein Text bleibt)
+   *[other] { $count } Formularfelder (ihr Text bleibt)
+ }
+kit-office-lost-pictures = { $count ->
+    [one] 1 Bild
+   *[other] { $count } Bilder
+ }
+kit-office-lost-pivot-tables = { $count ->
+    [one] 1 Pivot-Tabelle
+   *[other] { $count } Pivot-Tabellen
+ }
+kit-office-lost-cell-notes = { $count ->
+    [one] 1 Zellnotiz
+   *[other] { $count } Zellnotizen
+ }
+kit-office-lost-drawings = { $count ->
+    [one] 1 Bild oder Zeichnung auf dem Blatt
+   *[other] { $count } Bilder und Zeichnungen auf den Blättern
+ }
+kit-office-lost-slicers = { $count ->
+    [one] 1 Datenschnitt
+   *[other] { $count } Datenschnitte
+ }
+kit-office-lost-external-links = { $count ->
+    [one] 1 Verknüpfung zu einer anderen Arbeitsmappe
+   *[other] { $count } Verknüpfungen zu anderen Arbeitsmappen
+ }
+kit-office-lost-animations = { $count ->
+    [one] Animationen auf 1 Folie
+   *[other] Animationen auf { $count } Folien
+ }
+kit-office-lost-transitions = { $count ->
+    [one] ein Übergang auf 1 Folie
+   *[other] Übergänge auf { $count } Folien
+ }
+kit-office-lost-media = { $count ->
+    [one] 1 Ton oder Video
+   *[other] { $count } Töne und Videos
+ }
+kit-office-lost-masters = { $count ->
+    [one] der Folienmaster (sein Aussehen wird angewendet)
+   *[other] { $count } Folienmaster (ihr Aussehen wird angewendet)
+ }

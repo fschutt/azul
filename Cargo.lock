@@ -443,6 +443,7 @@ version = "0.1.0"
 dependencies = [
  "azul-appkit",
  "azul-dll",
+ "azul-office-core",
  "azul-storage",
  "ctor",
  "docx-parser",
@@ -1646,6 +1647,7 @@ dependencies = [
  "azul-css",
  "azul-dll",
  "azul-icons-haiku",
+ "azul-office-core",
  "azul-pim",
  "azul-storage",
  "chrono",

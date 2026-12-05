@@ -75,15 +75,12 @@ fn a_workbook_and_a_deck_report_their_parts() {
 
 #[test]
 fn every_feature_has_its_own_sentence_key() {
-    let all = [
-        Feature::Notes, Feature::Comments, Feature::TrackedChanges, Feature::HeadersFooters, Feature::TextBoxes, Feature::Charts,
-        Feature::Diagrams, Feature::Equations, Feature::EmbeddedObjects, Feature::Macros, Feature::Fields, Feature::ContentControls,
-        Feature::Pictures, Feature::PivotTables, Feature::CellNotes, Feature::Drawings, Feature::Slicers, Feature::ExternalLinks,
-        Feature::Animations, Feature::Transitions, Feature::Media, Feature::Masters,
-    ];
-    let mut keys: Vec<&str> = all.iter().map(|f| f.key()).collect();
+    let mut keys: Vec<&str> = Feature::ALL.iter().map(|f| f.key()).collect();
     keys.sort_unstable();
     keys.dedup();
-    assert_eq!(keys.len(), all.len());
+    assert_eq!(keys.len(), Feature::ALL.len());
     assert!(keys.iter().all(|k| k.starts_with("kit-office-lost-")));
+    let mut sorted = Feature::ALL;
+    sorted.sort();
+    assert_eq!(sorted, Feature::ALL, "ALL is in the order of the enum");
 }

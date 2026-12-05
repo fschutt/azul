@@ -402,13 +402,14 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
             st.screen = Screen::Editor;
             Update::RefreshDom
         }
-        Command::ExportPdf => export(st, info, &handle, true),
-        Command::ExportMarkdown => export(st, info, &handle, false),
+        Command::ExportPdf => export(st, info, &handle, Export::Pdf),
+        Command::ExportMarkdown => export(st, info, &handle, Export::Markdown),
+        Command::ExportWord => export(st, info, &handle, Export::Word),
         Command::ExportOf(index, kind) => {
             if matches!(switch_to(st, info, &handle, index), Update::DoNothing) {
                 return Update::DoNothing;
             }
-            export(st, info, &handle, kind == Export::Pdf)
+            export(st, info, &handle, kind)
         }
         Command::DeleteDocument => {
             if st.doc().is_none() {
@@ -482,21 +483,36 @@ fn rich_commands(
     Update::RefreshDom
 }
 
-/// Writes the shown document as PDF (`pdf`) or Markdown into the data
+/// The shown document as a Word file. `Err` is the sentence the user reads.
+fn word_bytes(doc: &DocumentModel) -> Result<Vec<u8>, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let word = crate::office::to_office(doc.doc(), &doc.title(), now, &|_| None);
+    azoffice::docx::write(&word).map_err(|why| azul_appkit::l10n::t_args("azwriter-word-failed", &[("why", azul_appkit::l10n::Arg::from(why))]))
+}
+
+/// Writes the shown document as PDF, Markdown or Word into the data
 /// tree's exports (`writer/exports/<title>.<ext>`), on a Thread.
-fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pdf: bool) -> Update {
+fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export) -> Update {
     sync_doc(st, info);
     let Some(doc) = st.doc() else {
         return Update::DoNothing;
     };
-    let (key, bytes) = if pdf {
-        let Some(bytes) = pdf_bytes(doc, info) else {
-            st.notice = azul_appkit::l10n::t("azwriter-pdf-failed");
-            return Update::RefreshDom;
-        };
-        (storage::export_key(&doc.title(), "pdf"), bytes)
-    } else {
-        (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes())
+    let (key, bytes) = match kind {
+        Export::Pdf => {
+            let Some(bytes) = pdf_bytes(doc, info) else {
+                st.notice = azul_appkit::l10n::t("azwriter-pdf-failed");
+                return Update::RefreshDom;
+            };
+            (storage::export_key(&doc.title(), "pdf"), bytes)
+        }
+        Export::Markdown => (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes()),
+        Export::Word => match word_bytes(doc) {
+            Ok(bytes) => (storage::export_key(&doc.title(), "docx"), bytes),
+            Err(sentence) => {
+                st.notice = sentence;
+                return Update::RefreshDom;
+            }
+        },
     };
     spawn(st, info, app, vec![FileJob::Put { key, bytes }], storage::tag::EXPORT);
     Update::RefreshDom

@@ -17,7 +17,8 @@ fn the_rows_show_close_and_switch_collaboration_for_the_document_the_sheet_is_fo
 fn the_export_rows_export_the_document_the_sheet_is_for_not_the_shown_one() {
     assert_eq!(command_of(EXPORT_PDF, 3, false), Some(Command::ExportOf(3, Export::Pdf)));
     assert_eq!(command_of(EXPORT_MD, 0, true), Some(Command::ExportOf(0, Export::Markdown)));
-    let tags = [SHOW, COLLAB, CLOSE, EXPORT_PDF, EXPORT_MD];
+    assert_eq!(command_of(EXPORT_DOCX, 2, false), Some(Command::ExportOf(2, Export::Word)));
+    let tags = [SHOW, COLLAB, CLOSE, EXPORT_PDF, EXPORT_MD, EXPORT_DOCX];
     for (i, a) in tags.iter().enumerate() {
         assert_ne!(*a, 0, "tag 0 is no row");
         for b in &tags[i + 1..] {

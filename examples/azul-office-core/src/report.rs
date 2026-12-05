@@ -62,6 +62,32 @@ pub enum Feature {
 }
 
 impl Feature {
+    /// Every feature, in the order of the enum.
+    pub const ALL: [Feature; 22] = [
+        Self::Notes,
+        Self::Comments,
+        Self::TrackedChanges,
+        Self::HeadersFooters,
+        Self::TextBoxes,
+        Self::Charts,
+        Self::Diagrams,
+        Self::Equations,
+        Self::EmbeddedObjects,
+        Self::Macros,
+        Self::Fields,
+        Self::ContentControls,
+        Self::Pictures,
+        Self::PivotTables,
+        Self::CellNotes,
+        Self::Drawings,
+        Self::Slicers,
+        Self::ExternalLinks,
+        Self::Animations,
+        Self::Transitions,
+        Self::Media,
+        Self::Masters,
+    ];
+
     /// The localization key of the sentence (`kit-office-lost-<name>`; its `count` is [`Dropped::count`]).
     #[must_use]
     pub const fn key(self) -> &'static str {
@@ -150,6 +176,7 @@ pub fn docx(bytes: &[u8], package: &Package, kept: &[Feature]) -> Report {
     r.add(Feature::Equations, count_marker(&doc, b"<m:oMath>") + count_marker(&doc, b"<m:oMathPara>"), kept);
     r.add(Feature::EmbeddedObjects, package.count("word/embeddings/", ""), kept);
     r.add(Feature::Macros, usize::from(package.has("word/vbaProject.bin")), kept);
+    r.add(Feature::Pictures, package.count("word/media/", ""), kept);
     let fields = count_marker(&doc, b"<w:fldSimple") + count_marker(&doc, b"w:fldCharType=\"begin\"");
     r.add(Feature::Fields, fields, kept);
     r.add(Feature::ContentControls, count_marker(&doc, b"<w:sdt>") + count_marker(&doc, b"<w:sdt "), kept);

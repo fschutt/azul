@@ -32,6 +32,7 @@ pub mod l10n;
 mod l10n_tests;
 pub mod model;
 pub mod nav;
+pub mod office;
 pub mod pages;
 pub mod paginate;
 mod ribbon;

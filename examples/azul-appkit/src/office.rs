@@ -1,0 +1,34 @@
+//! What an app says when an Office file comes in: why a file is refused, and what it has that the app does not keep.
+//!
+//! `azul-office-core` finds the facts (a [`Refusal`], a [`Report`]) without any words. The sentences are here, in the kit's two
+//! languages (`kit-office-*`), so the three document apps say the same thing the same way.
+
+use azoffice::{
+    package::Refusal,
+    report::{Dropped, Report},
+};
+
+use crate::l10n::{self, Arg};
+
+/// The sentence for a file the app does not open.
+#[must_use]
+pub fn refusal(refusal: &Refusal) -> String {
+    let args = refusal.args();
+    let args: Vec<(&str, Arg)> = args.iter().map(|(name, value)| (*name, Arg::from(value.as_str()))).collect();
+    l10n::t_args(refusal.key(), &args)
+}
+
+/// One lost feature as words: "3 comments".
+fn feature(d: &Dropped) -> String {
+    l10n::t_args(d.feature.key(), &[("count", Arg::from(d.count))])
+}
+
+/// The sentence that lists what the file has and the app does not keep; `None` when nothing is lost.
+#[must_use]
+pub fn lost(report: &Report) -> Option<String> {
+    if report.is_empty() {
+        return None;
+    }
+    let list = report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ");
+    Some(l10n::t_args("kit-office-lost-intro", &[("list", Arg::from(list.as_str()))]))
+}
