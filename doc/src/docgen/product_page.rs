@@ -179,20 +179,36 @@ pub fn page_html(product: &Product, features: &[Feature]) -> String {
             feature_blocks_html(features)
         )
     };
-    let main = format!(
+    let main = format!("{}{blocks}", hero_html(&product.name, ""));
+    shell(
+        &format!("{} - Azlin", product.name),
+        &product.accent,
+        &product.id,
+        &main,
+    )
+}
+
+/// The band at the top of a page: the title, and `after` below it.
+pub fn hero_html(title: &str, after: &str) -> String {
+    format!(
         "<section class=\"hero\" aria-labelledby=\"hero-heading\">\n\
          <div class=\"container\"><div class=\"hero-content\">\n\
-         <h1 id=\"hero-heading\">{name}</h1>\n\
+         <h1 id=\"hero-heading\">{}</h1>\n{after}\
          </div></div>\n\
-         </section>\n{blocks}",
-        name = esc(&product.name),
-    );
+         </section>\n",
+        esc(title)
+    )
+}
+
+/// Puts `main` into the page shell. `page_id` is the page of the site map that lights the
+/// navigation, and `accent` the color set of the page.
+pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
     let template = crate::live_templates::get("product.template.html", TEMPLATE);
     template
-        .replace("@TITLE@", &esc(&format!("{} - Azlin", product.name)))
-        .replace("@ACCENT@", &product.accent)
-        .replace("<!-- NAV -->", &super::azlin_nav(&product.id))
-        .replace("<!-- MAIN -->", &main)
+        .replace("@TITLE@", &esc(title))
+        .replace("@ACCENT@", accent)
+        .replace("<!-- NAV -->", &super::azlin_nav(page_id))
+        .replace("<!-- MAIN -->", main)
         .replace("<!-- FOOTER -->", &super::azlin_footer())
 }
 

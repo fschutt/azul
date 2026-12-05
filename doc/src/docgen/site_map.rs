@@ -36,6 +36,19 @@ pub struct SiteMap {
     /// Old addresses that forward to a page.
     #[serde(default, rename = "redirect")]
     pub redirects: Vec<Redirect>,
+    /// The apps the front page shows a card for.
+    #[serde(default, rename = "front_app")]
+    pub front_apps: Vec<FrontApp>,
+}
+
+/// An app with a card on the front page: its name there, its package in the demo list and the
+/// slug of its page under `/apps`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontApp {
+    pub name: String,
+    pub package: String,
+    pub slug: String,
 }
 
 /// An old address. The build writes a small page there that forwards to `to`.
@@ -247,6 +260,13 @@ impl SiteMap {
         self.products
             .iter()
             .find(|p| p.pages().any(|page| page.id == page_id))
+    }
+
+    /// Adds groups to the product `id`: the apps of the demo list are not written in the file.
+    pub fn add_groups(&mut self, id: &str, groups: Vec<Group>) {
+        if let Some(product) = self.products.iter_mut().find(|p| p.id == id) {
+            product.groups.extend(groups);
+        }
     }
 
     /// The product with the id `id`.
@@ -463,12 +483,17 @@ fn page_file(root: &Path, path: &str) -> Option<PathBuf> {
 /// The site paths of the pages under `ui_dir`, the folder the build writes the docs site to
 /// (served as `/ui`). `ui/guide.html` and its twin `ui/guide/index.html` are one page, `/ui/guide`.
 pub fn ui_pages_in(ui_dir: &Path) -> Vec<String> {
+    pages_in(ui_dir, super::UI_PATH)
+}
+
+/// The site paths of the pages under `dir`, which the site serves as `prefix`.
+pub fn pages_in(dir: &Path, prefix: &str) -> Vec<String> {
     let mut pages = BTreeSet::new();
-    for entry in walkdir::WalkDir::new(ui_dir)
+    for entry in walkdir::WalkDir::new(dir)
         .into_iter()
         .filter_map(Result::ok)
     {
-        let Ok(rel) = entry.path().strip_prefix(ui_dir) else {
+        let Ok(rel) = entry.path().strip_prefix(dir) else {
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
@@ -476,11 +501,11 @@ pub fn ui_pages_in(ui_dir: &Path) -> Vec<String> {
             continue;
         };
         pages.insert(if stem == "index" {
-            format!("{}/", super::UI_PATH)
-        } else if let Some(dir) = stem.strip_suffix("/index") {
-            format!("{}/{dir}", super::UI_PATH)
+            format!("{prefix}/")
+        } else if let Some(sub) = stem.strip_suffix("/index") {
+            format!("{prefix}/{sub}")
         } else {
-            format!("{}/{stem}", super::UI_PATH)
+            format!("{prefix}/{stem}")
         });
     }
     pages.into_iter().collect()

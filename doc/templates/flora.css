@@ -3889,3 +3889,53 @@ body.nav-open .fl-beta { visibility: hidden; }
 }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
+
+/* ==========================================================================
+   THE APPS - the index of the demo list, the page of an app and the strip of
+   its screenshots. The strip is one row that scrolls sideways: the phone
+   first, then the desktop. It takes the focus, so the keyboard can scroll
+   it, and its images carry their size, so the page does not jump.
+   ========================================================================== */
+.app-section { padding: 56px 0 24px; }
+.app-section h2 { margin: 28px 0 10px; }
+.app-list { list-style: none; margin: 0; padding: 0; columns: 3 220px; column-gap: 28px; }
+.app-list li { break-inside: avoid; margin: 0 0 6px; }
+.app-label {
+    display: inline-block;
+    padding: 0 8px;
+    font-family: var(--font-caps);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fl-ink);
+    background: var(--fl-strip);
+    border: 1px solid var(--fl-gold-b);
+    border-radius: var(--fl-r);
+    vertical-align: middle;
+}
+.app-dl { margin: 0 0 20px; padding-left: 1.2em; }
+.app-readme { max-width: 46em; }
+.shots {
+    display: flex;
+    gap: 12px;
+    margin: 0 0 14px;
+    padding: 4px 2px 12px;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--fl-sbB) var(--fl-track);
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+            mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+.shots:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
+.shot {
+    flex: none;
+    height: 240px;
+    width: auto;
+    scroll-snap-align: start;
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-shadow-1);
+}
+.app-card h3 { margin: 0 0 10px; }

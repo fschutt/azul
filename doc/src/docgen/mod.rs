@@ -1,5 +1,6 @@
 mod agentic;
 mod apidocs;
+pub mod apps;
 pub mod blog;
 pub mod donate;
 pub mod guide;
@@ -1221,7 +1222,7 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
 /// `active` is the id of the page being built, as the site map names it (`"guide"`,
 /// `"workspace"`, ...). The tab of its product is lit and the page is marked in the flyover.
 pub fn azlin_nav(active: &str) -> String {
-    let map = site_map::SiteMap::embedded();
+    let map = apps::site_map();
     let tabs = site_nav::tabs_html(&map, active);
     let banner = site_nav::banner_html(&map, active);
     let drawer = site_nav::drawer_html(&map, active);
@@ -1418,6 +1419,7 @@ mod stylesheet_contract {
         ".fl-beta {",
         ".fl-beta-x {",
         ".pf-list {",
+        ".shots {",
         // the colours of the products
         "THE SITE ACCENTS",
         ":root[data-accent=\"green\"]",

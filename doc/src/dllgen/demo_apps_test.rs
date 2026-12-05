@@ -31,6 +31,8 @@ fn made(package: &str, platforms: &[Platform]) -> App {
         known_failing: BTreeMap::new(),
         mobile_lib: None,
         qa_only: false,
+        group: None,
+        status: None,
     }
 }
 
