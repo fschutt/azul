@@ -41,8 +41,23 @@ fn find_element(xml: &str, name: &str) -> Option<usize> {
     None
 }
 
+/// The style sheet with its root opened, when the file writes the root as one empty tag (`<styleSheet .../>`).
+fn opened_root(xml: &str) -> Option<String> {
+    let start = find_element(xml, "styleSheet")?;
+    let tag_end = start + xml[start..].find('>')?;
+    let tag = xml[..tag_end].strip_suffix('/')?;
+    Some(format!("{tag}></styleSheet>{}", &xml[tag_end + 1..]))
+}
+
 /// The style sheet with the collections it lacks added, `None` when it has them all (or is no style sheet this repair understands).
 fn repaired_styles(xml: &str) -> Option<String> {
+    let opened;
+    let xml = if xml.contains("</styleSheet>") {
+        xml
+    } else {
+        opened = opened_root(xml)?;
+        &opened
+    };
     let end = xml.rfind("</styleSheet>")?;
     // the elements the schema puts after a collection decide where a missing one goes
     let order: Vec<&str> = ["numFmts"].into_iter().chain(COLLECTIONS.iter().map(|(n, _)| *n)).chain(["colors", "extLst"]).collect();

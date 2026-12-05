@@ -59,7 +59,8 @@ fn a_style_sheet_that_is_whole_is_left_alone() {
 fn files_the_repair_does_not_understand_come_back_as_none() {
     assert!(repair(b"not a zip").is_none());
     assert!(repair(&zip_of(&[("xl/workbook.xml", "<workbook/>")])).is_none(), "no style sheet: the importer says so itself");
-    assert!(repair(&zip_of(&[("xl/styles.xml", "<styleSheet/>")])).is_none(), "no closing tag to put anything before");
+    assert!(repair(&zip_of(&[("xl/styles.xml", "<styleSheet>")])).is_none(), "an unfinished root has no place for anything");
+    assert!(repair(&zip_of(&[("xl/styles.xml", "just text")])).is_none(), "no style sheet at all");
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("xl/styles.xml", SimpleFileOptions::default()).unwrap();
     zip.write_all(&[0xFF, 0xFE, 0x00]).unwrap();
@@ -88,4 +89,19 @@ fn a_sheet_that_names_a_missing_part_is_refused_before_the_importer_panics() {
     assert_eq!(check_sheets(b"not a zip"), Ok(()), "the importer says what is wrong with it");
     assert_eq!(attribute("<sheet name=\"A\" r:id=\"rId9\"/>", "r:id"), Some("rId9"));
     assert_eq!(attribute("<sheet name=\"A\"/>", "r:id"), None);
+}
+
+#[test]
+fn a_style_sheet_that_is_one_empty_tag_gets_all_its_collections() {
+    // Apache POI's bug 47889: the whole style sheet is `<styleSheet .../>`
+    let styles = "<?xml version=\"1.0\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xml:space=\"preserve\"/>";
+    let file = zip_of(&[("xl/workbook.xml", "<workbook/>"), ("xl/styles.xml", styles)]);
+    let xml = text(&repair(&file).expect("a repair"), "xl/styles.xml");
+    roxmltree::Document::parse(&xml).unwrap();
+    for (name, _) in COLLECTIONS.iter() {
+        assert!(xml.contains(&format!("<{name}")), "{name} is missing in {xml}");
+    }
+    assert!(xml.contains("xml:space=\"preserve\""), "the root keeps its attributes");
+    let bare = text(&repair(&zip_of(&[("xl/styles.xml", "<styleSheet/>")])).expect("a repair"), "xl/styles.xml");
+    assert!(bare.starts_with("<styleSheet><fonts"), "{bare}");
 }
