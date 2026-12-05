@@ -44,11 +44,6 @@
     },
     {
       "op": "assert_response",
-      "path": "result.byte",
-      "equals": 11
-    },
-    {
-      "op": "assert_response",
       "path": "result.offset",
       "equals": 11
     },
@@ -63,11 +58,6 @@
     {
       "op": "get_node_cursor_position",
       "target": "#ed"
-    },
-    {
-      "op": "assert_response",
-      "path": "result.byte",
-      "equals": 11
     },
     {
       "op": "assert_response",

@@ -237,9 +237,6 @@ pub fn shape_bidi_runs_with_per_item_cache<T: ParsedFontTrait>(
                             // hitting item's whole logical text: the key holds
                             // the bidi run's text only, and the cached
                             // cluster's offset moves into this item below.
-                            if let Some(text) = &current.text {
-                                sc.source_text = text.clone();
-                            }
                             sc.source_content_index = current.source;
                             sc.source_cluster_id.source_run = current.source.run_index;
                             // The byte is relative to the item's LOGICAL run:
@@ -250,6 +247,9 @@ pub fn shape_bidi_runs_with_per_item_cache<T: ParsedFontTrait>(
                                 + i64::try_from(current.run_byte_offset).unwrap_or(0);
                             sc.source_cluster_id.start_byte_in_run =
                                 u32::try_from(byte.max(0)).unwrap_or(u32::MAX);
+                            if let Some(text) = &current.text {
+                                sc.stamp_source_text(text.clone());
+                            }
                             sc.source_node_id = current.source_node_id;
                             sc.style = restamped_style(&sc.style, &current.style);
                         }
@@ -1069,7 +1069,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 (byte_pos - range_start + *orig_run_offset) as u32;
                             // §3.2 3c: the finalized offset is item-relative, so
                             // stamp the item's shared text Arc it slices into.
-                            cluster.source_text = orig_text.clone();
+                            cluster.stamp_source_text(orig_text.clone());
                             if let Some(is_outside) = orig_mpo {
                                 cluster.marker_position_outside = Some(*is_outside);
                             }
@@ -1182,7 +1182,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                 } = &item.logical_source
                 {
                     for cluster in &mut shaped_clusters {
-                        cluster.source_text = item_text.clone();
+                        cluster.stamp_source_text(item_text.clone());
                     }
                 }
 

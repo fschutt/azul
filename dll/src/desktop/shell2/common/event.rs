@@ -6215,23 +6215,12 @@ pub trait PlatformWindow {
                 node_id,
                 text,
             } => {
-                if let Some(lw) = self.get_layout_window_mut() {
-                    let hierarchy_id = NodeHierarchyItemId::from_crate_internal(Some(*node_id));
-                    let dom_node_id = azul_core::dom::DomNodeId {
-                        dom: *dom_id,
-                        node: hierarchy_id,
-                    };
-                    let old_inline_content = lw.get_text_before_textinput(*dom_id, *node_id);
-                    let old_text = lw.extract_text_from_inline_content(&old_inline_content);
-                    use azul_layout::managers::text_input::TextInputSource;
-                    lw.text_input_manager.record_input(
-                        dom_node_id,
-                        text.to_string(),
-                        old_text,
-                        TextInputSource::Programmatic,
-                    );
-                }
-                ProcessEventResult::ShouldReRenderCurrentWindow
+                let landed = self
+                    .get_layout_window_mut()
+                    .map(|lw| lw.insert_text_from_app(*dom_id, *node_id, text.as_str()));
+                landed.map_or(ProcessEventResult::ShouldReRenderCurrentWindow, |landed| {
+                    landed.event_result().max(ProcessEventResult::ShouldReRenderCurrentWindow)
+                })
             }
 
             CallbackChange::DeleteBackward { dom_id, node_id } => {
