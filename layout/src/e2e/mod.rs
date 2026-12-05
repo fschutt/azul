@@ -184,6 +184,10 @@ mod popup_ops_tests;
 #[cfg(test)]
 mod select_all_ops_tests;
 
+// A toolbar button formats the editor at its caret; a button that takes the focus ends the session the toggle needs.
+#[cfg(test)]
+mod toolbar_format_tests;
+
 // The value and the states an app declares on a node in place (`set_accessibility_value`, `set_accessibility_state`) are in the
 // accessibility tree at once, through the real dispatcher.
 #[cfg(all(test, feature = "a11y"))]
