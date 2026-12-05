@@ -2364,6 +2364,11 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
 
+            // The screenshots of the apps, taken by CI from the real apps: copied
+            // to /apps/<slug>/. Without them (a local build) the pages have no
+            // strips; CI sets AZ_REQUIRE_SITE_SCREENS and a missing folder fails.
+            docgen::site_screens::publish(&project_root, &root_dir)?;
+
             // The pages of the site map: the sitemap, robots.txt and the search
             // index are written from it, and the finished tree is held against
             // it. A public page with no file, or a planned page that already

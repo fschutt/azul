@@ -5,6 +5,7 @@ pub mod donate;
 pub mod guide;
 mod search;
 pub mod site_map;
+pub mod site_screens;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
