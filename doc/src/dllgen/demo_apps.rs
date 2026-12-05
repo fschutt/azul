@@ -239,6 +239,13 @@ pub struct App {
     /// release asset and no count, so `Manifest` never holds it (`apps_of_the_release`).
     #[serde(default)]
     pub qa_only: bool,
+    /// The group the apps page lists the app under: Workspace, Utilities, Personal or Other.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// The label the apps page shows next to the name: `demo` until the app ships. Take the line
+    /// off the app when it ships.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 fn default_weight() -> u32 {
@@ -663,13 +670,16 @@ pub fn web_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> Stri
         .iter()
         .filter(|a| a.docker)
         .map(|app| {
-            let url = esc(&asset_url(version, &dockerfile_name(app)));
+            let link = asset_url(version, &dockerfile_name(app));
+            let url = esc(&link);
+            // a command is copied out of the page, so its address names the site
+            let command_url = esc(&crate::docgen::absolute_url(&link));
             // the image tag is the app's own name, lower-cased: the command a reader copies names the
             // thing they just clicked on
             let tag = esc(&app.package.to_lowercase());
             format!(
                 "<li id='demo-web-{package}'><strong>{name}</strong> <a href='{url}'>Dockerfile</a>\n\
-                 <pre><code class='language-bash'>docker build {url} -t {tag}\n\
+                 <pre><code class='language-bash'>docker build {command_url} -t {tag}\n\
                  docker run -p 8080:8080 {tag}</code></pre></li>",
                 package = esc(&app.package),
                 name = esc(app.display_name()),

@@ -166521,6 +166521,14 @@
                                         "The parent folders, outermost first."
                                     ]
                                 },
+                                "details": {
+                                    "type": "PreviewDetailVec",
+                                    "doc": [
+                                        "What sits behind the (?) buttons beside the name (held to the Preview's `MAX_DETAILS`): the",
+                                        "page's info, its tags, its links; each is one small button that opens its content as a short",
+                                        "popover, nothing is dumped by default. None: no button."
+                                    ]
+                                },
                                 "name": {
                                     "type": "String",
                                     "doc": [
@@ -167005,6 +167013,68 @@
                                     "type": "LocationBar"
                                 },
                                 "fn_body": "object.with_name_as_placeholder(name_as_placeholder)"
+                            },
+                            "add_detail": {
+                                "doc": [
+                                    "Appends a (?) button beside the name: `detail`'s label names it, its content is the popover."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "detail": "PreviewDetail"
+                                    }
+                                ],
+                                "fn_body": "object.add_detail(detail)"
+                            },
+                            "set_details": {
+                                "doc": [
+                                    "Replaces the (?) buttons."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "details": "PreviewDetailVec"
+                                    }
+                                ],
+                                "fn_body": "object.set_details(details)"
+                            },
+                            "with_detail": {
+                                "doc": [
+                                    "[`Self::add_detail`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "detail": "PreviewDetail"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "LocationBar"
+                                },
+                                "fn_body": "object.with_detail(detail)"
+                            },
+                            "with_details": {
+                                "doc": [
+                                    "[`Self::set_details`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "details": "PreviewDetailVec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "LocationBar"
+                                },
+                                "fn_body": "object.with_details(details)"
                             },
                             "set_dom_id": {
                                 "doc": [
