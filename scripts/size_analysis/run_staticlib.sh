@@ -28,12 +28,14 @@ LLD="$SYSROOT/lib/rustlib/$HOST/bin/rust-lld"
 ls -l "$LLD"
 cp "$A" "$OUT/libazul.shipped.a"
 start=$(date +%s)
-"$LLD" -flavor gnu -r --gc-sections --whole-archive "$A" --no-whole-archive \
-  --undefined-glob='Az*' --undefined-glob='az_*' -o "$OUT/azul_pruned.o" 2>&1 | tail -n 5
+nm --defined-only -g "$A" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print "--undefined=" $3}' | sort -u > "$OUT/roots.rsp"
+wc -l "$OUT/roots.rsp"
+"$LLD" -flavor gnu -r --gc-sections --whole-archive "$A" --no-whole-archive @"$OUT/roots.rsp" -o "$OUT/azul_pruned.o" 2>&1 | tail -n 5
 echo "prune exit ${PIPESTATUS[0]} after $(( $(date +%s) - start )) s"
 ls -l "$OUT/azul_pruned.o"
 rm -f "$OUT/libazul.pruned.a"
-ar rcs "$OUT/libazul.pruned.a" "$OUT/azul_pruned.o"
+ar rcs "$OUT/libazul.pruned.a" "$OUT/azul_pruned.o" 2>&1 | tail -n 2
+ranlib "$OUT/libazul.pruned.a"
 ls -l "$OUT/libazul.pruned.a" | tee -a "$OUT/sizes.txt"
 nm --defined-only -g "$A" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print $3}' | sort -u > "$OUT/az_syms_shipped.txt"
 nm --defined-only -g "$OUT/libazul.pruned.a" 2>/dev/null | awk '$2 ~ /^[TtWwVvRrDdBb]$/ && $3 ~ /^(Az|az_)/ {print $3}' | sort -u > "$OUT/az_syms_pruned.txt"
