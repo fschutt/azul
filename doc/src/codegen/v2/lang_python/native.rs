@@ -145,6 +145,14 @@ impl PythonGenerator {
                 take: true,
             });
         }
+        // The application's own object: any Python object goes in, and comes out again.
+        if is_refany(ty, ir) {
+            return Some(Codec {
+                wrap: "PyAppData".to_string(),
+                give: true,
+                take: true,
+            });
+        }
         if native_kind(ty, ir).is_some() {
             let (give, take) = self.native_cross_at(ty, ir, prefix, config, depth + 1);
             return (give || take).then(|| Codec {

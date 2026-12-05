@@ -68,6 +68,9 @@ fn check_an_option_is_none_or_the_value_in_both_directions(out: &str) {
         "py_option_out!(__dll_api_inner::dll::AzOptionFilePath, AzFilePath);",
         "py_option_in!(__dll_api_inner::dll::AzOptionFilePath, AzFilePath);",
         "py_option_out!(__dll_api_inner::dll::AzOptionU32, u32);",
+        // the application's own object: any Python object, or None for no value
+        "py_option_out!(__dll_api_inner::dll::AzOptionRefAny, PyAppData);",
+        "py_option_in!(__dll_api_inner::dll::AzOptionRefAny, PyAppData);",
     ]);
 }
 

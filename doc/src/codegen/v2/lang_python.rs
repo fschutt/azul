@@ -945,6 +945,65 @@ fn create_py_refany_with_json(wrapper: PyDataWrapper) -> azul_core::refany::RefA
     azul_core::refany::RefAny::new(wrapper)
 }
 
+/// The application's own object as Python sees it: the Python object the application handed in, or a
+/// value the runtime made (a file dialog's answer), which Python can only pass back to a `downcast`.
+/// It is the payload of an `OptionRefAny`, so a `Dom` can carry a dataset and a callback can read one.
+pub enum PyAppData {
+    Python(Py<PyAny>),
+    Runtime(azul_core::refany::RefAny),
+}
+
+impl From<AzRefAny> for PyAppData {
+    fn from(mirror: AzRefAny) -> Self {
+        // SAFETY: the C-ABI RefAny and the library RefAny have the same layout.
+        let mut refany: azul_core::refany::RefAny = unsafe { core::mem::transmute(mirror) };
+        let own = Python::attach(|py| {
+            refany
+                .downcast_ref::<PyDataWrapper>()
+                .and_then(|w| w._py_data.as_ref().map(|o| o.clone_ref(py)))
+        });
+        match own {
+            Some(object) => PyAppData::Python(object),
+            None => PyAppData::Runtime(refany),
+        }
+    }
+}
+
+impl From<PyAppData> for AzRefAny {
+    fn from(data: PyAppData) -> AzRefAny {
+        let refany = match data {
+            PyAppData::Python(object) => create_py_refany_with_json(PyDataWrapper { _py_data: Some(object) }),
+            PyAppData::Runtime(refany) => refany,
+        };
+        // SAFETY: the C-ABI RefAny and the library RefAny have the same layout.
+        unsafe { core::mem::transmute(refany) }
+    }
+}
+
+impl<'py> IntoPyObject<'py> for PyAppData {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        match self {
+            PyAppData::Python(object) => Ok(object.into_bound(py)),
+            PyAppData::Runtime(refany) => Ok(Py::new(py, PyOpaqueRefAny { refany })?.into_bound(py).into_any()),
+        }
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
+        match ob.extract::<pyo3::PyRef<'_, PyOpaqueRefAny>>() {
+            Ok(opaque) => Ok(PyAppData::Runtime(opaque.refany.clone())),
+            Err(_) => Ok(PyAppData::Python(ob.to_owned().unbind())),
+        }
+    }
+}
+
 "#,
         );
     }

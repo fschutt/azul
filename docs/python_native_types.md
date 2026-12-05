@@ -14,6 +14,7 @@ These classes are now plain Python values. This note says what the values are an
 | C ABI type | Python value |
 |---|---|
 | `Option<T>` | `None` or the value of `T` |
+| `Option<RefAny>` | `None` or any Python object |
 | `Vec<T>` | a `list` of `T` |
 | `Vec<u8>` (`U8Vec`) | `bytes` out, any bytes-like object or iterable of ints in |
 | `Vec<String>` (`StringVec`) | a `list` of `str` |
