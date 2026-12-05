@@ -43,9 +43,9 @@ cp "$LIB" "$OUT/libazul.unstripped.so"
 
 python3 scripts/size_analysis/analyze_elf.py "$LIB" --out "$OUT" > "$OUT/analysis.txt" 2>&1
 echo "analysis exit $?"
-git fetch -q --depth=1 origin ci-wip/pages-size 2>/dev/null \
-  && git show FETCH_HEAD:scripts/libazul_size_by_crate.py > "$OUT/by_crate.py" \
-  && python3 "$OUT/by_crate.py" "$LIB" --top 70 > "$OUT/by_crate.txt" 2>&1
+if [ -f scripts/libazul_size_by_crate.py ]; then
+  python3 scripts/libazul_size_by_crate.py "$LIB" --top 70 > "$OUT/by_crate.txt" 2>&1
+fi
 bloaty -d sections -n 30 "$LIB" > "$OUT/bloaty_sections.txt" 2>&1 || true
 xz -T0 -6 -k "$OUT/symbols.tsv" 2>/dev/null && rm -f "$OUT/symbols.tsv"
 xz -T0 -6 -k "$OUT/relocs.tsv" 2>/dev/null && rm -f "$OUT/relocs.tsv"
@@ -59,7 +59,7 @@ fi
 
 echo "=== ANALYSIS ==="
 cat "$OUT/analysis.txt"
-echo "=== BY CRATE (scripts/libazul_size_by_crate.py of ci-wip/pages-size) ==="
+echo "=== BY CRATE (scripts/libazul_size_by_crate.py) ==="
 cat "$OUT/by_crate.txt" 2>/dev/null
 echo "=== BLOATY SECTIONS ==="
 cat "$OUT/bloaty_sections.txt"
