@@ -5,7 +5,7 @@
 #     "CT_CONFIG_B='profile.prod-release.codegen-units=16' bash scripts/compile_time/layout_speed.sh" \
 #     --artifacts 'ct-out/**'
 #
-# A is the profile as it is in Cargo.toml. B is A with the cargo --config lines of CT_CONFIG_B added (one per line).
+# CT_PROFILE picks the profile (default prod-release). A is the profile as it is in Cargo.toml. B is A with the cargo --config lines of CT_CONFIG_B added (one per line).
 # The program is layout/benches/fast_dom_bench.rs: parse, cascade, layout and CPU render of a 50,000-node page,
 # five frames with warm fonts. Both sizes and the runs of both builds go to ct-out/layout-speed/.
 set -uo pipefail
@@ -13,6 +13,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$root"
 out="$root/ct-out/layout-speed"; mkdir -p "$out"
 work="${CT_WORK:-$HOME/ct-work}/layout-speed"; mkdir -p "$work"
 runs="${CT_RUNS:-6}"
+profile="${CT_PROFILE:-prod-release}"
 
 sudo apt-get update -qq || true
 sudo apt-get install -y fonts-liberation fonts-dejavu-core fonts-noto-core libv4l-dev >/dev/null 2>&1 || true
@@ -25,13 +26,13 @@ fi
 build() { # name configs...
   local name="$1"; shift
   local start; start=$(date +%s)
-  CARGO_TARGET_DIR="$work/$name" cargo bench --no-run --profile prod-release -p azul-layout --bench fast_dom_bench "$@" 2>&1 | tail -n 3
+  CARGO_TARGET_DIR="$work/$name" cargo bench --no-run --profile "$profile" -p azul-layout --bench fast_dom_bench "$@" 2>&1 | tail -n 3
   echo "build $name: $(( $(date +%s) - start )) s" | tee -a "$out/summary.txt"
 }
 build A
 build B ${configs_b[@]+"${configs_b[@]}"}
 
-exe() { ls -t "$work/$1"/prod-release/deps/fast_dom_bench-* | grep -v '\.d$' | head -n 1; }
+exe() { ls -t "$work/$1/$profile"/deps/fast_dom_bench-* | grep -v '\.d$' | head -n 1; }
 A="$(exe A)"; B="$(exe B)"
 ls -l "$A" "$B" | tee -a "$out/summary.txt"
 
