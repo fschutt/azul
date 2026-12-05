@@ -12,9 +12,10 @@ use serde_derive::Deserialize;
 use super::{
     product_page::{hero_html, shell},
     site_map::{Group, Page, SiteMap},
+    UI_PATH,
 };
 use crate::dllgen::{
-    demo_apps::{cell, columns_of, App, Cell, Manifest},
+    demo_apps::{cell, columns_of, release_name, App, Cell, Manifest},
     deploy::asset_url,
 };
 
@@ -29,6 +30,18 @@ fn esc(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// The name of an app on the pages: without the `Az` of its package name (`AzMeet` is `Meet`).
+///
+/// The full name stays where it is a technical name: the package, the files and the names of the
+/// downloads, and the addresses. Only an `Az` that starts a second word of capitals is cut, so
+/// `Azlin Docs` keeps its name.
+pub fn short_name(name: &str) -> &str {
+    match name.strip_prefix("Az") {
+        Some(rest) if rest.chars().next().is_some_and(char::is_uppercase) => rest,
+        _ => name,
+    }
 }
 
 /// The address of an app under `/apps`: the slug of its front page card, else its package in
@@ -61,7 +74,7 @@ pub fn site_map() -> SiteMap {
                     let slug = slug(&map, a);
                     Page {
                         id: format!("app-{slug}"),
-                        title: a.display_name().to_string(),
+                        title: short_name(a.display_name()).to_string(),
                         href: format!("/apps/{slug}"),
                         external: false,
                         planned: false,
@@ -114,26 +127,69 @@ pub fn screens_of(root: &Path, slug: &str) -> Vec<Screen> {
         .unwrap_or_default()
 }
 
-/// The pictures of an app until the screenshot job has run: what the repository already holds.
-/// The files of the job take their place, and this list goes.
-fn interim_screens(slug: &str) -> Vec<Screen> {
-    match slug {
-        "docs" => vec![Screen {
-            platform: "desktop".to_string(),
-            file: "/azwriter-hero.png".to_string(),
-            width: 1280,
-            height: 809,
-            alt: "Azlin Docs".to_string(),
-        }],
-        _ => Vec::new(),
-    }
+/// The size of a phone picture of the screenshot job, in points (`scripts/site_screens.toml`).
+pub const PHONE_SIZE: (u32, u32) = (412, 843);
+/// The size of a desktop picture of the screenshot job, in points.
+pub const DESKTOP_SIZE: (u32, u32) = (1280, 800);
+
+/// The Workspace green of `--site-accent-green` in flora.css, the tint of the placeholders.
+static PLACEHOLDER_TINT: &str = "#396A4E";
+static PLACEHOLDER_MOBILE: &str = "/apps/placeholder-mobile.svg";
+static PLACEHOLDER_DESKTOP: &str = "/apps/placeholder-desktop.svg";
+
+/// A flat picture of exactly the size of the pictures of the screenshot job, in the tint of the
+/// product. It has no text. It keeps the layout final until the job has run.
+pub fn placeholder_svg((width, height): (u32, u32)) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
+         viewBox=\"0 0 {width} {height}\"><rect width=\"{width}\" height=\"{height}\" \
+         fill=\"{PLACEHOLDER_TINT}\" fill-opacity=\"0.22\"/></svg>\n"
+    )
 }
 
-/// The screens of an app: those of the screenshot job, else the interim pictures.
-pub fn screens_or_interim(root: &Path, slug: &str) -> Vec<Screen> {
+/// The files of the placeholders, as (path of the file under the site root, svg).
+pub fn placeholder_files() -> Vec<(String, String)> {
+    vec![
+        (
+            PLACEHOLDER_MOBILE.trim_start_matches('/').to_string(),
+            placeholder_svg(PHONE_SIZE),
+        ),
+        (
+            PLACEHOLDER_DESKTOP.trim_start_matches('/').to_string(),
+            placeholder_svg(DESKTOP_SIZE),
+        ),
+    ]
+}
+
+/// The pictures an app shows until the screenshot job has run: a phone and a desktop placeholder.
+fn placeholder_screens() -> Vec<Screen> {
+    vec![
+        Screen {
+            platform: "mobile".to_string(),
+            file: PLACEHOLDER_MOBILE.to_string(),
+            width: PHONE_SIZE.0,
+            height: PHONE_SIZE.1,
+            alt: String::new(),
+        },
+        Screen {
+            platform: "desktop".to_string(),
+            file: PLACEHOLDER_DESKTOP.to_string(),
+            width: DESKTOP_SIZE.0,
+            height: DESKTOP_SIZE.1,
+            alt: String::new(),
+        },
+    ]
+}
+
+fn is_placeholder(screen: &Screen) -> bool {
+    screen.file == PLACEHOLDER_MOBILE || screen.file == PLACEHOLDER_DESKTOP
+}
+
+/// The screens of an app: those of the screenshot job, else the placeholders.
+pub fn screens_or_placeholders(root: &Path, slug: &str) -> Vec<Screen> {
     let found = screens_of(root, slug);
     if found.is_empty() {
-        interim_screens(slug)
+        placeholder_screens()
     } else {
         found
     }
@@ -157,10 +213,17 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
         } else {
             format!("/apps/{slug}/{}", s.file)
         };
+        let alt = if is_placeholder(s) {
+            ""
+        } else if s.alt.is_empty() {
+            name
+        } else {
+            &s.alt
+        };
         out.push_str(&format!(
             "<img class=\"shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
             esc(&src),
-            esc(if s.alt.is_empty() { name } else { &s.alt }),
+            esc(alt),
             s.width,
             s.height
         ));
@@ -169,20 +232,52 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
     out
 }
 
-/// The cards of the front page: for each app of `front_app` in the site map, its name, its strip
-/// of screenshots and a button to its page.
-pub fn front_cards_html(map: &SiteMap, screens: &Path) -> String {
+/// The page of the web build of an app: the Docker instructions on the release page, the one web
+/// build the pipeline has. `None` for an app without one.
+fn web_version_href(version: &str, app: &App) -> Option<String> {
+    app.docker
+        .then(|| format!("{UI_PATH}/release/{version}#demo-web-{}", app.package))
+}
+
+/// The two buttons of an app: `Download` to its page, and `Web version` where there is a web
+/// build.
+fn app_buttons_html(slug: &str, version: &str, app: Option<&App>) -> String {
+    let web = app
+        .and_then(|a| web_version_href(version, a))
+        .map(|href| {
+            format!(
+                "<a class=\"btn btn-secondary\" href=\"{}\">Web version</a>",
+                esc(&href)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>{web}</p>\n"
+    )
+}
+
+/// The entries of the front page: for each app of `front_app` in the site map one card, with its
+/// text (`text` gives it for a package), its strip of pictures, and below the card the buttons
+/// `Download` and, where the app has a web build, `Web version`.
+pub fn front_cards_html(
+    map: &SiteMap,
+    screens: &Path,
+    version: &str,
+    text: &dyn Fn(&str) -> String,
+) -> String {
+    let manifest = Manifest::embedded();
     let mut out = String::new();
     for front in &map.front_apps {
         out.push_str(&format!(
-            "<article class=\"feature-card app-card\" aria-label=\"{name}\">\n<h3>{name}</h3>\n{}\
-             <a class=\"btn btn-primary\" href=\"/apps/{}\">Open</a>\n</article>\n",
+            "<div class=\"app-entry\">\n<article class=\"feature-card app-card\" aria-label=\"{name}\">\n\
+             <h3>{name}</h3>\n{}{}</article>\n{}</div>\n",
+            text(&front.package),
             strip_html(
                 &front.name,
                 &front.slug,
-                &screens_or_interim(screens, &front.slug)
+                &screens_or_placeholders(screens, &front.slug)
             ),
-            front.slug,
+            app_buttons_html(&front.slug, version, manifest.app(&front.package)),
             name = esc(&front.name),
         ));
     }
@@ -191,22 +286,24 @@ pub fn front_cards_html(map: &SiteMap, screens: &Path) -> String {
 
 // ---- the pages -------------------------------------------------------------------------------
 
+/// The downloads of an app as the release page shows its downloads: a tile for each build with
+/// the platform and the name of the file. The tiles are the `.docs-card` of flora.css.
 fn downloads_html(version: &str, app: &App) -> String {
-    let mut items = String::new();
+    let mut tiles = String::new();
     for column in columns_of(app) {
         if let Cell::Download { path } = cell(app, column) {
-            items.push_str(&format!(
-                "<li><a href=\"{}\">{} {}</a></li>\n",
+            tiles.push_str(&format!(
+                "<a class=\"docs-card\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
                 esc(&asset_url(version, &path)),
                 column.heading(),
-                column.file_kind()
+                esc(&release_name(app, column)),
             ));
         }
     }
-    if items.is_empty() {
+    if tiles.is_empty() {
         String::new()
     } else {
-        format!("<ul class=\"app-dl\">\n{items}</ul>\n")
+        format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n")
     }
 }
 
@@ -233,7 +330,7 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
             body.push_str(&format!(
                 "<li><a href=\"/apps/{}\">{}</a> {}</li>\n",
                 slug(map, app),
-                esc(app.display_name()),
+                esc(short_name(app.display_name())),
                 label_html(app)
             ));
         }
@@ -243,18 +340,27 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
     shell("Apps - Azlin", ACCENT, "workspace-apps", &main)
 }
 
-/// `/apps/<slug>`: the app, its builds and its strip of screenshots.
+/// `/apps/<slug>`: the app, its strip of pictures, its builds and, where there is one, its web
+/// version.
 pub fn app_html(map: &SiteMap, app: &App, version: &str, screens: &[Screen]) -> String {
     let slug = slug(map, app);
-    let name = app.display_name();
+    let name = short_name(app.display_name());
     let downloads = downloads_html(version, app);
     let downloads = if downloads.is_empty() {
         String::new()
     } else {
         format!("<h2>Downloads</h2>\n{downloads}")
     };
+    let web = web_version_href(version, app)
+        .map(|href| {
+            format!(
+                "<p class=\"app-actions\"><a class=\"btn btn-secondary\" href=\"{}\">Web version</a></p>\n",
+                esc(&href)
+            )
+        })
+        .unwrap_or_default();
     let body = format!(
-        "<p>{}</p>\n{}{downloads}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
+        "<p>{}</p>\n{}{downloads}{web}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
         esc(&app.description),
         strip_html(name, &slug, screens),
@@ -276,15 +382,15 @@ pub fn releases_html(map: &SiteMap, app: &App, version: &str) -> String {
         "<h2>{}</h2>\n{}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
         esc(version),
         downloads_html(version, app),
-        esc(app.display_name())
+        esc(short_name(app.display_name()))
     );
     let main = format!(
         "{}{}",
-        hero_html(&format!("{} releases", app.display_name()), ""),
+        hero_html(&format!("{} releases", short_name(app.display_name())), ""),
         section(&body)
     );
     shell(
-        &format!("{} releases - Azlin", app.display_name()),
+        &format!("{} releases - Azlin", short_name(app.display_name())),
         ACCENT,
         &format!("app-{slug}"),
         &main,
@@ -300,15 +406,15 @@ pub fn docs_html(map: &SiteMap, app: &App, readme: Option<&str>) -> String {
         .unwrap_or_default();
     let body = format!(
         "<div class=\"app-readme\">\n{readme_html}</div>\n<p><a href=\"/apps/{slug}\">{}</a></p>\n",
-        esc(app.display_name())
+        esc(short_name(app.display_name()))
     );
     let main = format!(
         "{}{}",
-        hero_html(&format!("{} documentation", app.display_name()), ""),
+        hero_html(&format!("{} documentation", short_name(app.display_name())), ""),
         section(&body)
     );
     shell(
-        &format!("{} documentation - Azlin", app.display_name()),
+        &format!("{} documentation - Azlin", short_name(app.display_name())),
         ACCENT,
         &format!("app-{slug}"),
         &main,
@@ -329,7 +435,7 @@ pub fn pages(version: &str, repo: &Path, screens: &Path) -> Vec<(String, String)
             .find_map(|p| std::fs::read_to_string(p).ok());
         out.push((
             format!("apps/{slug}"),
-            app_html(&map, app, version, &screens_or_interim(screens, &slug)),
+            app_html(&map, app, version, &screens_or_placeholders(screens, &slug)),
         ));
         out.push((
             format!("apps/{slug}/releases"),

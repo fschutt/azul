@@ -53,15 +53,6 @@
     max-width: 720px;
 }
 
-/* ---- Download tiles: filename line ---- */
-.docs-card .docs-card-file {
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    line-height: 1.5;
-    color: var(--color-text-light);
-    overflow-wrap: anywhere;
-    margin: 0;
-}
 
 /* Tile for an artifact this release does not ship (kept in the grid so the
    set of artifacts stays legible, but visibly inert). Also applied to plain

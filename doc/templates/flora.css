@@ -764,7 +764,6 @@ main {
 }
 .nav-right[data-accent] .fl-orb { --fl-glow: var(--tab-glow); }
 
-
 /* 5. the mark, domed: dark falloff along the lower right, seated shadow */
 .fl-orb-stone {
     position: absolute;
@@ -1613,7 +1612,8 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 }
 /* A card may be narrower than its content. Without this, the strip of screenshots of an app
    card (one row, scrolling sideways) sets the width of the whole column on a phone. */
-.features-grid > .feature-card { min-width: 0; }
+.features-grid > .feature-card,
+.features-grid > .app-entry { min-width: 0; }
 
 .feature-card.has-gradient {
     background:
@@ -3978,3 +3978,60 @@ body.nav-open .fl-beta { visibility: hidden; }
 }
 .app-card h3 { margin: 0 0 10px; }
 .app-links { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+/* The buttons of an app stand below its card. */
+.app-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
+
+/* ==========================================================================
+   DOWNLOAD TILES
+   A tile for a file to download: the platform, and the name of the file under it. The
+   release page and the pages of the apps use the same tiles, so the rules are here, in
+   the sheet every page has.
+   ========================================================================== */
+.docs-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 20px;
+    margin: 0 0 24px;
+}
+.docs-card {
+    display: block;
+    background: var(--fl-sur);
+    border: 1px solid var(--fl-bd);
+    border-radius: var(--fl-r);
+    padding: 20px 22px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), var(--fl-shadow-1);
+    text-decoration: none;
+    color: var(--color-text);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+a.docs-card,
+a.docs-card:visited,
+a.docs-card:hover { color: var(--color-text); text-decoration: none; }
+a.docs-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--fl-bd3);
+    box-shadow: var(--fl-shadow-2);
+}
+.docs-card h4 {
+    font-family: var(--font-caps);
+    font-size: 18px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.08em;
+    margin: 0 0 6px;
+}
+.docs-card p {
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--color-text-light);
+    margin: 0;
+}
+
+.docs-card .docs-card-file {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--color-text-light);
+    overflow-wrap: anywhere;
+    margin: 0;
+}
