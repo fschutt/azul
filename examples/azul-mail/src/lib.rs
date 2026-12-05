@@ -793,8 +793,8 @@ impl MailApp {
         let mut keep: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(view.len());
         for group in thread::conversations(&view) {
             match group.as_slice() {
-                [first, ..] if Some(*first) == self.thread_open => keep.extend(group),
-                [_] => keep.extend(group),
+                [first, ..] if Some(*first) == self.thread_open => keep.extend(group.iter().copied()),
+                [_] => keep.extend(group.iter().copied()),
                 [_, .., newest] => {
                     keep.insert(*newest);
                     self.thread_counts.insert(*newest, group.len());
