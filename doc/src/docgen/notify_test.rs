@@ -166,6 +166,14 @@ fn the_popover_is_hidden_until_the_script_opens_it() {
 }
 
 #[test]
+fn only_a_page_with_a_banner_gets_the_popover() {
+    assert_eq!(banner_tags(""), "");
+    assert_eq!(banner_tags("  \n"), "");
+    let tags = banner_tags("<div class=\"fl-beta\"></div>");
+    assert!(tags.contains("id=\"notify-pop\"") && tags.contains("/notify.js"));
+}
+
+#[test]
 fn the_privacy_line_names_the_use_and_links_only_when_the_page_exists() {
     let plain = form_html(Placement::Popover, &config("", ""), &map());
     assert!(plain.contains(PRIVACY_PRODUCT) && !plain.contains(PRIVACY_LINK));

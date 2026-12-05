@@ -229,6 +229,15 @@ pub fn page_tags(config: &Config, map: &SiteMap) -> String {
     )
 }
 
+/// The tags for a page that has a beta banner, given the banner's HTML. A page without a banner has
+/// no button to open the form and gets nothing. The navigation calls this once per page.
+pub fn banner_tags(banner_html: &str) -> String {
+    if banner_html.trim().is_empty() {
+        return String::new();
+    }
+    page_tags(&Config::embedded(), &SiteMap::embedded())
+}
+
 /// The form at the end of a blog post.
 pub fn inline_section(product: &str, config: &Config, map: &SiteMap) -> String {
     format!(
