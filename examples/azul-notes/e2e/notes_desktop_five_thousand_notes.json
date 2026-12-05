@@ -44,7 +44,7 @@
       },
       {
         "op": "wait",
-        "ms": 8000,
+        "ms": 45000,
         "real": true
       },
       {
@@ -59,6 +59,14 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pages",
+        "equals": 5000
       },
       {
         "op": "find_node_by_text",
