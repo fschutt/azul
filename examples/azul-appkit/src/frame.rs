@@ -7,7 +7,7 @@
 //!
 //! - [`sidebar_in_window`] hands a sidebar the width of the window (the phone's drawer slides
 //!   between its states) and the room the OS's window controls take at the left (macOS's traffic
-//!   lights, which overhang the 18 px rail);
+//!   lights, which overhang a desktop's 18 px rail);
 //! - [`tab_row_left_pad`] is how far the tab row keeps from the window's left edge to clear them;
 //! - [`apply_sidebar_event`] is what an app does with the sidebar's reports (the model is the
 //!   truth: the toggle, a row, a quick-access button, the swipe from the rail);
@@ -19,10 +19,11 @@
 //! frame in its layout callback from that model, hears every action through the ONE callback each
 //! widget has (`SidebarOnEvent`, `PreviewOnEvent`, `LocationOnEvent`, `ActionSheetOnEvent`) and
 //! lets the page be built again. Every app starts in Flora (`AppConfig`'s theme), with the sidebar
-//! as the 18 px rail: that is the widget's own default and needs no line here.
+//! as the rail: that is the widget's own default and needs no line here.
 //!
 //! The rules the wireframe fixes and the widgets already follow, so an app does not repeat them:
-//! the collapsed rail is 18 px on a desktop and on a phone, its navigation icons at the top and
+//! the collapsed rail is 18 px on a desktop and 29 pt on a phone (the wireframe's proportion, a
+//! phone's chrome is 1.635 times the drawing's), its navigation icons at the top and
 //! the app's quick-access buttons at the bottom (the most used LAST, nearest to the thumb), then
 //! the status slot and the toggle; on a phone the rail starts below the tab row and the open
 //! drawer pushes the whole view aside; the Preview shows the item itself and nothing else

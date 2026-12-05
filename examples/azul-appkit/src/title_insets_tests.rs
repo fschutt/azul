@@ -7,7 +7,7 @@ use azul::{
     widgets::{TabsInTitlebar, Titlebar},
 };
 
-use crate::ui::{title_insets_of, TitleInsets};
+use crate::ui::{title_insets_of, title_insets_on, TitleInsets};
 
 fn style_with(metrics: TitlebarMetrics) -> SystemStyle {
     let mut style = SystemStyle::create_default();
@@ -48,4 +48,19 @@ fn a_title_bar_with_no_reported_height_takes_the_platforms_own() {
     let bar = Titlebar::from_system_style("", SystemStyle::create_default());
     assert!(insets.height > 0.0);
     assert_eq!(insets.height, bar.height);
+}
+
+#[test]
+fn a_phone_keeps_no_room_for_the_controls_the_engine_does_not_draw_there() {
+    let desktop = TitleInsets { left: 86.0, right: 135.0, height: 28.0 };
+    assert_eq!(title_insets_on(desktop, false), desktop, "a desktop keeps what the system says");
+    let phone = title_insets_on(desktop, true);
+    assert_eq!(phone.height, 28.0, "the height is the title bar's, not the controls'");
+    if cfg!(target_os = "linux") {
+        // the software controls the engine overlays on Linux are not drawn on a phone's window
+        assert_eq!((phone.left, phone.right), (0.0, 0.0));
+    } else {
+        // the traffic lights and the native caption are the OS's: they stay
+        assert_eq!(phone, desktop);
+    }
 }

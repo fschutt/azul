@@ -117,7 +117,32 @@ pub(crate) fn csd_injection_for(
     }
 }
 
-/// Returns `true` if changing decoration flags alters the injected CSD tree structure.
+/// [`csd_injection_for`] for a window that may sit on a simulated device (`WindowFlags::display_preset`): a phone has no window
+/// controls, so the overlay of a `NoTitle` window (`ControlsOnly`) is not drawn there. The other modes are the flags' own.
+#[inline]
+pub(crate) fn csd_injection_for_device(
+    has_decorations: bool,
+    decorations: WindowDecorations,
+    simulates_device: bool,
+) -> CsdInjection {
+    match csd_injection_for(has_decorations, decorations) {
+        CsdInjection::ControlsOnly if simulates_device => CsdInjection::None,
+        other => other,
+    }
+}
+
+/// [`csd_injection_changed`] for windows that may sit on a simulated device (see [`csd_injection_for_device`]).
+#[inline]
+pub(crate) fn csd_injection_changed_for_device(
+    old: (bool, WindowDecorations, bool),
+    new: (bool, WindowDecorations, bool),
+) -> bool {
+    csd_injection_for_device(old.0, old.1, old.2) != csd_injection_for_device(new.0, new.1, new.2)
+}
+
+/// Returns `true` if changing decoration flags alters the injected CSD tree structure (the flags alone: what the windows use is
+/// [`csd_injection_changed_for_device`]).
+#[cfg(test)]
 #[inline]
 pub(crate) fn csd_injection_changed(
     old_has_decorations: bool,
@@ -346,6 +371,38 @@ mod controls_only_tests {
             csd_injection_for(true, WindowDecorations::NoControls),
             expected
         );
+    }
+
+    #[test]
+    fn a_window_on_a_simulated_phone_gets_no_window_controls() {
+        use super::{csd_injection_changed_for_device, csd_injection_for_device};
+        for has_decorations in [true, false] {
+            assert_eq!(
+                csd_injection_for_device(has_decorations, WindowDecorations::NoTitle, true),
+                CsdInjection::None,
+                "a phone has no window controls to overlay"
+            );
+            assert_eq!(
+                csd_injection_for_device(has_decorations, WindowDecorations::NoTitle, false),
+                csd_injection_for(has_decorations, WindowDecorations::NoTitle),
+                "a desktop window is as the flags say"
+            );
+        }
+        // the other modes do not look at the device
+        for d in [
+            WindowDecorations::Normal,
+            WindowDecorations::NoControls,
+            WindowDecorations::None,
+            WindowDecorations::NoTitleAutoInject,
+        ] {
+            assert_eq!(csd_injection_for_device(true, d, true), csd_injection_for(true, d), "{d:?}");
+        }
+        // putting a window on a simulated phone (or taking it off) reshapes the tree exactly where the overlay was drawn
+        let flips = csd_injection_changed_for_device(
+            (true, WindowDecorations::NoTitle, false),
+            (true, WindowDecorations::NoTitle, true),
+        );
+        assert_eq!(flips, csd_injection_for(true, WindowDecorations::NoTitle) == CsdInjection::ControlsOnly);
     }
 
     #[test]
