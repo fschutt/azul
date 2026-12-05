@@ -439,7 +439,7 @@ fn the_recipes_that_ship_libazul_build_dist_and_never_build_dll() {
     let mut seen = 0;
     for command in commands(&repo_file(".github/workflows/rust.yml")) {
         let shipping = command.contains("azul-dll")
-            && command.contains("build")
+            && (command.contains("build") || command.contains(" rustc "))
             && is_shipping_profile(&command);
         if !shipping
             || DEBUG_ARTIFACTS
@@ -489,7 +489,14 @@ fn the_recipe_scanner_sees_build_dll_a_door_by_name_and_a_missing_dist() {
     ));
     assert!(!ok(
         r#"cargo build --profile prod-release -p azul-dll --features="build-dll""#
-    ));    // The mobile libraries: the lean set passes, the lean set with a door does not, and a build that
+    ));    // `cargo rustc` and `cross rustc` build the shipped libraries too, a crate type at a time.
+    assert!(ok(
+        r#"cargo rustc --profile prod-release -p azul-dll --features="dist" --lib --crate-type staticlib"#
+    ));
+    assert!(!ok(
+        r#"cargo rustc --profile prod-release -p azul-dll --features="build-dll" --lib --crate-type staticlib"#
+    ));
+    // The mobile libraries: the lean set passes, the lean set with a door does not, and a build that
     // names `$MOBILE_FEATURES` without `--no-default-features` carries the defaults and is not lean.
     assert!(ok(
         r#"cargo build --profile prod-release --target aarch64-apple-ios -p azul-dll --no-default-features --features "$MOBILE_FEATURES""#
