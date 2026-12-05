@@ -207,13 +207,18 @@ fn render_markdown(content: &str) -> String {
 
 /// Generate HTML for a specific blog post (azlin docs shell).
 pub fn generate_blog_post_html(post: &BlogPost) -> String {
+    generate_blog_post_with(post, &notify::Config::embedded())
+}
+
+/// The page of a post, with the settings of the form given.
+fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> String {
     let (text, videos) = take_videos(post);
     let processed_content = preprocess_markdown_content(&text);
     let content = embed::insert(&render_markdown(&processed_content), &videos);
     // The form at the end of the post, for the posts whose header asks for it.
     let (notify_form, notify_assets) = match &post.show_email {
         Some(product) => (
-            notify::inline_section(product, &notify::Config::embedded(), &SiteMap::embedded()),
+            notify::inline_section(product, notify_config, &SiteMap::embedded()),
             notify::asset_tags(),
         ),
         None => (String::new(), ""),

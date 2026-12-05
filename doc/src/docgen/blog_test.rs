@@ -176,3 +176,37 @@ fn every_post_of_the_site_builds() {
     }
     assert!(generate_blog_index().contains("Blog"));
 }
+
+// ---- pages for a visual check ----------------------------------------------------------------
+
+const PREVIEW_POST: &str = "---\nshow-email: true\n---\n# A post with a video\n\n\
+The text of a post comes first. It is long enough to wrap on a phone, so that the frame below it has a column to fit into, and the form at the end of the post has something above it.\n\n\
+https://www.youtube.com/watch?v=aqz-KE-bpKQ\n\n\
+A second paragraph follows the video.\n\n\
+![The same video in the image form](https://youtu.be/aqz-KE-bpKQ?t=30)\n\n\
+<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/aqz-KE-bpKQ?si=abcdEFGH12345678\" title=\"YouTube video player\" frameborder=\"0\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe>\n\n\
+https://vimeo.com/76979871\n\n\
+The last paragraph of the post.\n";
+
+/// Writes the pages the screenshots are taken from, and the script and styles they load.
+/// By hand: `NOTIFY_PREVIEW_DIR=<dir> NOTIFY_PREVIEW_WORKER=http://127.0.0.1:8802 cargo test -r -p azul-doc --bins -- --ignored write_preview_pages`
+#[test]
+#[ignore = "writes files for a visual check"]
+fn write_preview_pages() {
+    let dir = std::path::PathBuf::from(std::env::var("NOTIFY_PREVIEW_DIR").expect("NOTIFY_PREVIEW_DIR"));
+    let worker = std::env::var("NOTIFY_PREVIEW_WORKER").unwrap_or_default();
+    let config = notify::Config::parse(&format!(
+        "worker_url = \"{worker}\"\nconsent_version = \"1\"\nprivacy_href = \"/privacy\"\n"
+    ))
+    .expect("settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let post = |markdown: &str| blog_post_from_md("2026-01-01-preview.md", markdown);
+    write("blog_video_and_form.html", &generate_blog_post_with(&post(PREVIEW_POST), &config));
+    write("blog_form_only.html", &generate_blog_post_with(&post("---\nshow-email: true\n---\n# A post\n\nText of the post.\n"), &config));
+    write("blog_video_only.html", &generate_blog_post_with(&post(&PREVIEW_POST.replace("show-email: true", "show-email: false")), &config));
+    write("notify.html", &notify::page_html(&config, &SiteMap::embedded()));
+    write("notify.css", include_str!("../../templates/notify.css"));
+    write("notify.js", include_str!("../../templates/notify.js"));
+    write("popover.html", &notify::page_tags(&config, &SiteMap::embedded()));
+}
