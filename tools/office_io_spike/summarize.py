@@ -96,3 +96,7 @@ for r in cm:
     a[3] += int(kv.get("formulas_a", 0))
     a[4] += int(kv.get("formulas_b", 0))
 print(table(["lib", "files compared", "cells", "same value after", "formulas before", "formulas after", "could not compare"], [(k, *v) for k, v in sorted(agg.items())]))
+
+print("\n## What a workbook keeps through each library (files that have the feature, files where all of it is written back)\n")
+loss = rows("xlsx_loss.tsv")
+print(table(["lib", "feature", "files with it", "files that keep all", "% kept"], [(r["lib"], r["feature"], r["files_with"], r["files_kept_all"], r["percent_kept"]) for r in loss]) if loss else "none")

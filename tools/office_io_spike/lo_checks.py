@@ -3,7 +3,7 @@
 
 1. every file in <out>/rt/ (corpus round trips) and <out>/samples/ is converted to PDF by LibreOffice (batches, one soffice each);
 2. the source of each round trip is converted too; pdftotext counts the words of both; the ratio is the fidelity score.
-The curated set is the corpus files up to 1.5 MB (first 40 per format by name)."""
+The curated set is every n-th corpus file up to 1.5 MB, at most 60 per format."""
 import os, re, subprocess, sys, collections
 
 WORK, OUT = sys.argv[1:3]
@@ -41,7 +41,9 @@ corpus = os.path.join(WORK, "corpus")
 curated = []
 for fmt in ("docx", "xlsx", "pptx"):
     d = os.path.join(corpus, fmt)
-    names = [n for n in sorted(os.listdir(d)) if os.path.getsize(os.path.join(d, n)) <= 1_500_000][:40] if os.path.isdir(d) else []
+    names = [n for n in sorted(os.listdir(d)) if os.path.getsize(os.path.join(d, n)) <= 1_500_000] if os.path.isdir(d) else []
+    stride = max(1, len(names) // 60)  # across all sources, not the first few
+    names = names[::stride][:60]
     curated += [os.path.join(d, n) for n in names]
 src_pdf = convert(curated, "src")
 

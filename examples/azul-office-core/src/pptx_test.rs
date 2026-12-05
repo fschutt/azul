@@ -46,7 +46,7 @@ fn sample() -> Deck {
                 background: Some([250, 250, 240]),
                 hidden: false,
             },
-            Slide { hidden: true, ..Slide::default() },
+            Slide { hidden: true, transition: Some(Transition { kind: TransitionKind::Push, duration_ms: 800 }), ..Slide::default() },
         ],
         ..Deck::default()
     }
@@ -122,6 +122,9 @@ fn the_slides_carry_their_shapes_places_and_text() {
     assert!(s1.contains("descr=\"a &quot;tiny&quot; picture\"") && s1.contains("<a:blip r:embed=\"rId10\"/>"));
     let s2 = part(&file, "ppt/slides/slide2.xml");
     assert!(s2.contains("show=\"0\""), "a hidden slide");
+    assert!(s2.ends_with("</p:clrMapOvr><p:transition spd=\"med\"><p:push dir=\"l\"/></p:transition></p:sld>"), "{s2}");
+    assert_eq!(transition_in(s2.as_bytes()), Some(Transition { kind: TransitionKind::Push, duration_ms: 750 }));
+    assert_eq!(transition_in(s1.as_bytes()), None);
     assert!(!s1.contains("show=\"0\""));
 }
 

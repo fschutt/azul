@@ -48,6 +48,66 @@ pub struct Slide {
     pub background: Option<[u8; 3]>,
     /// The slide is skipped by the show.
     pub hidden: bool,
+    /// How the show enters the slide.
+    pub transition: Option<Transition>,
+}
+
+/// The transitions both PowerPoint and AzShow have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionKind {
+    Fade,
+    Push,
+    Wipe,
+}
+
+/// How the show enters a slide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transition {
+    pub kind: TransitionKind,
+    pub duration_ms: u32,
+}
+
+impl Transition {
+    /// The `<p:transition>` element: the file knows three speeds, fast up to half a second, medium up to nine tenths.
+    fn xml(self) -> String {
+        let speed = match self.duration_ms {
+            0..=500 => "fast",
+            501..=900 => "med",
+            _ => "slow",
+        };
+        let kind = match self.kind {
+            TransitionKind::Fade => "<p:fade/>",
+            TransitionKind::Push => "<p:push dir=\"l\"/>",
+            TransitionKind::Wipe => "<p:wipe dir=\"l\"/>",
+        };
+        format!("<p:transition spd=\"{speed}\">{kind}</p:transition>")
+    }
+}
+
+/// The transition a slide's XML names (`<p:fade/>`, `<p:push`, `<p:wipe`), `None` for no transition or one AzShow has no look for.
+#[must_use]
+pub fn transition_in(slide_xml: &[u8]) -> Option<Transition> {
+    use crate::package::count_marker;
+    if count_marker(slide_xml, b"<p:transition") == 0 {
+        return None;
+    }
+    let duration_ms = if count_marker(slide_xml, b"spd=\"slow\"") > 0 {
+        1_000
+    } else if count_marker(slide_xml, b"spd=\"med\"") > 0 {
+        750
+    } else {
+        500
+    };
+    let kind = if count_marker(slide_xml, b"<p:fade") > 0 {
+        TransitionKind::Fade
+    } else if count_marker(slide_xml, b"<p:push") > 0 {
+        TransitionKind::Push
+    } else if count_marker(slide_xml, b"<p:wipe") > 0 {
+        TransitionKind::Wipe
+    } else {
+        return None;
+    };
+    Some(Transition { kind, duration_ms })
 }
 
 /// What a text placeholder is for.
@@ -471,7 +531,11 @@ fn slide_xml(slide: &Slide, images: &[Image]) -> (String, Vec<(String, usize)>) 
     for shape in &slide.shapes {
         shape_xml(&mut out, shape, &mut ctx);
     }
-    out.push_str("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>");
+    out.push_str("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>");
+    if let Some(t) = slide.transition {
+        out.push_str(&t.xml());
+    }
+    out.push_str("</p:sld>");
     (out, ctx.pictures)
 }
 

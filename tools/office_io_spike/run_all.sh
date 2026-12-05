@@ -41,6 +41,7 @@ echo "=== probes"
 python3 "$SPIKE/run_probes.py" "$BIN" "$WORK/corpus" "$WORK/hostile" "$OUT" --roundtrip 2>&1 | tail -5
 
 python3 "$SPIKE/cmp_xlsx.py" "$BIN" "$WORK/corpus" "$OUT" 2>&1 | tail -3
+python3 "$SPIKE/xlsx_loss.py" "$WORK/corpus" "$OUT" 2>&1 | tail -3
 
 echo "=== samples"
 for spec in "oxide:oxide_docx:docx" "oxide:oxide_xlsx:xlsx" "oxide:oxide_pptx:pptx" "docxrs:docxrs_docx:docx" "xlsxwriter:xlsxwriter_xlsx:xlsx" "ironcalc:ironcalc_xlsx:xlsx" "pptxrs:pptxrs_pptx:pptx"; do

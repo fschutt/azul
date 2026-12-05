@@ -42,6 +42,7 @@ mod l10n_tests;
 pub mod limits;
 pub mod model;
 pub mod nav;
+pub mod office;
 pub mod pane;
 pub mod quick;
 pub mod render;
