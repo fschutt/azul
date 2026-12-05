@@ -3788,8 +3788,7 @@ pre[class*="language-"] code {
 }
 .fl-beta[hidden] { display: none; }
 .fl-beta.is-closing { opacity: 0; transform: translateY(-100%); }
-.fl-beta p {
-    margin: 0;
+.fl-beta > span {
     font-family: var(--font-caps);
     font-size: 14px;
     font-weight: 700;
@@ -3797,6 +3796,26 @@ pre[class*="language-"] code {
     text-transform: uppercase;
     line-height: 1.2;
 }
+/* The sign-up button is a product button: the plain button on leather, at the size of a tab. It is
+   a link when script is off, and a button once script runs. */
+.fl-beta .fl-notify {
+    height: var(--fl-pill-h);
+    padding: 0 calc(var(--fl-pill-side) - var(--fl-pill-track)) 0 var(--fl-pill-side);
+    font-size: var(--fl-pill-fs);
+    font-variant: normal;
+    text-transform: uppercase;
+    letter-spacing: var(--fl-pill-track);
+    line-height: calc(var(--fl-pill-h) - 2px);
+    white-space: nowrap;
+    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
+    background: linear-gradient(var(--fl-lf-t), var(--fl-lf-b));
+    text-shadow: none;
+}
+.fl-beta .fl-notify:hover {
+    border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
+    background: linear-gradient(var(--fl-lf-ht), var(--fl-lf-hb));
+}
+html:not(.has-nav-js) .fl-beta button.fl-notify { display: none; }
 .fl-beta-x {
     display: none;
     align-items: center;

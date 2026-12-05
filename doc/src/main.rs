@@ -2293,6 +2293,15 @@ fn main() -> anyhow::Result<()> {
                 templates_dir.join("site-nav.js"),
                 root_dir.join("site-nav.js"),
             )?;
+            // The sign-up of the beta banner. Its files come from another
+            // change. A page that has a banner links them, and they are copied
+            // here when they exist.
+            for name in ["notify.js", "notify.css"] {
+                let src = templates_dir.join(name);
+                if src.exists() {
+                    fs::copy(src, root_dir.join(name))?;
+                }
+            }
             // Brand logo for the marketing nav (same asset the /ui docs use).
             fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
             // Browsers ask for /favicon.ico whenever a page carries no icon

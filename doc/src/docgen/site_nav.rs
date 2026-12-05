@@ -14,8 +14,9 @@
 
 use super::site_map::{Page, Product, SiteMap};
 
-/// The sentence of the beta banner.
-pub static BETA_TEXT: &str = "This feature is still in beta";
+/// The words of the beta banner, and the label of its button.
+pub static BETA_TEXT: &str = "Product still in Beta:";
+pub static NOTIFY_LABEL: &str = "Get notified";
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -136,21 +137,27 @@ pub fn drawer_html(map: &SiteMap, active: &str) -> String {
 
 /// The beta banner under the strip, for the pages of a product that has `beta = true`.
 ///
-/// It is a plain bar without script. `site-nav.js` adds the dismiss behavior. A small script
-/// after it hides the bar before the first paint when the reader closed it earlier. A returning
-/// reader then sees no flash. When storage is blocked, the bar simply shows.
+/// It holds the words, the button that opens the sign-up (`notify.js` attaches the popover to
+/// every `[data-notify]`), and the button that dismisses the bar (`site-nav.js`). Without script
+/// the sign-up is a plain link to `/notify.html`. A small script after the bar hides it before the
+/// first paint when the reader closed it earlier. A returning reader then sees no flash. When
+/// storage is blocked, the bar simply shows.
 pub fn banner_html(map: &SiteMap, active: &str) -> String {
     let Some(product) = map.product_of(active).filter(|p| p.beta) else {
         return String::new();
     };
     format!(
-        "<div class=\"fl-beta\" role=\"region\" aria-label=\"Beta notice\" data-beta=\"{id}\">\n\
-         <p>{text}</p>\n\
+        "<link rel=\"stylesheet\" href=\"/notify.css\">\n\
+         <div class=\"fl-beta\" role=\"region\" aria-label=\"Beta notice\" data-beta=\"{id}\">\n\
+         <span>{text}</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-notify=\"{id}\">{label}</button>\
+         <noscript><a class=\"btn btn-secondary fl-notify\" href=\"/notify.html?product={id}\">{label}</a></noscript>\n\
          <button class=\"fl-beta-x\" type=\"button\" aria-label=\"Dismiss\"><span aria-hidden=\"true\">&times;</span></button>\n\
          </div>\n\
-         <script>try{{if(localStorage.getItem(\"azul-beta-{id}\"))document.currentScript.previousElementSibling.hidden=true}}catch(e){{}}</script>",
+         <script src=\"/notify.js\" defer></script>\n\
+         <script>try{{if(localStorage.getItem(\"azul-beta-{id}\"))document.currentScript.previousElementSibling.previousElementSibling.hidden=true}}catch(e){{}}</script>",
         id = product.id,
         text = BETA_TEXT,
+        label = NOTIFY_LABEL,
     )
 }
 

@@ -1633,7 +1633,9 @@ mod shipped_tier_tests {
             "docgen::SHIPPED_LANGUAGES (what the site shows) != SHIPPED_LANGS in \
              scripts/e2e_language_matrix.sh (what CI gates). Change both, or neither."
         );
-        let bstart = script.find("BETA_LANGS=(").expect("BETA_LANGS=( in the script");
+        let bstart = script
+            .find("BETA_LANGS=(")
+            .expect("BETA_LANGS=( in the script");
         let bend = script[bstart..].find(')').expect("closing paren") + bstart;
         let beta: Vec<&str> = script[bstart + "BETA_LANGS=(".len()..bend]
             .split_whitespace()
@@ -1646,3 +1648,8 @@ mod shipped_tier_tests {
         }
     }
 }
+
+/// The navigation is on a page once. The footer does not repeat it.
+#[cfg(test)]
+#[path = "nav_once_test.rs"]
+mod nav_once_test;

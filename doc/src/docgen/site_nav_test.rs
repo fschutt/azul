@@ -272,15 +272,57 @@ fn text_is_escaped() {
 // ---- the beta banner -------------------------------------------------------------------------
 
 #[test]
-fn a_product_in_beta_gets_the_banner_with_the_exact_sentence() {
+fn a_product_in_beta_gets_the_banner_with_the_words_and_the_button() {
     let html = banner_html(&map(), "beta-home");
     assert!(
-        html.contains("<p>This feature is still in beta</p>"),
+        html.contains("<span>Product still in Beta:</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-notify=\"beta\">Get notified</button>"),
         "{html}"
     );
     assert!(
         html.contains("role=\"region\" aria-label=\"Beta notice\""),
         "{html}"
+    );
+}
+
+/// The banner has the words, the sign-up button and the close button. No other text.
+#[test]
+fn the_banner_holds_no_other_text() {
+    let html = banner_html(&map(), "beta-home");
+    let text: String = html
+        .split(|c| c == '<' || c == '>')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 0)
+        .map(|(_, t)| t.trim())
+        .filter(|t| !t.is_empty() && !t.contains("localStorage"))
+        .collect::<Vec<_>>()
+        .join("|");
+    assert_eq!(
+        text, "Product still in Beta:|Get notified|Get notified|&times;",
+        "{html}"
+    );
+}
+
+#[test]
+fn without_script_the_sign_up_is_a_link_to_the_sign_up_page() {
+    let html = banner_html(&map(), "beta-home");
+    assert!(html.contains("<noscript><a class=\"btn btn-secondary fl-notify\" href=\"/notify.html?product=beta\">Get notified</a></noscript>"), "{html}");
+}
+
+#[test]
+fn the_banner_loads_the_sign_up_script_and_style() {
+    let html = banner_html(&map(), "beta-home");
+    assert!(
+        html.contains("<link rel=\"stylesheet\" href=\"/notify.css\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<script src=\"/notify.js\" defer></script>"),
+        "{html}"
+    );
+    assert_eq!(
+        banner_html(&map(), "alpha-home"),
+        "",
+        "a page without a banner loads neither"
     );
 }
 
