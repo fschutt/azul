@@ -71,10 +71,6 @@ pub struct WidgetDef {
     /// `Some(reason)`: the widget draws nothing in the page (a window of its own opens, or it is
     /// not visual). The card has code and XML but no picture; the test checks the render is blank.
     pub blank: Option<String>,
-    /// `Some(reason)`: the widget reads live input (a camera, a microphone, the screen, a video
-    /// or the network). The card has code and XML but no picture, and the page never builds
-    /// the widget into one.
-    pub live: Option<String>,
     /// The size the preview is laid out in, in CSS pixels: `(width, height)`; 0 means the
     /// widget's own size.
     pub stage: (u32, u32),
@@ -121,7 +117,6 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
     let mut omits = Vec::new();
     let mut gap = None;
     let mut blank = None;
-    let mut live = None;
     for child in root.children.as_ref() {
         let XmlNodeChild::Element(e) = child else {
             continue;
@@ -163,12 +158,6 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                     .ok_or_else(|| format!("{source}: <blank> has no reason"))?;
                 blank = Some(reason.to_string());
             }
-            "live" => {
-                let reason = attr(e, "reason")
-                    .filter(|r| !r.trim().is_empty())
-                    .ok_or_else(|| format!("{source}: <live> has no reason"))?;
-                live = Some(reason.to_string());
-            }
             "omit" => {
                 let name = attr(e, "name")
                     .filter(|n| !n.is_empty())
@@ -191,7 +180,6 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         omits,
         gap,
         blank,
-        live,
         stage,
         source: source.to_string(),
     })

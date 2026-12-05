@@ -94069,6 +94069,15 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "The default layer: OpenFreeMap's public vector tiles with their attribution."
+                                ],
+                                "fn_args": [],
+                                "fn_body": "azul_layout::widgets::map::MapTileLayer::new()"
+                            }
+                        },
                         "functions": {
                             "with_theme": {
                                 "doc": [
@@ -111708,6 +111717,25 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "The state showing `year`, `month` (`1..=12`) and `day` (`1..=31`) as given."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "year": "u32"
+                                    },
+                                    {
+                                        "month": "u32"
+                                    },
+                                    {
+                                        "day": "u32"
+                                    }
+                                ],
+                                "fn_body": "azul_layout::widgets::date_picker::DatePickerState::new(year, month, day)"
+                            }
+                        },
                         "repr": "C"
                     },
                     "DatePickerOnChange": {
@@ -273116,6 +273144,22 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "A config with the given rate + channel count."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "sample_rate": "u32"
+                                    },
+                                    {
+                                        "channels": "u16"
+                                    }
+                                ],
+                                "fn_body": "azul_core::audio::AudioConfig::new(sample_rate, channels)"
+                            }
+                        },
                         "repr": "C"
                     },
                     "AudioSink": {
@@ -275321,6 +275365,100 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "from_file": {
+                                "doc": [
+                                    "A default config playing the video file at `path`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "path": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::video::VideoConfig::from_file(path)"
+                            },
+                            "create": {
+                                "doc": [
+                                    "A default config playing `source` (autoplay on, no loop, BGRA8, t=0)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "source": "VideoSource"
+                                    }
+                                ],
+                                "fn_body": "azul_core::video::VideoConfig::new(source)"
+                            }
+                        },
+                        "functions": {
+                            "with_autoplay": {
+                                "doc": [
+                                    "Whether the video starts playing as soon as its first frame is decoded."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "autoplay": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "VideoConfig"
+                                },
+                                "fn_body": "object.with_autoplay(autoplay)"
+                            },
+                            "with_looping": {
+                                "doc": [
+                                    "Whether the video restarts when the stream ends."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "looping": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "VideoConfig"
+                                },
+                                "fn_body": "object.with_looping(looping)"
+                            },
+                            "with_paused": {
+                                "doc": [
+                                    "Whether playback is held on the current frame."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "paused": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "VideoConfig"
+                                },
+                                "fn_body": "object.with_paused(paused)"
+                            },
+                            "with_timestamp": {
+                                "doc": [
+                                    "The seek position in seconds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "timestamp": "f32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "VideoConfig"
+                                },
+                                "fn_body": "object.with_timestamp(timestamp)"
+                            }
+                        },
                         "repr": "C"
                     },
                     "VideoFrameVecSlice": {
@@ -280661,6 +280799,80 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "A default config for the given `source` (backend-chosen fps, `BGRA8`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "source": "ScreenCaptureSource"
+                                    }
+                                ],
+                                "fn_body": "azul_core::screencap::ScreenCaptureConfig::new(source)"
+                            },
+                            "primary_display": {
+                                "doc": [
+                                    "A default config capturing the primary display (backend-chosen fps, `BGRA8`, the cursor",
+                                    "shown, this application's own windows left out)."
+                                ],
+                                "fn_args": [],
+                                "fn_body": "azul_core::screencap::ScreenCaptureConfig::primary_display()"
+                            }
+                        },
+                        "functions": {
+                            "with_fps": {
+                                "doc": [
+                                    "The preferred frame rate. A `0` leaves it to the backend."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "fps": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ScreenCaptureConfig"
+                                },
+                                "fn_body": "object.with_fps(fps)"
+                            },
+                            "with_include_own_windows": {
+                                "doc": [
+                                    "Whether this application's own windows appear in the capture."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "include_own_windows": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ScreenCaptureConfig"
+                                },
+                                "fn_body": "object.with_include_own_windows(include_own_windows)"
+                            },
+                            "with_show_cursor": {
+                                "doc": [
+                                    "Whether the cursor is in the picture."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "show_cursor": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ScreenCaptureConfig"
+                                },
+                                "fn_body": "object.with_show_cursor(show_cursor)"
+                            }
+                        },
                         "repr": "C"
                     },
                     "ScreenCaptureSource": {
@@ -280858,6 +281070,73 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "A default config for the given `facing` (backend-chosen size/fps,",
+                                    "`BGRA8`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "facing": "CameraFacing"
+                                    }
+                                ],
+                                "fn_body": "azul_core::camera::CameraConfig::new(facing)"
+                            }
+                        },
+                        "functions": {
+                            "with_fps": {
+                                "doc": [
+                                    "The preferred frame rate. A `0` leaves it to the backend."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "fps": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CameraConfig"
+                                },
+                                "fn_body": "object.with_fps(fps)"
+                            },
+                            "with_height": {
+                                "doc": [
+                                    "The preferred frame height in px. A `0` leaves it to the backend."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "height": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CameraConfig"
+                                },
+                                "fn_body": "object.with_height(height)"
+                            },
+                            "with_width": {
+                                "doc": [
+                                    "The preferred frame width in px. A `0` leaves it to the backend."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "width": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CameraConfig"
+                                },
+                                "fn_body": "object.with_width(width)"
+                            }
+                        },
                         "repr": "C"
                     }
                 }

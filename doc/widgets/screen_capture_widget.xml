@@ -1,5 +1,4 @@
 <widget class="ScreenCaptureWidget">
-  <live reason="It shows the live screen, so the page makes no picture and captures no screen."/>
   <field name="config">
     <widgets:screen-capture-config fps="30" show_cursor="true" include_own_windows="false"/>
   </field>

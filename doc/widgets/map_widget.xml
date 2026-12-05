@@ -1,5 +1,4 @@
 <widget class="MapWidget">
-  <live reason="It loads map tiles from the network, so the page makes no picture and loads no tiles."/>
   <field name="layer">
     <widgets:map-tile-layer theme="Positron"/>
   </field>

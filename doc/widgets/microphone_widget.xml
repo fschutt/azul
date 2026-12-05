@@ -1,5 +1,4 @@
 <widget class="MicrophoneWidget">
-  <live reason="It listens to a microphone and draws nothing, so the page makes no picture and opens no microphone."/>
   <field name="config">
     <widgets:audio-config sample_rate="48000" channels="2"/>
   </field>
