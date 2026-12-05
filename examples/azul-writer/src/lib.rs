@@ -182,14 +182,18 @@ pub fn start() {
         Some("settings") => kit::open_settings(&kit_ref, None),
         _ => {}
     }
-    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band.
-    let window = azul_appkit::shell::for_the_phone(kit::window_options(
-        &kit_ref,
-        layout,
-        (1280.0, 800.0),
-        (720.0, 480.0),
-        on_window_created,
-    ));
+    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band. A writing app's phone window starts with
+    // the band folded, so that the page has the whole window.
+    let window = azul_appkit::shell::start_folded(
+        azul_appkit::shell::for_the_phone(kit::window_options(
+            &kit_ref,
+            layout,
+            (1280.0, 800.0),
+            (720.0, 480.0),
+            on_window_created,
+        )),
+        azul_appkit::form::touch_platform(),
+    );
     App::create(RefAny::new(st), config).run(window);
 }
 
