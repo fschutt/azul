@@ -166,9 +166,9 @@ impl Shot {
         let left = (x0.saturating_sub(margin) / SCALE) * SCALE;
         let top = (y0.saturating_sub(margin) / SCALE) * SCALE;
         let right =
-            (((x1 + 1 + margin).min(width) + SCALE - 1) / SCALE * SCALE).min(width / SCALE * SCALE);
-        let bottom = (((y1 + 1 + margin).min(height) + SCALE - 1) / SCALE * SCALE)
-            .min(height / SCALE * SCALE);
+            ((x1 + 1 + margin).min(width).div_ceil(SCALE) * SCALE).min(width / SCALE * SCALE);
+        let bottom =
+            ((y1 + 1 + margin).min(height).div_ceil(SCALE) * SCALE).min(height / SCALE * SCALE);
         let (w, h) = (right - left, bottom - top);
         let mut out = Vec::with_capacity((w * h * 4) as usize);
         for y in top..bottom {

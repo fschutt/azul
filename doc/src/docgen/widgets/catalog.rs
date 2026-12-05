@@ -476,7 +476,7 @@ pub fn first_sentence(lines: &[String]) -> String {
             in_code = !in_code;
         }
         if c == '.' && !in_code {
-            let next_ends = chars.get(i + 1).map_or(true, |n| n.is_whitespace());
+            let next_ends = chars.get(i + 1).is_none_or(|n| n.is_whitespace());
             let before: String = chars[i.saturating_sub(3)..i].iter().collect();
             let abbreviation =
                 before.ends_with("e.g") || before.ends_with("i.e") || before.ends_with("etc");
@@ -919,7 +919,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             value: use_.value.clone(),
             children: use_.children.clone(),
             default: use_.default.clone(),
-            unset: false,
+            unset: use_.unset,
             note,
         });
     }
@@ -1023,7 +1023,7 @@ impl Widget {
             .iter_mut()
             .filter(|f| !f.ctor_arg && !f.ty.is_child())
         {
-            if f.default.is_none() {
+            if f.default.is_none() && !f.unset {
                 match debug_field(&debug, &f.name).and_then(|raw| decode_debug(&f.ty, &raw)) {
                     Some(Some(text)) => f.default = Some(text),
                     Some(None) => f.unset = true,
@@ -1339,7 +1339,7 @@ fn debug_field(debug: &str, name: &str) -> Option<String> {
         if raw.ends_with('{') || raw.ends_with('[') || raw.ends_with('(') {
             continue;
         }
-        if best.as_ref().map_or(true, |(i, _)| indent < *i) {
+        if best.as_ref().is_none_or(|(i, _)| indent < *i) {
             best = Some((indent, raw.to_string()));
         }
     }

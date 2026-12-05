@@ -40,6 +40,9 @@ pub struct FieldUse {
     pub value: Option<String>,
     /// A default the widget cannot show by itself (see `catalog`); checked against the widget.
     pub default: Option<String>,
+    /// `unset="true"`: the widget starts without a value for this field, and the setter turns
+    /// something on (a field that stays hidden until it is set), so no value is its default.
+    pub unset: bool,
     /// The sample content of a field given as child elements: the instances of the items of a
     /// list, the content of a slot.
     pub children: Vec<XmlNodeChild>,
@@ -130,6 +133,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                     name: name.to_string(),
                     value: attr(e, "value").map(str::to_string),
                     default: attr(e, "default").map(str::to_string),
+                    unset: attr(e, "unset") == Some("true"),
                     children: e
                         .children
                         .as_ref()

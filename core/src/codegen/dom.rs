@@ -966,6 +966,24 @@ fn split_words(v: Option<&AzString>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The children of `node` the fields of its component did not take: the text is left out when
+/// the component used it.
+fn children_left<'a>(
+    node: &'a XmlNode,
+    consumed: &[usize],
+    text_used: bool,
+) -> Vec<&'a XmlNodeChild> {
+    node.children
+        .as_ref()
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| {
+            !consumed.contains(i) && (!text_used || !matches!(c, XmlNodeChild::Text(_)))
+        })
+        .map(|(_, c)| c)
+        .collect()
+}
+
 impl Lower<'_, '_> {
     fn text(&self, raw: &str) -> Expr {
         text_expr(raw, self.params)
@@ -1251,16 +1269,7 @@ impl Lower<'_, '_> {
 
         // The instance's children are appended to what the component builds.
         if depth < MAX_XML_NESTING_DEPTH {
-            let kids: Vec<&XmlNodeChild> = node
-                .children
-                .as_ref()
-                .iter()
-                .enumerate()
-                .filter(|(i, c)| {
-                    !consumed.contains(i) && !(text_used && matches!(c, XmlNodeChild::Text(_)))
-                })
-                .map(|(_, c)| c)
-                .collect();
+            let kids = children_left(node, &consumed, text_used);
             for c in self.children(&kids, &matcher, depth + 1, in_pre) {
                 e = with(e, "with_child", vec![c]);
             }
@@ -1327,25 +1336,21 @@ impl Lower<'_, '_> {
         (e, text_used, taken.consumed)
     }
 
-    /// The fields of widget `def` the children of `node` fill: see [`Self::widget`].
-    fn child_values(
+    /// The fields of `def` that take instances of other widgets: the items of a list field, the
+    /// value of a struct field. A `<slot name="field">` holds them when two fields take the same
+    /// kind of instance; otherwise they are direct children.
+    #[allow(clippy::too_many_arguments)]
+    fn instance_fields(
         &self,
         reg: &Registry<'_>,
         def: &ComponentDef,
-        node: &XmlNode,
+        children: &[XmlNodeChild],
         matcher: &CssMatcher,
         depth: usize,
         in_pre: bool,
-    ) -> ChildValues {
-        let mut out = ChildValues::default();
-        if depth >= MAX_XML_NESTING_DEPTH {
-            return out;
-        }
-        let children = node.children.as_ref();
+        out: &mut ChildValues,
+    ) {
         let fields = def.data_model.fields.as_ref();
-        // Instances of other widgets: the items of a list field, the value of a struct field.
-        // A `<slot name="field">` holds them when two fields take the same kind of instance;
-        // otherwise they are direct children.
         for (field_index, f) in fields.iter().enumerate() {
             let (class, many) = match &f.field_type {
                 ComponentFieldType::VecType(item) => match item.as_ref() {
@@ -1413,6 +1418,26 @@ impl Lower<'_, '_> {
             };
             out.exprs.insert(f.name.as_str().to_string(), expr);
         }
+    }
+
+    /// The fields of widget `def` the children of `node` fill: see [`Self::widget`].
+    fn child_values(
+        &self,
+        reg: &Registry<'_>,
+        def: &ComponentDef,
+        node: &XmlNode,
+        matcher: &CssMatcher,
+        depth: usize,
+        in_pre: bool,
+    ) -> ChildValues {
+        let mut out = ChildValues::default();
+        if depth >= MAX_XML_NESTING_DEPTH {
+            return out;
+        }
+        let children = node.children.as_ref();
+        let fields = def.data_model.fields.as_ref();
+        // Instances of other widgets: the items of a list field, the value of a struct field.
+        self.instance_fields(reg, def, children, matcher, depth, in_pre, &mut out);
         // The `Dom` fields (slots).
         let slots: Vec<&ComponentDataField> = fields
             .iter()
