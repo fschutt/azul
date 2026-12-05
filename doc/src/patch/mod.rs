@@ -2000,6 +2000,7 @@ mod tests {
                 package: None,
                 examples: vec![],
                 notes: vec![],
+                apps: Default::default(),
                 api: IndexMap::from([(
                     "test_module".to_string(),
                     ModuleData {
@@ -2150,6 +2151,7 @@ mod tests {
                 package: None,
                 examples: vec![],
                 notes: vec![],
+                apps: Default::default(),
                 api: IndexMap::from([(
                     "test_module".to_string(),
                     ModuleData {

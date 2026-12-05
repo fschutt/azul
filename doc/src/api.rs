@@ -258,8 +258,44 @@ pub struct VersionData {
     /// Release notes as GitHub Markdown (used both on the website and on the GitHub release page)
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The text of the app pages on the website, by the `package` of `scripts/demo_apps.toml`.
+    /// It sits between `notes` and `api` in the file, in the order the apps are listed.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub apps: IndexMap<String, AppCopy>,
     // Using IndexMap to preserve module order as read from JSON
     pub api: IndexMap<String, ModuleData>,
+}
+
+/// The text of one app on the website: the card of the front page, the description, the docs and
+/// the changelog. Each text is the lines of one Markdown document, one string per line. A blank
+/// line is the empty string. Unknown fields are refused, so a misspelled key fails the tests
+/// instead of vanishing.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppCopy {
+    /// One or two sentences for the card of the front page. An app without a card has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card: Vec<String>,
+    /// The page of the app: a short introduction and a bulleted list of what the app does today.
+    pub description: Vec<String>,
+    /// The docs page: getting started, files and formats, shortcuts, where the data lives.
+    pub docs: Vec<String>,
+    /// The releases page, newest first.
+    pub changelog: Vec<ChangelogEntry>,
+}
+
+/// One release in the changelog of an app.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChangelogEntry {
+    /// The version, for example `0.2.0`.
+    pub version: String,
+    /// The day of the release as `YYYY-MM-DD`. Without it the page shows the date of the release
+    /// that has this version in `api.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// What changed for a user, as lines of Markdown.
+    pub notes: Vec<String>,
 }
 
 /// Configuration for generating Linux packages (.deb, .rpm) via NFPM

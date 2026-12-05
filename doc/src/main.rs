@@ -607,6 +607,33 @@ fn main() -> anyhow::Result<()> {
                 }
             }
 
+            // Lint 6: the text of the app pages. api.json holds a card, a description,
+            // docs and a changelog for each app of scripts/demo_apps.toml. An app with no
+            // text, text for an app that is not listed, a front page card without its words,
+            // and lines against the wording guide are all errors. See
+            // doc/src/docgen/app_copy.rs. Skipped under `check layout`.
+            if args.get(2).is_none() {
+                let latest = api_data.get_latest_version_str().unwrap_or_default().to_string();
+                let copy = api_data
+                    .get_version(&latest)
+                    .map(|v| v.apps.clone())
+                    .unwrap_or_default();
+                let found = docgen::app_copy::problems(
+                    &copy,
+                    &dllgen::demo_apps::Manifest::embedded(),
+                    &docgen::site_map::SiteMap::embedded(),
+                );
+                if found.is_empty() {
+                    println!("[ok] the text of the app pages is complete and follows the wording guide");
+                } else {
+                    eprintln!("[FAIL] the text of the app pages in api.json ({}):", found.len());
+                    for p in &found {
+                        eprintln!("    {p}");
+                    }
+                    problems += found.len();
+                }
+            }
+
             if problems > 0 {
                 anyhow::bail!("azul-doc check failed: {} problem(s)", problems);
             }

@@ -1,5 +1,6 @@
 mod agentic;
 mod apidocs;
+pub mod app_copy;
 pub mod apps;
 pub mod blog;
 pub mod donate;
