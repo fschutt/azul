@@ -2,6 +2,7 @@ mod agentic;
 mod apidocs;
 pub mod apps;
 pub mod blog;
+pub mod notify;
 pub mod donate;
 pub mod guide;
 pub mod product_page;
@@ -1225,6 +1226,8 @@ pub fn azlin_nav(active: &str) -> String {
     let map = apps::site_map();
     let tabs = site_nav::tabs_html(&map, active);
     let banner = site_nav::banner_html(&map, active);
+    // The popover that the button of the banner opens. The banner brings the script and the styles.
+    let notify_popover = notify::banner_popover(&banner);
     let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
     let orb = azlin_orb();
@@ -1240,6 +1243,7 @@ pub fn azlin_nav(active: &str) -> String {
     </div>
   </nav>
   {banner}
+  {notify_popover}
   <div class="nav-overlay" aria-hidden="true" onclick="document.body.classList.remove('nav-open')"></div>
   {drawer}
   <script src="/site-nav.js" defer></script>"##

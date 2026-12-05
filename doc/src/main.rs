@@ -2323,6 +2323,9 @@ fn main() -> anyhow::Result<()> {
                 templates_dir.join("ui-landing.css"),
                 root_dir.join("ui-landing.css"),
             )?;
+            // The "Get notified" form: its script, its styles and /notify.html,
+            // the page for visitors whose browser runs no script.
+            docgen::notify::write_site_files(&root_dir)?;
             // Shared docs shell stylesheet (api/guide/releases/donate/blog).
             // Debug mode links it externally; production inlines it (see
             // get_docs_head_tags).
