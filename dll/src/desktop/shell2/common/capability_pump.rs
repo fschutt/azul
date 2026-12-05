@@ -184,6 +184,7 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     // Only the answers this window waits for: another window's pass leaves them for it.
     let awaited = usize::try_from(lw.keyring_manager.in_flight).unwrap_or(usize::MAX);
     for result in lw.app_services.keyring.drain_results_up_to(awaited) {
+        crate::plog_info!("[keyring] the window takes an answer ({awaited} in flight)");
         lw.keyring_manager.set_last_result(result);
         changed = true;
     }
