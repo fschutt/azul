@@ -919,3 +919,23 @@ mod autotest_generated {
         assert!(size_of::<CameraFacing>() > 0);
     }
 }
+
+#[cfg(test)]
+mod builders {
+    use super::*;
+
+    #[test]
+    fn a_size_and_a_frame_rate_change_only_their_own_fields() {
+        let base = CameraConfig::new(CameraFacing::Front);
+        let cfg = base.with_size(1280, 720).with_fps(30);
+        assert_eq!((cfg.width, cfg.height, cfg.fps), (1280, 720, 30));
+        assert_eq!(cfg.facing, base.facing);
+        assert_eq!(cfg.output_format, base.output_format);
+    }
+
+    #[test]
+    fn a_config_built_from_the_defaults_leaves_the_size_to_the_backend() {
+        let cfg = CameraConfig::new(CameraFacing::Back);
+        assert_eq!((cfg.width, cfg.height, cfg.fps), (0, 0, 0));
+    }
+}

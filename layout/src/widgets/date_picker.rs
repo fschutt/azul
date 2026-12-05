@@ -600,6 +600,12 @@ pub(crate) fn iso_week_monday(year: u32, week: u32) -> (u32, u32, u32) {
 }
 
 impl DatePickerState {
+    /// The state showing `year`, `month` (`1..=12`) and `day` (`1..=31`) as given.
+    #[must_use]
+    pub const fn new(year: u32, month: u32, day: u32) -> Self {
+        Self { year, month, day }
+    }
+
     /// The ISO 8601 `(week-numbering year, week)` of the selected day - what a
     /// `type=week` picker reports.
     #[must_use]
@@ -6977,3 +6983,7 @@ mod autofocus_tests {
         assert_eq!(autofocused(&popup), 1, "the popup's day asks for the focus");
     }
 }
+
+#[cfg(test)]
+#[path = "date_picker_state_test.rs"]
+mod date_picker_state_test;
