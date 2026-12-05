@@ -340,8 +340,8 @@ extern "C" fn on_start_peek(mut data: RefAny, info: TimerCallbackInfo) -> TimerC
     }
 }
 
-/// Window keys: Ctrl/Cmd+N new mail, Ctrl/Cmd+R reply, Ctrl/Cmd+Shift+R reply all, Ctrl/Cmd+F
-/// forward, F9 Send / Receive, Escape (the system's BACK arrives as one) closes the nearest layer:
+/// Window keys: Ctrl/Cmd+N new mail, Ctrl/Cmd+R reply, Ctrl/Cmd+Shift+R reply all, Ctrl/Cmd+Shift+F
+/// forward (Ctrl/Cmd+F is the shared search bar's), F9 Send / Receive, Escape (the system's BACK arrives as one) closes the nearest layer:
 /// the phone's sheet, the backstage (the open drawer of a phone closes itself); the kit's keys open
 /// File > Options' window - Ctrl/Cmd+, at the Mail page, F1 at the shortcuts (the window handles them itself
 /// once it is open, `ui_options.rs`).
@@ -356,7 +356,7 @@ extern "C" fn on_main_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         VirtualKeyCode::N if primary => Action::NewMail,
         VirtualKeyCode::R if primary && modifiers.shift => Action::ReplyAll,
         VirtualKeyCode::R if primary => Action::Reply,
-        VirtualKeyCode::F if primary => Action::Forward,
+        VirtualKeyCode::F if primary && modifiers.shift => Action::Forward,
         VirtualKeyCode::Comma if primary => Action::Options,
         VirtualKeyCode::F1 => Action::Shortcuts,
         VirtualKeyCode::F9 => Action::SendReceive,
