@@ -6959,6 +6959,9 @@
         ],
         "notes": [
             "This release is still a work in progress, mainly to have a vertical slice whether everything works now.",
+            "**Python API change.** An option is now `None` or the value. A vec or a slice is a `list`, and `U8Vec` is `bytes`. A result returns its value, or raises `<Error>Exception`, which derives from `azul.AzulError`.",
+            "The Python classes for these types are gone: `OptionString`, `RibbonTabVec`, `ResultUrlUrlParseError` and the rest. The Python extension is pre-1.0, so this is a breaking change.",
+            "Before: `Ribbon.create(RibbonTabVec.from_item(tab))` and `FileDialog.open_directory(title, OptionString.None(), data, callback)`. After: `Ribbon.create([tab])` and `FileDialog.open_directory(title, None, data, callback)`.",
             "Check back later for the final release."
         ],
         "apps": {
