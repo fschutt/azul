@@ -630,7 +630,18 @@ def e2e_session(args):
         pkg = args.package
 
         def tree():
-            return srv.op("get_accessibility_tree", timeout=90)
+            # The words of two trees are compared node by node (the DOM index). A tree taken while the app still adds nodes (a status pie that
+            # appears when the battery was read, a line that goes when the key is loaded) shifts every index after it: wait until the count is the
+            # same twice in a row.
+            last, kept = None, None
+            for _ in range(5):
+                kept = srv.op("get_accessibility_tree", timeout=90)
+                count = len(la.a11y_nodes(kept))
+                if count == last:
+                    break
+                last = count
+                dev.settle(1.5)
+            return kept
 
         def wait_server(what):
             took, answer = srv.ready(args.server_timeout)
