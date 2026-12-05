@@ -17,7 +17,7 @@ use crate::{
     account::{Account, Secret, Security},
     auth::{self, AuthMethod, ServerCaps},
     folders::ServerMailbox,
-    sync::{uid_set, MailSource, MessageMeta, Selected, SyncError, UidFlags},
+    sync::{uid_set, IdleEvent, MailSource, MessageMeta, Selected, SyncError, UidFlags},
 };
 
 /// How long connecting may take.
@@ -56,6 +56,16 @@ impl Write for Transport {
     }
 }
 
+impl imap::extensions::idle::SetReadTimeout for Transport {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> imap::error::Result<()> {
+        let tcp = match self {
+            Transport::Tls(stream) => &stream.sock,
+            Transport::Plain(tcp) => &*tcp,
+        };
+        tcp.set_read_timeout(timeout).map_err(imap::Error::Io)
+    }
+}
+
 /// A SASL response (`AUTHENTICATE PLAIN` / `XOAUTH2`) for the `imap` crate. It holds the
 /// secret: no `Debug`, and its bytes are overwritten when it is dropped.
 struct Sasl(Vec<u8>);
@@ -82,6 +92,8 @@ struct Features {
     move_: bool,
     /// RFC 4315: `UID EXPUNGE`, which expunges the named UIDs only.
     uidplus: bool,
+    /// RFC 2177: `IDLE`.
+    idle: bool,
 }
 
 /// A signed-in IMAP session.
@@ -167,6 +179,7 @@ impl ImapSource {
         let features = Features {
             move_: capabilities.has_str("MOVE"),
             uidplus: capabilities.has_str("UIDPLUS"),
+            idle: capabilities.has_str("IDLE"),
         };
         self.features = Some(features);
         Ok(features)
@@ -451,6 +464,68 @@ impl MailSource for ImapSource {
             self.session.expunge().map_err(protocol("EXPUNGE"))?;
         }
         Ok(())
+    }
+
+    fn search_text(&mut self, words: &[&str]) -> Result<Option<Vec<u32>>, SyncError> {
+        if words.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let terms: Vec<String> = words.iter().map(|word| format!("TEXT {}", quoted(word))).collect();
+        let found = self
+            .session
+            .uid_search(format!("CHARSET UTF-8 {}", terms.join(" ")))
+            .map_err(protocol("UID SEARCH"))?;
+        Ok(Some(found.into_iter().collect()))
+    }
+
+    fn create_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.session.create(server_name).map_err(protocol("CREATE"))
+    }
+
+    fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), SyncError> {
+        self.session.rename(from, to).map_err(protocol("RENAME"))
+    }
+
+    fn delete_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.session.delete(server_name).map_err(protocol("DELETE"))
+    }
+
+    fn copy_messages(&mut self, uids: &[u32], to_server_name: &str) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        self.session
+            .uid_copy(uid_set(uids), quoted(to_server_name))
+            .map_err(protocol("UID COPY"))
+    }
+
+    fn search_since(&mut self, since: &str) -> Result<Option<Vec<u32>>, SyncError> {
+        let found = self
+            .session
+            .uid_search(format!("SINCE {since}"))
+            .map_err(protocol("UID SEARCH"))?;
+        Ok(Some(found.into_iter().collect()))
+    }
+
+    fn idle_wait(&mut self, slice: Duration) -> Result<IdleEvent, SyncError> {
+        if !self.features()?.idle {
+            return Ok(IdleEvent::Unsupported);
+        }
+        use imap::types::UnsolicitedResponse as Said;
+        // The wait ends at a new message, an expunge or a flag; anything else the server says in
+        // between (a recent count, a status) keeps it waiting. No keep-alive: the caller looks at its
+        // own stop signal between two slices.
+        let outcome = self
+            .session
+            .idle()
+            .timeout(slice)
+            .keepalive(false)
+            .wait_while(|response| !matches!(response, Said::Exists(_) | Said::Expunge(_) | Said::Fetch { .. }))
+            .map_err(protocol("IDLE"))?;
+        Ok(match outcome {
+            imap::extensions::idle::WaitOutcome::MailboxChanged => IdleEvent::Changed,
+            imap::extensions::idle::WaitOutcome::TimedOut => IdleEvent::Quiet,
+        })
     }
 
     fn append(
