@@ -274,3 +274,16 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
         failures.join("\n---\n")
     );
 }
+
+#[test]
+fn dump_the_ir_for_a_look() {
+    let Some(dir) = std::env::var_os("AZ_WIDGET_IR_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let catalog = catalog();
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+        let module = catalog.module(w, false).expect("lowers");
+        std::fs::write(dir.join(format!("{}.txt", w.class)), format!("{module:#?}")).expect("write");
+    }
+}
