@@ -60,8 +60,16 @@ fn a_workbook_and_a_deck_report_their_parts() {
         ("xl/comments1.xml", b"<c/>"),
         ("xl/media/image1.png", b"x"),
     ]);
-    let r = xlsx(&open(&sheet, &STANDARD).unwrap(), &[]);
+    let r = xlsx(&sheet, &open(&sheet, &STANDARD).unwrap(), &[]);
     assert_eq!((r.count(Feature::Charts), r.count(Feature::PivotTables), r.count(Feature::CellNotes), r.count(Feature::Drawings)), (2, 1, 1, 1));
+    let sheet = zip_of(&[
+        ("xl/workbook.xml", b"<workbook/>"),
+        ("xl/worksheets/sheet1.xml", b"<worksheet><autoFilter ref=\"A1:C9\"/><dataValidations count=\"2\"><dataValidation type=\"list\"/><dataValidation type=\"whole\"/></dataValidations></worksheet>"),
+        ("xl/worksheets/sheet2.xml", b"<worksheet/>"),
+        ("xl/tables/table1.xml", b"<table/>"),
+    ]);
+    let r = xlsx(&sheet, &open(&sheet, &STANDARD).unwrap(), &[]);
+    assert_eq!((r.count(Feature::Tables), r.count(Feature::DataValidation), r.count(Feature::Filters)), (1, 2, 1));
     let deck = zip_of(&[
         ("ppt/presentation.xml", b"<p/>"),
         ("ppt/slides/slide1.xml", b"<p:sld><p:transition><p:cover/></p:transition><p:timing/></p:sld>"),

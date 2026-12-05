@@ -378,6 +378,18 @@ kit-office-lost-external-links = { $count ->
     [one] 1 link to another workbook
    *[other] { $count } links to other workbooks
  }
+kit-office-lost-tables = { $count ->
+    [one] 1 table
+   *[other] { $count } tables
+ }
+kit-office-lost-data-validation = { $count ->
+    [one] 1 data validation rule
+   *[other] { $count } data validation rules
+ }
+kit-office-lost-filters = { $count ->
+    [one] 1 filter
+   *[other] { $count } filters
+ }
 kit-office-lost-animations = { $count ->
     [one] animations on 1 slide
    *[other] animations on { $count } slides

@@ -1107,8 +1107,18 @@ enum Job {
     Write { drive: Arc<dyn Drive>, key: String, bytes: Vec<u8> },
 }
 
-/// A workbook a job loaded: its id, its bytes, its sidecar, whether it was imported, and what its file has that the app does not keep.
-type LoadedBook = (String, Vec<u8>, Sidecar, bool, Option<azoffice::report::Report>);
+/// A workbook a job loaded.
+struct LoadedBook {
+    id: String,
+    bytes: Vec<u8>,
+    sidecar: Sidecar,
+    /// Read from a file outside the data tree.
+    imported: bool,
+    /// What the file has that the app does not keep (`None` for a workbook of the data tree).
+    lost: Option<azoffice::report::Report>,
+    /// The person opened the file in place, but a save would drop what `lost` names, so the file is not written back.
+    left_alone: bool,
+}
 
 /// What a job answers (its failure as words the UI thread says: a worker has no language).
 enum JobDone {
@@ -1135,7 +1145,9 @@ fn run_job(job: Job) -> JobDone {
         Job::Load { drive, id } => JobDone::Loaded(
             storage::load(&*drive, &id)
                 .map_err(|e| failed("azsheets-open-failed", &e))
-                .and_then(|(bytes, sidecar)| checked_xlsx(&bytes).map(|_| (id.clone(), bytes, sidecar, false, None))),
+                .and_then(|(bytes, sidecar)| {
+                    checked_xlsx(&bytes).map(|_| LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false })
+                }),
         ),
         Job::Import { path, in_place } => JobDone::Loaded(
             std::fs::read(&path)
@@ -1152,9 +1164,11 @@ fn run_job(job: Job) -> JobDone {
                         .file_stem()
                         .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
                     let mut sidecar = Sidecar::titled(&title);
-                    // a desktop's file is saved back to where it came from; a phone's is the system's working copy
-                    sidecar.origin = in_place.then(|| path.display().to_string());
-                    Ok((storage::new_id(), bytes, sidecar, true, Some(lost)))
+                    // a desktop's file is saved back to where it came from, unless that would drop something of the file;
+                    // a phone's is the system's working copy
+                    let left_alone = in_place && !lost.is_empty();
+                    sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
+                    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone })
                 }),
         ),
         Job::ImportCsv { path } => JobDone::LoadedCsv(
@@ -1211,7 +1225,7 @@ fn checked_xlsx(bytes: &[u8]) -> Result<azoffice::report::Report, Text> {
         .and_then(|p| p.expect(azoffice::package::Kind::Xlsx))
         .and_then(|p| azoffice::xlsx::check_sheets(bytes).map(|()| p))
         .map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
-    Ok(azoffice::report::xlsx(&package, &[]))
+    Ok(azoffice::report::xlsx(bytes, &package, &[]))
 }
 
 extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
@@ -1253,11 +1267,14 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
         }
-        JobDone::Loaded(Ok((id, bytes, sidecar, imported, lost))) => {
+        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone })) => {
             open_bytes(&mut info, &handle, s, id, bytes, sidecar, imported);
             // "Opened X." and, when the file has more than the app keeps, what it is
             if let Some(sentence) = lost.as_ref().and_then(azul_appkit::office::lost) {
                 s.message = format!("{} {sentence}", s.message);
+            }
+            if left_alone {
+                s.message = format!("{} {}", s.message, t("azsheets-origin-left-alone"));
             }
         }
     }

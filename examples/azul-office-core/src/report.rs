@@ -50,6 +50,12 @@ pub enum Feature {
     Slicers,
     /// Links to other workbooks.
     ExternalLinks,
+    /// Excel tables (a named range with its own look and filter buttons).
+    Tables,
+    /// Rules that limit what a cell may hold (drop-down lists, number ranges).
+    DataValidation,
+    /// Filter buttons on a sheet.
+    Filters,
     // PowerPoint
     /// Animations of objects on a slide.
     Animations,
@@ -63,7 +69,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature, in the order of the enum.
-    pub const ALL: [Feature; 22] = [
+    pub const ALL: [Feature; 25] = [
         Self::Notes,
         Self::Comments,
         Self::TrackedChanges,
@@ -82,6 +88,9 @@ impl Feature {
         Self::Drawings,
         Self::Slicers,
         Self::ExternalLinks,
+        Self::Tables,
+        Self::DataValidation,
+        Self::Filters,
         Self::Animations,
         Self::Transitions,
         Self::Media,
@@ -110,6 +119,9 @@ impl Feature {
             Self::Drawings => "kit-office-lost-drawings",
             Self::Slicers => "kit-office-lost-slicers",
             Self::ExternalLinks => "kit-office-lost-external-links",
+            Self::Tables => "kit-office-lost-tables",
+            Self::DataValidation => "kit-office-lost-data-validation",
+            Self::Filters => "kit-office-lost-filters",
             Self::Animations => "kit-office-lost-animations",
             Self::Transitions => "kit-office-lost-transitions",
             Self::Media => "kit-office-lost-media",
@@ -186,8 +198,18 @@ pub fn docx(bytes: &[u8], package: &Package, kept: &[Feature]) -> Report {
 
 /// What an Excel file at `bytes` has that AzSheets does not keep, except what the app keeps (`kept`).
 #[must_use]
-pub fn xlsx(package: &Package, kept: &[Feature]) -> Report {
+pub fn xlsx(bytes: &[u8], package: &Package, kept: &[Feature]) -> Report {
     let mut r = Report::default();
+    // the engine writes neither of these back: they are in the sheets, one part per sheet
+    let (mut rules, mut filters) = (0, 0);
+    for entry in package.entries.iter().filter(|e| e.name.starts_with("xl/worksheets/sheet") && e.name.ends_with(".xml")) {
+        let sheet = main_part(bytes, &entry.name);
+        rules += count_marker(&sheet, b"<dataValidation ");
+        filters += count_marker(&sheet, b"<autoFilter");
+    }
+    r.add(Feature::Tables, package.count("xl/tables/table", ".xml"), kept);
+    r.add(Feature::DataValidation, rules, kept);
+    r.add(Feature::Filters, filters, kept);
     r.add(Feature::Charts, package.count("xl/charts/chart", ".xml") + package.count("xl/charts/chartEx", ".xml"), kept);
     r.add(Feature::PivotTables, package.count("xl/pivotTables/pivotTable", ".xml"), kept);
     r.add(Feature::CellNotes, package.count("xl/comments", ".xml") + package.count("xl/threadedComments/", ".xml"), kept);

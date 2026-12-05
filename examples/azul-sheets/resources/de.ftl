@@ -133,6 +133,7 @@ azsheets-no-workbooks = Noch keine Arbeitsmappen im Datenordner.
 azsheets-save-pane = Speichert „{ $title }“ als { $file }.
 azsheets-save-origin = Die Datei, aus der sie geöffnet wurde, { $path }, wird ebenfalls geschrieben.
 azsheets-write-origin-failed = Die Arbeitsmappe ist gespeichert, aber die Datei { $path } ließ sich nicht schreiben: { $why }
+azsheets-origin-left-alone = Die Datei bleibt, wie sie ist, weil Speichern hier das verlieren würde. „Excel-Datei speichern...“ legt eine neue Datei an.
 azsheets-save = Speichern
 azsheets-save-as-pane = Speichere eine Excel-Datei, wohin du willst, oder behalte eine zweite Kopie der Arbeitsmappe im Datenordner.
 azsheets-save-copy = Im Datenordner duplizieren

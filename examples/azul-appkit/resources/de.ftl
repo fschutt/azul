@@ -369,6 +369,18 @@ kit-office-lost-external-links = { $count ->
     [one] 1 Verknüpfung zu einer anderen Arbeitsmappe
    *[other] { $count } Verknüpfungen zu anderen Arbeitsmappen
  }
+kit-office-lost-tables = { $count ->
+    [one] 1 Tabelle
+   *[other] { $count } Tabellen
+ }
+kit-office-lost-data-validation = { $count ->
+    [one] 1 Gültigkeitsregel
+   *[other] { $count } Gültigkeitsregeln
+ }
+kit-office-lost-filters = { $count ->
+    [one] 1 Filter
+   *[other] { $count } Filter
+ }
 kit-office-lost-animations = { $count ->
     [one] Animationen auf 1 Folie
    *[other] Animationen auf { $count } Folien
