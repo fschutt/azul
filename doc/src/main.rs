@@ -2367,6 +2367,11 @@ fn main() -> anyhow::Result<()> {
             ) {
                 docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
+            // The pictures of the apps. CI takes them from the real apps and unpacks them
+            // into doc/target/site-screens. They are copied to /apps/<slug>/. A local build
+            // has none and the pages leave the strip out. CI sets AZ_REQUIRE_SITE_SCREENS,
+            // and then a missing or unfit folder fails the build.
+            docgen::site_screens::publish(&project_root, &root_dir)?;
             // The old address /ws forwards to its new home.
             for redirect in &site_map.redirects {
                 docgen::write_page_clean_url(
@@ -2406,6 +2411,16 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
+
+            // A page may name only a picture that is in the site, and a picture needs a page.
+            let shots = docgen::site_screens::verify_tree(&root_dir);
+            if !shots.is_empty() {
+                anyhow::bail!(
+                    "the app screenshots and the pages disagree:\n  {}",
+                    shots.join("\n  ")
+                );
+            }
+            println!("  [OK] the pages show the app screenshots of the site");
 
             // No page may send its reader to production: links and images are
             // root-relative, and the full address stays in the places that need it.
