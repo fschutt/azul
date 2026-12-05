@@ -2289,6 +2289,12 @@ fn main() -> anyhow::Result<()> {
             // copy them verbatim into the deploy root.
             let templates_dir = project_root.join("doc").join("templates");
             fs::copy(templates_dir.join("flora.css"), root_dir.join("flora.css"))?;
+            // The behavior of the navigation (flyovers, drawer, beta banner). Every
+            // page loads it from the root, see docgen::azlin_nav.
+            fs::copy(
+                templates_dir.join("site-nav.js"),
+                root_dir.join("site-nav.js"),
+            )?;
             // Brand logo for the marketing nav (same asset the /ui docs use).
             fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
             // Browsers ask for /favicon.ico whenever a page carries no icon
@@ -2330,16 +2336,17 @@ fn main() -> anyhow::Result<()> {
             )?;
             // The nav strip is generated, not copied: three templates each
             // holding their own hand-written copy is how /os kept an old
-            // label after the others were renamed. One list lives in
-            // docgen::azlin_root_nav and every page fills its <!-- NAV -->
-            // marker from it.
+            // label after the others were renamed. The pages of the site are
+            // listed in doc/site_map.toml and every page fills its
+            // <!-- NAV --> marker through docgen::azlin_nav. /os belongs to
+            // no product, so it lights no tab.
             for (template, out, active) in [
                 ("azlin-ws.html", "ws.html", "workspace"),
-                ("azlin-os.html", "os.html", "operating system"),
+                ("azlin-os.html", "os.html", ""),
                 ("azlin-index.template.html", "index.html", "workspace"),
             ] {
                 let page = fs::read_to_string(templates_dir.join(template))?
-                    .replace("<!-- NAV -->", &docgen::azlin_root_nav(active))
+                    .replace("<!-- NAV -->", &docgen::azlin_nav(active))
                     .replace("<!-- FOOTER -->", &docgen::azlin_footer());
                 fs::write(root_dir.join(out), page)?;
             }
