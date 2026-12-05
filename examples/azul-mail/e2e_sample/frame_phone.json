@@ -186,7 +186,7 @@
       },
       {
         "op": "click",
-        "text": "Seed invoice 2026-114"
+        "text": "Offer for Q4"
       },
       {
         "op": "wait_frame"
@@ -295,7 +295,7 @@
       },
       {
         "op": "click",
-        "text": "Seed invoice 2026-114"
+        "text": "Offer for Q4"
       },
       {
         "op": "wait_frame"
