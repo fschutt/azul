@@ -703,6 +703,45 @@ fn the_server_searches_header_and_text_and_a_folder_with_older_mail_asks_it() {
     source.logout();
 }
 
+/// A draft is filed in the server's Drafts folder, replaced by a later save, and deleted when it is sent.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn a_draft_is_filed_on_the_server_replaced_by_the_next_save_and_gone_when_sent() {
+    let dir = TempDir::new("real-drafts");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t08");
+    sync_all(&mut source, &store);
+    let before = index(&store, "drafts").len();
+    let flags = [String::from("\\Seen"), String::from("\\Draft")];
+    let letter = |n: u32| format!("Message-ID: <draft-{n}@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\nFrom: Ada <ada@example.org>\r\nTo: ben@example.net\r\nSubject: Draft version {n}\r\n\r\nText {n}\r\n").into_bytes();
+    crate::send::file_message(&dir.folder(), "drafts", &letter(1), &flags, now()).unwrap();
+    assert_eq!(imap_actions::upload_local_drafts(&mut source, &store).unwrap(), 1);
+    sync_all(&mut source, &store);
+    assert_eq!(index(&store, "drafts").len(), before + 1);
+    let first = entry(&store, "drafts", "Draft version 1");
+    assert!(first.uid < crate::send::LOCAL_UID_FLOOR && has(&first.flags, "\\Draft"), "the server's copy, flagged: {first:?}");
+    // The next save: a new draft here, the old one noted for deletion; the next Send/Receive does both.
+    crate::send::file_message(&dir.folder(), "drafts", &letter(2), &flags, now()).unwrap();
+    imap_actions::note_server_delete(&store, first.uid).unwrap();
+    assert_eq!(imap_actions::apply_draft_deletes(&mut source, &store).unwrap(), 1);
+    assert_eq!(imap_actions::upload_local_drafts(&mut source, &store).unwrap(), 1);
+    sync_all(&mut source, &store);
+    let now_drafts = index(&store, "drafts");
+    assert_eq!(now_drafts.len(), before + 1, "one draft, not two: {:?}", now_drafts.iter().map(|e| &e.subject).collect::<Vec<_>>());
+    assert!(now_drafts.iter().any(|e| e.subject == "Draft version 2"));
+    assert!(!now_drafts.iter().any(|e| e.subject == "Draft version 1"));
+    // Sent: the draft is not a draft any more.
+    let second = entry(&store, "drafts", "Draft version 2");
+    imap_actions::note_server_delete(&store, second.uid).unwrap();
+    imap_actions::apply_draft_deletes(&mut source, &store).unwrap();
+    sync_all(&mut source, &store);
+    assert_eq!(index(&store, "drafts").len(), before, "gone from the server's Drafts folder and from here");
+    source.logout();
+}
+
 #[test]
 #[cfg_attr(
     not(feature = "real-server"),

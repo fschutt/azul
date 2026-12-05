@@ -1834,6 +1834,13 @@ fn run_sync(
     };
     // Mail sent from here goes to the server's Sent folder first (unless the provider files its own
     // copy: Gmail, Outlook), so that the sync brings every program's Sent folder back as one.
+    // Drafts saved here go to the server's Drafts folder, and the ones they replaced leave it.
+    if let Err(e) = imap_actions::apply_draft_deletes(&mut source, &store) {
+        eprintln!("[azmail] the replaced drafts could not be deleted on the server: {e}");
+    }
+    if let Err(e) = imap_actions::upload_local_drafts(&mut source, &store) {
+        eprintln!("[azmail] the drafts could not be filed on the server: {e}");
+    }
     if !account::saves_sent_copy(&job.account) {
         if let Err(e) = imap_actions::upload_sent_copies(&mut source, &store) {
             eprintln!("[azmail] the sent copies could not be filed on the server: {e}");

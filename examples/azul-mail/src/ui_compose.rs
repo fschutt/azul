@@ -927,6 +927,16 @@ fn save_changes_question(c: &Compose, app: &RefAny) -> Dom {
         .dom()
 }
 
+/// A draft of an IMAP account that is the server's (its UID is the server's) was replaced or sent: the
+/// server's copy is deleted at the next Send/Receive. Nothing for Local Folders and for an Azlin drive.
+fn note_server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) {
+    if job.azlin.is_none() && job.account_id != crate::account::LOCAL_ID && uid < send::LOCAL_UID_FLOOR {
+        if let Err(e) = crate::imap_actions::note_server_delete(store, uid) {
+            eprintln!("[azmail] the server's copy of the draft could not be noted for deletion: {e}");
+        }
+    }
+}
+
 /// The attached files, each with Remove.
 fn attachments_row(c: &Compose, app: &RefAny) -> Dom {
     let mut row = Dom::create_div().with_css(
@@ -1556,6 +1566,10 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
         let bytes = compose::draft_bytes(&mail, now);
         return match compose::save_draft(&job.store_root, job.draft_uid, &bytes, now) {
             Ok(entry) => {
+                // An IMAP account's draft the server has: its copy goes at the next Send/Receive.
+                if let Some(uid) = job.draft_uid {
+                    note_server_draft(job, &store, uid);
+                }
                 let uploaded = job.azlin.as_ref().map(|context| {
                     let drive = context.open_drive()?;
                     crate::azlin_sync::upload_message(
@@ -1592,6 +1606,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
         // Sent, or in the Outbox (Outlook moves it there): the draft it was is not a draft any
         // more - here, and in an Azlin account's drive.
         let _ = compose::delete_draft(&store, uid);
+        note_server_draft(job, &store, uid);
         if let (Some(context), Some(key)) = (job.azlin.as_ref(), replaced.as_deref()) {
             if let Ok(drive) = context.open_drive() {
                 use azul_storage::Drive;

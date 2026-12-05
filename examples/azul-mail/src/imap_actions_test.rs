@@ -642,3 +642,54 @@ fn a_search_asks_the_server_for_the_mail_below_the_floor_only() {
     assert!(server_search(&mut server, &store, "inbox", "   ").unwrap().is_empty());
     assert!(server_search(&mut server, &store, "nothing", "message").unwrap().is_empty());
 }
+
+/// RED before: a draft saved in an IMAP account stayed on this computer; the server's Drafts folder (and a phone
+/// or a webmail of the same user) never had it.
+#[test]
+fn a_draft_saved_here_is_filed_on_the_server_with_its_flag_and_leaves_the_folder_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[]);
+    let (dir, store) = synced("imap-draft-upload", &mut server);
+    let flags = [String::from("\\Seen"), String::from("\\Draft")];
+    let draft = crate::send::file_message(&dir.folder(), "drafts", &message(9), &flags, SEP_30).unwrap();
+    assert!(draft.uid >= LOCAL_UID_FLOOR);
+    assert_eq!(upload_local_drafts(&mut server, &store).unwrap(), 1);
+    assert_eq!(server.uids("Drafts"), vec![1]);
+    assert!(server.calls.contains(&String::from("append Drafts [\"\\\\Draft\", \"\\\\Seen\"]")), "{:?}", server.calls);
+    assert!(uids_here(&store, "drafts").is_empty());
+    assert_eq!(upload_local_drafts(&mut server, &store).unwrap(), 0, "nothing is filed twice");
+}
+
+#[test]
+fn a_draft_the_server_has_that_was_replaced_is_deleted_there_once_and_the_note_clears() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[1, 2, 3]);
+    let (_dir, store) = synced("imap-draft-delete", &mut server);
+    note_server_delete(&store, 2).unwrap();
+    note_server_delete(&store, 2).unwrap();
+    note_server_delete(&store, 3).unwrap();
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 2, "one note per draft, however often it was made");
+    assert_eq!(server.uids("Drafts"), vec![1]);
+    let calls = server.calls.len();
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 0);
+    assert_eq!(server.calls.len(), calls, "the note is cleared: the server is not asked again");
+}
+
+#[test]
+fn a_renumbered_drafts_folder_or_a_server_without_one_deletes_nothing() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[1, 2]);
+    let (_dir, store) = synced("imap-draft-delete-renumbered", &mut server);
+    note_server_delete(&store, 2).unwrap();
+    server.uidvalidity = 7;
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 0);
+    assert_eq!(server.uids("Drafts"), vec![1, 2], "the UIDs name other messages now: nothing is deleted");
+    // A server with no Drafts folder: the note waits.
+    let mut bare = Server::new().with("INBOX", &[], &[1]);
+    let (_dir2, store2) = synced("imap-draft-delete-bare", &mut bare);
+    note_server_delete(&store2, 5).unwrap();
+    assert_eq!(apply_draft_deletes(&mut bare, &store2).unwrap(), 0);
+    bare = bare.with("Drafts", &["\\Drafts"], &[5]);
+    assert_eq!(apply_draft_deletes(&mut bare, &store2).unwrap(), 1);
+}

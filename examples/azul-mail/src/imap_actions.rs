@@ -318,7 +318,32 @@ pub fn upload_sent_copies(
     source: &mut dyn MailSource,
     store: &MailStore,
 ) -> Result<u64, SyncError> {
-    let local: Vec<store::IndexEntry> = sync::read_index(store, Role::Sent.key().unwrap_or("sent"))?
+    upload_local_copies(source, store, Role::Sent, &["\\Seen"])
+}
+
+/// Files the drafts written here (their UID is from `send::LOCAL_UID_FLOOR` up) in the server's Drafts folder,
+/// with `\Draft`, and takes them out of the folder here: the next sync brings the server's copy, which is the
+/// draft every other program of the user sees too. Returns how many went.
+///
+/// # Errors
+///
+/// As [`upload_sent_copies`].
+pub fn upload_local_drafts(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+) -> Result<u64, SyncError> {
+    upload_local_copies(source, store, Role::Drafts, &["\\Draft", "\\Seen"])
+}
+
+/// The messages of the local folder of `role` that were written here, filed on the server in its folder of that
+/// role with `flags`, and taken out of the folder here.
+fn upload_local_copies(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    role: Role,
+    flags: &[&str],
+) -> Result<u64, SyncError> {
+    let local: Vec<store::IndexEntry> = sync::read_index(store, role.key().unwrap_or("sent"))?
         .into_values()
         .filter(|entry| entry.uid >= LOCAL_UID_FLOOR)
         .collect();
@@ -326,7 +351,7 @@ pub fn upload_sent_copies(
         return Ok(0);
     }
     let boxes = folders::local_mailboxes(&source.list()?);
-    let Some(sent) = boxes.iter().find(|mailbox| mailbox.role == Role::Sent) else {
+    let Some(sent) = boxes.iter().find(|mailbox| mailbox.role == role) else {
         return Ok(0);
     };
     let mut sent_uids = Vec::new();
@@ -337,12 +362,89 @@ pub fn upload_sent_copies(
         let date = chrono::DateTime::parse_from_rfc3339(&entry.date)
             .ok()
             .map(|date| date.timestamp());
-        source.append(&sent.server_name, &bytes, &["\\Seen"], date)?;
+        source.append(&sent.server_name, &bytes, flags, date)?;
         sent_uids.push(entry.uid);
         // The copy is on the server: this one goes at once, so that a stop here never files it twice.
         drop_local(store, &sent.key, &[entry.uid])?;
     }
     Ok(sent_uids.len() as u64)
+}
+
+/// The file in the local Drafts folder that lists the server's drafts to delete at the next Send/Receive.
+const DRAFT_DELETES: &str = "server-deletes.json";
+
+/// The server drafts a saved or sent draft replaced: their UIDs, and the UIDVALIDITY they are the UIDs of.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DraftDeletes {
+    uidvalidity: u32,
+    uids: Vec<u32>,
+}
+
+fn draft_deletes_key() -> String {
+    format!("{}/{DRAFT_DELETES}", store::folder_prefix(Role::Drafts.key().unwrap_or("drafts")))
+}
+
+fn read_draft_deletes(store: &MailStore) -> std::io::Result<DraftDeletes> {
+    match store.get(&draft_deletes_key()) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DraftDeletes::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A draft that is the server's (its UID is the server's) was replaced by a new one or sent: the server's copy
+/// is deleted at the next Send/Receive ([`apply_draft_deletes`]). Written before the draft is let go of here.
+///
+/// # Errors
+///
+/// The list cannot be read or written; nothing is noted then.
+pub fn note_server_delete(store: &MailStore, uid: u32) -> std::io::Result<()> {
+    let mut deletes = read_draft_deletes(store)?;
+    if deletes.uids.is_empty() {
+        deletes.uidvalidity = store
+            .get(&store::state_key(Role::Drafts.key().unwrap_or("drafts")))
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| FolderState::from_json(&text))
+            .map_or(0, |state| state.uidvalidity);
+    }
+    if !deletes.uids.contains(&uid) {
+        deletes.uids.push(uid);
+    }
+    let text = serde_json::to_string(&deletes).map_err(std::io::Error::other)?;
+    store.put(&draft_deletes_key(), text.as_bytes())
+}
+
+/// Deletes on the server the drafts that replaced ones ([`note_server_delete`]) took the place of, and clears
+/// the list. A server that has no Drafts folder, or renumbered it since, deletes nothing (a renumbered folder's
+/// UIDs name other messages; the list is dropped then). Returns how many were deleted.
+///
+/// # Errors
+///
+/// The list cannot be read or cleared, or the server refused: the list stays for the next Send/Receive.
+pub fn apply_draft_deletes(source: &mut dyn MailSource, store: &MailStore) -> Result<u64, SyncError> {
+    let storage = |e: std::io::Error| SyncError::Storage(e.to_string());
+    let deletes = read_draft_deletes(store).map_err(storage)?;
+    if deletes.uids.is_empty() {
+        return Ok(0);
+    }
+    let boxes = folders::local_mailboxes(&source.list()?);
+    let Some(drafts) = boxes.iter().find(|mailbox| mailbox.role == Role::Drafts) else {
+        return Ok(0);
+    };
+    let selected = source.select_rw(&drafts.server_name)?;
+    let cleared = DraftDeletes::default();
+    let clear = |store: &MailStore| {
+        let text = serde_json::to_string(&cleared).map_err(std::io::Error::other)?;
+        store.put(&draft_deletes_key(), text.as_bytes())
+    };
+    if deletes.uidvalidity != 0 && deletes.uidvalidity != selected.uidvalidity {
+        clear(store).map_err(storage)?;
+        return Ok(0);
+    }
+    source.delete_messages(&deletes.uids)?;
+    clear(store).map_err(storage)?;
+    Ok(deletes.uids.len() as u64)
 }
 
 /// Takes the mail written here out of `folder` when the server has the same message (its
