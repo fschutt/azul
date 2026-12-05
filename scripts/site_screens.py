@@ -48,6 +48,8 @@ except ImportError:  # pragma: no cover  (a runner's Python 3.10; the backport h
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCENES = ROOT / "scripts" / "site_screens.toml"
 DEMO_APPS = ROOT / "scripts" / "demo_apps.toml"
+# The runner's list of ops: the steps of a scene are held to it, so that a typo fails here and not after a run.
+E2E_SOURCE = ROOT / "layout" / "src" / "e2e" / "full.rs"
 
 SCHEMA = 1
 PLATFORMS = ("mobile", "desktop")
@@ -212,6 +214,9 @@ def check_data(m):
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
         elif "linux" not in entry.get("platforms", []):
             errors.append("%s is not built for linux, where the pictures are taken" % app["package"])
+    schema = op_schema()
+    if schema is not None:
+        errors += lint_steps(m, schema)
     return errors
 
 
@@ -240,6 +245,83 @@ def parse_only(m, text):
     if errors:
         raise DataError("\n".join(errors))
     return wanted
+
+
+def op_schema(path=E2E_SOURCE):
+    """What the runner takes as a step: {op: {field: optional}} for the ops that have named fields, and the set of
+    every word the source quotes (the assertions are dispatched by name there). `None` without the source."""
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    lines = text.split("\n")
+    start = next((i for i, l in enumerate(lines) if l.startswith("pub enum DebugEvent")), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start, len(lines)) if lines[i] == "}"), len(lines))
+    body = lines[start + 1:end]
+    snake = lambda name: re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+    ops, i = {}, 0
+    while i < len(body):
+        m = re.match(r"^    ([A-Z][A-Za-z0-9]*)\s*(\{|\(|,)", body[i])
+        if not m:
+            i += 1
+            continue
+        name, kind = m.group(1), m.group(2)
+        if kind == "{":
+            fields, optional, j = {}, False, i + 1
+            while j < len(body) and not re.match(r"^    \}", body[j]):
+                if re.match(r"^        #\[serde", body[j]) and "default" in body[j]:
+                    optional = True
+                f = re.match(r"^        (?:pub )?([a-z_][a-z0-9_]*)\s*:\s*(.+?),?\s*$", body[j])
+                if f:
+                    fields[f.group(1)] = optional or f.group(2).startswith("Option<")
+                    optional = False
+                j += 1
+            ops[snake(name)] = fields
+            i = j + 1
+        else:
+            ops[snake(name)] = {} if kind == "," else None
+            i += 1
+    quoted = set(re.findall(r'"([a-z][a-z0-9_]*)"', text))
+    return ops, quoted
+
+
+def lint_step(step, schema):
+    """The problems of one step: an op the runner does not know, a field it does not take, a field it needs."""
+    ops, quoted = schema
+    op = step.get("op")
+    if op not in ops and op not in quoted:
+        return ["the op %r is not one of the runner's" % op]
+    fields = ops.get(op)
+    if fields is None:
+        return []
+    problems = []
+    for key in sorted(set(step) - {"op"} - set(fields)):
+        problems.append("the op %s takes no field %r (it takes %s)" % (op, key, ", ".join(sorted(fields)) or "none"))
+    for key, optional in fields.items():
+        if not optional and key not in step:
+            problems.append("the op %s needs the field %r" % (op, key))
+    if op == "click" and not (step.get("selector") or step.get("text") or "node_id" in step or ("x" in step and "y" in step)):
+        problems.append("the op click needs a selector, a text, a node_id or x and y")
+    return problems
+
+
+def lint_steps(m, schema):
+    """The problems of every step and prelude of the data, with the scene they are in."""
+    errors = []
+    for app in m["app"]:
+        for key in ("prelude_mobile", "prelude_desktop"):
+            for n, step in enumerate(app.get(key, []), 1):
+                errors += ["%s: step %d of %s: %s" % (app["slug"], n, key, p) for p in lint_step(step, schema)]
+        for scene in app["scene"]:
+            for n, step in enumerate(scene.get("steps", []), 1):
+                errors += ["%s %s: step %d: %s" % (app["slug"], scene["id"], n, p) for p in lint_step(step, schema)]
+            # the steps the script adds itself: the scenario of the scene without the steps of the data
+            bare_app = {k: v for k, v in app.items() if not k.startswith("prelude_")}
+            for step in scenario(m, bare_app, dict(scene, steps=[]))[0]["steps"]:
+                errors += ["%s %s: a step of the script: %s" % (app["slug"], scene["id"], p) for p in lint_step(step, schema)]
+    return errors
 
 
 def scenes_of(m, only=None):

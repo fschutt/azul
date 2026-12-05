@@ -197,6 +197,93 @@ class Data(unittest.TestCase):
         self.assertEqual(ss.check_data(m), ["AzNothing is not in scripts/demo_apps.toml"])
 
 
+RUNNER = textwrap.dedent("""\
+    pub enum DebugEvent {
+        /// A click
+        Click {
+            #[serde(default)]
+            x: Option<f32>,
+            #[serde(default)]
+            y: Option<f32>,
+            #[serde(default)]
+            selector: Option<String>,
+            #[serde(default)]
+            text: Option<String>,
+        },
+        KeyDown {
+            key: String,
+            #[serde(default)]
+            modifiers: Option<Modifiers>,
+        },
+        WaitFrame,
+        TakeScreenshot,
+        SetDisplayPreset {
+            preset: String,
+        },
+        Resize {
+            width: f32,
+            height: f32,
+        },
+        DpiChanged {
+            dpi: u32,
+        },
+        SetMode {
+            mode: String,
+        },
+        SetTheme {
+            theme: String,
+        },
+        WaitSettled {
+            #[serde(default)]
+            timeout_ms: Option<u64>,
+        },
+    }
+    fn assertions(op: &str) { match op { "assert_exists" => (), _ => () } }
+""")
+
+
+class Lint(unittest.TestCase):
+    def schema(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "full.rs"
+            path.write_text(RUNNER, encoding="utf-8")
+            return ss.op_schema(path)
+
+    def test_the_ops_and_their_fields_are_read_from_the_runner(self):
+        ops, quoted = self.schema()
+        self.assertEqual(ops["click"], {"x": True, "y": True, "selector": True, "text": True})
+        self.assertEqual(ops["key_down"], {"key": False, "modifiers": True})
+        self.assertEqual(ops["wait_frame"], {})
+        self.assertIn("assert_exists", quoted)
+
+    def test_a_good_step_has_no_problem(self):
+        schema = self.schema()
+        for step in ({"op": "click", "selector": "#a"}, {"op": "click", "x": 1.0, "y": 2.0}, {"op": "key_down", "key": "n"},
+                     {"op": "wait_frame"}, {"op": "assert_exists", "selector": "#a"}):
+            self.assertEqual(ss.lint_step(step, schema), [], step)
+
+    def test_a_typo_in_an_op_or_a_field_is_named(self):
+        schema = self.schema()
+        self.assertEqual(ss.lint_step({"op": "clik", "selector": "#a"}, schema), ["the op 'clik' is not one of the runner's"])
+        self.assertIn("takes no field 'selecter'", ss.lint_step({"op": "click", "selecter": "#a"}, schema)[0])
+        self.assertIn("the op key_down needs the field 'key'", ss.lint_step({"op": "key_down"}, schema))
+
+    def test_a_click_needs_a_target(self):
+        self.assertEqual(ss.lint_step({"op": "click"}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
+        self.assertEqual(ss.lint_step({"op": "click", "x": 1.0}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
+
+    def test_the_steps_of_a_scene_are_linted_with_their_place(self):
+        m = small(broken('{ op = "click", text = "INSERT" }', '{ op = "clik", text = "INSERT" }'))
+        errors = ss.lint_steps(m, self.schema())
+        self.assertEqual(errors, ["docs desktop-2: step 1: the op 'clik' is not one of the runner's"])
+
+    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
+    def test_the_scenes_of_the_repository_and_the_script_use_ops_the_runner_has(self):
+        schema = ss.op_schema()
+        self.assertIsNotNone(schema)
+        self.assertEqual(ss.lint_steps(ss.load(), schema), [])
+
+
 class Scenarios(unittest.TestCase):
     def test_a_scenario_sets_the_window_up_and_ends_with_one_picture(self):
         m = small()
