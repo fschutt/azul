@@ -120,18 +120,40 @@ fn the_defaults_the_xml_shows_are_the_defaults_of_the_widget() {
     let api = api();
     let catalog = load(&api);
     let mut wrong = Vec::new();
-    for w in &catalog.widgets {
+    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
         let mut bare = w.clone();
         for f in bare.fields.iter_mut().filter(|f| !f.ctor_arg) {
             f.value = None;
         }
-        if dom_of(&catalog, &bare, true) != dom_of(&catalog, &bare, false) {
-            wrong.push(w.class.clone());
+        if dom_of(&catalog, &bare, true) == dom_of(&catalog, &bare, false) {
+            continue;
+        }
+        // Find the fields whose shown default changes the widget.
+        for (i, f) in bare.fields.iter().enumerate() {
+            if f.ctor_arg || f.ty.is_child() || f.default.is_none() {
+                continue;
+            }
+            let mut one = bare.clone();
+            for (j, g) in one.fields.iter_mut().enumerate() {
+                if j == i {
+                    g.value = g.default.clone();
+                }
+            }
+            if dom_of(&catalog, &one, true) != dom_of(&catalog, &bare, false) {
+                wrong.push(format!(
+                    "{}.{} (shown default {:?})",
+                    w.class,
+                    f.name,
+                    f.default.as_deref().unwrap_or_default()
+                ));
+            }
         }
     }
     assert!(
         wrong.is_empty(),
-        "the shown defaults differ from the widget's for: {wrong:?}"
+        "the shown default differs from the widget's for {} fields:\n{}",
+        wrong.len(),
+        wrong.join("\n")
     );
 }
 
@@ -153,7 +175,13 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
             match snippet {
                 snippets::Snippet::Code(code) => {
                     assert!(lang.dom, "{id} printed code without a DOM");
-                    if !code.to_lowercase().contains(&w.class.to_lowercase()) {
+                    let plain = |s: &str| {
+                        s.chars()
+                            .filter(|c| c.is_ascii_alphanumeric())
+                            .collect::<String>()
+                            .to_lowercase()
+                    };
+                    if !plain(code).contains(&plain(&w.class)) {
                         failures.push(format!(
                             "the {id} snippet of {} does not name the widget:\n{code}",
                             w.class

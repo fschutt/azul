@@ -354,6 +354,9 @@ pub struct Field {
     pub children: Vec<XmlNodeChild>,
     /// The default of the widget, `None` for a constructor argument or when it could not be read.
     pub default: Option<String>,
+    /// `true` when the widget holds no value at all by default (an `Option` that is `None`):
+    /// setting the empty value is not the same as leaving the field out.
+    pub unset: bool,
     /// The first sentence of the API docs of the field.
     pub note: String,
 }
@@ -699,6 +702,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
                 value: None,
                 children: Vec::new(),
                 default: None,
+                unset: false,
                 note: ctor
                     .arg_docs
                     .as_ref()
@@ -728,6 +732,7 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
                     value: None,
                     children: Vec::new(),
                     default: None,
+                    unset: false,
                     note: doc_of(f),
                 });
             }
@@ -857,6 +862,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             value,
             children,
             default: None,
+            unset: false,
             note,
         });
     }
@@ -909,6 +915,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             value: use_.value.clone(),
             children: use_.children.clone(),
             default: use_.default.clone(),
+            unset: false,
             note,
         });
     }
@@ -972,7 +979,17 @@ impl Widget {
     /// Fills the defaults of the fields from the widget the sample builds: the instance is
     /// lowered to the IR and everything but the last call, `dom`, is evaluated.
     fn read_defaults(&mut self, map: &ComponentMap) -> Result<(), String> {
-        let nodes = self.nodes(false)?;
+        // The widget after its constructor: the instance with only the constructor arguments
+        // (and the children), none of the sample customizations.
+        let mut bare = self.clone();
+        for f in bare
+            .fields
+            .iter_mut()
+            .filter(|f| !f.ctor_arg && !f.ty.is_child())
+        {
+            f.value = None;
+        }
+        let nodes = bare.nodes(false)?;
         let components = Components {
             map,
             template: &|_: &ComponentDef| None,
@@ -1002,7 +1019,11 @@ impl Widget {
             .filter(|f| !f.ctor_arg && !f.ty.is_child())
         {
             if f.default.is_none() {
-                f.default = debug_field(&debug, &f.name).and_then(|raw| decode_debug(&f.ty, &raw));
+                match debug_field(&debug, &f.name).and_then(|raw| decode_debug(&f.ty, &raw)) {
+                    Some(Some(text)) => f.default = Some(text),
+                    Some(None) => f.unset = true,
+                    None => {}
+                }
             }
         }
         Ok(())
@@ -1151,6 +1172,7 @@ impl Widget {
                 match &f.default {
                     Some(d) if d.is_empty() => "default empty".to_string(),
                     Some(d) => format!("default {d}"),
+                    None if f.unset => "default unset".to_string(),
                     None => "no default read".to_string(),
                 }
             };
@@ -1319,20 +1341,19 @@ fn debug_field(debug: &str, name: &str) -> Option<String> {
     best.map(|(_, v)| v)
 }
 
-/// The text of a `Debug` value of a field of type `ty`.
-fn decode_debug(ty: &FieldType, raw: &str) -> Option<String> {
+/// The default a `Debug` value of a field of type `ty` stands for: `Some(Some(text))`, `Some(None)`
+/// for an `Option` that is `None`, `None` when the text is not a value of the type.
+fn decode_debug(ty: &FieldType, raw: &str) -> Option<Option<String>> {
     let raw = raw.trim();
+    if raw == "None" {
+        return Some(None);
+    }
     let inner = raw
         .strip_prefix("Some(")
         .and_then(|r| r.strip_suffix(')'))
         .unwrap_or(raw);
-    match ty {
-        FieldType::Text => {
-            if raw == "None" {
-                return Some(String::new());
-            }
-            unquote(inner)
-        }
+    let text = match ty {
+        FieldType::Text => unquote(inner),
         FieldType::Bool => matches!(inner, "true" | "false").then(|| inner.to_string()),
         FieldType::Int(_) => inner.parse::<i128>().ok().map(|n| n.to_string()),
         FieldType::Float(_) => inner.parse::<f64>().ok().map(|n| n.to_string()),
@@ -1347,7 +1368,8 @@ fn decode_debug(ty: &FieldType, raw: &str) -> Option<String> {
         | FieldType::DomList
         | FieldType::Items { .. }
         | FieldType::Struct { .. } => None,
-    }
+    };
+    text.map(Some)
 }
 
 /// The text of a Rust `Debug` string literal.

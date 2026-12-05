@@ -41,58 +41,91 @@ struct Check {
     tool: &'static str,
     probe: &'static str,
     args: &'static [&'static str],
+    /// A generated file of `target/codegen` the check needs (`{codegen}` in `args` is that
+    /// directory); without it the language is skipped.
+    needs: Option<&'static str>,
+}
+
+const fn check(
+    lang: &'static str,
+    extension: &'static str,
+    tool: &'static str,
+    probe: &'static str,
+    args: &'static [&'static str],
+    needs: Option<&'static str>,
+) -> Check {
+    Check {
+        lang,
+        extension,
+        tool,
+        probe,
+        args,
+        needs,
+    }
 }
 
 const CHECKS: &[Check] = &[
-    Check {
-        lang: "rust",
-        extension: "rs",
-        tool: "rustfmt",
-        probe: "--version",
-        args: &["--edition", "2021", "--emit", "stdout", "{file}"],
-    },
-    Check {
-        lang: "python",
-        extension: "py",
-        tool: "python3",
-        probe: "--version",
-        args: &["-m", "py_compile", "{file}"],
-    },
-    Check {
-        lang: "node",
-        extension: "js",
-        tool: "node",
-        probe: "--version",
-        args: &["--check", "{file}"],
-    },
-    Check {
-        lang: "ruby",
-        extension: "rb",
-        tool: "ruby",
-        probe: "--version",
-        args: &["-c", "{file}"],
-    },
-    Check {
-        lang: "php",
-        extension: "php",
-        tool: "php",
-        probe: "--version",
-        args: &["-l", "{file}"],
-    },
-    Check {
-        lang: "lua",
-        extension: "lua",
-        tool: "luac",
-        probe: "-v",
-        args: &["-p", "{file}"],
-    },
-    Check {
-        lang: "go",
-        extension: "go",
-        tool: "gofmt",
-        probe: "-h",
-        args: &["-e", "{file}"],
-    },
+    check(
+        "rust",
+        "rs",
+        "rustfmt",
+        "--version",
+        &["--edition", "2021", "--emit", "stdout", "{file}"],
+        None,
+    ),
+    check(
+        "python",
+        "py",
+        "python3",
+        "--version",
+        &["-m", "py_compile", "{file}"],
+        None,
+    ),
+    check(
+        "node",
+        "js",
+        "node",
+        "--version",
+        &["--check", "{file}"],
+        None,
+    ),
+    check("ruby", "rb", "ruby", "--version", &["-c", "{file}"], None),
+    check("php", "php", "php", "--version", &["-l", "{file}"], None),
+    check("lua", "lua", "luac", "-v", &["-p", "{file}"], None),
+    check("go", "go", "gofmt", "-h", &["-e", "{file}"], None),
+    check(
+        "c",
+        "h",
+        "gcc",
+        "--version",
+        &[
+            "-x",
+            "c",
+            "-fsyntax-only",
+            "-Wno-unused-function",
+            "-I",
+            "{codegen}",
+            "{file}",
+        ],
+        Some("azul.h"),
+    ),
+    check(
+        "cpp",
+        "hpp",
+        "g++",
+        "--version",
+        &[
+            "-x",
+            "c++",
+            "-std=c++17",
+            "-fsyntax-only",
+            "-Wno-unused-function",
+            "-I",
+            "{codegen}",
+            "{file}",
+        ],
+        Some("azul17.hpp"),
+    ),
 ];
 
 fn file_of(dir: &Path, lang: &str, class: &str, extension: &str) -> PathBuf {
@@ -140,7 +173,10 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
             let args: Vec<String> = check
                 .args
                 .iter()
-                .map(|a| a.replace("{file}", &file.to_string_lossy()))
+                .map(|a| {
+                    a.replace("{file}", &file.to_string_lossy())
+                        .replace("{codegen}", &codegen.to_string_lossy())
+                })
                 .collect();
             let out = Command::new(check.tool).args(&args).output().expect("runs");
             checked += 1;
