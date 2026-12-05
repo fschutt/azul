@@ -125,21 +125,22 @@ fn the_defaults_the_xml_shows_are_the_defaults_of_the_widget() {
         for f in bare.fields.iter_mut().filter(|f| !f.ctor_arg) {
             f.value = None;
         }
-        if dom_of(&catalog, &bare, true) == dom_of(&catalog, &bare, false) {
-            continue;
-        }
-        // Find the fields whose shown default changes the widget.
+        let nothing = dom_of(&catalog, &bare, false);
+        // One field at a time: the instance with only this field set to its shown default.
         for (i, f) in bare.fields.iter().enumerate() {
             if f.ctor_arg || f.ty.is_child() || f.default.is_none() {
                 continue;
             }
             let mut one = bare.clone();
             for (j, g) in one.fields.iter_mut().enumerate() {
-                if j == i {
-                    g.value = g.default.clone();
+                if g.ctor_arg || g.ty.is_child() {
+                    continue;
+                }
+                if j != i {
+                    g.default = None;
                 }
             }
-            if dom_of(&catalog, &one, true) != dom_of(&catalog, &bare, false) {
+            if dom_of(&catalog, &one, true) != nothing {
                 wrong.push(format!(
                     "{}.{} (shown default {:?})",
                     w.class,

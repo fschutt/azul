@@ -225,17 +225,22 @@ impl Renderer {
             let _scope = ThemeScope::enter(AzString::from(look.theme()));
             eval::eval_dom(module)?
         };
-        let mut css = format!(
+        let page_css = format!(
             "margin: 0; padding: {MARGIN}px; background: system:window-background; \
              overflow: hidden;"
         );
+        // The stage is the containing block of a widget that positions itself (a terminal,
+        // a map fills it), so such a widget covers the stage and not the whole picture.
+        let mut stage_css = String::from("position: relative;");
         if stage.0 > 0 {
-            css.push_str(&format!(" width: {}px;", stage.0));
+            stage_css.push_str(&format!(" width: {}px;", stage.0));
         }
         if stage.1 > 0 {
-            css.push_str(&format!(" height: {}px;", stage.1));
+            stage_css.push_str(&format!(" height: {}px;", stage.1));
         }
-        let page = Dom::create_body().with_css(&css).with_child(widget);
+        let page = Dom::create_body()
+            .with_css(&page_css)
+            .with_child(Dom::create_div().with_css(&stage_css).with_child(widget));
 
         let mut lw = LayoutWindow::from_font_context(&self.fonts)
             .map_err(|e| format!("LayoutWindow: {e:?}"))?;

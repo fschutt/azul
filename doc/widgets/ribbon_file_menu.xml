@@ -8,4 +8,5 @@
   </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="command"/>
+  <blank reason="It opens in a window of its own under the File tab, so it draws nothing in the page."/>
 </widget>
