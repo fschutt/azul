@@ -475,7 +475,10 @@ fn a_sent_copy_is_filed_in_the_servers_sent_folder_and_comes_back_as_the_servers
 
 /// IDLE: the wait ends at once when another program files a message, and not before.
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn idle_tells_of_a_new_message_and_of_nothing_when_nothing_comes() {
     let mut watcher = connect("t08");
     watcher.select("INBOX").unwrap();
@@ -502,7 +505,10 @@ fn idle_tells_of_a_new_message_and_of_nothing_when_nothing_comes() {
 /// The watch loop and the refresh it asks for: a message another program files is told, and the
 /// refresh brings it into the folder here.
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn the_watch_tells_of_new_mail_and_a_refresh_brings_it() {
     let dir = TempDir::new("real-watch");
     let store = MailStore::new(dir.folder());
@@ -550,7 +556,10 @@ fn the_watch_tells_of_new_mail_and_a_refresh_brings_it() {
 /// Folders on the server: made (a name that needs modified UTF-7, inside a folder that is not there yet),
 /// copied into, renamed, emptied into the Trash and deleted.
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn folders_are_made_copied_into_renamed_emptied_and_deleted_on_the_server() {
     let dir = TempDir::new("real-folders");
     let store = MailStore::new(dir.folder());
@@ -611,7 +620,10 @@ fn folders_are_made_copied_into_renamed_emptied_and_deleted_on_the_server() {
 
 /// The first Send/Receive of a folder downloads recent mail only; "Load older mail" brings the rest.
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn the_first_sync_downloads_the_newest_and_load_older_brings_the_rest() {
     let dir = TempDir::new("real-window");
     let store = MailStore::new(dir.folder());
@@ -659,7 +671,10 @@ fn the_first_sync_downloads_the_newest_and_load_older_brings_the_rest() {
 
 /// The server's own search over header and text, with a word that needs UTF-8.
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn the_server_searches_header_and_text_and_a_folder_with_older_mail_asks_it() {
     let mut source = connect("t12");
     source.select("INBOX").unwrap();
