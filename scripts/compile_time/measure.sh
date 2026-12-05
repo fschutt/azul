@@ -19,6 +19,7 @@
 #   CT_TOOLCHAIN       rustup toolchain, default 1.91.0 (what CI pins); "nightly" is installed on demand
 #   CT_CONFIG          cargo --config values, one per line
 #   CT_RUSTFLAGS       RUSTFLAGS
+#   CT_RUSTUP_COMPONENTS  rustup components added to the toolchain, e.g. rustc-codegen-cranelift-preview
 #   CT_ENV             VAR=value lines exported after the CT_CI_ENV reset
 #   CT_CI_ENV=1        undo the remote workflow's CARGO_INCREMENTAL=0 and DEBUG=0, so a dev build is as rust.yml has it
 #   CT_TIME_PASSES=1   add -Ztime-passes to every rustc call (the compiler gets RUSTC_BOOTSTRAP for that call)
@@ -57,6 +58,7 @@ case "$tc" in
   1.91.0) ;;
   *) rustup toolchain install "$tc" --profile minimal >/dev/null 2>&1 || rustup toolchain install "$tc" --profile minimal ;;
 esac
+for c in ${CT_RUSTUP_COMPONENTS:-}; do rustup component add "$c" --toolchain "$tc"; done
 cargo="cargo +$tc"
 { $cargo -V; rustc +"$tc" -vV; } >> "$out/machine.txt"
 
