@@ -394,16 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn pages_are_due_at_once_where_they_are_shown_and_after_a_rest_where_the_text_flows() {
-        assert!(!is_due(false, false, 99), "pages that are current are never due");
-        assert!(!is_due(true, false, 0));
-        assert!(!is_due(false, true, 0), "typing in the flow does not lay the pages out");
-        assert!(!is_due(false, true, QUIET_TICKS - 1));
-        assert!(is_due(false, true, QUIET_TICKS), "a rest of the text makes them due");
-        assert!(is_due(true, true, 0), "the page layout on screen follows the text at once");
-    }
-
-    #[test]
     fn known_pages_fit_a_shorter_document_and_name_the_page_of_a_block() {
         let pages = Pages {
             generation: 3,
@@ -444,3 +434,7 @@ mod tests {
         assert_eq!(starts.len(), 2, "a page break starts a page: {starts:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "paginate_test.rs"]
+mod paginate_test;
