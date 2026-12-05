@@ -321,44 +321,6 @@ body.docs {
     margin-top: 4px;
 }
 
-/* ---- Card grid (download/link tiles where a list is too sparse) ---- */
-.docs-card-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 20px;
-    margin: 0 0 24px;
-}
-.docs-card {
-    display: block;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r);
-    padding: 20px 22px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), var(--fl-shadow-1);
-    text-decoration: none;
-    color: var(--color-text);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-a.docs-card:visited { color: var(--color-text); }
-a.docs-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--fl-bd3);
-    box-shadow: var(--fl-shadow-2);
-}
-.docs-card h4 {
-    font-family: var(--font-caps);
-    font-size: 18px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.08em;
-    margin: 0 0 6px;
-}
-.docs-card p {
-    font-size: 14px;
-    line-height: 1.6;
-    color: var(--color-text-light);
-    margin: 0;
-}
 
 
 /* ---- Inline search mount on docs pages ---- */

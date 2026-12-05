@@ -2366,12 +2366,16 @@ fn main() -> anyhow::Result<()> {
             // doc/site_map.toml and every page fills its <!-- NAV --> marker
             // through docgen::azlin_nav.
             let site_map = docgen::site_map::SiteMap::embedded();
+            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
             let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
                 .replace(
                     "<!-- APP_CARDS -->",
                     &docgen::apps::front_cards_html(
                         &docgen::apps::site_map(),
                         &project_root.join("doc").join("target").join("site-screens"),
+                        &latest,
+                        // The text of a card is the copy of the app in api.json. It is not loaded yet.
+                        &|_package: &str| String::new(),
                     ),
                 )
                 .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
@@ -2386,7 +2390,6 @@ fn main() -> anyhow::Result<()> {
             // docs page for each app. The screenshots come from the screenshot
             // job (doc/target/site-screens), and the pages leave the strip out
             // when it has not run.
-            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
             for (path, html) in docgen::apps::pages(
                 &latest,
                 &project_root,
@@ -2399,6 +2402,10 @@ fn main() -> anyhow::Result<()> {
             // has none and the pages leave the strip out. CI sets AZ_REQUIRE_SITE_SCREENS,
             // and then a missing or unfit folder fails the build.
             docgen::site_screens::publish(&project_root, &root_dir)?;
+            // The placeholders of the pictures of the apps, until the screenshot job has run.
+            for (path, svg) in docgen::apps::placeholder_files() {
+                fs::write(root_dir.join(path), svg)?;
+            }
             // The old address /ws forwards to its new home.
             for redirect in &site_map.redirects {
                 docgen::write_page_clean_url(
