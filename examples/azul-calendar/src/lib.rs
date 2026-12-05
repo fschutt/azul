@@ -1336,7 +1336,7 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
     // A phone starts no program: the system opens the room's link, and AzMeet (which the manifest names the owner of
     // azlin://meet links) opens the room.
     if ui_frame::phone_now(s) {
-        let opened = azul::url::Url::parse(&meet.link).into_result().is_ok_and(|url| url.open());
+        let opened = azul::url::Url::parse(meet.link.as_str()).into_result().is_ok_and(|url| url.open());
         if opened {
             eprintln!("[azcalendar] the system opens {}", meet.link);
             s.notice = azul_appkit::l10n::t_args(
