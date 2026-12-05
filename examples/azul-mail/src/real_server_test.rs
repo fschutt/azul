@@ -251,6 +251,20 @@ fn a_plain_connection_signs_in_and_a_wrong_password_is_a_sign_in_error() {
     assert!(matches!(refused, Err(SyncError::Auth(_))), "a wrong password: {:?}", refused.err());
 }
 
+/// RED before: an account on port 143 could not connect (TLS from the first byte is port 993's).
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn starttls_encrypts_a_connection_that_starts_in_the_clear() {
+    let mut starttls = account("t03", false);
+    starttls.security = Security::StartTls;
+    let mut source = try_connect(&starttls, &var("AZMAIL_REAL_PASSWORD"), true).expect("STARTTLS sign-in");
+    assert!(source.list().expect("the folders over STARTTLS").len() >= 5);
+    source.logout();
+    // Without the certificate in the trusted set the upgrade fails, and the password is not sent.
+    let refused = try_connect(&starttls, &var("AZMAIL_REAL_PASSWORD"), false);
+    assert!(matches!(refused, Err(SyncError::Connect(_))), "{:?}", refused.err());
+}
+
 #[test]
 #[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
 fn a_certificate_nobody_trusts_and_a_closed_port_are_connect_errors() {

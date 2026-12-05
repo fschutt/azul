@@ -1,0 +1,30 @@
+Message-ID: <showcase-minutes@example.org>
+Date: Sun, 22 Nov 2026 12:00:00 +0100
+From: Allotment Committee <committee@allotments.example.net>
+To: Ada Lovelace <ada@example.org>
+Subject: Minutes of the November meeting
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============6778678703768672496=="
+
+--===============6778678703768672496==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Dear members,
+
+the minutes of the November meeting are attached. The water rota for the new =
+year
+needs two more names.
+
+The committee
+
+--===============6778678703768672496==
+Content-Type: application/=?utf-8?q?vnd=2Eopenxmlformats-officedocument=2Ewo?=
+ =?utf-8?q?rdprocessingml=2Edocument?=
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="minutes-november.docx"
+MIME-Version: 1.0
+
+UEsDBCBleGFtcGxlLCBub3QgYSByZWFsIGRvY3VtZW50
+
+--===============6778678703768672496==--

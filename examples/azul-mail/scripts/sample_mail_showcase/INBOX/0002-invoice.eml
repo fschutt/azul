@@ -1,0 +1,30 @@
+Message-ID: <showcase-invoice@example.org>
+Date: Mon, 30 Nov 2026 14:05:00 +0100
+From: Okonkwo Garden Supply <orders@okonkwo-garden.example.net>
+To: Ada Lovelace <ada@example.org>
+Subject: Invoice 2026-114: cold frame and bulbs
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============5847537624250696423=="
+
+--===============5847537624250696423==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Dear Ada,
+
+the invoice for the cold frame and forty tulip bulbs is attached. Delivery is=
+ on Tuesday
+between eight and noon.
+
+Kind regards,
+Okonkwo Garden Supply
+
+--===============5847537624250696423==
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="invoice-2026-114.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjQKJSBhbiBleGFtcGxlLCBub3QgYSByZWFsIGRvY3VtZW50CiUlRU9GCg==
+
+--===============5847537624250696423==--

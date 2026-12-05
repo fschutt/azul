@@ -1750,8 +1750,21 @@ fn run_sync(
         }
         delivered && !stop
     };
+    // Mail sent from here goes to the server's Sent folder first (unless the provider files its own
+    // copy: Gmail, Outlook), so that the sync brings every program's Sent folder back as one.
+    if !account::saves_sent_copy(&job.account) {
+        if let Err(e) = imap_actions::upload_sent_copies(&mut source, &store) {
+            eprintln!("[azmail] the sent copies could not be filed on the server: {e}");
+        }
+    }
     let result = sync::sync_account(&mut source, &store, &options, &mut on_progress);
     source.logout();
+    // The copy of a sent mail that the server has now as well is taken out of the folder here.
+    if result.is_ok() {
+        if let Err(e) = imap_actions::drop_twins(&store, "sent") {
+            eprintln!("[azmail] the sent copies here could not be tidied: {e}");
+        }
+    }
     result
 }
 

@@ -111,15 +111,25 @@ impl ImapSource {
         let transport = match account.security {
             Security::Tls => Transport::Tls(Box::new(tls_stream(host, tcp, roots, extra_ca)?)),
             Security::Plain => Transport::Plain(tcp),
+            Security::StartTls => {
+                Transport::Tls(Box::new(starttls_stream(tcp, host, roots, extra_ca)?))
+            }
         };
         let mut client = imap::Client::new(transport);
-        // With TLS, the handshake happens here, on the first read.
-        client
-            .read_greeting()
-            .map_err(|e| SyncError::Connect(format!("{host}:{}: {e}", account.imap.port)))?;
-        let capabilities = client
-            .capabilities()
-            .map_err(|e| SyncError::Protocol(format!("CAPABILITY: {e}")))?;
+        // With TLS, the handshake happens here, on the first read. STARTTLS has read the greeting.
+        if account.security != Security::StartTls {
+            client
+                .read_greeting()
+                .map_err(|e| SyncError::Connect(format!("{host}:{}: {e}", account.imap.port)))?;
+        }
+        let capabilities = client.capabilities().map_err(|e| {
+            if account.security == Security::StartTls {
+                // The handshake of the upgraded connection happens on this first read.
+                SyncError::Connect(format!("TLS to {host}: {e}"))
+            } else {
+                SyncError::Protocol(format!("CAPABILITY: {e}"))
+            }
+        })?;
         let caps = ServerCaps {
             auth_plain: capabilities.has_str("AUTH=PLAIN"),
             auth_xoauth2: capabilities.has_str("AUTH=XOAUTH2"),
@@ -166,6 +176,79 @@ impl ImapSource {
     pub fn logout(mut self) {
         let _ = self.session.logout();
     }
+}
+
+/// One line the server sent on `tcp` (its end, `\r\n`, included). One byte at a time: the answers
+/// before `STARTTLS` are a few lines, and nothing of the encrypted conversation may be read ahead.
+fn plain_line(tcp: &mut TcpStream) -> std::io::Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !line.ends_with(b"\n") {
+        if line.len() > 8192 {
+            return Err(std::io::Error::other("the server's line is longer than 8 KiB"));
+        }
+        if tcp.read(&mut byte)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        line.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+/// Sends the tagged command `tag command` on `tcp` and returns the untagged lines the server
+/// answered and its tagged answer (`OK`, `NO` or `BAD` with its text).
+fn plain_command(
+    tcp: &mut TcpStream,
+    tag: &str,
+    command: &str,
+) -> std::io::Result<(Vec<String>, String)> {
+    tcp.write_all(format!("{tag} {command}\r\n").as_bytes())?;
+    tcp.flush()?;
+    let mut untagged = Vec::new();
+    loop {
+        let line = plain_line(tcp)?;
+        match line.strip_prefix(&format!("{tag} ")) {
+            Some(done) => return Ok((untagged, done.trim_end().to_string())),
+            None => untagged.push(line),
+        }
+    }
+}
+
+/// The TLS stream of a connection that starts in the clear and is encrypted by `STARTTLS` (RFC
+/// 2595): the greeting and the capabilities are read here, `STARTTLS` is asked for, and the
+/// handshake follows. A server that does not offer it is no connection - the password never goes
+/// over the open wire. The server says nothing new on the encrypted connection: the next word is
+/// the client's.
+fn starttls_stream(
+    mut tcp: TcpStream,
+    host: &str,
+    roots: Option<&[String]>,
+    extra_ca: Option<&Path>,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, SyncError> {
+    let connect = |e: std::io::Error| SyncError::Connect(format!("{host}: {e}"));
+    let greeting = plain_line(&mut tcp).map_err(connect)?;
+    if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
+        return Err(SyncError::Connect(format!(
+            "{host}: not an IMAP server (it greeted with {:?})",
+            greeting.trim_end()
+        )));
+    }
+    let (untagged, answer) = plain_command(&mut tcp, "az1", "CAPABILITY").map_err(connect)?;
+    let offered = untagged.iter().any(|line| {
+        line.to_ascii_uppercase()
+            .split_whitespace()
+            .any(|word| word == "STARTTLS")
+    });
+    if !answer.starts_with("OK") || !offered {
+        return Err(SyncError::Connect(format!(
+            "{host} does not offer STARTTLS: AzMail signs in only over an encrypted connection"
+        )));
+    }
+    let (_, answer) = plain_command(&mut tcp, "az2", "STARTTLS").map_err(connect)?;
+    if !answer.starts_with("OK") {
+        return Err(SyncError::Connect(format!("{host}: STARTTLS refused: {answer}")));
+    }
+    tls_stream(host, tcp, roots, extra_ca)
 }
 
 /// A TCP connection to `host:port`, trying each address in turn.

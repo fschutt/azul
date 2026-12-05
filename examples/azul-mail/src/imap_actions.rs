@@ -167,6 +167,75 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
     sentences
 }
 
+/// Files the mail written here that belongs in the server's Sent folder (a sent mail's copy: its UID
+/// is from `send::LOCAL_UID_FLOOR` up) on the server, and takes it out of the folder here: the
+/// next sync fetches the server's copy. A copy the server could not take stays for the next
+/// Send/Receive. Returns how many went. Nothing happens on a server that has no Sent folder.
+///
+/// # Errors
+///
+/// The folder here cannot be read or written; an error of the server ends the upload with what it
+/// did so far.
+pub fn upload_sent_copies(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+) -> Result<u64, SyncError> {
+    let local: Vec<store::IndexEntry> = sync::read_index(store, Role::Sent.key().unwrap_or("sent"))?
+        .into_values()
+        .filter(|entry| entry.uid >= LOCAL_UID_FLOOR)
+        .collect();
+    if local.is_empty() {
+        return Ok(0);
+    }
+    let boxes = folders::local_mailboxes(&source.list()?);
+    let Some(sent) = boxes.iter().find(|mailbox| mailbox.role == Role::Sent) else {
+        return Ok(0);
+    };
+    let mut sent_uids = Vec::new();
+    for entry in &local {
+        let bytes = store
+            .get(&entry.path)
+            .map_err(|e| SyncError::Storage(e.to_string()))?;
+        let date = chrono::DateTime::parse_from_rfc3339(&entry.date)
+            .ok()
+            .map(|date| date.timestamp());
+        source.append(&sent.server_name, &bytes, &["\\Seen"], date)?;
+        sent_uids.push(entry.uid);
+        // The copy is on the server: this one goes at once, so that a stop here never files it twice.
+        drop_local(store, &sent.key, &[entry.uid])?;
+    }
+    Ok(sent_uids.len() as u64)
+}
+
+/// Takes the mail written here out of `folder` when the server has the same message (its
+/// Message-ID) in it: a provider that files the copy of a sent mail itself (Gmail, Outlook), or a
+/// copy this computer filed on the server whose local twin could not be removed. Returns how many
+/// went.
+///
+/// # Errors
+///
+/// The folder here cannot be read or written.
+pub fn drop_twins(store: &MailStore, folder: &str) -> Result<u64, SyncError> {
+    let index = sync::read_index(store, folder)?;
+    let on_server: BTreeSet<&str> = index
+        .values()
+        .filter(|entry| entry.uid < LOCAL_UID_FLOOR && !entry.message_id.is_empty())
+        .map(|entry| entry.message_id.as_str())
+        .collect();
+    let twins: Vec<u32> = index
+        .values()
+        .filter(|entry| {
+            entry.uid >= LOCAL_UID_FLOOR && on_server.contains(entry.message_id.as_str())
+        })
+        .map(|entry| entry.uid)
+        .collect();
+    if twins.is_empty() {
+        return Ok(0);
+    }
+    drop_local(store, folder, &twins)?;
+    Ok(twins.len() as u64)
+}
+
 /// The UIDs of `uids` the server has: the others are mail written here.
 fn server_uids(uids: &[u32]) -> Vec<u32> {
     uids.iter()

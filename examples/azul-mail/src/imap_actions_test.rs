@@ -173,6 +173,23 @@ impl MailSource for Server {
         Ok(())
     }
 
+    fn append(
+        &mut self,
+        server_name: &str,
+        bytes: &[u8],
+        flags: &[&str],
+        _internal_date: Option<i64>,
+    ) -> Result<(), SyncError> {
+        self.changeable(format!("append {server_name} {flags:?}"))?;
+        let folder = self
+            .folders
+            .get_mut(server_name)
+            .ok_or_else(|| SyncError::Protocol(format!("no folder {server_name}")))?;
+        folder.messages.insert(folder.next, bytes.to_vec());
+        folder.next += 1;
+        Ok(())
+    }
+
     fn delete_messages(&mut self, uids: &[u32]) -> Result<(), SyncError> {
         self.changeable(format!("delete {} {uids:?}", self.open))?;
         let from = self.open.clone();
@@ -356,4 +373,82 @@ fn an_action_names_a_folder_the_server_does_not_have() {
         matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("no folder Work")),
         "{refused:?}"
     );
+}
+
+/// RED before: a mail sent from an IMAP account stayed a local copy in the Sent folder here; the
+/// server's Sent folder (and so every other program of the user) never saw it.
+#[test]
+fn a_sent_copy_is_filed_on_the_server_and_leaves_the_folder_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-sent-copy", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[String::from("\\Seen")], SEP_30)
+        .unwrap();
+    assert!(copy.uid >= LOCAL_UID_FLOOR);
+    assert_eq!(upload_sent_copies(&mut server, &store).unwrap(), 1);
+    assert_eq!(server.uids("Sent"), vec![1]);
+    assert!(server.calls.contains(&String::from("append Sent [\"\\\\Seen\"]")), "{:?}", server.calls);
+    assert!(uids_here(&store, "sent").is_empty(), "the local copy went at once");
+    // Nothing is filed twice.
+    assert_eq!(upload_sent_copies(&mut server, &store).unwrap(), 0);
+    // The next sync brings the server's copy.
+    let options = SyncOptions {
+        now: SEP_30,
+        ..SyncOptions::default()
+    };
+    sync_account(&mut server, &store, &options, &mut |_| true).unwrap();
+    assert_eq!(uids_here(&store, "sent"), vec![1]);
+}
+
+#[test]
+fn a_server_without_a_sent_folder_keeps_the_copy_here() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (dir, store) = synced("imap-sent-none", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    assert_eq!(upload_sent_copies(&mut server, &store).unwrap(), 0);
+    assert_eq!(uids_here(&store, "sent"), vec![copy.uid]);
+}
+
+#[test]
+fn a_server_that_refuses_the_copy_keeps_it_for_the_next_send_receive() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-sent-refused", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    server.refuse = true;
+    assert!(upload_sent_copies(&mut server, &store).is_err());
+    assert_eq!(uids_here(&store, "sent"), vec![copy.uid]);
+}
+
+/// A provider that files the copy itself (Gmail, Outlook) brings it with the next sync: the
+/// local copy has the same Message-ID and goes.
+#[test]
+fn a_local_copy_the_server_has_as_well_is_taken_out_of_the_folder() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-twins", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    // The provider filed its own copy of the same message.
+    server
+        .folders
+        .get_mut("Sent")
+        .unwrap()
+        .messages
+        .insert(1, message(9));
+    server.folders.get_mut("Sent").unwrap().next = 2;
+    let options = SyncOptions {
+        now: SEP_30,
+        ..SyncOptions::default()
+    };
+    sync_account(&mut server, &store, &options, &mut |_| true).unwrap();
+    assert_eq!(uids_here(&store, "sent"), vec![1, copy.uid], "both are here before the twin goes");
+    assert_eq!(drop_twins(&store, "sent").unwrap(), 1);
+    assert_eq!(uids_here(&store, "sent"), vec![1]);
+    // Mail with another Message-ID stays.
+    let other = crate::send::file_message(&dir.folder(), "sent", &message(10), &[], SEP_30).unwrap();
+    assert_eq!(drop_twins(&store, "sent").unwrap(), 0);
+    assert!(uids_here(&store, "sent").contains(&other.uid));
 }
