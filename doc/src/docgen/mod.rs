@@ -4,6 +4,7 @@ pub mod blog;
 pub mod donate;
 pub mod guide;
 mod search;
+pub mod roadmap;
 pub mod site_map;
 pub mod site_nav;
 use std::{collections::BTreeMap, path::Path};
@@ -1412,13 +1413,14 @@ mod stylesheet_contract {
         ".fl-orb {",
         ".fl-orb-well",
         ".fl-lamp {",
-        // the tabs, the flyover, the drawer and the beta banner
+        // the tabs, the flyover, the drawer, the beta banner and the roadmap
         ".fl-tab.btn {",
         ".fl-fly {",
         ".fl-fly-cols {",
         ".fl-m-head",
         ".fl-beta {",
         ".fl-beta-x {",
+        ".rm-steps {",
         ".docs-footer-nav ul",
         // the colours of the products
         "THE SITE ACCENTS",
@@ -1535,12 +1537,8 @@ mod stylesheet_contract {
                 include_str!("../../templates/azlin-index.template.html"),
             ),
             (
-                "azlin-os.html",
-                include_str!("../../templates/azlin-os.html"),
-            ),
-            (
-                "azlin-ws.html",
-                include_str!("../../templates/azlin-ws.html"),
+                "roadmap.template.html",
+                include_str!("../../templates/roadmap.template.html"),
             ),
             (
                 "report_template.html",

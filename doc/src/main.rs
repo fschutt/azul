@@ -2332,34 +2332,30 @@ fn main() -> anyhow::Result<()> {
                 templates_dir.join("azul-docs.css"),
                 root_dir.join("azul-docs.css"),
             )?;
-            // The nav strip is generated, not copied: three templates each
-            // holding their own hand-written copy is how /os kept an old
-            // label after the others were renamed. The pages of the site are
-            // listed in doc/site_map.toml and every page fills its
-            // <!-- NAV --> marker through docgen::azlin_nav. /os belongs to
-            // no product, so it lights no tab.
-            for (template, out, active) in [
-                ("azlin-ws.html", "ws.html", "workspace"),
-                ("azlin-os.html", "os.html", ""),
-                ("azlin-index.template.html", "index.html", "workspace"),
-            ] {
-                let page = fs::read_to_string(templates_dir.join(template))?
-                    .replace("<!-- NAV -->", &docgen::azlin_nav(active))
-                    .replace("<!-- FOOTER -->", &docgen::azlin_footer());
-                fs::write(root_dir.join(out), page)?;
+            // The nav strip is generated, not copied: hand-written copies in
+            // each template is how /os kept an old label after the others
+            // were renamed. The pages of the site are listed in
+            // doc/site_map.toml and every page fills its <!-- NAV --> marker
+            // through docgen::azlin_nav.
+            let site_map = docgen::site_map::SiteMap::embedded();
+            let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
+                .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
+                .replace("<!-- FOOTER -->", &docgen::azlin_footer());
+            fs::write(root_dir.join("index.html"), page)?;
+            // The roadmap overview and the pages of the products that have no
+            // page of their own yet, written from the text in the site map.
+            for (path, html) in docgen::roadmap::pages(&site_map) {
+                docgen::write_page_clean_url(&root_dir, &path, &html)?;
             }
-            // Clean-URL twins for the root marketing stubs (/ws, /os):
-            // GitHub Pages resolves extensionless URLs natively, the local
-            // python server needs the directory form.
-            for stub in ["ws", "os"] {
-                let stub_dir = root_dir.join(stub);
-                fs::create_dir_all(&stub_dir)?;
-                fs::copy(
-                    root_dir.join(format!("{stub}.html")),
-                    stub_dir.join("index.html"),
+            // The old addresses (/os, /ws) forward to their new homes.
+            for redirect in &site_map.redirects {
+                docgen::write_page_clean_url(
+                    &root_dir,
+                    redirect.from.trim_matches('/'),
+                    &dllgen::deploy::redirect_stub_html(&redirect.to),
                 )?;
             }
-            println!("  [OK] Generated root marketing landing + ws/os stubs + flora.css");
+            println!("  [OK] Generated root marketing landing, roadmap pages, redirects + flora.css");
 
             // Mirror the /ui page tree with root-level redirect stubs so links
             // from before the /ui move (and bare .html URLs) don't 404. Runs
@@ -2373,7 +2369,6 @@ fn main() -> anyhow::Result<()> {
             // index are written from it, and the finished tree is held against
             // it. A public page with no file, or a planned page that already
             // has one, fails the build here instead of shipping a dead link.
-            let site_map = docgen::site_map::SiteMap::embedded();
             fs::write(
                 root_dir.join("sitemap.xml"),
                 site_map.sitemap_xml(&docgen::site_map::ui_pages_in(&output_dir)),

@@ -2672,7 +2672,7 @@ pub fn generate_releases_index(versions: &[String]) -> String {
 /// HTML body for a redirect stub: meta-refresh + JS replace + `rel=canonical`,
 /// preserving any query string / hash. `target` is a site-absolute clean URL
 /// (e.g. `/ui/guide/dom`).
-fn redirect_stub_html(target: &str) -> String {
+pub(crate) fn redirect_stub_html(target: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta \
          charset=\"utf-8\">\n<title>Redirecting\u{2026}</title>\n<link rel=\"canonical\" \
@@ -2692,8 +2692,8 @@ fn redirect_stub_html(target: &str) -> String {
 /// that redirects to the canonical clean URL `/ui/<p>`. A static host (GitHub
 /// Pages) serves `<root>/<p>.html` for BOTH `/<p>` and `/<p>.html`, so a single
 /// stub covers the old-root path in both its clean and `.html` forms. Stubs are
-/// never written over a real root file (the marketing landing's `index.html`,
-/// `ws.html`, `os.html`), and the top-level `index.html` is always skipped so
+/// never written over a real root file (the marketing landing's `index.html`
+/// and the pages of the site map), and the top-level `index.html` is always skipped so
 /// the landing page is preserved. Returns the number of stubs written.
 ///
 /// Non-HTML assets (release binaries, CSS, images) are NOT mirrored — a stray

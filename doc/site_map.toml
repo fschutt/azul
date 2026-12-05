@@ -17,7 +17,6 @@ id = "roadmap"
 title = "Roadmap"
 href = "/roadmap"
 blurb = "The order the products ship in."
-planned = true
 lede = "Azlin is a family of five products. They ship one after the other, in the order below."
 note = "Each product has its own page. The page says what the product is and where it stands."
 news = "We announce a product when it ships. News appears on the blog and in the release notes."
@@ -162,7 +161,6 @@ id = "storage-server"
 title = "Overview"
 href = "/storage-server"
 blurb = "What it is and where it stands."
-planned = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
@@ -196,7 +194,6 @@ id = "storage-sdk"
 title = "Overview"
 href = "/storage-sdk"
 blurb = "What it is and where it stands."
-planned = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
@@ -230,4 +227,13 @@ id = "wasm-ci"
 title = "Overview"
 href = "/wasm-ci"
 blurb = "What it is and where it stands."
-planned = true
+
+# ---------------------------------------------------------------------------------------------
+# Old addresses. Each one stays alive and forwards to its new home.
+[[redirect]]
+from = "/os"
+to = "/storage-server"
+
+[[redirect]]
+from = "/ws"
+to = "/"
