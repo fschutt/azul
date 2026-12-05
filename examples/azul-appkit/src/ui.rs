@@ -492,7 +492,8 @@ pub fn title_row(title: &str) -> Dom {
 /// window, and it names nothing. `None` on a phone, which has no window to move and no controls.
 #[must_use]
 pub fn drag_strip(info: &LayoutCallbackInfo) -> Option<Dom> {
-    if cfg!(any(target_os = "android", target_os = "ios")) {
+    // a window that is a phone's, real or simulated, has nothing to move and no controls (the engine draws none on a simulated one)
+    if cfg!(any(target_os = "android", target_os = "ios")) || (cfg!(target_os = "linux") && crate::shell::is_phone()) {
         return None;
     }
     let height = title_insets(info).height;
@@ -532,7 +533,19 @@ pub struct TitleInsets {
 #[must_use]
 pub fn title_insets(info: &LayoutCallbackInfo) -> TitleInsets {
     info.depends_on_system_style(SystemStyleDependency::Metrics);
-    title_insets_of(info.get_system_style_untracked())
+    title_insets_on(title_insets_of(info.get_system_style_untracked()), crate::shell::is_phone())
+}
+
+/// `insets` as they are on a window of this form: on Linux the engine overlays its own window controls on a desktop's window and draws
+/// none on a phone's (real, or simulated by a display preset), so a phone's strip keeps no room for them at either side. macOS's
+/// traffic lights are the OS's and stay.
+#[must_use]
+pub fn title_insets_on(insets: TitleInsets, phone: bool) -> TitleInsets {
+    if phone && cfg!(target_os = "linux") {
+        TitleInsets { left: 0.0, right: 0.0, ..insets }
+    } else {
+        insets
+    }
 }
 
 /// The [`TitleInsets`] a system `style` gives: the sides as azul's tab strip in the title bar
