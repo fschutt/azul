@@ -13,3 +13,43 @@
 # light, as for every scene. The sample content is fake: no real names, addresses, keys or prices.
 
 schema = 1
+
+[[scene]]
+package = "AzWriter"
+device = "desktop"
+key = "export"
+shows = "The File tab on its Export page: the explanation text and the buttons Export as PDF and Export as Markdown. The trip plan is open behind."
+sample = "The trip plan of the existing scenes."
+alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
+
+[[scene]]
+package = "AzWriter"
+device = "desktop"
+key = "sidebar"
+shows = "The sidebar open with TWO documents in its list of open documents (the trip plan and a second, short one) and the outline of the shown document unfolded below them. The page is the trip plan."
+sample = "The trip plan of the existing scenes, and one more short document (a title and two paragraphs), both open."
+alt = "Two documents in the sidebar, with the outline of the shown document below them."
+
+[[scene]]
+package = "AzSheets"
+device = "desktop"
+key = "rules"
+shows = "The Home tab with the Conditional Formatting panel open beside the budget sheet. One rule is applied, for example Cell value greater than a number, with the light red look, and the cells that match are colored."
+sample = "The budget workbook with a column of ten amounts, three of them above the limit of the rule."
+alt = "The conditional formatting panel beside a budget sheet, with the cells that match a rule colored."
+
+[[scene]]
+package = "AzSheets"
+device = "desktop"
+key = "sidebar"
+shows = "The sidebar open with TWO open workbooks (the budget and a second one) and the lists Sheets and Names unfolded for the shown workbook, with at least two names defined. The sheet tabs are visible under the grid."
+sample = "The budget workbook with three monthly sheets and two defined names (for example Rent and Total), and a second small workbook open."
+alt = "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+
+[[scene]]
+package = "AzShow"
+device = "desktop"
+key = "insert"
+shows = "The Insert tab of the ribbon selected, above a slide that holds a shape, a picture and a table. The table is selected. The slide list is at the left."
+sample = "A deck of three slides; one slide with a rounded rectangle, a picture (any sample picture) and a table of 3 rows and 3 columns."
+alt = "The Insert tab above a slide with a shape, a picture and a table."

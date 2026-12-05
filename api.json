@@ -6981,6 +6981,83 @@
                     "- Status: planned. Save as Word (.docx).",
                     "- Status: planned. Spell checking and comments."
                 ],
+                "sections": [
+                    {
+                        "title": "Text that flows",
+                        "text": [
+                            "The text flows like in a Markdown editor. Headings, lists and tables are part of the text."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "document",
+                                "device": "mobile",
+                                "alt": "A trip plan on a phone: a title, an introduction and a table of the itinerary."
+                            },
+                            {
+                                "scene": "document",
+                                "device": "desktop",
+                                "alt": "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Styles, lists and check lists",
+                        "text": [
+                            "Pick a heading, a list or a check list from the styles. The Home tab holds the fonts, the alignment and the clipboard."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "home",
+                                "device": "desktop",
+                                "alt": "The Home tab of the ribbon with the styles gallery above the trip plan."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A4 pages when you need them",
+                        "text": [
+                            "Switch to the page layout in the View tab. Page breaks and a count of pages are there too."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "pages",
+                                "device": "desktop",
+                                "alt": "The trip plan laid out as a page."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "An outline and several documents",
+                        "text": [
+                            "The sidebar lists the open documents, the outline of the shown one and its styles."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sidebar",
+                                "device": "mobile",
+                                "alt": "The sidebar on a phone, with the open documents, the outline and the styles."
+                            },
+                            {
+                                "scene": "sidebar",
+                                "device": "desktop",
+                                "alt": "Two documents in the sidebar, with the outline of the shown document below them."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Import and export",
+                        "text": [
+                            "Import Markdown and Word files in File, New. Export as PDF or as Markdown. The PDF keeps the A4 layout."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "export",
+                                "device": "desktop",
+                                "alt": "The Export page of the File tab, with the buttons for PDF and Markdown."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7112,6 +7189,83 @@
                     "- Import and export CSV. Export a sheet or a chart as PDF.",
                     "- Status: planned. Charts placed in the sheet. The engine has no charts yet."
                 ],
+                "sections": [
+                    {
+                        "title": "A grid with formulas",
+                        "text": [
+                            "Type a formula and the result shows at once. A list of functions completes what you type."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "workbook",
+                                "device": "mobile",
+                                "alt": "A budget workbook on a phone: a table of numbers with totals."
+                            },
+                            {
+                                "scene": "workbook",
+                                "device": "desktop",
+                                "alt": "A budget workbook with the sheets in the sidebar and the formula band above the grid."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Number formats and styling",
+                        "text": [
+                            "Set number formats, fonts, fills, borders and alignment on the Home tab. Press Ctrl+1 for the Format Cells dialog."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "home",
+                                "device": "desktop",
+                                "alt": "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Charts of a selection",
+                        "text": [
+                            "Select a range and the chart pane previews it. Choose line, area, column, stacked column, scatter, pie or donut. Export the chart as PDF."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "chart",
+                                "device": "desktop",
+                                "alt": "The chart pane beside the workbook, with the chart types and a preview of the selected range."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Sheets and workbooks",
+                        "text": [
+                            "The sidebar lists the open workbooks, their sheets and the names you defined. The sheet tabs sit below the grid."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sidebar",
+                                "device": "mobile",
+                                "alt": "The sidebar on a phone, with the open workbooks, the sheets and the names."
+                            },
+                            {
+                                "scene": "sidebar",
+                                "device": "desktop",
+                                "alt": "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Conditional formatting",
+                        "text": [
+                            "Color cells by a rule: greater than, less than, between, equal, text that contains, duplicates, above or below average."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "rules",
+                                "device": "desktop",
+                                "alt": "The conditional formatting panel beside a budget sheet, with the cells that match a rule colored."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7240,6 +7394,65 @@
                     "- Find and replace across slides, tables and notes.",
                     "- Export a deck as a .show file, as a PDF with one slide per page, and a slide as a PNG.",
                     "- Status: planned. Open and save PowerPoint (.pptx) files."
+                ],
+                "sections": [
+                    {
+                        "title": "Edit slides with thumbnails",
+                        "text": [
+                            "The slide list sits beside the slide. Drag slides to put them in another order, and group them in sections."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "title",
+                                "device": "desktop",
+                                "alt": "A slide deck with the slide list at the left and the title slide in the middle."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Speaker notes",
+                        "text": [
+                            "Write notes under the slide. The presenter view shows them with the next slide and a timer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "notes",
+                                "device": "mobile",
+                                "alt": "The speaker notes on a phone, in a pane under the slide."
+                            },
+                            {
+                                "scene": "notes",
+                                "device": "desktop",
+                                "alt": "The speaker notes beside a slide, with the slide list at the left."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "The slide sorter",
+                        "text": [
+                            "See every slide as a thumbnail, and change the order."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sorter",
+                                "device": "desktop",
+                                "alt": "The slides of the deck as a grid of thumbnails."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Shapes, pictures and tables",
+                        "text": [
+                            "Insert text boxes, shapes, pictures, tables and charts. Move, resize, rotate and group them, with guides that snap."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "insert",
+                                "device": "desktop",
+                                "alt": "The Insert tab above a slide with a shape, a picture and a table."
+                            }
+                        ]
+                    }
                 ],
                 "docs": [
                     "## Getting started",
