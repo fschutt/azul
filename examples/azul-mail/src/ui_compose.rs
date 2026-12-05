@@ -62,7 +62,7 @@ use crate::{
     compose::{self, ComposeFields, ComposeKind, StartFields},
     ids, message, send,
     store::{DriveFolder, MailStore},
-    ui_frame, with_app, MailApp,
+    with_app, MailApp,
 };
 
 #[path = "ui_compose_phone.rs"]

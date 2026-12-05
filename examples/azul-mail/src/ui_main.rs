@@ -318,9 +318,7 @@ extern "C" fn on_start_peek(mut data: RefAny, info: TimerCallbackInfo) -> TimerC
     let tries = info.call_count;
     let mut callback_info = info.callback_info;
     let outcome = with_app(&mut data, |s, app| {
-        if s.form_seen.is_none() {
-            return None;
-        }
+        s.form_seen?;
         let first = crate::nav::first_message(&s.rows).filter(|_| s.phone && s.open.is_none() && s.module == 0);
         if let Some((row, uid)) = first {
             s.selection = azul::widgets::ListSelection::create().apply(row as u64, false, false);
@@ -1817,7 +1815,7 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
         .with_mark(if s.phone { SummaryListMark::None } else { SummaryListMark::Flag })
         .with_group_slots(crate::nav::group_slots(&s.rows))
         .with_fixed_heights(true)
-        // a phone's search is the footer's field, its order a command of the View tab
+        // a phone searches in its Home band (`ui_phone_home`); its order is a command of the View tab
         .with_header(!s.phone)
         .with_search(s.search.as_str())
         .with_search_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
