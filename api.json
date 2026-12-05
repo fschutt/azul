@@ -3662,7 +3662,7 @@
                                 "linux",
                                 "windows"
                             ],
-                            "description": "Maven resolves rs.azul:azul from the self-hosted repository at $HOSTNAME/ui/maven (declared in the pom): the jar bundles the compiled com.azul binding AND libazul for Linux x86-64, macOS arm64 and Windows x64 as JNA resources, so nothing native is downloaded. The shaded target/hello-world-1.0.0.jar is self-contained",
+                            "description": "Maven resolves rs.azul:azul from the self-hosted repository at $HOSTNAME/ui/maven (declared in the pom): the jar holds the compiled com.azul binding. Its dependency rs.azul:azul-natives holds libazul for Linux x86-64, macOS arm64 and Windows x64 as JNA resources, so nothing native is downloaded. The shaded target/hello-world-1.0.0.jar is self-contained",
                             "steps": [
                                 {
                                     "type": "command",
@@ -3688,7 +3688,7 @@
                             "os": [
                                 "macos"
                             ],
-                            "description": "Maven resolves rs.azul:azul from the self-hosted repository at $HOSTNAME/ui/maven (declared in the pom): the jar bundles the compiled com.azul binding AND libazul for Linux x86-64, macOS arm64 and Windows x64 as JNA resources, so nothing native is downloaded. The shaded target/hello-world-1.0.0.jar is self-contained (the JVM needs -XstartOnFirstThread for the AppKit event loop)",
+                            "description": "Maven resolves rs.azul:azul from the self-hosted repository at $HOSTNAME/ui/maven (declared in the pom): the jar holds the compiled com.azul binding. Its dependency rs.azul:azul-natives holds libazul for Linux x86-64, macOS arm64 and Windows x64 as JNA resources, so nothing native is downloaded. The shaded target/hello-world-1.0.0.jar is self-contained (the JVM needs -XstartOnFirstThread for the AppKit event loop)",
                             "steps": [
                                 {
                                     "type": "command",
@@ -3811,7 +3811,7 @@
                             "os": [
                                 "linux"
                             ],
-                            "description": "Download the pre-made build.gradle.kts, settings.gradle.kts and HelloWorld.kt, then build a fat jar with Gradle against rs.azul:azul-kotlin from the self-hosted maven repository (the jar carries the native library; Gradle downloads it and JNA)",
+                            "description": "Download the pre-made build.gradle.kts, settings.gradle.kts and HelloWorld.kt, then build a fat jar with Gradle against rs.azul:azul-kotlin from the self-hosted maven repository (its dependency rs.azul:azul-natives carries the native library; Gradle downloads it and JNA)",
                             "steps": [
                                 {
                                     "type": "command",
@@ -3841,7 +3841,7 @@
                             "os": [
                                 "macos"
                             ],
-                            "description": "Download the pre-made build.gradle.kts, settings.gradle.kts and HelloWorld.kt, then build a fat jar with Gradle against rs.azul:azul-kotlin from the self-hosted maven repository (the jar carries the native library; Gradle downloads it and JNA)",
+                            "description": "Download the pre-made build.gradle.kts, settings.gradle.kts and HelloWorld.kt, then build a fat jar with Gradle against rs.azul:azul-kotlin from the self-hosted maven repository (its dependency rs.azul:azul-natives carries the native library; Gradle downloads it and JNA)",
                             "steps": [
                                 {
                                     "type": "command",
@@ -3871,7 +3871,7 @@
                             "os": [
                                 "linux"
                             ],
-                            "description": "Maven resolves rs.azul:azul-kotlin from the self-hosted repository at $HOSTNAME/ui/maven (the compiled binding with libazul for Linux, macOS and Windows bundled as JNA resources) and builds one self-contained jar",
+                            "description": "Maven resolves rs.azul:azul-kotlin from the self-hosted repository at $HOSTNAME/ui/maven (the compiled binding; its dependency rs.azul:azul-natives holds libazul for Linux, macOS and Windows as JNA resources) and builds one self-contained jar",
                             "steps": [
                                 {
                                     "type": "command",

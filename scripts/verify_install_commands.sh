@@ -524,8 +524,9 @@ verify_apt() {
 # The site's Java tab is exactly these four commands. The live mirror served
 # the JAVADOC jar as rs.azul:azul:0.2.0 for weeks (0 .class files; `ls | head
 # -1` picked "-javadoc" before "."), and no check ran the command. This one
-# does, then asserts what the jar must carry for the tab's promise ("nothing
-# native to download"): classes + libazul for all three platforms.
+# does, then asserts what the jars must carry for the tab's promise ("nothing
+# native to download"): classes in azul, and libazul for all three platforms
+# in rs.azul:azul-natives, which azul and azul-kotlin both depend on.
 # --------------------------------------------------------------------------
 verify_maven() {
   need_cmd mvn; need_cmd java
@@ -543,17 +544,20 @@ verify_maven() {
   fi
   local classes; classes="$(unzip -l "$jar" | grep -cE '\.class$')"
   [ "$classes" -gt 1000 ] || fail "maven: rs.azul:azul:$VERSION has $classes .class files — that is not the binding (the javadoc jar again?)"
+  # The natives come with the jar as its dependency, and Maven resolved them for the build above.
+  local njar="$HOME/.m2/repository/rs/azul/azul-natives/$VERSION/azul-natives-$VERSION.jar"
+  [ -s "$njar" ] || fail "maven: mvn reported success but $njar was not resolved from the mirror - rs.azul:azul:$VERSION must depend on rs.azul:azul-natives"
   for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$jar" | grep -q "$native" \
-      || fail "maven: rs.azul:azul:$VERSION carries no $native — the Java/Kotlin/Scala tabs promise the jar bundles every platform's libazul"
+    unzip -l "$njar" | grep -q "$native" \
+      || fail "maven: rs.azul:azul-natives:$VERSION carries no $native — the Java/Kotlin/Scala tabs promise every platform's libazul with the dependencies"
   done
-  note "rs.azul:azul:$VERSION: $classes classes + natives for linux/macos/windows"
+  note "rs.azul:azul:$VERSION: $classes classes, rs.azul:azul-natives:$VERSION: natives for linux/macos/windows"
   [ -s target/hello-world-1.0.0.jar ] || fail "maven: no target/hello-world-1.0.0.jar after 'mvn package'"
   e2e_run "maven" java -jar target/hello-world-1.0.0.jar
   log "maven: the documented pom + 'mvn package' + 'java -jar' run the counter e2e against $BASE/ui/maven"
 
   # The Kotlin tab: pom-kotlin.xml (as pom.xml) + HelloWorld.kt, mvn package,
-  # java -jar, resolving rs.azul:azul-kotlin (the compiled Azul.kt + natives).
+  # java -jar, resolving rs.azul:azul-kotlin (the compiled Azul.kt) and its natives.
   local wk; wk="$(mktemp -d)"; cd "$wk" || fail "maven(kotlin): cannot enter $wk"
   fetch "$(rel pom-kotlin.xml)" pom.xml; fetch "$(rel HelloWorld.kt)"
   sed -i.bak "s#https://azul.rs/ui/maven#$BASE/ui/maven#g" pom.xml && rm -f pom.xml.bak
@@ -563,12 +567,14 @@ verify_maven() {
   [ -s "$kjar" ] || fail "maven(kotlin): mvn reported success but $kjar was not resolved from the mirror"
   local kclasses; kclasses="$(unzip -l "$kjar" | grep -cE '\.class$')"
   [ "$kclasses" -gt 1000 ] || fail "maven(kotlin): rs.azul:azul-kotlin:$VERSION has $kclasses .class files — that is not the binding"
-  for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$kjar" | grep -q "$native" \
-      || fail "maven(kotlin): rs.azul:azul-kotlin:$VERSION carries no $native — the Kotlin tab promises the jar bundles every platform's libazul"
-  done
-  note "rs.azul:azul-kotlin:$VERSION: $kclasses classes + natives for linux/macos/windows"
   [ -s target/hello-world-1.0.0.jar ] || fail "maven(kotlin): no target/hello-world-1.0.0.jar after 'mvn package'"
+  # The Kotlin pom depends on the same natives jar. It was resolved before, so look at the shaded jar:
+  # the one that runs below must carry them.
+  for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
+    unzip -l target/hello-world-1.0.0.jar | grep -q "$native" \
+      || fail "maven(kotlin): the shaded jar of the Kotlin tab carries no $native — rs.azul:azul-kotlin:$VERSION must depend on rs.azul:azul-natives"
+  done
+  note "rs.azul:azul-kotlin:$VERSION: $kclasses classes, the shaded jar carries the natives for linux/macos/windows"
   e2e_run "maven(kotlin)" java -jar target/hello-world-1.0.0.jar
   log "maven(kotlin): the documented pom + 'mvn package' + 'java -jar' run the counter e2e against $BASE/ui/maven"
 }

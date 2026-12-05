@@ -5812,6 +5812,9 @@ jobs:
             need_file maven website/ui/maven/rs/azul/azul/maven-metadata.xml
             need_file maven "website/ui/maven/rs/azul/azul/${AZUL_VERSION}/azul-${AZUL_VERSION}.jar"
             need_file maven "website/ui/maven/rs/azul/azul/${AZUL_VERSION}/azul-${AZUL_VERSION}.pom"
+            need_file maven website/ui/maven/rs/azul/azul-natives/maven-metadata.xml
+            need_file maven "website/ui/maven/rs/azul/azul-natives/${AZUL_VERSION}/azul-natives-${AZUL_VERSION}.jar"
+            need_file maven "website/ui/maven/rs/azul/azul-natives/${AZUL_VERSION}/azul-natives-${AZUL_VERSION}.pom"
             need_file maven website/ui/maven/rs/azul/azul-kotlin/maven-metadata.xml
             need_file maven "website/ui/maven/rs/azul/azul-kotlin/${AZUL_VERSION}/azul-kotlin-${AZUL_VERSION}.jar"
             need_file maven "website/ui/maven/rs/azul/azul-kotlin/${AZUL_VERSION}/azul-kotlin-${AZUL_VERSION}.pom"
@@ -7568,30 +7571,45 @@ jobs:
           cp -a dll-share/codegen/. target/codegen/
           cp dll-share/libazul.so target/release/libazul.so
 
-      - name: Assemble Maven project (sources + native resource + publish pom)
+      # Two projects. rs.azul:azul-natives holds libazul for three platforms as JNA resources.
+      # rs.azul:azul holds the classes and depends on it. rs.azul:azul-kotlin depends on it too.
+      # The natives are 89 MB packed. Both bindings used to carry their own copy of them.
+      - name: Assemble the Maven projects (sources, natives, publish poms)
         run: |
           set -euo pipefail
           pkg=target/package/maven
-          res="$pkg/src/main/resources/linux-x86-64"
+          nat=target/package/maven-natives
           src="$pkg/src/main/java"
-          rm -rf "$pkg" && mkdir -p "$res" "$src/com/azul"
+          rm -rf "$pkg" "$nat"
+          mkdir -p "$src/com/azul" "$nat/src/main/java/rs/azul/natives" "$nat/src/main/resources/linux-x86-64"
           cp target/codegen/java/*.java "$src/com/azul/" 2>/dev/null || \
             echo "::warning::no generated java sources found"
-          cp target/release/libazul.so "$res/libazul.so"
-          if [ -f dll-share/libazul.dylib ]; then mkdir -p "$pkg/src/main/resources/darwin-aarch64"; cp dll-share/libazul.dylib "$pkg/src/main/resources/darwin-aarch64/libazul.dylib"; echo "maven: + darwin-aarch64"; fi
-          if [ -f dll-share/azul.dll ]; then mkdir -p "$pkg/src/main/resources/win32-x86-64"; cp dll-share/azul.dll "$pkg/src/main/resources/win32-x86-64/azul.dll"; echo "maven: + win32-x86-64"; fi
-          cat > "$pkg/pom.xml" <<POM
+          cp target/release/libazul.so "$nat/src/main/resources/linux-x86-64/libazul.so"
+          if [ -f dll-share/libazul.dylib ]; then mkdir -p "$nat/src/main/resources/darwin-aarch64"; cp dll-share/libazul.dylib "$nat/src/main/resources/darwin-aarch64/libazul.dylib"; echo "maven: + darwin-aarch64"; fi
+          if [ -f dll-share/azul.dll ]; then mkdir -p "$nat/src/main/resources/win32-x86-64"; cp dll-share/azul.dll "$nat/src/main/resources/win32-x86-64/azul.dll"; echo "maven: + win32-x86-64"; fi
+          # Central wants a sources jar and a javadoc jar. This one class gives both jars something to hold.
+          cat > "$nat/src/main/java/rs/azul/natives/AzulNatives.java" <<'JAVA'
+          package rs.azul.natives;
+
+          /** The native libazul for Linux x86-64, macOS arm64 and Windows x64. JNA loads the files from this jar. */
+          public final class AzulNatives {
+              private AzulNatives() {}
+          }
+          JAVA
+          # write_pom <directory> <artifactId> <name> <description> <dependencies>
+          write_pom() {
+            cat > "$1/pom.xml" <<POM
           <?xml version="1.0" encoding="UTF-8"?>
           <project xmlns="http://maven.apache.org/POM/4.0.0"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
             <modelVersion>4.0.0</modelVersion>
             <groupId>rs.azul</groupId>
-            <artifactId>azul</artifactId>
+            <artifactId>$2</artifactId>
             <version>${AZUL_VERSION}</version>
             <packaging>jar</packaging>
-            <name>Azul Java Bindings</name>
-            <description>Java/Kotlin (JNA) bindings for the Azul GUI framework.</description>
+            <name>$3</name>
+            <description>$4</description>
             <url>https://azul.rs/</url>
             <licenses>
               <license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license>
@@ -7608,13 +7626,7 @@ jobs:
               <maven.compiler.target>11</maven.compiler.target>
               <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
             </properties>
-            <dependencies>
-              <dependency>
-                <groupId>net.java.dev.jna</groupId>
-                <artifactId>jna</artifactId>
-                <version>5.14.0</version>
-              </dependency>
-            </dependencies>
+            <dependencies>$5</dependencies>
             <distributionManagement>
               <snapshotRepository>
                 <id>ossrh</id>
@@ -7631,6 +7643,8 @@ jobs:
                   <groupId>org.apache.maven.plugins</groupId>
                   <artifactId>maven-source-plugin</artifactId>
                   <version>3.3.1</version>
+                  <!-- The natives sit in src/main/resources. The sources jar holds the sources only. -->
+                  <configuration><excludeResources>true</excludeResources></configuration>
                   <executions>
                     <execution><id>attach-sources</id><goals><goal>jar-no-fork</goal></goals></execution>
                   </executions>
@@ -7667,18 +7681,27 @@ jobs:
             </build>
           </project>
           POM
-          echo "Assembled Maven project at $pkg"
-          if command -v xmllint >/dev/null 2>&1; then xmllint --noout "$pkg/pom.xml"; fi
+          }
+          jna_dep='<dependency><groupId>net.java.dev.jna</groupId><artifactId>jna</artifactId><version>5.14.0</version></dependency>'
+          natives_dep="<dependency><groupId>rs.azul</groupId><artifactId>azul-natives</artifactId><version>${AZUL_VERSION}</version></dependency>"
+          write_pom "$nat" azul-natives "Azul Natives" "libazul for Linux x86-64, macOS arm64 and Windows x64, as JNA resources." ""
+          write_pom "$pkg" azul "Azul Java Bindings" "Java/Kotlin (JNA) bindings for the Azul GUI framework." "$natives_dep$jna_dep"
+          echo "Assembled the Maven projects at $pkg and $nat"
+          if command -v xmllint >/dev/null 2>&1; then xmllint --noout "$pkg/pom.xml" "$nat/pom.xml"; fi
 
+      # The classes project resolves azul-natives from ~/.m2, so the natives are installed first.
+      # The GPG plugin signs at `verify`, which `install` reaches. It signs on deploy only.
       - name: Build + verify JAR (always - validates packaging)
         working-directory: target/package/maven
-        run: mvn -B -ntp package
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dgpg.skip=true -f ../maven-natives/pom.xml install
+          mvn -B -ntp package
 
-      # rs.azul:azul-kotlin - the Kotlin binding (Azul.kt) compiled, with the
-      # same JNA native resources as the Java jar. A separate artifact because
+      # rs.azul:azul-kotlin - the Kotlin binding (Azul.kt) compiled. A separate artifact because
       # both bindings live in package com.azul with the same class names (Dom,
-      # App, AzulHostInvoker, ...): the two jars can never share a classpath,
-      # so the Kotlin jar carries its own natives.
+      # App, AzulHostInvoker, ...): the two jars can never share a classpath.
+      # Both depend on rs.azul:azul-natives for libazul.
       - name: Kotlin compiler (rs.azul:azul-kotlin)
         uses: fwilhe2/setup-kotlin@ee9692514da313706b193d808526812102a344e4 # v2.0
         with:
@@ -7691,7 +7714,6 @@ jobs:
           jna="$(find "$HOME/.m2/repository/net/java/dev/jna/jna/5.14.0" -name 'jna-5.14.0.jar' | head -1)"
           [ -n "$jna" ] || { echo "::error::jna-5.14.0.jar not in ~/.m2 after the Java build"; exit 1; }
           kotlinc -J-Xmx8g -cp "$jna" target/codegen/kotlin/Azul.kt -d "$out/azul-kotlin-$V.jar"
-          jar uf "$out/azul-kotlin-$V.jar" -C target/package/maven/src/main/resources .
           classes="$(unzip -l "$out/azul-kotlin-$V.jar" | grep -cE '\.class$')"
           [ "$classes" -gt 1000 ] || { echo "::error::azul-kotlin-$V.jar has $classes classes"; exit 1; }
           cat > "$out/azul-kotlin-$V.pom" <<POM
@@ -7705,10 +7727,15 @@ jobs:
             <version>$V</version>
             <packaging>jar</packaging>
             <name>Azul Kotlin Bindings</name>
-            <description>Kotlin (JNA) bindings for the Azul GUI framework, with libazul bundled for Linux, macOS and Windows.</description>
+            <description>Kotlin (JNA) bindings for the Azul GUI framework. libazul for Linux, macOS and Windows comes with rs.azul:azul-natives.</description>
             <url>https://azul.rs/</url>
             <licenses><license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license></licenses>
             <dependencies>
+              <dependency>
+                <groupId>rs.azul</groupId>
+                <artifactId>azul-natives</artifactId>
+                <version>$V</version>
+              </dependency>
               <dependency>
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-stdlib</artifactId>
@@ -7722,7 +7749,9 @@ jobs:
             </dependencies>
           </project>
           POM
-          echo "azul-kotlin-$V.jar: $classes classes + natives"
+          echo "azul-kotlin-$V.jar: $classes classes"
+          # The upload takes the jars of one directory. The natives jar joins them there.
+          cp "target/package/maven-natives/target/azul-natives-$V.jar" "$out/"
 
       - name: Upload JAR (artifact)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -7770,7 +7799,10 @@ jobs:
           OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
           OSSRH_TOKEN: ${{ secrets.OSSRH_TOKEN }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-        run: mvn -B -ntp deploy -DskipTests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp deploy -DskipTests -f ../maven-natives/pom.xml
+          mvn -B -ntp deploy -DskipTests
 
   aur:
     # Deploys source build template to the Arch User Repository.
