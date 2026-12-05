@@ -1749,6 +1749,25 @@ impl Ctx {
         }
     }
 
+    /// The room between the edge of a row of the drawer and its icon and text: the wireframe's 6 px at the phone's scale is 10;
+    /// the drawer's rows are wider and lower than a desktop's (the owner, 2026-12-05).
+    const fn row_pad(&self) -> f32 {
+        if self.phone {
+            10.0
+        } else {
+            8.0
+        }
+    }
+
+    /// The margin at both sides of a row of the drawer.
+    const fn row_margin(&self) -> f32 {
+        if self.phone {
+            4.0
+        } else {
+            6.0
+        }
+    }
+
     /// The width of the rail's column.
     const fn rail_w(&self) -> f32 {
         rail_width(self.phone)
@@ -1818,11 +1837,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let h = ctx.row_h();
     let depth = row.depth.min(MAX_DEPTH);
     #[allow(clippy::cast_precision_loss)] // at most 12 levels
-    let pad = ctx.u(8.0) + depth as f32 * ctx.u(INDENT_PER_DEPTH);
-    let gap = ctx.u(8.0);
+    let gap = if ctx.phone { 12.0 } else { 8.0 };
+    let pad = ctx.row_pad() + depth as f32 * ctx.u(INDENT_PER_DEPTH);
+    let (side, margin) = (ctx.row_pad(), ctx.row_margin());
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; gap: {gap}px; box-sizing: border-box; \
-         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px {gap}px 0px {pad}px; border-radius: 6px; \
+         flex-shrink: 0; min-height: {h}px; margin: 1px {margin}px; padding: 0px {side}px 0px {pad}px; border-radius: 6px; \
          cursor: pointer; "
     );
     if row.selected {
@@ -2080,12 +2100,14 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     }
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; flex-shrink: 0; \
-         min-height: {}px; margin: 14px 6px 2px 6px; padding: 0px {}px; font-size: {}px; font-weight: 700; \
+         min-height: {}px; margin: {}px {m}px 2px {m}px; padding: 0px {}px; font-size: {}px; font-weight: 700; \
          color: {}; @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
-        ctx.u(24.0),
-        ctx.u(8.0),
+        if ctx.phone { 30.0 } else { 24.0 },
+        if ctx.phone { 10.0 } else { 14.0 },
+        ctx.row_pad(),
         ctx.u(11.0),
-        ctx.look.quiet
+        ctx.look.quiet,
+        m = ctx.row_margin()
     );
     let mut children: Vec<Dom> = alloc::vec![styled(
         widget_p_with_text(section.title.clone()),
@@ -2419,9 +2441,12 @@ fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUi
         let h = ctx.row_h();
         format!(
             "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
-             flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px {g}px; border-radius: 6px; cursor: pointer; \
-             width: calc(100% - 12px); ",
-            g = ctx.u(8.0)
+             flex-shrink: 0; min-height: {h}px; margin: 1px {m}px; padding: 0px {p}px; border-radius: 6px; cursor: pointer; \
+             width: calc(100% - {}px); ",
+            2.0 * ctx.row_margin(),
+            g = if ctx.phone { 12.0 } else { 8.0 },
+            m = ctx.row_margin(),
+            p = ctx.row_pad()
         )
     } else {
         face_css(ctx)
@@ -2513,9 +2538,12 @@ fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: Si
     let h = ctx.row_h();
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
-         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px {g}px; border-radius: 6px; cursor: pointer; \
-         width: calc(100% - 12px); ",
-        g = ctx.u(8.0)
+         flex-shrink: 0; min-height: {h}px; margin: 1px {m}px; padding: 0px {p}px; border-radius: 6px; cursor: pointer; \
+         width: calc(100% - {}px); ",
+        2.0 * ctx.row_margin(),
+        g = if ctx.phone { 12.0 } else { 8.0 },
+        m = ctx.row_margin(),
+        p = ctx.row_pad()
     );
     let _ = write!(
         css,

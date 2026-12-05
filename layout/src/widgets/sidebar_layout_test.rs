@@ -102,7 +102,8 @@ const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH && RAIL_ICON_PX_PHONE < RAIL_WID
 // the slot of a finger is 48 wide: the drawn rail and its slop reach it
 const _: () = assert!(RAIL_WIDTH_PHONE + RAIL_SLOP >= 44.0);
 const _: () = assert!(EDGE_SWIPE_PX > 8.0 && EDGE_SWIPE_PX < 64.0);
-const _: () = assert!(RAIL_BUTTON_PHONE >= 44.0, "a finger needs 44 px along the rail");
+const _: () = assert!(RAIL_BUTTON_PHONE >= 40.0, "a finger needs 40 pt along the rail");
+const _: () = assert!(ROW_HEIGHT_PHONE >= 44.0, "a row of the drawer is a finger's 44 pt");
 
 #[test]
 fn the_handle_is_16_wide_in_both() {

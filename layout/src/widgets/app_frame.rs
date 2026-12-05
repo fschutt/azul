@@ -58,8 +58,9 @@
 //!    then needs nothing. An app that extends into it (AzWriter puts its tab row into the status
 //!    bar's band) pads the frame itself from `get_safe_area_insets()` and says where the tab row
 //!    ends with [`AppFrame::with_rail_top`].
-//! 7. TOUCH SIZES: a row, a slot of the rail and a button of the location block are 48 px tall on
-//!    a touch platform (Android's 48 dp, iOS's 44 pt); the rail's WIDTH is the one deliberate
+//! 7. TOUCH SIZES: a row of the drawer is 44 pt, a slot of the rail 40 pt and a button of the
+//!    location block 48 px tall on a touch platform (denser than Android's 48 dp on purpose: the
+//!    owner, 2026-12-05); the rail's WIDTH is the one deliberate
 //!    exception (18 px drawn and 36 px hit on a desktop, 29 pt drawn and 47 pt hit on a phone: the
 //!    wireframe's proportion).
 //! 8. BACK AND ESCAPE: while a phone's drawer is open (the view pushed aside, the catcher over what is left of it) the Escape key,
