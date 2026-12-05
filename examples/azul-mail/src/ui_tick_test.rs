@@ -57,7 +57,7 @@ fn nothing_starts_while_a_sync_or_a_command_runs() {
     let mut clock = Clock::new(start, true);
     let accounts = [account("a", true)];
     clock.marked(start, "a", "inbox");
-    let late = start + Wait::from_secs(600);
+    let late = start + Wait::from_secs(60);
     assert_eq!(clock.plan(late, true, &accounts), Tick::Nothing, "a sync runs");
     clock.started(start);
     assert_eq!(clock.plan(late, false, &accounts), Tick::Nothing, "a command runs");

@@ -2256,12 +2256,15 @@ mod tests {
         }
     }
 
+    /// One call: the relay it went to (host and port; none for direct delivery) and its recipients.
+    type FakeCall = (Option<(String, u16)>, Vec<String>);
+
     /// A transport that answers every recipient with what `answer` says and records the calls,
     /// the messages and the port-25 probes (answered with `probe`). Submission (`submit`)
     /// answers the same way, or fails with `submit_failure`, and records each target.
     struct Fake {
         answer: Box<dyn FnMut(&str) -> RecipientStatus>,
-        calls: Vec<(Option<(String, u16)>, Vec<String>)>,
+        calls: Vec<FakeCall>,
         messages: Vec<Vec<u8>>,
         probe: Port25Probe,
         probes: usize,

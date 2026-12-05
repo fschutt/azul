@@ -27,8 +27,10 @@ trap stop_servers EXIT
 core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1 lint_core=1 check_shared=1
 
 echo "##### srcgate (the source rules of the repository)"
-cargo test -p azul-srcgate --no-fail-fast 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head -20
-srcgate=${PIPESTATUS[0]}
+cargo test -p azul-srcgate --no-fail-fast > "$work/srcgate.log" 2>&1
+srcgate=$?
+grep -E "^test result: FAILED|FAILED|^error" "$work/srcgate.log" | head -10
+sed -n '/finding(s)/,+14p' "$work/srcgate.log" | cut -c1-240
 echo "##### clippy of azul-mail-core (-D warnings), and a check of the crates that share DriveError"
 cargo clippy -p azul-mail-core --all-targets --no-deps -- -D warnings 2>&1 | grep -E "^(error|warning)|-->|could not compile" | head -40
 lint_core=${PIPESTATUS[0]}
