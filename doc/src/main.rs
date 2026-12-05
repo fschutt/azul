@@ -2036,8 +2036,7 @@ fn main() -> anyhow::Result<()> {
             // marketing landing + product stubs (copied in at the end). Every
             // docs path below derives from `output_dir`, so shadowing it here
             // relocates the entire generated site under /ui. A later
-            // azul.rs -> azlin.io rename is just the HTML_ROOT constant + the
-            // get_sidebar/index.template literals.
+            // azul.rs -> azlin.io rename is just the SITE_ROOT constant.
             let output_dir = root_dir.join("ui");
 
             let image_path = output_dir.join("images");
@@ -2051,14 +2050,14 @@ fn main() -> anyhow::Result<()> {
             // Generate documentation (API docs, guide, etc.)
             let inline_css = !is_debug;
             // `image_path` is `<output>/images`, and the output is the docs site
-            // served under /ui, so production URLs hang off HTML_ROOT. This was
+            // served under /ui, so URLs hang off UI_PATH. This was
             // hardcoded to `https://azul.rs/images` from before the site moved
             // under /ui: the deploy wrote every example screenshot to
             // ui/images/ while the index linked /images/, and all of them 404ed.
             let image_url = if is_debug {
                 "./images".to_string()
             } else {
-                format!("{}/images", docgen::HTML_ROOT)
+                format!("{}/images", docgen::UI_PATH)
             };
             // In debug mode the install commands need a fully qualified host
             // so `curl` resolves to the local dev server, not a relative URL
@@ -2076,17 +2075,7 @@ fn main() -> anyhow::Result<()> {
                 if let Some(parent) = path_real.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                // In debug mode, strip the production hostname so links resolve
-                // against the local server (`python -m http.server`). Only in
-                // attribute values (`href="..."`, `src="..."`): a blanket
-                // replace also ate the hostname out of the install commands
-                // printed in <code> blocks, so the guide told readers to run
-                // `brew tap fschutt/azul /ui/brew.git`.
-                let mut html_out = if is_debug {
-                    html.replace("=\"https://azul.rs", "=\"")
-                } else {
-                    html
-                };
+                let mut html_out = html;
                 if path.ends_with(".html") {
                     // Clean URLs: internal links lose their .html extension;
                     // the twin <stem>/index.html makes the extensionless URL
@@ -2386,6 +2375,19 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
+
+            // No page may send its reader to production: links and images are
+            // root-relative, and the full address stays in the places that need it.
+            let absolute = docgen::site_urls::lint(&root_dir);
+            if !absolute.is_empty() {
+                anyhow::bail!(
+                    "{} page(s) name the site by its full address:\n  {}\nUse a root-relative path \
+                     (docgen::UI_PATH). See docgen/site_urls.rs.",
+                    absolute.len(),
+                    absolute.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")
+                );
+            }
+            println!("  [OK] no page links the site by its full address");
 
             println!(
                 "\nWebsite generated successfully in: {}",

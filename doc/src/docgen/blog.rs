@@ -1,6 +1,6 @@
 use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 
-use super::{azlin_page, AzlinPage, HTML_ROOT};
+use super::{azlin_page, AzlinPage, UI_PATH};
 
 /// Blog post information structure
 pub struct BlogPost {
@@ -209,7 +209,7 @@ pub fn generate_blog_post_html(post: &BlogPost) -> String {
         <div class="docs-content">
 {content}
           <hr/>
-          <p><a href="{HTML_ROOT}/blog">&larr; Back to blog</a></p>
+          <p><a href="{UI_PATH}/blog">&larr; Back to blog</a></p>
         </div>
       </div>
     </section>"#
@@ -241,7 +241,7 @@ pub fn generate_blog_index() -> String {
 
     let mut post_items = String::new();
     for post in &posts {
-        let href = format!("{HTML_ROOT}/blog/{}.html", post.file_name);
+        let href = format!("{UI_PATH}/blog/{}.html", post.file_name);
         let title = escape_html(&post.title);
         let excerpt = post_excerpt(post);
         post_items.push_str(&format!(

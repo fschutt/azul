@@ -5,7 +5,7 @@ use std::{
 
 use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 
-use super::HTML_ROOT;
+use super::UI_PATH;
 
 /// Guide information structure
 pub struct Guide {
@@ -314,7 +314,7 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     // pages at any nesting depth (`guide/dom.html` vs `guide/dom/datasets.html`)
     // resolve to the same screenshots directory.
     let processed_content = preprocess_markdown_content(&strip_leading_h1(&guide.content));
-    let screenshot_prefix = format!("{HTML_ROOT}/guide/screenshots/");
+    let screenshot_prefix = format!("{UI_PATH}/guide/screenshots/");
     let processed_content =
         crate::reftest::autodoc::expand_azul_render_blocks(&processed_content, &screenshot_prefix);
     // Rewrite cross-page markdown links: `[text](../dom.md)` becomes the
@@ -383,21 +383,21 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
         String::from("<div class=\"docs-guide-footer\">\n<div class=\"docs-guide-prevnext\">\n");
     if let Some(p) = prev {
         footer.push_str(&format!(
-            "<a class=\"docs-guide-prev\" href=\"{HTML_ROOT}/guide/{}\">&larr; {}</a>\n",
+            "<a class=\"docs-guide-prev\" href=\"{UI_PATH}/guide/{}\">&larr; {}</a>\n",
             p.file_name,
             transform_german_quotes(&p.title),
         ));
     }
     if let Some(n) = next {
         footer.push_str(&format!(
-            "<a class=\"docs-guide-next\" href=\"{HTML_ROOT}/guide/{}\">{} &rarr;</a>\n",
+            "<a class=\"docs-guide-next\" href=\"{UI_PATH}/guide/{}\">{} &rarr;</a>\n",
             n.file_name,
             transform_german_quotes(&n.title),
         ));
     }
     footer.push_str(&format!(
-        "</div>\n<p class=\"docs-guide-meta\"><a href=\"{HTML_ROOT}/guide\">All chapters</a> \
-         &middot; <a href=\"{HTML_ROOT}/guide/{}.md\">Markdown source</a></p>\n</div>",
+        "</div>\n<p class=\"docs-guide-meta\"><a href=\"{UI_PATH}/guide\">All chapters</a> \
+         &middot; <a href=\"{UI_PATH}/guide/{}.md\">Markdown source</a></p>\n</div>",
         guide.file_name,
     ));
 
@@ -609,7 +609,7 @@ fn render_list_item(
     let head = if kids.is_empty() {
         format!(
             "<h3><a class=\"guide-link guide-link-lead\" \
-             href=\"{HTML_ROOT}/guide/{}\">{title}</a></h3>\n",
+             href=\"{UI_PATH}/guide/{}\">{title}</a></h3>\n",
             g.file_name,
         )
     } else {
@@ -634,7 +634,7 @@ fn render_list_item(
     if !kids.is_empty() {
         s.push_str("<div class=\"guide-links\">\n");
         s.push_str(&format!(
-            "<a class=\"guide-link\" href=\"{HTML_ROOT}/guide/{}\">Introduction</a>\n",
+            "<a class=\"guide-link\" href=\"{UI_PATH}/guide/{}\">Introduction</a>\n",
             g.file_name,
         ));
         for k in kids {
@@ -652,7 +652,7 @@ fn render_sub_li(g: &Guide, _children: &std::collections::BTreeMap<String, Vec<&
     // own blurb already says what the group covers, and repeating a sentence
     // under every button is the prose this index is meant to be free of.
     format!(
-        "<a class=\"guide-link\" href=\"{HTML_ROOT}/guide/{}\">{}</a>\n",
+        "<a class=\"guide-link\" href=\"{UI_PATH}/guide/{}\">{}</a>\n",
         g.file_name,
         transform_german_quotes(&index_label(g)),
     )
@@ -747,16 +747,20 @@ fn rewrite_md_links(content: &str, slug: &str) -> String {
                 Some(h) => target.split_at(h),
                 None => (target, ""),
             };
+            // A link to this site is written absolute in the markdown, which
+            // agents read outside the site too. The page links it from the
+            // root, so a copy of the site does not send its readers to
+            // production.
             match path.strip_suffix(".md") {
                 // An external or already-absolute `.md` target keeps its
                 // shape; only the extension goes.
                 Some(p) if p.starts_with("http") || p.starts_with('/') => {
-                    out.push_str(p);
+                    out.push_str(crate::docgen::site_relative(p));
                 }
                 Some(p) => {
-                    out.push_str(&format!("{HTML_ROOT}/guide/{}", resolve(dir, p)));
+                    out.push_str(&format!("{UI_PATH}/guide/{}", resolve(dir, p)));
                 }
-                None => out.push_str(path),
+                None => out.push_str(crate::docgen::site_relative(path)),
             }
             out.push_str(frag);
             continue;

@@ -994,7 +994,7 @@ fn a_docker_row_links_the_dockerfile_on_the_pages_tree_and_names_the_commands_th
     app.docker = true;
     let m = manifest_of(vec![app, made("AzPlain", &[Platform::Linux])]);
     let web = web_html(VERSION, &m, deploy::asset_url);
-    let url = "https://azul.rs/ui/release/0.2.0/AzDock.Dockerfile";
+    let url = "/ui/release/0.2.0/AzDock.Dockerfile";
     assert_eq!(
         deploy::asset_url(VERSION, "AzDock.Dockerfile"),
         url,
@@ -1004,9 +1004,10 @@ fn a_docker_row_links_the_dockerfile_on_the_pages_tree_and_names_the_commands_th
         web.contains(&format!("<a href='{url}'>Dockerfile</a>")),
         "{web}"
     );
+    // the command is copied out of the page, so it names the site
     assert!(
         web.contains(&format!(
-            "docker build {url} -t azdock\ndocker run -p 8080:8080 azdock</code></pre>"
+            "docker build https://azul.rs{url} -t azdock\ndocker run -p 8080:8080 azdock</code></pre>"
         )),
         "{web}"
     );
@@ -1019,10 +1020,7 @@ fn a_docker_row_links_the_dockerfile_on_the_pages_tree_and_names_the_commands_th
     for app in real.apps.iter().filter(|a| a.docker) {
         let url = deploy::asset_url(VERSION, &dockerfile_name(app));
         let tag = app.package.to_lowercase();
-        assert!(
-            url.starts_with("https://azul.rs/ui/release/0.2.0/"),
-            "{url}"
-        );
+        assert!(url.starts_with("/ui/release/0.2.0/"), "{url}");
         assert!(
             web.contains(&format!("<a href='{url}'>Dockerfile</a>")),
             "{}",
@@ -1030,7 +1028,7 @@ fn a_docker_row_links_the_dockerfile_on_the_pages_tree_and_names_the_commands_th
         );
         assert!(
             web.contains(&format!(
-                "docker build {url} -t {tag}\ndocker run -p 8080:8080 {tag}</code></pre>"
+                "docker build https://azul.rs{url} -t {tag}\ndocker run -p 8080:8080 {tag}</code></pre>"
             )),
             "{}",
             app.package
@@ -1108,7 +1106,7 @@ fn the_links_of_the_section_are_the_count_the_manifest_implies() {
         "{n}"
     );
     assert_eq!(
-        html.matches("<a href='https://azul.rs/ui/release/").count(),
+        html.matches("<a href='/ui/release/").count(),
         n.web_rows,
         "{n}"
     );
