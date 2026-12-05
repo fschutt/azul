@@ -4394,21 +4394,10 @@ impl RustGenerator {
             .unwrap_or_default();
 
         if !emit_pair {
-            // Trait functions only exist when cabi_export is enabled
-            if is_export_only {
-                builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
-            }
-            // Attributes
-            builder.line("#[allow(unused_variables)]");
-            // The `Byref` twin calls this function. Inlined into it, the body would exist twice
-            // (a second copy of every clone, constructor and formatter in the binary).
-            if Self::needs_byref_twin(func, ir) {
-                builder.line("#[inline(never)]");
-            }
             // Gate #[no_mangle] behind the export feature flag
-            builder.line(&format!(
-                "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
-            ));
+            let export_attr = format!("#[cfg_attr(feature = \"{export_feature}\", no_mangle)]");
+            // Trait functions only exist when cabi_export is enabled
+            let gate = format!("#[cfg(feature = \"{export_feature}\")]");
 
             let args = if should_substitute_callbacks {
                 self.format_function_args_for_cabi(func, ir, config)
@@ -4416,11 +4405,56 @@ impl RustGenerator {
                 self.format_function_args(func, config)
             };
             let body = self.generate_function_body(func, ir, config);
-            builder.line(&format!(
-                "pub unsafe extern \"C\" fn {}({}){} {}",
-                func.c_name, args, return_str, body
-            ));
-            Self::emit_byref_twin(builder, func, ir, config, export_feature, is_export_only);
+            if Self::needs_byref_twin(func, ir) {
+                // The function and its `Byref` twin both run the same body. A body in each of them
+                // is a second copy of every clone, constructor and formatter in the binary, and a
+                // call from one exported function to the other goes through the dynamic symbol
+                // table. So the body sits once in a function that is not exported, and the two
+                // exported functions call it.
+                let call_args: Vec<&str> = func.args.iter().map(|a| a.name.as_str()).collect();
+                if is_export_only {
+                    builder.line(&gate);
+                }
+                builder.line("#[allow(unused_variables)]");
+                builder.line("#[inline(never)]");
+                builder.line(&format!(
+                    "unsafe extern \"C\" fn __body_{}({}){} {}",
+                    func.c_name, args, return_str, body
+                ));
+                if is_export_only {
+                    builder.line(&gate);
+                }
+                builder.line("#[allow(unused_variables)]");
+                builder.line(&export_attr);
+                builder.line(&format!(
+                    "pub unsafe extern \"C\" fn {}({}){} {{ __body_{}({}) }}",
+                    func.c_name,
+                    args,
+                    return_str,
+                    func.c_name,
+                    call_args.join(", ")
+                ));
+            } else {
+                if is_export_only {
+                    builder.line(&gate);
+                }
+                builder.line("#[allow(unused_variables)]");
+                builder.line(&export_attr);
+                builder.line(&format!(
+                    "pub unsafe extern \"C\" fn {}({}){} {}",
+                    func.c_name, args, return_str, body
+                ));
+            }
+            let body_fn = format!("__body_{}", func.c_name);
+            Self::emit_byref_twin(
+                builder,
+                func,
+                ir,
+                config,
+                export_feature,
+                is_export_only,
+                Some(&body_fn),
+            );
             return;
         }
 
@@ -4527,6 +4561,7 @@ impl RustGenerator {
             config,
             export_feature,
             is_export_only,
+            None,
         );
         let mut ctx_def = raw_def.clone();
         ctx_def.c_name = format!("{}WithCtx", func.c_name);
@@ -4550,6 +4585,7 @@ impl RustGenerator {
             config,
             export_feature,
             is_export_only,
+            None,
         );
         let mut struct_def = func.clone();
         struct_def.c_name = format!("{}Struct", func.c_name);
@@ -4560,6 +4596,7 @@ impl RustGenerator {
             config,
             export_feature,
             is_export_only,
+            None,
         );
     }
 
@@ -4684,7 +4721,7 @@ impl RustGenerator {
                     .unwrap_or("instance");
                 // The formatting and the copy into the API's string are the same for every
                 // type: they live once in `dll/src/ffi_glue.rs`. This function only hands over
-                // the value as a `&dyn Debug`, a few instructions.
+                // the value and the address of the type's own `Debug::fmt`: a few instructions.
                 let string_path = ir
                     .type_to_external
                     .get("String")
@@ -4692,7 +4729,8 @@ impl RustGenerator {
                     .unwrap_or_else(|| "azul_css::corety::AzString".to_string());
                 format!(
                     "{{ core::mem::transmute::<{string_path}, {prefix}String>(\
-                     crate::ffi_glue::debug_string(&*({arg} as *const {mirror} as *const {real}))) }}",
+                     crate::ffi_glue::debug_string({arg} as *const {mirror} as *const {real} \
+                     as *const (), crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
                     string_path = string_path,
                     prefix = config.type_prefix,
                     arg = arg_name,
@@ -4972,6 +5010,7 @@ impl RustGenerator {
         config: &CodegenConfig,
         export_feature: &str,
         is_export_only: bool,
+        callee: Option<&str>,
     ) {
         // "Aggregate" = `CodegenIR::is_value_aggregate` (struct or tagged
         // union; NOT a C enum / alias / fn-pointer typedef). Must match
@@ -5040,14 +5079,15 @@ impl RustGenerator {
                 }
             })
             .collect();
+        let callee = callee.unwrap_or(&func.c_name);
         if ret.is_some() {
             builder.line(&format!(
                 "core::ptr::write(__ret, {}({}));",
-                func.c_name,
+                callee,
                 call_args.join(", ")
             ));
         } else {
-            builder.line(&format!("{}({});", func.c_name, call_args.join(", ")));
+            builder.line(&format!("{}({});", callee, call_args.join(", ")));
         }
         builder.dedent();
         builder.line("}");
