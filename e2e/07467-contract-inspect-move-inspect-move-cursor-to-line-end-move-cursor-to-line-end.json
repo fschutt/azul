@@ -2,7 +2,7 @@
   "_source_hash": "8dc115c195ecdf4a",
   "_source": "[contract/inspect-move] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 9} and wait_frame, then call inspect_move_cursor_to_line_end on #ed and keep its result, then call move_cursor_to_line_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
   "name": "inspect_line_end_matches_move_grapheme_contenteditable_8dc115c1",
-  "description": "Mount a contenteditable with a combining-accent grapheme, put the caret at byte 9, and check that move_cursor_to_line_end lands on the cursor inspect_move_cursor_to_line_end predicted, never inside a cluster. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "description": "Mount a contenteditable with a combining-accent grapheme, put the caret at byte 9, and check that move_cursor_to_line_end lands on the cursor inspect_move_cursor_to_line_end predicted, never inside a cluster.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -43,7 +43,7 @@
     },
     {
       "op": "assert_response",
-      "path": "result.byte",
+      "path": "result.offset",
       "equals": 9
     },
     {
@@ -65,7 +65,7 @@
     },
     {
       "op": "assert_response",
-      "path": "result.byte",
+      "path": "result.offset",
       "equals": 9
     },
     {
@@ -73,6 +73,5 @@
       "path": "result.affinity",
       "equals": "trailing"
     }
-  ],
-  "expect": "fail"
+  ]
 }

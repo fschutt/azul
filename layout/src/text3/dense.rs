@@ -1094,11 +1094,11 @@ impl DenseText {
                         .any(|ci| self.clusters[ci as usize].start_byte == id.start_byte_in_run)
             })
         };
-        let Some(offset) = UnifiedLayout::grapheme_caret_offset_in(&stops, &cursor, &is_cluster)
+        let Some(target) = UnifiedLayout::grapheme_caret_step(&stops, &cursor, &is_cluster, false)
         else {
             return cursor;
         };
-        UnifiedLayout::cursor_from_grapheme_offset(&stops, offset.saturating_sub(1))
+        UnifiedLayout::cursor_from_grapheme_offset(&stops, target)
     }
 
     /// (d6c) One caret stop right — see [`Self::move_cursor_left`].
@@ -1119,11 +1119,11 @@ impl DenseText {
                         .any(|ci| self.clusters[ci as usize].start_byte == id.start_byte_in_run)
             })
         };
-        let Some(offset) = UnifiedLayout::grapheme_caret_offset_in(&stops, &cursor, &is_cluster)
+        let Some(target) = UnifiedLayout::grapheme_caret_step(&stops, &cursor, &is_cluster, true)
         else {
             return cursor;
         };
-        UnifiedLayout::cursor_from_grapheme_offset(&stops, (offset + 1).min(stops.len()))
+        UnifiedLayout::cursor_from_grapheme_offset(&stops, target)
     }
 
     /// (d6f) Leading cursor on the FIRST cluster of the text in the order it is read - the sparse

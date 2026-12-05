@@ -2,7 +2,7 @@
   "_source_hash": "4edf9728f821c765",
   "_source": "[contract/inspect-move] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 4} and wait_frame, then call inspect_move_cursor_to_line_start on #ed and keep its result, then call move_cursor_to_line_start {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_start predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
   "name": "move_cursor_line_start_matches_inspect_rtl_hebrew_contenteditable_4edf9728",
-  "description": "In an RTL contenteditable holding the Hebrew word shalom, the caret placed at byte 4, move_cursor_to_line_start lands exactly where inspect_move_cursor_to_line_start predicted, on a grapheme boundary. [known failure, E99: the inspect_* contract: the dry-run op and the real edit (move_cursor, delete, extend_selection) disagree on the value]",
+  "description": "In an RTL contenteditable holding the Hebrew word shalom, the caret placed at byte 4, move_cursor_to_line_start lands exactly where inspect_move_cursor_to_line_start predicted, on a grapheme boundary. [known failure, E113: in right-to-left text the arrow keys move in the logical direction and Home and End go to the visual edge; a browser moves by the visual direction for the arrows and by the paragraph direction for Home and End]",
   "setup": {
     "window_width": 400,
     "window_height": 300,

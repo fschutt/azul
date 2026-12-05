@@ -20608,6 +20608,16 @@ impl LayoutWindow {
             dom: dom_id,
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         };
+        // The place the app named, as the engine names it: the end of a text is one place.
+        let new_cursor = self
+            .canonical_app_range(
+                named,
+                SelectionRange {
+                    start: new_cursor,
+                    end: new_cursor,
+                },
+            )
+            .start;
         if !self.names_session_block(named) {
             if let Some(block) = self.text_block_named_by(named) {
                 self.open_session(
@@ -29728,6 +29738,28 @@ impl LayoutWindow {
             changeset,
             revealed,
         }
+    }
+
+    /// The app's `InsertText` (`CallbackChange::InsertText`): `text` typed at the caret of the node,
+    /// recorded as programmatic input and landed at once, so that the next op reads the new text and
+    /// the next undo finds the edit. The one body the shells and the headless runner apply.
+    pub fn insert_text_from_app(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        text: &str,
+    ) -> LandedTextEdit {
+        use crate::managers::text_input::TextInputSource;
+
+        let node = DomNodeId {
+            dom: dom_id,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
+        };
+        let old_inline_content = self.get_text_before_textinput(dom_id, node_id);
+        let old_text = self.extract_text_from_inline_content(&old_inline_content);
+        self.text_input_manager
+            .record_input(node, text.to_string(), old_text, TextInputSource::Programmatic);
+        self.apply_pending_text_and_reveal()
     }
 
     /// One queued edit. The entry is ALREADY popped, so every early-out here
