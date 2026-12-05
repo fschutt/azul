@@ -13,11 +13,11 @@ pub enum Doc {
     /// printer wants verbatim).
     Text(String),
     /// Concatenation without break points of its own.
-    Cat(Vec<Doc>),
+    Cat(Vec<Self>),
     /// A delimited, separated list.
     List {
         open: String,
-        items: Vec<Doc>,
+        items: Vec<Self>,
         /// Separator in flat mode (`", "`); broken mode uses it trimmed.
         sep: String,
         close: String,
@@ -31,8 +31,8 @@ pub enum Doc {
     /// A method chain (`head.a(..).b(..)`): flat, or `broken` with every
     /// link on a line of its own, one level deeper than the head.
     Chain {
-        head: Box<Doc>,
-        links: Vec<Doc>,
+        head: Box<Self>,
+        links: Vec<Self>,
         broken: bool,
     },
 }

@@ -129,11 +129,7 @@ impl FloatValue {
     #[must_use]
     pub const fn const_new_fractional(pre_comma: isize, post_comma: isize) -> Self {
         // Get absolute value for digit counting
-        let abs_post = if post_comma < 0 {
-            -post_comma
-        } else {
-            post_comma
-        };
+        let abs_post = post_comma.abs();
 
         // Determine the number of digits and extract only the first 3
         // Note: We limit to values that fit in 32-bit isize for WASM compatibility

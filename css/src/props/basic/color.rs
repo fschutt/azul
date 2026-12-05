@@ -4060,7 +4060,7 @@ mod autotest_generated {
             assert_eq!(ctor().a, 255);
         }
         // Each light/dark pair must actually differ.
-        for pair in APPLE.chunks_exact(2) {
+        for pair in APPLE.as_chunks::<2>().0 {
             assert_ne!(
                 pair[0](),
                 pair[1](),

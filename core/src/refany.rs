@@ -170,7 +170,7 @@ impl Drop for RefCount {
         // SAFETY: `inner` is non-null (guarded above) and points to the live
         // `RefCountInner` from `Box::into_raw`; only the atomic field is touched.
         let current_copies = unsafe {
-            match (*inner).num_copies.fetch_update(
+            match (*inner).num_copies.try_update(
                 AtomicOrdering::SeqCst,
                 AtomicOrdering::SeqCst,
                 |n| n.checked_sub(1),
@@ -362,7 +362,7 @@ impl RefCount {
     /// Saturating prevents unmatched C-side `Ref` deletes from wrapping `num_refs` to
     /// `usize::MAX` and permanently blocking mutable borrows.
     pub fn decrease_ref(&self) {
-        let _ = self.downcast().num_refs.fetch_update(
+        let _ = self.downcast().num_refs.try_update(
             AtomicOrdering::SeqCst,
             AtomicOrdering::SeqCst,
             |n| n.checked_sub(1),
@@ -381,7 +381,7 @@ impl RefCount {
     /// Saturating prevents double C-side `RefMut` deletes from wrapping `num_mutable_refs`
     /// and corrupting exclusive borrow checks.
     pub fn decrease_refmut(&self) {
-        let _ = self.downcast().num_mutable_refs.fetch_update(
+        let _ = self.downcast().num_mutable_refs.try_update(
             AtomicOrdering::SeqCst,
             AtomicOrdering::SeqCst,
             |n| n.checked_sub(1),

@@ -178,7 +178,7 @@ fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
 /// Find the end of a numeric value token in a `calc()` expression.
 /// Returns the byte offset where the value ends.
 #[cfg(feature = "parser")]
-fn find_value_end(s: &str) -> usize {
+const fn find_value_end(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut i = 0;
 
