@@ -412,14 +412,14 @@ fn version_bits(version: u8) -> u32 {
 /// Whether mask pattern `mask` flips the module in column `x`, row `y` (Table 10).
 fn masked(mask: u8, x: usize, y: usize) -> bool {
     match mask {
-        0 => (x + y) % 2 == 0,
-        1 => y % 2 == 0,
-        2 => x % 3 == 0,
-        3 => (x + y) % 3 == 0,
-        4 => (x / 3 + y / 2) % 2 == 0,
+        0 => (x + y).is_multiple_of(2),
+        1 => y.is_multiple_of(2),
+        2 => x.is_multiple_of(3),
+        3 => (x + y).is_multiple_of(3),
+        4 => (x / 3 + y / 2).is_multiple_of(2),
         5 => x * y % 2 + x * y % 3 == 0,
-        6 => (x * y % 2 + x * y % 3) % 2 == 0,
-        _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
+        6 => (x * y % 2 + x * y % 3).is_multiple_of(2),
+        _ => ((x + y) % 2 + x * y % 3).is_multiple_of(2),
     }
 }
 
@@ -460,8 +460,7 @@ impl Grid {
         let last = centres.len().saturating_sub(1);
         for (i, &cx) in centres.iter().enumerate() {
             for (j, &cy) in centres.iter().enumerate() {
-                let on_a_finder =
-                    (i == 0 && j == 0) || (i == 0 && j == last) || (i == last && j == 0);
+                let on_a_finder = (i == 0 && (j == 0 || j == last)) || (i == last && j == 0);
                 if on_a_finder {
                     continue;
                 }
@@ -668,7 +667,9 @@ mod tests {
             .into_iter()
             .map(|(x, y)| symbol.is_dark(x, y) ^ masked(symbol.mask(), x, y))
             .collect();
-        bits.chunks_exact(8)
+        let (bytes, _left_over) = bits.as_chunks::<8>();
+        bytes
+            .iter()
             .map(|byte| {
                 byte.iter()
                     .fold(0u8, |acc, &bit| (acc << 1) | u8::from(bit))

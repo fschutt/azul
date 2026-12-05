@@ -24,7 +24,7 @@ pub struct Table {
 #[must_use]
 pub fn separator(header_line: &str) -> u8 {
     let mut best = (b',', 0usize);
-    for sep in [b',', b';', b'\t'] {
+    for &sep in b",;\t" {
         let n = header_line.bytes().filter(|b| *b == sep).count();
         if n > best.1 {
             best = (sep, n);
