@@ -9,6 +9,7 @@
 #   dll       the source contracts of the shells and the unit tests of the window controls (dll/src/desktop/csd.rs)
 #   appkit    the tests of azul-appkit with its `azul` feature and of AzWidgets, over the real libazul (docapps_gate.sh lib, tests)
 #   android   the Android shell type-checks for a phone (scripts/ci/android_check.sh)
+#   autofix   api.json agrees with the source: the commands of the CI's autofix job, then no change in the tree
 set -uo pipefail
 mkdir -p gate-out
 if command -v apt-get >/dev/null 2>&1; then
@@ -89,6 +90,22 @@ android() {
   return "${PIPESTATUS[0]}"
 }
 run android android
+
+autofix() {
+  local code=0
+  cargo run -r -p azul-doc -- autofix 2>&1 | tail -20
+  cargo run -r -p azul-doc -- autofix explain 2>&1 | tail -5
+  cargo run -r -p azul-doc -- patch safe target/autofix/patches || code=1
+  cargo run -r -p azul-doc -- patch target/autofix/patches || code=1
+  cargo run -r -p azul-doc -- normalize || code=1
+  git diff --stat | tee gate-out/autofix-diff.txt
+  if ! git diff --quiet; then
+    git diff api.json | head -300 | tee -a gate-out/autofix-diff.txt
+    code=1
+  fi
+  return "$code"
+}
+run autofix autofix
 
 bad=0
 for i in "${!names[@]}"; do
