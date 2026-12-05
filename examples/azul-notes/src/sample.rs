@@ -225,6 +225,37 @@ pub fn many_files(now: u64, count: usize) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The most paragraphs the QA op `aznotes_load_long` writes into its one note.
+pub const LONG_MAX: usize = 100_000;
+
+/// One pinned note of `paragraphs` paragraphs (at most [`LONG_MAX`]), a heading and a checklist item
+/// every tenth, for the scenarios that look at a very long page. Its id is fixed.
+#[must_use]
+pub fn long_file(now: u64, paragraphs: usize) -> (String, String) {
+    let meta = Meta {
+        title: "A very long page".to_string(),
+        tags: vec!["long".to_string()],
+        pinned: true,
+        created: now.saturating_sub(DAY),
+        modified: now,
+        extra: Vec::new(),
+    };
+    let mut body = String::from("# A very long page\n\n");
+    for i in 0..paragraphs.min(LONG_MAX) {
+        match i % 10 {
+            0 => body.push_str(&format!("## Part {}\n\n", i / 10 + 1)),
+            5 => body.push_str(&format!("- [ ] Check item {}\n\n", i + 1)),
+            _ => body.push_str(&format!(
+                "Paragraph {} of the long page: some words so that the line has a length like a real sentence.\n\n",
+                i + 1
+            )),
+        }
+    }
+    body.push_str("#long\n");
+    let doc = azul::widgets::RichTextDoc::create_from_markdown(body.as_str());
+    (model::note_key("Long", &sample_id(9000)), markdown::note_to_file(&meta, &doc))
+}
+
 /// The folder of the data root the QA op `aznotes_arrive_files` puts its files in.
 pub const ARRIVALS_FOLDER: &str = "arrivals";
 

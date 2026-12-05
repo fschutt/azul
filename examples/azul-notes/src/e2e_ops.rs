@@ -14,6 +14,10 @@ pub const OP_NAME: &str = "aznotes_load_sample";
 /// that look at thousands of notes.
 pub const MANY_OP_NAME: &str = "aznotes_load_many";
 
+/// The op that writes one pinned note of `paragraphs` paragraphs (at most `sample::LONG_MAX`) and opens it, for
+/// the scenarios that look at a very long page.
+pub const LONG_OP_NAME: &str = "aznotes_load_long";
+
 /// The op that delivers three files to the app as the system would (`sample::ARRIVALS`: a Markdown
 /// note, a text list, a picture named like a note), through the same function the drop, File's
 /// "Import a file" and the system's open handler use.
@@ -37,6 +41,12 @@ pub fn register_ops(config: &mut AppConfig) {
             "write a library of generated notes and read it",
             "Writes `count` generated notes (at most 20000) in eight notebooks, one in twenty pinned, and loads the library.",
             "[{\"name\":\"count\",\"type\":\"integer\"}]",
+        ),
+        (
+            LONG_OP_NAME,
+            "write one very long page and read the library",
+            "Writes one pinned page of `paragraphs` paragraphs (at most 100000) into the notebook Long and loads the library: the long page opens first.",
+            "[{\"name\":\"paragraphs\",\"type\":\"integer\"}]",
         ),
         (
             ARRIVE_OP_NAME,
@@ -107,7 +117,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     if name.as_str() == STAGE_OP_NAME {
         return stage_files(args.as_str());
     }
-    if name.as_str() != OP_NAME && name.as_str() != ARRIVE_OP_NAME && name.as_str() != MANY_OP_NAME {
+    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME].contains(&name.as_str()) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
     let app = data.clone();
@@ -124,6 +134,19 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             }
             Err(e) => answer(&format!("{{\"success\":false,\"error\":{:?}}}", e.to_string())),
         };
+    }
+    if name.as_str() == LONG_OP_NAME {
+        let asked = number_of(args.as_str(), "paragraphs");
+        let paragraphs = asked.min(crate::sample::LONG_MAX);
+        jobs::spawn(
+            &mut info,
+            &app,
+            state,
+            Job::Seed {
+                files: vec![crate::sample::long_file(azul_storage::time::now_unix(), paragraphs)],
+            },
+        );
+        return answer(&format!("{{\"success\":true,\"paragraphs\":{paragraphs},\"capped\":{}}}", asked > paragraphs));
     }
     if name.as_str() == MANY_OP_NAME {
         let asked = number_of(args.as_str(), "count");
