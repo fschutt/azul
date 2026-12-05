@@ -26,7 +26,11 @@
   }
   var stored = null;
   try { stored = localStorage.getItem(STYLE_KEY); } catch (e) {}
-  setStyle(stored === 'flat' || stored === 'flora' ? stored : 'flora', false);
+  /* a link can pick the style: widgets?style=flat */
+  var linked = null;
+  try { linked = new URLSearchParams(window.location.search).get('style'); } catch (e) {}
+  var first = linked === 'flat' || linked === 'flora' ? linked : stored;
+  setStyle(first === 'flat' || first === 'flora' ? first : 'flora', false);
   styleButtons.forEach(function (b) {
     b.addEventListener('click', function () { setStyle(b.getAttribute('data-style'), true); });
   });
