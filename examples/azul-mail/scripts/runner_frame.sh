@@ -48,10 +48,13 @@ for scenario in $scenarios; do
   data=$(mktemp -d)
   mkdir -p "$out/e2e/$file"
   scenario_file="$PWD/examples/azul-mail/$path.json"
-  # AZMAIL_DPI=192 draws the pictures at 2x: one `dpi_changed` step in front of every test of the file
-  if [ -n "${AZMAIL_DPI:-}" ]; then
+  # the pictures of the phone's and the desktop's frames are drawn at 2x (a phone's own scale); AZMAIL_DPI=192 does it for every file:
+  # one `dpi_changed` step in front of every test of the file
+  dpi="${AZMAIL_DPI:-}"
+  case "$file" in phone_pixel8|desktop_showcase) dpi="${dpi:-192}" ;; esac
+  if [ -n "$dpi" ]; then
     scenario_file="$data/$file.json"
-    python3 - "$PWD/examples/azul-mail/$path.json" "$scenario_file" "$AZMAIL_DPI" <<'PY'
+    python3 - "$PWD/examples/azul-mail/$path.json" "$scenario_file" "$dpi" <<'PY'
 import json, sys
 src, dst, dpi = sys.argv[1], sys.argv[2], int(sys.argv[3])
 tests = json.load(open(src, encoding="utf-8"))
