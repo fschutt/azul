@@ -107,6 +107,11 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
                 .with_item(large(app, "folder_open", "azcalendar-open-calendar", on_open_page))
                 .with_item(large(app, "edit_calendar", "azcalendar-file-calendars", on_calendars_page))
                 .with_item(large(app, "print", "azcalendar-file-print", on_print_page)),
+        )
+        // Row 3 of the Home tab: the search and command bar (a leading "/" lists the commands).
+        .with_group(
+            RibbonGroup::create(label("azcalendar-group-search"))
+                .with_item(RibbonItem::Custom(crate::commands::bar_dom(app, strip.width))),
         );
     let view = RibbonTab::create(label("azcalendar-tab-view"))
         .with_icon("visibility")
