@@ -169,6 +169,17 @@ for app in AzCalendar AzMeet; do
   done
 done
 
+# A real call between two instances of AzMeet on this machine: Ada and Ben dial each other directly over iroh (no meetings service at
+# any point), the words of the call are the same on both sides, and each decodes the other's video (scripts/azmeet_e2e.py, phase dial).
+if [ -z "$only" ] || [ "$only" = AzMeet ]; then
+  mkdir -p "$out/dial"
+  python3 scripts/azmeet_e2e.py --bin "$PWD/target/debug/AzMeet" --phases dial --out "$out/dial" --timeout 240 > "$out/dial.txt" 2>&1
+  dial_code=$?
+  echo "=== two instances dial each other exit $dial_code"
+  tail -30 "$out/dial.txt"
+  [ "$dial_code" = 0 ] || status=1
+fi
+
 ls -la "$out"
 # what a download would cost: every picture with its size in bytes
 find "$out" -name '*.png' -printf '%s %p\n' | sort -k2 | head -300
