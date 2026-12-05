@@ -14,6 +14,7 @@ use azul::{
         ButtonOnClickCallbackType, CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType,
         StatusBarOnViewSelectCallbackType, Update,
     },
+    css::{EventFilter, HoverEventFilter},
     dom::Dom,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -85,11 +86,38 @@ pub fn holds_a_sheet(window_width: f32, zoom: f32) -> bool {
     window_width >= paginate::A4_W * zoom + CANVAS_SIDES
 }
 
-/// Whether the document is shown as A4 sheets: the page layout was asked for AND the window holds a
-/// sheet. Everything else is the flow.
+/// The room beside a sheet in the page preview of a phone, each side, px.
+pub const PREVIEW_SIDE: f32 = 6.0;
+
+/// The zoom at which an A4 sheet fills a window `width` px wide (the room beside it left): what the preview of a phone shows. Held
+/// to 20 % at the least (nothing is a sheet narrower than a thumbnail) and to 100 % at the most.
 #[must_use]
-pub fn shows_pages(view: View, window_width: f32, zoom: f32) -> bool {
-    view == View::Pages && holds_a_sheet(window_width, zoom)
+pub fn fit_zoom(width: f32) -> f32 {
+    ((width - 2.0 * PREVIEW_SIDE) / paginate::A4_W).clamp(0.2, 1.0)
+}
+
+/// How the document area lays the text out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Layout {
+    /// The text flows in one column.
+    Flow,
+    /// A4 sheets at `zoom`. A `preview` is a phone's: the sheets fit the width and are read-only, a tap leaves it for the flow.
+    Sheets { zoom: f32, preview: bool },
+}
+
+/// The layout of the document area: the flow unless the page layout was chosen. A phone then gets the preview (the sheets fit its width,
+/// read-only), any other window the sheets at its own zoom when it holds one, else the flow.
+#[must_use]
+pub fn layout_for(view: View, phone: bool, width: f32, zoom: f32) -> Layout {
+    if view != View::Pages {
+        Layout::Flow
+    } else if phone {
+        Layout::Sheets { zoom: fit_zoom(width), preview: true }
+    } else if holds_a_sheet(width, zoom) {
+        Layout::Sheets { zoom, preview: false }
+    } else {
+        Layout::Flow
+    }
 }
 
 /// The settings key of the view a person chose, kept per device: it is applied at the start, and written when a person chooses, only
@@ -126,6 +154,61 @@ pub struct Area {
     pub lift: f32,
 }
 
+/// The shared editor of the shown document at `scale` (1.0: the text at its size on a sheet of 794 px): `exact` keeps the size and the
+/// spacing as they come (the preview's sheets are the print layout scaled, a size rounded to whole pixels would break its lines elsewhere),
+/// else they are rounded to whole pixels.
+fn editor_at(app: &RefAny, doc: &crate::model::DocumentModel, scale: f32, exact: bool) -> RichTextEditor {
+    let px = |value: f32| if exact { value * scale } else { (value * scale).round() };
+    RichTextEditor::create(doc.editor.clone())
+        .with_id(ids::DOC_HOST)
+        .with_accessibility_name(s("azwriter-document"))
+        .with_font_size(px(paginate::FONT_PX))
+        // The body is 11 pt (FONT_PX at 100 %): a run's own size in points scales with it.
+        .with_body_points(crate::ribbon::DEFAULT_FONT_SIZE)
+        .with_paragraph_spacing(px(paginate::SPACING_PX))
+        .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
+}
+
+/// What a tap on a page of the preview needs: the app, and the blocks the page shows (the first, the last: a paragraph a page cuts is the
+/// last of one and the first of the next).
+struct PageTap {
+    app: RefAny,
+    first: usize,
+    last: usize,
+}
+
+/// A tap on a page of a phone's preview leaves it for the flow, at the block that was tapped.
+extern "C" fn on_page_tap(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, first, last)) = data.downcast_ref::<PageTap>().map(|t| (t.app.clone(), t.first, t.last)) else {
+        return Update::DoNothing;
+    };
+    let handle = app.clone();
+    // each block's top edge and height as the tapped page's box sees them
+    let tops: Vec<(f32, f32)> = info.get_hit_node_rect().into_option().map_or_else(Vec::new, |page| {
+        (first..=last)
+            .filter_map(|block| block_rect(&info, block).map(|r| (r.origin.y - page.origin.y, r.size.height)))
+            .collect()
+    });
+    let y = info.get_cursor_relative_to_node().into_option().map_or(0.0, |p| p.y);
+    let block = crate::place::block_at(y, first, &tops);
+    let Some(mut guard) = app.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    st.view = View::Flow;
+    if let Some(doc) = st.doc_mut() {
+        doc.editor.caret_block = block;
+        doc.editor.caret_byte = 0;
+    }
+    crate::place::reveal_later(st, &mut info, &handle, block);
+    Update::RefreshDom
+}
+
+/// The rectangle of block `block` as the window lays it out.
+fn block_rect(info: &CallbackInfo, block: usize) -> Option<azul::svg::LogicalRect> {
+    crate::place::block_node(info, block).and_then(|node| info.get_node_rect(node).into_option())
+}
+
 /// The document area for the app's state.
 #[must_use]
 pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
@@ -133,37 +216,45 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         return empty_state(app);
     };
     let zoom = st.zoom_percent / 100.0;
-    let editor = RichTextEditor::create(doc.editor.clone())
-        .with_id(ids::DOC_HOST)
-        .with_accessibility_name(s("azwriter-document"))
-        .with_font_size((paginate::FONT_PX * zoom).round())
-        // The body is 11 pt (FONT_PX at 100 %): a run's own size in points scales with it.
-        .with_body_points(crate::ribbon::DEFAULT_FONT_SIZE)
-        .with_paragraph_spacing((paginate::SPACING_PX * zoom).round())
-        .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType);
     // a desktop's text takes the keyboard when it opens; a phone's comes with the first tap
     let autofocus = !area.phone;
-    if shows_pages(st.view, area.width, zoom) {
+    if let Layout::Sheets { zoom: scale, preview } = layout_for(st.view, area.phone, area.width, zoom) {
+        let editor = editor_at(app, doc, scale, preview);
+        // the preview is read-only: a tap on it is no edit, it leaves it
+        let editor = if preview { editor.with_read_only(true) } else { editor };
         let starts = doc.pages.starts_for(doc.doc().block_count());
         let count = starts.len();
-        let pages = editor.page_doms_at(paginate::Pages::page_starts(&starts), 0, count);
+        let last_block = doc.doc().block_count().saturating_sub(1);
+        let mut pages = editor.page_doms_at(paginate::Pages::page_starts(&starts), 0, count).as_slice().to_vec();
+        if preview {
+            pages = pages
+                .into_iter()
+                .enumerate()
+                .map(|(index, page)| {
+                    let first = starts.get(index).map_or(0, |start| start.0 as usize);
+                    let last = starts.get(index + 1).map_or(last_block, |start| start.0 as usize);
+                    let tap = PageTap { app: app.clone(), first, last: last.max(first) };
+                    page.with_callback(EventFilter::Hover(HoverEventFilter::Click), RefAny::new(tap), on_page_tap)
+                })
+                .collect();
+        }
         let o = FlowOptions {
             dom_id: ids::CANVAS.as_str().to_string(),
             paper_class: ids::SHEET.as_str().to_string(),
             paper: FlowPaper::Sheet,
             font_css: paginate::PAPER_TEXT_CSS.to_string(),
-            width: (paginate::A4_W * zoom).round(),
-            min_height: (paginate::A4_H * zoom).round(),
-            margin: (paginate::MARGIN * zoom).round(),
+            width: if preview { paginate::A4_W * scale } else { (paginate::A4_W * scale).round() },
+            min_height: if preview { paginate::A4_H * scale } else { (paginate::A4_H * scale).round() },
+            margin: if preview { paginate::MARGIN * scale } else { (paginate::MARGIN * scale).round() },
             lift: area.lift,
             phone: false,
             blank: false,
             placeholder: String::new(),
-            autofocus,
+            autofocus: autofocus && !preview,
         };
-        return flow::canvas_pages(pages.as_slice().to_vec(), &o);
+        return flow::canvas_pages(pages, &o);
     }
-    let pages = editor.page_doms(vec![0u32], 0, 1);
+    let pages = editor_at(app, doc, zoom, false).page_doms(vec![0u32], 0, 1);
     let page = pages.as_slice().first().cloned().unwrap_or_else(Dom::create_div);
     let o = FlowOptions {
         dom_id: ids::CANVAS.as_str().to_string(),
@@ -201,7 +292,9 @@ pub extern "C" fn on_editor_change(
         return Update::DoNothing;
     };
     let was_dirty = doc.is_dirty();
+    let before = doc.generation;
     doc.adopt(state);
+    let changed = doc.generation != before;
     let dirty = doc.is_dirty();
     let label = azul_appkit::l10n::t_args(
         "azwriter-status-words",
@@ -210,7 +303,10 @@ pub extern "C" fn on_editor_change(
     if let Some(node) = info.get_node_id_by_marker(st.word_count_marker.clone()).into_option() {
         let _ = StatusBar::update_segment_label(info, node, label);
     }
-    paginate::ensure(st, &mut info, &handle);
+    if changed {
+        st.quiet_ticks = 0;
+    }
+    paginate::ensure_when_due(st, &mut info, &handle);
     if dirty != was_dirty {
         Update::RefreshDom
     } else {
@@ -270,9 +366,18 @@ pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.notice)));
     }
-    // A phone shows the page and the words and nothing to press: the zoom is the system's text size, and the view keys and
-    // the zoom's keys and slider are 20 px controls, none of them a finger's.
+    // A phone has no zoom (it is the system's text size) and no view keys (20 px controls, none of them a finger's): one segment at the
+    // right end switches the view, and its words name the view a tap goes to.
     if phone {
+        let to = match st.view {
+            View::Flow => View::Pages,
+            View::Pages => View::Flow,
+        };
+        segments.push(
+            StatusBarSegment::create(s(to.status_key()))
+                .with_icon(s(to.icon()))
+                .with_on_click(command(app, Command::View(to)), on_command as ButtonOnClickCallbackType),
+        );
         return StatusBar::create(segments).dom();
     }
     let views: Vec<StatusBarView> = VIEWS

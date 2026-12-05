@@ -23,7 +23,7 @@ use azul::{
     widgets::{RichPageStart, RichTextDoc, RichTextEditor, RichTextEditorState},
 };
 
-use crate::AppState;
+use crate::{app::View, AppState};
 
 /// An A4 sheet at 96 dpi, in logical pixels.
 pub const A4_W: f32 = 794.0;
@@ -259,6 +259,27 @@ pub fn ensure(state: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     info.add_thread(ThreadId::unique(), Thread::create(init, app.clone(), paginate_worker));
 }
 
+/// How many ticks of the pagination timer (400 ms each) the text of a flowing document must rest before its pages are laid out: about a
+/// second and a half. While the text flows nobody looks at the pages, and the layout of a long document is work a phone should not do
+/// after every key.
+pub const QUIET_TICKS: u32 = 4;
+
+/// Whether the pages of the shown document are due: they are stale, and either the page layout is on screen (it follows the text at
+/// once) or the text has rested for [`QUIET_TICKS`].
+#[must_use]
+pub const fn is_due(pages_shown: bool, stale: bool, quiet_ticks: u32) -> bool {
+    stale && (pages_shown || quiet_ticks >= QUIET_TICKS)
+}
+
+/// [`ensure`] when the pages are due ([`is_due`]); the way every call site but the timer's first look at a document asks for them.
+pub fn ensure_when_due(state: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let shown = state.view == View::Pages;
+    let stale = state.doc().is_some_and(|doc| doc.pages.generation != doc.generation);
+    if is_due(shown, stale, state.quiet_ticks) {
+        ensure(state, info, app);
+    }
+}
+
 extern "C" fn on_paginated(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some((doc_id, generation, starts)) = msg
         .downcast_mut::<PaginateDone>()
@@ -284,7 +305,7 @@ extern "C" fn on_paginated(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
             println!("AZWRITER_PAGES {}", doc.pages.starts.len());
         }
     }
-    ensure(state, &mut info, &handle);
+    ensure_when_due(state, &mut info, &handle);
     if changed && shown {
         Update::RefreshDom
     } else {
@@ -371,6 +392,16 @@ mod tests {
         // A text node the runs do not account for: the block the break path names.
         let unknown = vec![inside(vec![4], vec![3, 7], 1)];
         assert_eq!(starts_from_breaks(&unknown, &runs, 20), vec![(0, 0), (4, 0)]);
+    }
+
+    #[test]
+    fn pages_are_due_at_once_where_they_are_shown_and_after_a_rest_where_the_text_flows() {
+        assert!(!is_due(false, false, 99), "pages that are current are never due");
+        assert!(!is_due(true, false, 0));
+        assert!(!is_due(false, true, 0), "typing in the flow does not lay the pages out");
+        assert!(!is_due(false, true, QUIET_TICKS - 1));
+        assert!(is_due(false, true, QUIET_TICKS), "a rest of the text makes them due");
+        assert!(is_due(true, true, 0), "the page layout on screen follows the text at once");
     }
 
     #[test]

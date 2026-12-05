@@ -34,6 +34,7 @@ pub mod model;
 pub mod nav;
 pub mod pages;
 pub mod paginate;
+mod place;
 mod ribbon;
 pub mod storage;
 mod ui_frame;
@@ -378,7 +379,8 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
-        paginate::ensure(&mut st, &mut info.callback_info, &app);
+        st.quiet_ticks = st.quiet_ticks.saturating_add(1);
+        paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
     }
     TimerCallbackReturn::continue_unchanged()
 }

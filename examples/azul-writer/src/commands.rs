@@ -19,7 +19,7 @@ use azul_appkit::{docs, flow, ui as kit, FileJob};
 use crate::{
     app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, ZOOM_MAX, ZOOM_MIN},
     model::{self, DocumentModel},
-    paginate, storage,
+    paginate, place, storage,
 };
 
 /// A button's click: the command it carries.
@@ -444,6 +444,12 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
             Update::RefreshDom
         }
         Command::View(view) => {
+            // The block at the top of the text now: the layout of the other view stands there too (a switch keeps the place).
+            let top = if st.view == view {
+                None
+            } else {
+                st.doc().map(|doc| place::top_block(info, doc.doc().block_count()).unwrap_or(doc.editor.caret_block))
+            };
             st.view = view;
             // The choice is kept per device, but only a window that holds a sheet makes one: on a phone the page layout cannot be
             // shown, and a tap on it is no choice to remember.
@@ -451,6 +457,10 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
             if crate::pages::holds_a_sheet(width, st.zoom_percent / 100.0) {
                 kit::set_value(&st.kit, info, crate::pages::VIEW_KEY, crate::pages::view_name(view));
             }
+            if let Some(block) = top {
+                place::reveal_later(st, info, &handle, block);
+            }
+            paginate::ensure_when_due(st, info, &handle);
             Update::RefreshDom
         }
         Command::About => {
@@ -475,10 +485,12 @@ fn rich_commands(
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;
     };
-    if flow::run(&mut doc.editor, info, commands) {
+    let changed = flow::run(&mut doc.editor, info, commands);
+    if changed {
         doc.touch();
+        st.quiet_ticks = 0;
     }
-    paginate::ensure(st, info, handle);
+    paginate::ensure_when_due(st, info, handle);
     Update::RefreshDom
 }
 

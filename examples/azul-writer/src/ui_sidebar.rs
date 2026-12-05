@@ -11,8 +11,6 @@
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
-    dom::{DomId, DomNodeId, ScrollIntoViewOptions},
-    str::String as AzString,
     widgets::{
         PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarState,
         SidebarStatus, SidebarSurface,
@@ -144,16 +142,6 @@ pub(crate) fn status_notice(title: &str, sync: DocSync, collab: bool) -> String 
     docs_ui::status_notice(title, sync, collab)
 }
 
-/// Scrolls the document so that block `block` stands at the top of its page.
-fn scroll_to_block(info: &mut CallbackInfo, block: usize) {
-    let dom = DomId { inner: 0 };
-    let id = format!("{}{block}", ids::BLOCK_PREFIX);
-    let node = info.get_node_id_by_id_attribute(dom, AzString::from(id.as_str()));
-    if node.into_raw() != 0 {
-        info.scroll_node_into_view(DomNodeId { dom, node }, ScrollIntoViewOptions::start());
-    }
-}
-
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.
 fn after_choice(st: &mut AppState) {
     if st.phone && st.sidebar == SidebarState::Expanded {
@@ -233,7 +221,7 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
     let Some(block) = block else {
         return Update::DoNothing;
     };
-    scroll_to_block(info, block);
+    crate::place::scroll_to_block(info, block);
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         after_choice(&mut st);
     }
