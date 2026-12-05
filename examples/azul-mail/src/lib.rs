@@ -2258,6 +2258,8 @@ pub(crate) struct ImapContext {
     pub(crate) secret: Secret,
     pub(crate) extra_ca: Option<PathBuf>,
     pub(crate) store_root: DriveFolder,
+    /// How much of a folder its first Send/Receive downloads (a folder an action looks at for the first time).
+    pub(crate) window: Option<sync::Window>,
 }
 
 impl ImapContext {
@@ -2275,6 +2277,7 @@ impl ImapContext {
             account,
             secret,
             extra_ca: test_ca(),
+            window: s.window,
         })
     }
 }
@@ -2295,7 +2298,12 @@ fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Resu
     )
     .map_err(|e| e.to_string())?;
     let store = MailStore::new(context.store_root.clone());
-    let result = imap_actions::run(&mut source, &store, action, now_unix());
+    let options = SyncOptions {
+        now: now_unix(),
+        window: context.window,
+        ..SyncOptions::default()
+    };
+    let result = imap_actions::run_with(&mut source, &store, action, &options);
     source.logout();
     result.map_err(|e| e.to_string())
 }

@@ -124,6 +124,27 @@ pub trait MailSource {
         Err(read_only())
     }
 
+    /// Makes the folder `server_name` (modified UTF-7) on the server.
+    fn create_folder(&mut self, _server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Renames the folder `from` to `to` on the server (both modified UTF-7).
+    fn rename_folder(&mut self, _from: &str, _to: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Deletes the folder `server_name` and its messages on the server.
+    fn delete_folder(&mut self, _server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
+    /// Copies `uids` of the folder opened with [`MailSource::select_rw`] into the folder
+    /// `to_server_name`; the originals stay.
+    fn copy_messages(&mut self, _uids: &[u32], _to_server_name: &str) -> Result<(), SyncError> {
+        Err(read_only())
+    }
+
     /// Waits at most `slice` for the server to say that the selected folder changed (a new message, an
     /// expunge, a flag): IDLE, RFC 2177. A source that cannot wait answers [`IdleEvent::Unsupported`].
     fn idle_wait(&mut self, _slice: std::time::Duration) -> Result<IdleEvent, SyncError> {

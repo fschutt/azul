@@ -30,6 +30,18 @@ pub enum ImapAction {
     Delete { folder: String, uids: Vec<u32> },
     /// The marks made here in the local folder `folder`, set on the server.
     PushMarks { folder: String },
+    /// A new folder, `name` (the hierarchy written with `/`: `Work/2027`), on the server.
+    CreateFolder { name: String },
+    /// The folder `folder` (its local key) under a new name, the hierarchy written with `/`.
+    RenameFolder { folder: String, name: String },
+    /// The folder `folder` and its messages, from the server. The copy here is held 90 days.
+    DeleteFolder { folder: String },
+    /// The messages `uids` of `from` copied into `to`; they stay where they are.
+    CopyTo {
+        from: String,
+        uids: Vec<u32>,
+        to: String,
+    },
     /// Up to `count` of the messages the folder's first Send/Receive left on the server (the newest of
     /// them), downloaded. Answers how many came.
     LoadOlder { folder: String, count: usize },
@@ -48,6 +60,10 @@ impl ImapAction {
             ImapAction::PushMarks { folder } => format!("marks {folder}"),
             ImapAction::Refresh { folder } => format!("refresh {folder}"),
             ImapAction::LoadOlder { folder, .. } => format!("older {folder}"),
+            ImapAction::CreateFolder { name } => format!("create {name}"),
+            ImapAction::RenameFolder { folder, name } => format!("rename {folder} {name}"),
+            ImapAction::DeleteFolder { folder } => format!("delete-folder {folder}"),
+            ImapAction::CopyTo { from, to, .. } => format!("copy {from} {to}"),
         }
     }
 }
@@ -65,17 +81,34 @@ pub fn run(
     action: &ImapAction,
     now: i64,
 ) -> Result<u64, SyncError> {
-    let boxes = folders::local_mailboxes(&source.list()?);
+    let options = SyncOptions {
+        now,
+        ..SyncOptions::default()
+    };
+    run_with(source, store, action, &options)
+}
+
+/// [`run`] with the sync options of the window (what the first Send/Receive of a folder downloads).
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_with(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    action: &ImapAction,
+    base: &SyncOptions,
+) -> Result<u64, SyncError> {
+    let options = *base;
+    let now = base.now;
+    let listed = source.list()?;
+    let boxes = folders::local_mailboxes(&listed);
     let find = |key: &str| {
         boxes
             .iter()
             .find(|mailbox| mailbox.key == key)
             .cloned()
             .ok_or_else(|| SyncError::Protocol(format!("the server has no folder {key}")))
-    };
-    let options = SyncOptions {
-        now,
-        ..SyncOptions::default()
     };
     match action {
         ImapAction::PushMarks { folder } => {
@@ -85,6 +118,69 @@ pub fn run(
                 Some(why) => Err(SyncError::Protocol(why)),
                 None => Ok(report.marks_pushed),
             }
+        }
+        ImapAction::CreateFolder { name } => {
+            let delimiter = hierarchy_delimiter(&listed);
+            let server_name = server_folder_name(name, &delimiter)?;
+            source.create_folder(&server_name)?;
+            show_new_folder(source, store, &server_name, &options)?;
+            Ok(1)
+        }
+        ImapAction::RenameFolder { folder, name } => {
+            let from = find(folder)?;
+            if from.role != Role::Other {
+                return Err(SyncError::Protocol(String::from(
+                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
+                )));
+            }
+            let delimiter = hierarchy_delimiter(&listed);
+            let to = server_folder_name(name, &delimiter)?;
+            source.rename_folder(&from.server_name, &to)?;
+            // The folder's files and marks follow its name; the next look at it records the new one.
+            let renamed = folders::local_mailboxes(&source.list()?)
+                .into_iter()
+                .find(|mailbox| mailbox.server_name == to)
+                .ok_or_else(|| SyncError::Protocol(String::from("the server lists no folder of that name")))?;
+            if renamed.key != from.key {
+                store
+                    .move_prefix(&store::folder_prefix(&from.key), &store::folder_prefix(&renamed.key))
+                    .map_err(|e| SyncError::Storage(e.to_string()))?;
+            }
+            sync::sync_folder(source, store, &renamed, &options, &mut |_| true)?;
+            Ok(1)
+        }
+        ImapAction::DeleteFolder { folder } => {
+            let gone = find(folder)?;
+            if gone.role != Role::Other {
+                return Err(SyncError::Protocol(String::from(
+                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
+                )));
+            }
+            // The copy here is held before the server is asked: a clock that cannot date the hold, or
+            // a disk that cannot take it, stops the delete with nothing changed on the server.
+            let clocks = store::Clocks::of(store, None);
+            let at = clocks
+                .hold_time(now)
+                .map_err(|refusal| SyncError::Protocol(refusal.to_string()))?;
+            source.delete_folder(&gone.server_name)?;
+            store
+                .move_prefix(&store::folder_prefix(&gone.key), &at.prefix(&gone.key))
+                .map_err(|e| SyncError::Storage(e.to_string()))?;
+            Ok(1)
+        }
+        ImapAction::CopyTo { from, uids, to } => {
+            let (src, dst) = (find(from)?, find(to)?);
+            let on_server = server_uids(uids);
+            if on_server.is_empty() {
+                return Err(SyncError::Protocol(String::from(
+                    "these messages are only on this computer: the server has none to copy",
+                )));
+            }
+            open_checked(source, store, &src)?;
+            source.copy_messages(&on_server, &dst.server_name)?;
+            // collapse-ok: the copy is done; a failed look at the target is the next sync's.
+            let _ = sync::sync_folder(source, store, &dst, &options, &mut |_| true);
+            Ok(on_server.len() as u64)
         }
         ImapAction::LoadOlder { folder, count } => {
             let mailbox = find(folder)?;
@@ -276,6 +372,57 @@ pub fn drop_twins(store: &MailStore, folder: &str) -> Result<u64, SyncError> {
     }
     drop_local(store, folder, &twins)?;
     Ok(twins.len() as u64)
+}
+
+/// The hierarchy delimiter of the server's folders (`/` or `.`), from its listing; `/` for a flat server.
+fn hierarchy_delimiter(listed: &[folders::ServerMailbox]) -> String {
+    listed
+        .iter()
+        .find_map(|mailbox| mailbox.delimiter.clone())
+        .filter(|delimiter| !delimiter.is_empty())
+        .unwrap_or_else(|| String::from("/"))
+}
+
+/// The server's name (modified UTF-7) for the folder a person named `typed`, the hierarchy written with `/`.
+///
+/// # Errors
+///
+/// An empty name, a control character, a wildcard (`*`, `%`), or a name over 200 characters.
+pub fn server_folder_name(typed: &str, delimiter: &str) -> Result<String, SyncError> {
+    let parts: Vec<&str> = typed
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let bad = |why: &str| SyncError::Protocol(format!("{why}: {typed:?}"));
+    if parts.is_empty() {
+        return Err(bad("the folder needs a name"));
+    }
+    if typed.chars().any(|c| c.is_control() || matches!(c, '*' | '%')) {
+        return Err(bad("a folder name has no control character, `*` or `%`"));
+    }
+    if parts.iter().any(|part| part.contains(delimiter)) {
+        return Err(bad(&format!("a folder name has no `{delimiter}` in it (that writes a sub-folder)")));
+    }
+    let joined = parts.join(delimiter);
+    if joined.chars().count() > 200 {
+        return Err(bad("the folder name is longer than 200 characters"));
+    }
+    Ok(crate::mutf7::encode(&joined))
+}
+
+/// Shows the folder just made: it is synced once, which gives it its place in the folder pane.
+fn show_new_folder(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    server_name: &str,
+    options: &SyncOptions,
+) -> Result<(), SyncError> {
+    let made = folders::local_mailboxes(&source.list()?)
+        .into_iter()
+        .find(|mailbox| mailbox.server_name == server_name)
+        .ok_or_else(|| SyncError::Protocol(String::from("the server lists no folder of that name")))?;
+    sync::sync_folder(source, store, &made, options, &mut |_| true).map(|_| ())
 }
 
 /// The UIDs of `uids` the server has: the others are mail written here.

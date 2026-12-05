@@ -466,6 +466,27 @@ impl MailSource for ImapSource {
         Ok(())
     }
 
+    fn create_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.session.create(server_name).map_err(protocol("CREATE"))
+    }
+
+    fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), SyncError> {
+        self.session.rename(from, to).map_err(protocol("RENAME"))
+    }
+
+    fn delete_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.session.delete(server_name).map_err(protocol("DELETE"))
+    }
+
+    fn copy_messages(&mut self, uids: &[u32], to_server_name: &str) -> Result<(), SyncError> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        self.session
+            .uid_copy(uid_set(uids), quoted(to_server_name))
+            .map_err(protocol("UID COPY"))
+    }
+
     fn search_since(&mut self, since: &str) -> Result<Option<Vec<u32>>, SyncError> {
         let found = self
             .session
