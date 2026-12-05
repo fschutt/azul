@@ -30,7 +30,7 @@ href = "/"
 [[product.group.page]]
 id = "workspace-apps"
 title = "Apps"
-href = "/#apps"
+href = "/apps"
 
 [[product.group.page]]
 id = "workspace-faq"
@@ -103,7 +103,7 @@ external = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
-id = "storage-server"
+id = "storage"
 name = "Storage Server"
 accent = "pink"
 status = "planned"
@@ -113,15 +113,14 @@ beta = true
 title = "About"
 
 [[product.group.page]]
-id = "storage-server"
+id = "storage"
 title = "Overview"
-href = "/storage-server"
-planned = true
+href = "/storage"
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
-id = "storage-sdk"
-name = "Storage SDK"
+id = "sdk"
+name = "Sync SDK"
 accent = "red"
 status = "planned"
 beta = true
@@ -130,14 +129,13 @@ beta = true
 title = "About"
 
 [[product.group.page]]
-id = "storage-sdk"
+id = "sdk"
 title = "Overview"
-href = "/storage-sdk"
-planned = true
+href = "/sdk"
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
-id = "wasm-ci"
+id = "ci"
 name = "WASM CI"
 accent = "violet"
 status = "planned"
@@ -147,7 +145,30 @@ beta = true
 title = "About"
 
 [[product.group.page]]
-id = "wasm-ci"
+id = "ci"
 title = "Overview"
-href = "/wasm-ci"
-planned = true
+href = "/ci"
+
+# ---------------------------------------------------------------------------------------------
+# Old addresses. Each one stays alive and forwards to its new home.
+[[redirect]]
+from = "/ws"
+to = "/"
+
+# ---------------------------------------------------------------------------------------------
+# The apps with a card on the front page. `name` is the name on the card, `package` the app in
+# scripts/demo_apps.toml, `slug` the address under /apps.
+[[front_app]]
+name = "Azlin Docs"
+package = "AzWriter"
+slug = "docs"
+
+[[front_app]]
+name = "Azlin Sheets"
+package = "AzSheets"
+slug = "sheets"
+
+[[front_app]]
+name = "Azlin Present"
+package = "AzShow"
+slug = "present"

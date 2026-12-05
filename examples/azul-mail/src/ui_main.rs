@@ -66,15 +66,19 @@ use crate::{
     ui_share, with_app, MailApp, SyncState,
 };
 
-/// The libraries AzMail is built on and their licences (the About box, File > Help).
-pub(crate) const CREDITS: [(&str, &str); 6] = [
-    ("azul", "MIT"),
-    azul_icons_haiku::CREDIT,
-    ("imap", "MIT / Apache-2.0"),
-    ("mail-parser", "MIT / Apache-2.0"),
-    ("micromail", "MIT"),
-    ("rustls", "MIT / Apache-2.0 / ISC"),
-];
+/// The libraries AzMail is built on and their licences (the About box, File > Help): the icon
+/// sets in the build are the kit's ([`azul_appkit::about::ICON_CREDITS`]).
+pub(crate) fn credits() -> Vec<(&'static str, &'static str)> {
+    let mut credits = vec![("azul", "MIT")];
+    credits.extend_from_slice(azul_appkit::about::ICON_CREDITS);
+    credits.extend([
+        ("imap", "MIT / Apache-2.0"),
+        ("mail-parser", "MIT / Apache-2.0"),
+        ("micromail", "MIT"),
+        ("rustls", "MIT / Apache-2.0 / ISC"),
+    ]);
+    credits
+}
 
 /// The view settings remembered across restarts (the kit's settings.json `values`).
 pub(crate) const SET_READING_PANE: &str = "reading_pane";
@@ -257,6 +261,8 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
     with_app(&mut data, |s, app| {
         // what the system asks the app to open (a `mailto:` link): once, here
         info.set_open_handler(app.clone(), crate::ui_open::on_open);
+        // the window's clock: marks set on the server, Send / Receive by itself
+        crate::ui_tick::start(&mut info, &app);
         match s.screen {
             crate::args::Screen::Compose => {
                 ui_compose::open_compose(s, &mut info, app, ComposeKind::New);
@@ -328,9 +334,9 @@ pub(crate) fn about_dialog(app: &RefAny) -> Dom {
         .with_description(azul_appkit::l10n::app_word("AzMail", "about-summary", about.summary))
         .with_labels(label("azmail-about-credits"), label("kit-button-ok"))
         .with_on_event(app.clone(), on_about_event as StandardDialogOnEventCallbackType);
-    let dialog = CREDITS
-        .iter()
-        .fold(dialog, |dialog, (name, license)| dialog.with_credit(*name, *license));
+    let dialog = credits()
+        .into_iter()
+        .fold(dialog, |dialog, (name, license)| dialog.with_credit(name, license));
     Modal::create(dialog.dom())
         .with_title(t_args("kit-about-title", &[("app", Arg::from(about.name))]))
         .with_open(true)
@@ -429,6 +435,8 @@ pub(crate) enum Action {
     ShareAttachment(usize),
     /// The open message's n-th attachment offered only to the apps that can open it.
     OpenAttachment(usize),
+    /// The open message's n-th attachment in a file the user names (a desktop's Save as).
+    SaveAttachment(usize),
     /// Into Junk E-mail, the spam folder (Azlin accounts).
     Junk,
     /// The menu of the folders to move into (Azlin accounts).
@@ -558,6 +566,12 @@ pub(crate) fn shows_azlin(s: &MailApp) -> bool {
     s.current_account().is_some_and(crate::account::Account::is_azlin)
 }
 
+/// The account shown keeps its mail where AzMail can change it: in an Azlin drive or on an IMAP
+/// server. Local Folders (no account) have no folders to move mail between.
+pub(crate) fn can_change_folders(s: &MailApp) -> bool {
+    s.current_account().is_some()
+}
+
 /// The messages an action is for: the selected ones, else the one open in the reading pane.
 fn action_uids(s: &MailApp) -> Vec<u32> {
     let mut uids = selected_uids(s);
@@ -592,18 +606,39 @@ fn move_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
         s.notice = t("azmail-notice-select-first");
         return;
     }
-    crate::spawn_azlin(s, info, app, crate::AzlinAction::Move { from, uids, to });
+    if shows_azlin(s) {
+        crate::spawn_azlin(s, info, app, crate::AzlinAction::Move { from, uids, to });
+    } else {
+        crate::spawn_imap(s, info, app, crate::ImapAction::Move { from, uids, to });
+    }
 }
 
 /// Archive, Junk: into the account's folder of `role` (Archive, Junk E-mail).
 fn move_to_role(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, role: Role) {
-    if !shows_azlin(s) {
+    if !can_change_folders(s) {
         s.notice = t(READ_ONLY);
         return;
     }
-    if let Some(to) = role.key() {
-        move_to(s, info, app, to.to_string());
+    let Some(to) = role.key() else {
+        return;
+    };
+    // An IMAP server may have no such folder (no Archive, no Junk): the window says so.
+    let has = |key: &str| {
+        s.current
+            .and_then(|i| s.folders.get(i))
+            .is_some_and(|list| list.iter().any(|f| f.key == key))
+    };
+    let mut to = to;
+    if !shows_azlin(s) && !has(to) {
+        // Gmail files the archive under All Mail: moving a message there takes it out of the Inbox.
+        if role == Role::Archive && has("all") {
+            to = "all";
+        } else {
+            s.notice = t("azmail-notice-no-such-folder");
+            return;
+        }
     }
+    move_to(s, info, app, to.to_string());
 }
 
 /// What Delete does to the Outbox's selected rows ([`remove_from_outbox`]).
@@ -707,8 +742,20 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
         delete_from_outbox(s);
         return;
     }
-    if !shows_azlin(s) {
+    if !can_change_folders(s) {
         s.notice = t(READ_ONLY);
+        return;
+    }
+    // An IMAP server decides what Delete does (the Trash, or for good in the Trash).
+    if !shows_azlin(s) {
+        let (Some(folder), uids) = (s.folder.clone(), action_uids(s)) else {
+            return;
+        };
+        if uids.is_empty() {
+            s.notice = t("azmail-notice-select-first");
+            return;
+        }
+        crate::spawn_imap(s, info, app, crate::ImapAction::Delete { folder, uids });
         return;
     }
     if s.folder.as_deref() != Role::Trash.key() {
@@ -838,6 +885,57 @@ pub(crate) fn azlin_action_done(
     Update::RefreshDom
 }
 
+/// An IMAP account's action is done (`crate::run_imap_action`): the folders and the list as the
+/// files are now, and a line in the status bar.
+pub(crate) fn imap_action_done(
+    s: &mut MailApp,
+    _info: &mut CallbackInfo,
+    _app: RefAny,
+    action: crate::ImapAction,
+    result: Result<u64, String>,
+) -> Update {
+    match (action, result) {
+        (crate::ImapAction::PushMarks { .. }, Ok(_)) => {
+            // The marks are the server's now: the index says so, flags.json keeps none.
+            s.reload_folders();
+            s.reload_messages();
+        }
+        (crate::ImapAction::PushMarks { .. }, Err(e)) => {
+            s.notice = t_args("azmail-notice-marks-wait", &[("why", Arg::from(e))]);
+        }
+        (crate::ImapAction::Move { to, .. }, result) => {
+            let label = s
+                .current
+                .and_then(|i| s.folders.get(i))
+                .and_then(|list| list.iter().find(|f| f.key == to))
+                .map_or(to.clone(), listing::label_of);
+            s.notice = match result {
+                Ok(n) => t_args(
+                    "azmail-notice-moved",
+                    &[("count", Arg::from(n)), ("folder", Arg::from(label))],
+                ),
+                Err(e) => t_args(
+                    "azmail-notice-not-moved",
+                    &[("folder", Arg::from(label)), ("why", Arg::from(e))],
+                ),
+            };
+            s.selection = azul::widgets::ListSelection::create();
+            s.reload_folders();
+            s.reload_messages();
+        }
+        (crate::ImapAction::Delete { .. }, result) => {
+            s.notice = match result {
+                Ok(n) => t_args("azmail-notice-deleted", &[("count", Arg::from(n))]),
+                Err(e) => t_args("azmail-notice-not-deleted", &[("why", Arg::from(e))]),
+            };
+            s.selection = azul::widgets::ListSelection::create();
+            s.reload_folders();
+            s.reload_messages();
+        }
+    }
+    Update::RefreshDom
+}
+
 /// Sets AzMail's read mark of `uids` (all read, or all unread) and saves the folder's marks.
 fn mark_read(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, uids: &[u32], read: bool) {
     if uids.is_empty() {
@@ -893,8 +991,9 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::ShareMessage => ui_share::share_message(s, info),
             Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
             Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
+            Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
             Action::Junk => move_to_role(s, info, app, Role::Spam),
-            Action::Move if shows_azlin(s) => {
+            Action::Move if can_change_folders(s) => {
                 open_menu_below(info, move_menu(s, &app));
                 return Update::DoNothing;
             }

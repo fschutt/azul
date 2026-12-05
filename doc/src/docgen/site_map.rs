@@ -33,6 +33,30 @@ pub struct SiteMap {
     /// The products, in the order of the navigation.
     #[serde(default, rename = "product")]
     pub products: Vec<Product>,
+    /// Old addresses that forward to a page.
+    #[serde(default, rename = "redirect")]
+    pub redirects: Vec<Redirect>,
+    /// The apps the front page shows a card for.
+    #[serde(default, rename = "front_app")]
+    pub front_apps: Vec<FrontApp>,
+}
+
+/// An app with a card on the front page: its name there, its package in the demo list and the
+/// slug of its page under `/apps`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontApp {
+    pub name: String,
+    pub package: String,
+    pub slug: String,
+}
+
+/// An old address. The build writes a small page there that forwards to `to`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Redirect {
+    pub from: String,
+    pub to: String,
 }
 
 /// One product: a tab of the navigation.
@@ -199,6 +223,30 @@ impl SiteMap {
                 );
             }
         }
+        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        for product in &self.products {
+            paths.extend(product.pages().filter(|p| !p.external).map(Page::path));
+        }
+        let mut froms: BTreeSet<&str> = BTreeSet::new();
+        for redirect in &self.redirects {
+            let (from, to) = (redirect.from.as_str(), redirect.to.as_str());
+            if !from.starts_with('/') || from.contains(".html") || from.contains('#') {
+                problems.push(format!(
+                    "the redirect from `{from}` must be a path that starts with `/`"
+                ));
+            }
+            if paths.contains(from) {
+                problems.push(format!("the redirect from `{from}` would hide a page"));
+            }
+            if !froms.insert(from) {
+                problems.push(format!("the address `{from}` is redirected twice"));
+            }
+            if !paths.contains(to) {
+                problems.push(format!(
+                    "the redirect from `{from}` goes to `{to}`, which is no page of the map"
+                ));
+            }
+        }
         problems
     }
 
@@ -212,6 +260,13 @@ impl SiteMap {
         self.products
             .iter()
             .find(|p| p.pages().any(|page| page.id == page_id))
+    }
+
+    /// Adds groups to the product `id`: the apps of the demo list are not written in the file.
+    pub fn add_groups(&mut self, id: &str, groups: Vec<Group>) {
+        if let Some(product) = self.products.iter_mut().find(|p| p.id == id) {
+            product.groups.extend(groups);
+        }
     }
 
     /// The product with the id `id`.
@@ -339,6 +394,20 @@ impl SiteMap {
                 _ => {}
             }
         }
+        for redirect in &self.redirects {
+            match page_file(root, &redirect.from) {
+                None => problems.push(format!("the redirect from {} has no file", redirect.from)),
+                Some(file) => {
+                    let html = std::fs::read_to_string(&file).unwrap_or_default();
+                    if !html.contains(&format!("url={}", redirect.to)) {
+                        problems.push(format!(
+                            "the redirect page of {} does not forward to {}",
+                            redirect.from, redirect.to
+                        ));
+                    }
+                }
+            }
+        }
         problems
     }
 }
@@ -414,12 +483,17 @@ fn page_file(root: &Path, path: &str) -> Option<PathBuf> {
 /// The site paths of the pages under `ui_dir`, the folder the build writes the docs site to
 /// (served as `/ui`). `ui/guide.html` and its twin `ui/guide/index.html` are one page, `/ui/guide`.
 pub fn ui_pages_in(ui_dir: &Path) -> Vec<String> {
+    pages_in(ui_dir, super::UI_PATH)
+}
+
+/// The site paths of the pages under `dir`, which the site serves as `prefix`.
+pub fn pages_in(dir: &Path, prefix: &str) -> Vec<String> {
     let mut pages = BTreeSet::new();
-    for entry in walkdir::WalkDir::new(ui_dir)
+    for entry in walkdir::WalkDir::new(dir)
         .into_iter()
         .filter_map(Result::ok)
     {
-        let Ok(rel) = entry.path().strip_prefix(ui_dir) else {
+        let Ok(rel) = entry.path().strip_prefix(dir) else {
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
@@ -427,11 +501,11 @@ pub fn ui_pages_in(ui_dir: &Path) -> Vec<String> {
             continue;
         };
         pages.insert(if stem == "index" {
-            format!("{}/", super::UI_PATH)
-        } else if let Some(dir) = stem.strip_suffix("/index") {
-            format!("{}/{dir}", super::UI_PATH)
+            format!("{prefix}/")
+        } else if let Some(sub) = stem.strip_suffix("/index") {
+            format!("{prefix}/{sub}")
         } else {
-            format!("{}/{stem}", super::UI_PATH)
+            format!("{prefix}/{stem}")
         });
     }
     pages.into_iter().collect()

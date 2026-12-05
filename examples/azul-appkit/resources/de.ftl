@@ -397,3 +397,10 @@ kit-office-lost-masters = { $count ->
     [one] der Folienmaster (sein Aussehen wird angewendet)
    *[other] { $count } Folienmaster (ihr Aussehen wird angewendet)
  }
+
+## Eine Datei kommt an (azul_appkit::arrive): warum sie abgelehnt wurde
+kit-arrive-too-large = { $name } ist zu groß ({ $size } MiB; erlaubt sind { $limit } MiB)
+kit-arrive-not-text = { $name } ist keine Textdatei
+kit-arrive-missing = { $name } gibt es nicht mehr
+kit-arrive-not-a-file = { $name } ist ein Ordner, keine Datei
+kit-arrive-unreadable = { $name } konnte nicht gelesen werden: { $why }

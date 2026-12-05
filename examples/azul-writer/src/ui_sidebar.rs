@@ -31,7 +31,7 @@ use crate::{
     ribbon::{current_style, style_commands, STYLES},
 };
 
-/// The icon of an open document's row: azul's Haiku pack draws a page of text for it under flora.
+/// The icon of an open document's row: with `azul-appkit/haiku-icons`, flora draws a page of text for it.
 const DOC_ICON: &str = "description";
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the

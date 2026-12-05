@@ -61,7 +61,7 @@ members = [
     "examples/azul-bridge", # azul-bridge: the Azlin Bridge, IMAP / SMTP submission / WebDAV on 127.0.0.1 over the drive (headless, no libazul)
     "examples/azul-shells", # AzShells: the eleven app shells (S1..S11) with placeholder content, a picker, the headless E2E
     "examples/azul-appkit", # azul-appkit: the shared app skeleton (switches, data layout, settings, shortcuts, About, file jobs)
-    "examples/azul-icons-haiku", # azul-icons-haiku: Haiku's icons (HVIF, MIT) under Material names, the flora theme's icon pack (azul-appkit registers it)
+    "examples/azul-icons-haiku", # azul-icons-haiku: Haiku's icons (HVIF, MIT) under Material names, an optional flora icon pack (azul-appkit's `haiku-icons` feature, off by default)
     "examples/azul-fonts-calmet", # azul-fonts-calmet: Calmet UI, AzDrive's typeface, for an app to register at startup (AppConfig::add_font); linked by the app, not libazul
     "examples/azul-calculator", # AzCalculator: Standard / Scientific / Programmer / Date / Convert on the S9 UtilityShell (azul-appkit)
     "examples/azul-contacts", # AzContacts: the address book on the S4 PimShell, one contacts/<uuid>.vcf per contact (azul-appkit)
@@ -311,7 +311,12 @@ panic = "unwind"
 [profile.prod-release]
 inherits = "release"
 opt-level = 3
-lto = "thin"      # Thin LTO: good size/perf wins without full-LTO build cost.
+# Cargo and rustc run no LTO for azul-dll: its crate types list the rlib, and a crate that is also an
+# rlib gets none (2026-12-05: no -C lto flag in its rustc call, no LTO pass in the compiler's profile).
+# The line still does something. Cargo keeps the bitcode of every crate, and `lto = false` makes
+# .text 69 KB (0.13 percent) bigger. A build without the rlib runs real thin LTO: libazul.so was
+# about 11 percent bigger.
+lto = "thin"
 codegen-units = 1 # Single codegen unit for best optimization.
 strip = "symbols" # Strip symbols for smallest binary.
 # Distribution profile carries NO debuginfo. `release` sets debug=1 for local
@@ -430,6 +435,8 @@ noq-udp = { opt-level = "s" }
 # generated binding for 137 minutes on the 3-core macOS runner (run 47245789631);
 # this keeps the optimisation and abort-on-panic but compiles in parallel units
 # without LTO. The PyPI wheels are built by cibuildwheel and do not use this.
+# `lto = false` is thin LTO inside the crate, across its 16 units. `lto = "off"` made the layout bench
+# 13.6 percent slower, so it stays.
 [profile.pyext]
 inherits = "prod-release"
 lto = false

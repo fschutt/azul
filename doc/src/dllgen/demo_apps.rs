@@ -239,6 +239,13 @@ pub struct App {
     /// release asset and no count, so `Manifest` never holds it (`apps_of_the_release`).
     #[serde(default)]
     pub qa_only: bool,
+    /// The group the apps page lists the app under: Workspace, Utilities, Personal or Other.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// The label the apps page shows next to the name: `demo` until the app ships. Take the line
+    /// off the app when it ships.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 fn default_weight() -> u32 {

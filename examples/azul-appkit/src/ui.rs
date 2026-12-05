@@ -418,19 +418,38 @@ pub fn trusted_roots_pem() -> Vec<String> {
     }
 }
 
-/// The icons every Azlin app draws with besides azul's Material ones:
-/// Haiku's (`azul_icons_haiku`), the flora theme's - searched before the
-/// Material icons while the app theme is flora, a theme switch from the
-/// settings page included, and not at all under flat. [`app_config`] adds
-/// them; an app that builds its own `AppConfig` calls this on it.
+/// Adds the kit's icons to azul's Material ones. These are its own vector icons for names the
+/// Material font lacks ([`crate::icons::KIT_SVG_ICONS`], `function` for fx), drawn under every
+/// theme in the ink of their node. With the `haiku-icons` feature Haiku's icons
+/// (`azul_icons_haiku`) come before the Material ones while the app theme is flora. A theme
+/// switch in the settings page changes them at once. Under flat they are not used.
+/// [`app_config`] calls this. An app that builds its own `AppConfig` calls it too.
 pub fn add_kit_icons(config: &mut AppConfig) {
+    use azul::{vec::U8VecRef, window::IconMeta};
+
+    for (name, svg) in crate::icons::KIT_SVG_ICONS {
+        let svg = svg.as_bytes();
+        if !config.icon_provider.register_svg_icon(
+            crate::icons::KIT_PACK,
+            *name,
+            U8VecRef::from(svg),
+            IconMeta::create_for_svg(U8VecRef::from(svg)),
+        ) {
+            eprintln!("[azul-appkit] the icon `{name}` did not register");
+        }
+    }
+    #[cfg(feature = "haiku-icons")]
     azul_icons_haiku::register(&mut config.icon_provider);
 }
 
-/// Takes the kit's icons out of `config` again: for an app whose design draws azul's
-/// monochrome Material icons under flora too.
+/// Takes Haiku's icons out of `config` again: for an app whose design draws azul's monochrome
+/// Material icons under flora too. Without the `haiku-icons` feature there is nothing to take
+/// out. The kit's own vector icons stay: no Material icon takes their place.
 pub fn remove_kit_icons(config: &mut AppConfig) {
+    #[cfg(feature = "haiku-icons")]
     config.icon_provider.unregister_pack(azul_icons_haiku::PACK);
+    #[cfg(not(feature = "haiku-icons"))]
+    let _ = config;
 }
 
 /// The main window: the app's title, `NoTitle` (the app draws the title row), a minimum size,
@@ -1753,7 +1772,7 @@ extern "C" fn on_page_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let routed = {
         let mut kit = kit_ref.clone();
-        kit.downcast_ref::<Kit>().map_or(true, |k| k.keys_routed || !k.settings_open)
+        kit.downcast_ref::<Kit>().is_none_or(|k| k.keys_routed || !k.settings_open)
     };
     let escape_key = info
         .get_current_keyboard_state()

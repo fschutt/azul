@@ -46,7 +46,12 @@ backtrace = { version = "0.3.66", optional = true }
 # ("auto-initialize feature is enabled, but your python installation only
 # supports embedding the Python interpreter statically"). Nothing in this crate
 # embeds an interpreter, so it is unused.
-pyo3 = { version = "0.27.1", default-features = false, features = ["abi3-py310", "multiple-pymethods", "extension-module", "macros"], optional = true }
+#
+# `multiple-pymethods` is off. The generated binding has one #[pymethods] block per class (3,185
+# blocks for 3,185 classes). The feature adds a registration through `inventory` for each block. It
+# cost 10 percent of the CPU time of the azul-dll crate in the pyext build. A class that gets a
+# second block fails the build with "conflicting implementations". Switch the feature on then.
+pyo3 = { version = "0.27.1", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
 pyo3-log = { version = "0.13.2", default-features = false, optional = true }
 
 # PHP bindings (Zend engine extension via ext-php-rs)
