@@ -21,6 +21,13 @@ if printf '%s\n' "$*" | grep -q -e '-shared' && printf '%s\n' "$*" | grep -q 'li
   if [ -n "$tmp" ] && [ -d "$tmp" ]; then
     cp -r "$tmp"/. "$STASH/objects/"
   fi
+  # the crate's own objects sit in target/.../deps and are deleted after the link: keep them too
+  for a in "$@"; do
+    case "$a" in
+      *.rcgu.o) [ -f "$a" ] && cp "$a" "$STASH/objects/" ;;
+      @*) f="${a#@}"; [ -f "$f" ] && grep -o '[^" ]*\.rcgu\.o' "$f" | while read -r o; do [ -f "$o" ] && cp "$o" "$STASH/objects/"; done ;;
+    esac
+  done
   {
     echo "tmp=$tmp"
     echo "pwd=$PWD"

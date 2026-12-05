@@ -7,6 +7,7 @@ Every flag is handed to the linker driver after rustc's own arguments, so a late
 Example: python3 scripts/size_analysis/relink.py link-stash out.so -Wl,--icf=all -Wl,-s
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -35,6 +36,7 @@ def main():
             with open(src) as f:
                 text = f.read()
             text = text.replace(tmp, objects)
+            text = re.sub(r'"[^"]*/([^"/]*\.rcgu\.o)"', lambda m: '"' + os.path.join(objects, m.group(1)) + '"', text)
             lines = text.split("\n")
             fixed = []
             skip2 = False
@@ -50,6 +52,9 @@ def main():
             with open(rsp, "w") as f:
                 f.write("\n".join(fixed))
             new.append("@" + rsp)
+            continue
+        if a.endswith(".rcgu.o"):
+            new.append(os.path.join(objects, os.path.basename(a)))
             continue
         new.append(a.replace(tmp, objects))
     cmd = ["cc"] + new + extra
