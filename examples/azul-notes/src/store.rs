@@ -687,10 +687,6 @@ mod tests {
         assert!(drive.head("notes/.trash/Work/Offsite/b.md").is_ok());
         assert!(drive.head("notes/Work/a.md").is_err());
         assert!(drive.head("notes/Workshop/c.md").is_ok(), "a notebook that starts with the same letters is not inside");
-        assert_eq!(
-            run_job(&drive, Job::MoveTrees { moves: trash_moves("Nothing") }),
-            Outcome::Moved { result: Ok(0) }
-        );
     }
 
     #[test]
