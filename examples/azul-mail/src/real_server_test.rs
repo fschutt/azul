@@ -547,6 +547,116 @@ fn the_watch_tells_of_new_mail_and_a_refresh_brings_it() {
     source.logout();
 }
 
+/// Folders on the server: made (a name that needs modified UTF-7, inside a folder that is not there yet),
+/// copied into, renamed, emptied into the Trash and deleted.
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn folders_are_made_copied_into_renamed_emptied_and_deleted_on_the_server() {
+    let dir = TempDir::new("real-folders");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t10");
+    sync_all(&mut source, &store);
+    let act = |source: &mut ImapSource, action: ImapAction| imap_actions::run(source, &store, &action, now());
+    act(&mut source, ImapAction::CreateFolder { name: String::from("Neu/Ordner ä") }).expect("create");
+    assert!(store.size_of(&index_key("Neu.Ordner ä")).is_some(), "the new folder is listed here");
+    let uid = entry(&store, "inbox", "Garden plan for Saturday").uid;
+    let copied = act(
+        &mut source,
+        ImapAction::CopyTo {
+            from: String::from("inbox"),
+            uids: vec![uid],
+            to: String::from("Neu.Ordner ä"),
+        },
+    )
+    .expect("copy");
+    assert_eq!(copied, 1);
+    assert_eq!(index(&store, "Neu.Ordner ä").len(), 1);
+    assert!(index(&store, "inbox").iter().any(|e| e.uid == uid), "a copy leaves the original");
+    act(
+        &mut source,
+        ImapAction::RenameFolder {
+            folder: String::from("Neu.Ordner ä"),
+            name: String::from("Neu/Ordner ö"),
+        },
+    )
+    .expect("rename");
+    assert_eq!(index(&store, "Neu.Ordner ö").len(), 1, "the messages went with the name");
+    assert!(store.size_of(&index_key("Neu.Ordner ä")).is_none());
+    // The server has it under the new name: a store of its own, synced from nothing.
+    let other_dir = TempDir::new("real-folders-other");
+    let other = MailStore::new(other_dir.folder());
+    let report = sync_all(&mut source, &other);
+    assert!(report.folders.iter().any(|f| f.key == "Neu.Ordner ö" && f.messages == 1));
+    assert!(!report.folders.iter().any(|f| f.key == "Neu.Ordner ä"));
+    // Delete All: into the Trash.
+    let all: Vec<u32> = index(&store, "Neu.Ordner ö").iter().map(|e| e.uid).collect();
+    act(
+        &mut source,
+        ImapAction::Delete {
+            folder: String::from("Neu.Ordner ö"),
+            uids: all,
+        },
+    )
+    .expect("delete all");
+    assert!(index(&store, "Neu.Ordner ö").is_empty());
+    assert!(index(&store, "trash").iter().any(|e| e.subject == "Garden plan for Saturday"));
+    // Delete the folder: gone on the server, held here.
+    act(&mut source, ImapAction::DeleteFolder { folder: String::from("Neu.Ordner ö") }).expect("delete folder");
+    let third_dir = TempDir::new("real-folders-third");
+    let third = MailStore::new(third_dir.folder());
+    let report = sync_all(&mut source, &third);
+    assert!(!report.folders.iter().any(|f| f.key == "Neu.Ordner ö"), "{:?}", report.folders.iter().map(|f| &f.key).collect::<Vec<_>>());
+    source.logout();
+}
+
+/// The first Send/Receive of a folder downloads recent mail only; "Load older mail" brings the rest.
+#[test]
+#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+fn the_first_sync_downloads_the_newest_and_load_older_brings_the_rest() {
+    let dir = TempDir::new("real-window");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t11");
+    // The server's own date search: the fixture's mail is of September 2026.
+    source.select("INBOX").unwrap();
+    assert_eq!(source.search_since("1-Sep-2026").unwrap().expect("SEARCH SINCE").len(), 14);
+    assert!(source.search_since("1-Jan-2027").unwrap().expect("SEARCH SINCE").is_empty());
+    let windowed = SyncOptions {
+        window: Some(sync::Window {
+            months: 0,
+            max_messages: 5,
+        }),
+        ..options()
+    };
+    let report = sync::sync_account(&mut source, &store, &windowed, &mut |_| true).expect("sync");
+    let inbox = report.folders.iter().find(|f| f.key == "inbox").unwrap();
+    assert_eq!((inbox.messages, inbox.not_downloaded), (5, 9));
+    let answer = |count: usize| {
+        imap_actions::run_with(
+            &mut connect("t11"),
+            &store,
+            &ImapAction::LoadOlder {
+                folder: String::from("inbox"),
+                count,
+            },
+            &windowed,
+        )
+        .expect("load older")
+    };
+    assert_eq!(answer(4), 4);
+    assert_eq!(index(&store, "inbox").len(), 9);
+    assert_eq!(answer(100), 5);
+    assert_eq!(index(&store, "inbox").len(), 14, "all of the folder is here");
+    assert_eq!(answer(100), 0);
+    // Mail that arrives later is fetched as usual, windowed or not.
+    let mut other = connect("t11");
+    let letter = b"Message-ID: <later@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ben <ben@example.net>\r\nTo: ada@example.org\r\nSubject: Later\r\n\r\nHello.\r\n";
+    other.append("INBOX", letter, &[], None).unwrap();
+    other.logout();
+    assert_eq!(sync::sync_account(&mut source, &store, &windowed, &mut |_| true).unwrap().fetched(), 1);
+    source.logout();
+}
+
 #[test]
 #[cfg_attr(
     not(feature = "real-server"),
