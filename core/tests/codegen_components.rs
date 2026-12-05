@@ -1075,3 +1075,60 @@ fn two_list_fields_of_the_same_item_take_their_items_from_their_own_slots() {
         )
     );
 }
+
+/// `widgets:file-input(path: optional text)`.
+fn file_input_map() -> ComponentMap {
+    let file = def(
+        "widgets",
+        "file-input",
+        "FileInput",
+        vec![plain_field(
+            "path",
+            ComponentFieldType::OptionType(ComponentFieldTypeBox::new(ComponentFieldType::String)),
+        )],
+        call_of("FileInput", &["path"], "dom"),
+    );
+    ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![file]),
+        ]
+        .into(),
+    }
+}
+
+fn lowered_file_input(attrs: &[(&str, &str)]) -> Expr {
+    let map = file_input_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el("widgets:file-input", attrs, vec![])];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    item(&m, "render_x").value.clone()
+}
+
+#[test]
+fn an_optional_text_is_some_with_a_value_and_none_without() {
+    assert_eq!(
+        lowered_file_input(&[("path", "/home/anna/report.pdf")]),
+        created(
+            "FileInput",
+            vec![Expr::variant(
+                "OptionString",
+                EnumShape::Tagged,
+                "Some",
+                vec![Expr::str("/home/anna/report.pdf")]
+            )],
+            "dom"
+        )
+    );
+    assert_eq!(
+        lowered_file_input(&[]),
+        created(
+            "FileInput",
+            vec![Expr::unit("OptionString", EnumShape::Tagged, "None")],
+            "dom"
+        )
+    );
+}
