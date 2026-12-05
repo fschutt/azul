@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the File band (the range small over the formula big) is exactly as tall as the band of the Home tab (106 px); one picture of each, and one with B3 selected.",
+  "description": "AzSheets on a Pixel 8: the File band (the range small, the content big, four buttons of one size, the search line) is exactly as tall as the band of the Home tab (106 px). A phone has no sheet tab strip, no status bar and no column letters or row numbers; the selection carries its address. One picture of each, and one with B3 selected.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -41,6 +41,22 @@
     "property": "height",
     "expected": 106.0,
     "tolerance": 3.0
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azsheets_sheet-tabs"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-cell-grid-header"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-cell-grid-address"
    },
    {
     "op": "take_screenshot"
@@ -140,7 +156,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a desktop (1280 x 800): the File band and the Home band are both 106 px tall.",
+  "description": "AzSheets on a desktop (1280 x 800): the File band and the Home band are both 106 px tall; the sheet tab strip, the status bar and the column letters and row numbers stay on a desktop, and the selection has no address label.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -175,6 +191,22 @@
     "property": "height",
     "expected": 106.0,
     "tolerance": 3.0
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azsheets_sheet-tabs"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-cell-grid-header"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-cell-grid-address"
    },
    {
     "op": "take_screenshot"

@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the File band (the location of the document) and the Home band are both 106 px tall, so a flip between tabs never moves what lies under the band. A picture of each.",
+  "description": "AzWriter on a Pixel 8: the File band (the location of the document) and the Home band are both 106 px tall, so a flip between tabs never moves what lies under the band; a phone has no status bar. A picture of each.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -41,6 +41,10 @@
     "property": "height",
     "expected": 106.0,
     "tolerance": 3.0
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-statusbar"
    },
    {
     "op": "take_screenshot"
@@ -113,6 +117,10 @@
     "property": "height",
     "expected": 106.0,
     "tolerance": 3.0
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-statusbar"
    },
    {
     "op": "take_screenshot"

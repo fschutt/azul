@@ -36,6 +36,10 @@
     "timeout_ms": 3000
    },
    {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
     "op": "assert_layout",
     "selector": "#__azshow_slide",
     "property": "width",
@@ -110,6 +114,10 @@
    {
     "op": "wait_settled",
     "timeout_ms": 3000
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-statusbar"
    },
    {
     "op": "assert_layout",
