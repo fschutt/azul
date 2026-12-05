@@ -1,0 +1,55 @@
+# A throw-away probe of the Rust crates that read and write .docx, .xlsx and .pptx files.
+# It is no member of the azul workspace and runs on a runner only (see run_all.sh); it never lands on master.
+[package]
+name = "office_io_spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "probe"
+path = "src/main.rs"
+
+[features]
+base = []
+silurus = ["dep:docx-parser", "dep:xlsx-parser", "dep:pptx-parser"]
+oxide = ["dep:office_oxide"]
+docxrs = ["dep:docx-rs"]
+docxrust = ["dep:docx-rust"]
+calamine = ["dep:calamine"]
+xlsxwriter = ["dep:rust_xlsxwriter"]
+umya = ["dep:umya-spreadsheet"]
+ironcalc = ["dep:ironcalc"]
+ooxmlsdk = ["dep:ooxmlsdk"]
+betteroffice = ["dep:betteroffice-docx", "dep:betteroffice-xlsx", "dep:betteroffice-pptx"]
+bo_pptx_parse = ["dep:betteroffice-pptx-parse"]
+pptxrs = ["dep:ppt-rs"]
+
+[dependencies]
+serde_json = { version = "1", features = ["unbounded_depth"] }
+serde = { version = "1", features = ["derive"] }
+docx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", optional = true }
+xlsx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", optional = true }
+pptx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", default-features = false, optional = true }
+office_oxide = { version = "=0.1.17", optional = true }
+docx-rs = { version = "=0.4.22", optional = true }
+docx-rust = { version = "=0.1.11", optional = true }
+calamine = { version = "=0.39.0", optional = true }
+rust_xlsxwriter = { version = "=0.105.0", optional = true }
+umya-spreadsheet = { version = "=3.1.1", optional = true }
+ironcalc = { version = "=0.9.1", optional = true }
+ooxmlsdk = { version = "=0.15.0", optional = true }
+betteroffice-docx = { version = "=0.6.0", default-features = false, optional = true }
+betteroffice-xlsx = { version = "=0.6.0", default-features = false, optional = true }
+betteroffice-pptx = { version = "=0.6.0", default-features = false, optional = true }
+betteroffice-pptx-parse = { version = "=0.6.0", optional = true }
+ppt-rs = { version = "=0.2.38", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 8
+strip = true
+panic = "unwind"
