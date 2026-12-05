@@ -1744,8 +1744,6 @@ dependencies = [
  "azul-css",
  "azul-layout",
  "backtrace",
- "base64 0.22.1",
- "bitflags 2.13.1",
  "block2 0.6.2",
  "brotli",
  "brotli-decompressor",
@@ -1809,7 +1807,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spmc",
- "strum 0.28.0",
  "symphonia",
  "tfd",
  "tikv-jemallocator",
@@ -1926,9 +1923,7 @@ dependencies = [
  "gl-context-loader",
  "hyphenation",
  "icu",
- "icu_provider_blob",
  "image",
- "intl-memoizer",
  "libc",
  "libmimalloc-sys",
  "lru 0.18.3",
@@ -6922,26 +6917,11 @@ checksum = "d27bbb9d3abbefac45d55f647c9de1d44aafcd1186eb91879afef17c396c3e73"
 dependencies = [
  "displaydoc",
  "icu_locale_core",
- "postcard",
  "serde",
  "stable_deref_trait",
  "writeable",
  "yoke",
  "zerofrom",
- "zerotrie",
- "zerovec",
-]
-
-[[package]]
-name = "icu_provider_blob"
-version = "2.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5916b44fac319d3f58e4d8d805a627df19e27937b582cd99fcde3bb6b7ce1b0e"
-dependencies = [
- "icu_provider",
- "postcard",
- "serde",
- "writeable",
  "zerotrie",
  "zerovec",
 ]
@@ -7911,9 +7891,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "litrs"
@@ -14188,12 +14165,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracy-rs"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce607aae8ab0ab3abf3a2723a9ab6f09bb8639ed83fdd888d857b8e556c868d8"
-
-[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15037,7 +15008,6 @@ dependencies = [
  "crossbeam-channel",
  "euclid",
  "serde",
- "serde_bytes",
  "serde_derive",
  "time",
 ]
@@ -15577,11 +15547,8 @@ dependencies = [
  "env_logger",
  "euclid",
  "fxhash",
- "lazy_static",
- "log",
  "rayon",
  "smallvec",
- "tracy-rs",
  "webrender_api",
 ]
 
@@ -15913,8 +15880,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f"
 dependencies = [
  "displaydoc",
- "litemap",
- "serde_core",
  "yoke",
  "zerofrom",
  "zerovec",

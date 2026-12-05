@@ -184,6 +184,7 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     // Only the answers this window waits for: another window's pass leaves them for it.
     let awaited = usize::try_from(lw.keyring_manager.in_flight).unwrap_or(usize::MAX);
     for result in lw.app_services.keyring.drain_results_up_to(awaited) {
+        crate::plog_info!("[keyring] the window takes an answer ({awaited} in flight)");
         lw.keyring_manager.set_last_result(result);
         changed = true;
     }
@@ -207,6 +208,17 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     }
 
     changed
+}
+
+/// Whether a completion (a keyring, biometric or permission answer) can reach a callback in this pass.
+///
+/// A callback is a node of the window's DOM, so a window that has not laid out yet hears nobody. An
+/// app asks in its create callback, which runs before the first layout. Android's keyring answers at
+/// once: its answer came in the pass before the first layout, the event fired for nobody and was
+/// cleared, and the app waited for ever. The event stays pending until a DOM exists.
+#[must_use]
+pub fn completions_can_be_heard(lw: &LayoutWindow) -> bool {
+    !lw.layout_results.is_empty()
 }
 
 /// Returns the shortest poll interval required by active listeners or pending async capability
@@ -243,6 +255,10 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
         || lw.eyedropper_manager.has_pending_async()
         // Resumable-API requests (file dialogs, device lists, ...) completed or still pending.
         || azul_layout::request::has_work()
+        // An answer that came before the window had a DOM waits for a pass that can deliver it: that pass
+        // must come even when nothing else wakes an idle app.
+        || lw.keyring_manager.pending_event
+        || lw.biometric_manager.pending_event
     {
         want(ASYNC_RESULT_INTERVAL_MS);
     }

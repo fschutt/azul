@@ -1,7 +1,7 @@
 //! AzMail's IMAP paths against a real server: Dovecot, started with its fixture mailboxes by
 //! `scripts/ci/mail_server_job.sh` (the variables it writes are `AZMAIL_REAL_*`). Every test is
-//! ignored on its own: nothing listens on a developer's computer, and the job runs them with
-//! `--ignored`. Each test has a user (and so a mailbox) of its own: `t01`.. in the order of the
+//! ignored unless the cargo feature `real-server` is on: nothing listens on a developer's computer, and the
+//! job runs them with `--features real-server`. Each test has a user (and so a mailbox) of its own: `t01`.. in the order of the
 //! file, so a test changes its mailbox without meeting the others.
 //!
 //! What it covers: signing in (TLS, plain, a wrong password, a certificate nobody trusts, a port
@@ -145,7 +145,10 @@ const FOLDERS: [(&str, usize); 11] = [
 ];
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn the_first_sync_files_every_folder_with_the_servers_exact_bytes() {
     let dir = TempDir::new("real-first-sync");
     let store = MailStore::new(dir.folder());
@@ -185,7 +188,10 @@ fn the_first_sync_files_every_folder_with_the_servers_exact_bytes() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn every_message_of_the_fixture_reads_as_the_fixture_says() {
     let dir = TempDir::new("real-reads");
     let store = MailStore::new(dir.folder());
@@ -239,7 +245,10 @@ fn every_message_of_the_fixture_reads_as_the_fixture_says() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_plain_connection_signs_in_and_a_wrong_password_is_a_sign_in_error() {
     let plain = account("t03", false);
     let source = try_connect(&plain, &var("AZMAIL_REAL_PASSWORD"), false).expect("plain sign-in");
@@ -250,7 +259,10 @@ fn a_plain_connection_signs_in_and_a_wrong_password_is_a_sign_in_error() {
 
 /// RED before: an account on port 143 could not connect (TLS from the first byte is port 993's).
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn starttls_encrypts_a_connection_that_starts_in_the_clear() {
     let mut starttls = account("t03", false);
     starttls.security = Security::StartTls;
@@ -263,7 +275,10 @@ fn starttls_encrypts_a_connection_that_starts_in_the_clear() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_certificate_nobody_trusts_and_a_closed_port_are_connect_errors() {
     let untrusted = try_connect(&account("t03", true), &var("AZMAIL_REAL_PASSWORD"), false);
     match untrusted {
@@ -279,7 +294,10 @@ fn a_certificate_nobody_trusts_and_a_closed_port_are_connect_errors() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn marks_made_here_reach_the_server_and_flags_set_elsewhere_reach_the_index() {
     let dir = TempDir::new("real-flags");
     let store = MailStore::new(dir.folder());
@@ -312,7 +330,10 @@ fn marks_made_here_reach_the_server_and_flags_set_elsewhere_reach_the_index() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn move_delete_and_a_message_another_client_expunged() {
     let dir = TempDir::new("real-actions");
     let store = MailStore::new(dir.folder());
@@ -400,7 +421,10 @@ fn move_delete_and_a_message_another_client_expunged() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn new_mail_arrives_and_a_message_can_be_filed_on_the_server() {
     let dir = TempDir::new("real-new-mail");
     let store = MailStore::new(dir.folder());
@@ -421,7 +445,10 @@ fn new_mail_arrives_and_a_message_can_be_filed_on_the_server() {
 
 /// RED before: a mail sent from an IMAP account stayed a local copy; no other program saw it.
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_sent_copy_is_filed_in_the_servers_sent_folder_and_comes_back_as_the_servers() {
     let dir = TempDir::new("real-sent");
     let store = MailStore::new(dir.folder());
@@ -446,7 +473,10 @@ fn a_sent_copy_is_filed_in_the_servers_sent_folder_and_comes_back_as_the_servers
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn a_nine_megabyte_message_syncs_whole() {
     let dir = TempDir::new("real-huge");
     let store = MailStore::new(dir.folder());
@@ -465,7 +495,10 @@ fn a_nine_megabyte_message_syncs_whole() {
 }
 
 #[test]
-#[ignore = "needs the mail server of scripts/ci/mail_server_job.sh"]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
 fn two_thousand_messages_sync_and_the_second_sync_is_quick() {
     let want: usize = var("AZMAIL_REAL_BULK").parse().unwrap();
     let dir = TempDir::new("real-bulk");

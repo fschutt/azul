@@ -115,7 +115,6 @@ strfmt = { version = "0.2", optional = true }
 # ICU4X dependencies for internationalization
 # compiled_data is enabled by default to include all locale data
 icu = { version = "2.1", optional = true }
-icu_provider_blob = { version = "2.1", default-features = false, optional = true }
 writeable = { version = "0.6", default-features = false, optional = true }
 
 # Optional: chrono for getting current date/time
@@ -125,7 +124,6 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 fluent = { version = "0.17", default-features = false, optional = true }
 fluent-syntax = { version = "0.12", default-features = false, optional = true }
 unic-langid = { version = "0.9", default-features = false, optional = true }
-intl-memoizer = { version = "0.5", default-features = false, optional = true }
 
 # ZIP file support for language packs
 zip = { version = "2.1", default-features = false, features = ["deflate"], optional = true }
@@ -379,7 +377,7 @@ coretext_tests = ["dep:core-foundation", "dep:core-graphics", "dep:core-text", "
 wpt_tests = ["std", "cpurender", "text_layout", "font_loading"]
 
 # ICU4X internationalization support (number/date/list formatting, pluralization)
-icu = ["dep:icu", "dep:icu_provider_blob", "dep:writeable", "std"]
+icu = ["dep:icu", "dep:writeable", "std"]
 
 # macOS Foundation ICU backend — uses NSNumberFormatter / NSDateFormatter /
 # NSListFormatter instead of bundling ICU4X data blobs (~3.3 MB savings).
@@ -396,7 +394,7 @@ icu_windows = []
 icu_chrono = ["icu", "dep:chrono"]
 
 # Fluent localization support (Project Fluent FTL files, language packs)
-fluent = ["dep:fluent", "dep:fluent-syntax", "dep:unic-langid", "dep:intl-memoizer", "zip", "strfmt", "std"]
+fluent = ["dep:fluent", "dep:fluent-syntax", "dep:unic-langid", "zip", "strfmt", "std"]
 
 # HTTP client support for downloading resources
 http = ["dep:ureq", "azul-core/url", "azul-core/tls-roots", "dep:rustls", "dep:rustls-rustcrypto", "dep:webpki-roots", "std"]

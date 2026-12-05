@@ -79,19 +79,19 @@ x86_64-apple-darwin             *azul*.dylib    77600000   # 2026-11-21: 6744339
 # The 2026-09-16 numbers are the first since build-dll gained the iroh
 # transport, which compiles noq/rustls/ring/tokio into every artifact.
 *                               libazuldbg.so   102300000  # 2026-11-28 CI (ubuntu-22.04, website run 46085880772): 88912728 x 1.15 (was 94000000; 2026-09-16: 62683000)
-*                               libazul.so      90600000   # 2026-12-05 remote run 47479693278 (ubuntu-22.04, dist): 78761592 x 1.15 (was 96300000; 2026-11-28 CI: 83721600; the musl build measured 80.2 MB on 2026-11-21)
+*                               libazul.so      88600000   # 2026-12-05 remote run 47500185135 (ubuntu-22.04, dist): 77028984 x 1.15 (was 90600000: 78761592 x 1.15; 2026-11-28 CI: 83721600; the musl build measured 80.2 MB on 2026-11-21)
 # No CI measurement for the dylibs yet; a local arm64 dev build (build-dll,
 # debug-server, unstripped) was 54,525,408 on 2026-09-07 and the prod build
 # strips local symbols, so 1.15x of that is a safe first ceiling.
 *                               libazuldbg.dylib 77600000  # sized like libazul.dylib (was 63000000)
-*                               libazul.dylib   64800000   # 2026-12-05 remote run 47482934379 (macos-15, dist): 56269856 x 1.15 (was 77600000; 2026-11-21 CI x86_64-apple-darwin: 67443392)
+*                               libazul.dylib   63600000   # 2026-12-05 remote run 47512403022 (macos-15, dist): 55254080 x 1.15 (was 64800000: 56269856 x 1.15; 2026-11-21 CI x86_64-apple-darwin: 67443392)
 # `azul.so` is the PYTHON EXTENSION MODULE (target/prod-release/azul.so, on
 # Linux AND macOS), not the C library — the first version of this line said
 # "the C lib" and sized it like libazul.so, which is why the very first gated
 # run failed it at 137 %.
 *                               azul.so         155500000  # 2026-11-28 CI (ubuntu-22.04): 135144192 x 1.15 (python ext, linux; was 133500000 - the gate failed it at 101 %; macOS measured 98856928 the same day)
 *                               azuldbg.dll     83500000   # 2026-11-28 CI (windows-2022, website run 46085880772): 72305664 x 1.15 (was 75000000; 0.2.0: 33751552)
-*                               azul.dll        72900000   # 2026-12-05 remote run 47482946717 (windows-2022, dist): 63342080 x 1.15 (was 78000000; 2026-11-28 CI: 67771904)
+*                               azul.dll        71600000   # 2026-12-05 remote run 47518942604 (windows-2022, dist): 62254592 x 1.15 (was 72900000: 63342080 x 1.15; 2026-11-28 CI: 67771904)
 *                               azul.pyd        130000000  # 2026-11-28 CI (windows-2022): 113107456 x 1.15 (was 109200000; 2026-09-16: 72831000)
 *                               azul.cpython*.so 155500000 # sized against azul.so (0.2.0: 49466680)
 
@@ -105,5 +105,5 @@ x86_64-apple-darwin             *azul*.dylib    77600000   # 2026-11-21: 6744339
 # 2026-09-07 CI measurement of the x86_64 linux host build. The cross-compiled
 # `*azul*.a` / `azul*.lib` archives still have no measurement and stay
 # UNGATED (reported with their real size) until a run supplies one.
-*                               libazul.a       530000000  # 2026-09-07: 460124600
-*                               azul.lib        393500000  # 2026-11-28 CI (windows-2022): 341811394 x 1.15 (the static library of the Windows build; was UNGATED)
+*                               libazul.a       227100000  # 2026-12-05 remote run 47508376863 (ubuntu-22.04, dist, built alone): 197465360 x 1.15 (was 530000000; 2026-09-07: 460124600). The macOS archive measured 97074816.
+*                               azul.lib        188400000  # 2026-12-05 remote run 47518942604 (windows-2022, dist, built alone, stripped): 163786590 x 1.15 (was 393500000: 2026-11-28 CI 341811394 x 1.15)
