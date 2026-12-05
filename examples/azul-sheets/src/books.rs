@@ -83,6 +83,7 @@ impl Book {
                 id: id.to_string(),
                 title: title.to_string(),
                 dirty: false,
+                origin: None,
             },
             name_box: None,
             renaming: None,
