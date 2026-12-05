@@ -14,6 +14,7 @@ pub mod site_map;
 pub mod site_nav;
 pub mod site_urls;
 pub use site_urls::{absolute_url, site_relative};
+pub mod storage_pages;
 pub mod sync_sdk;
 use std::{collections::BTreeMap, path::Path};
 
@@ -1105,8 +1106,7 @@ document.addEventListener('DOMContentLoaded', function () {{
     )
 }
 
-// ===========================================================================
-// Azlin docs shell (2026-07-04 CSS rearchitecture)
+// ====================================================================// Azlin docs shell (2026-07-04 CSS rearchitecture)
 //
 // ONE shell for every docs page: floating nav strip + airy opener +
 // footer, styled by flora.css (tokens/nav/buttons) + azul-docs.css (docs
@@ -1114,8 +1114,7 @@ document.addEventListener('DOMContentLoaded', function () {{
 // passed as `page_css`); ad-hoc inline <style> blocks in Rust strings are
 // forbidden - that patchwork is what produced the unreadable-blue-links /
 // two-designs situation this replaces.
-// ===========================================================================
-
+// ====================================================================
 /// Everything `azlin_page` needs to assemble a full docs page.
 pub struct AzlinPage {
     /// `<title>` content (" - Azul GUI framework" is NOT appended).
