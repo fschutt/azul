@@ -116,7 +116,6 @@ title = "About"
 id = "storage-server"
 title = "Overview"
 href = "/storage-server"
-planned = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
@@ -133,7 +132,6 @@ title = "About"
 id = "storage-sdk"
 title = "Overview"
 href = "/storage-sdk"
-planned = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
@@ -150,4 +148,13 @@ title = "About"
 id = "wasm-ci"
 title = "Overview"
 href = "/wasm-ci"
-planned = true
+
+# ---------------------------------------------------------------------------------------------
+# Old addresses. Each one stays alive and forwards to its new home.
+[[redirect]]
+from = "/os"
+to = "/storage-server"
+
+[[redirect]]
+from = "/ws"
+to = "/"

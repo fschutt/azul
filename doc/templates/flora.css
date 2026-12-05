@@ -131,6 +131,42 @@
     --fl-qt:  #6E6349;
     --fl-qt2: #4F4633;
 
+    /* ---- the strip's buttons. A command wears a gold edge: top, right, bottom,
+            left, lit from above. A plain command on the strip has a leather face
+            that lets a little grain through. The apps' tab buttons use the same
+            numbers (GOLD_EDGE_*, LEATHER_* in layout/src/widgets/themes/flora.rs). ---- */
+    --fl-gold-t:  #DCC17C; --fl-gold-r:  #C2A55C; --fl-gold-b:  #A3873F; --fl-gold-l:  #C2A55C;
+    --fl-gold-ht: #E8CF8C; --fl-gold-hr: #CDB168; --fl-gold-hb: #AD9047; --fl-gold-hl: #CDB168;
+    --fl-lf-t:  rgba(250, 249, 245, 0.86); --fl-lf-b:  rgba(236, 234, 228, 0.86);
+    --fl-lf-ht: rgba(253, 252, 249, 0.90); --fl-lf-hb: rgba(242, 240, 235, 0.90);
+    --fl-lf-pt: rgba(226, 223, 215, 0.90); --fl-lf-pb: rgba(236, 234, 228, 0.90);
+
+    /* ---- a tab button's size, in the apps' numbers (PILL_*, TOUCH_* in
+            layout/src/widgets/tabs.rs). A tab is 22 tall, with 12 beside the label and 6
+            between tabs. A finger gets 32, 16 and 8. The radius is the house radius. ---- */
+    --fl-pill-h: 22px;  --fl-pill-side: 12px;  --fl-pill-gap: 6px;
+    --fl-pill-fs: 11.5px;  --fl-pill-track: 0.08em;  --fl-pill-fade: 0.18s;
+    --fl-touch-h: 32px;  --fl-touch-side: 16px;  --fl-touch-gap: 8px;
+    /* the shafts on the sunken tab, at rest and under the pointer. They stay faint, so the label keeps its contrast. */
+    --fl-tab-ray: 0.2;  --fl-tab-ray-hover: 0.28;
+
+    /* ---- THE SITE ACCENTS. Each product has a color set, picked by
+            <html data-accent="...">. The stone (accent, deep, glow) and the soft tint have
+            one value in both themes, as the blue always had. The band is the page the hero
+            sits on. It has a light and a dark value. The ink on it is --fl-band-ink. The
+            mapping onto --fl-acc and its friends is at the end of this file. Blue is the
+            default: --fl-acc and the others read the blue set. ---- */
+    --site-accent-blue: #2F4A85; --site-accent-blue-deep: #1E3260; --site-accent-blue-glow: #7A93C6; --site-accent-blue-soft: #E0E4EE;
+    --site-accent-green: #396A4E; --site-accent-green-deep: #264B35; --site-accent-green-glow: #86B198; --site-accent-green-soft: #E8EDEA;
+    --site-accent-pink: #923F66; --site-accent-pink-deep: #712D4D; --site-accent-pink-glow: #CB9AB1; --site-accent-pink-soft: #EFE6EA;
+    --site-accent-red: #7C2D37; --site-accent-red-deep: #581D25; --site-accent-red-glow: #C47882; --site-accent-red-soft: #F0E5E6;
+    --site-accent-violet: #573D7B; --site-accent-violet-deep: #3E2A5B; --site-accent-violet-glow: #A28FBD; --site-accent-violet-soft: #EAE8EE;
+    --site-accent-blue-band: #2B4477 0%, #1B2C4C 46%, #16233D 100%;
+    --site-accent-green-band: #30553F 0%, #1E3829 46%, #182B20 100%;
+    --site-accent-pink-band: #7C3657 0%, #5D2841 46%, #4E2237 100%;
+    --site-accent-red-band: #702933 0%, #43181E 46%, #341318 100%;
+    --site-accent-violet-band: #503870 0%, #332348 46%, #291D3A 100%;
+
     /* ---- scrollbar ---- */
     --fl-sbA: #D4D1C9;  --fl-sbB: #ADAAA1;
     --fl-sbC: #DEDBD3;  --fl-sbD: #B7B4AB;
@@ -151,11 +187,11 @@
               plum   #574A66 / #3E344B / #E5E1EA / #8E80A2
               clay   #7E4A42 / #5E332D / #EAE0DD / #B3837A
               slate  #4A5C6B / #354551 / #DEE3E7 / #8AA0B0            ---- */
-    --fl-acc:    #2F4A85;
-    --fl-deep:   #1E3260;
-    --fl-soft:   #E0E4EE;
-    --fl-glow:   #7A93C6;
-    --fl-gla:    rgba(122, 147, 198, 0.55);
+    --fl-acc:    var(--site-accent-blue);
+    --fl-deep:   var(--site-accent-blue-deep);
+    --fl-soft:   var(--site-accent-blue-soft);
+    --fl-glow:   var(--site-accent-blue-glow);
+    --fl-gla:    color-mix(in srgb, var(--fl-glow) 55%, transparent);
     --fl-on-acc: #F4F2EA;
 
     /* ---- leaf: only ever a border. Two radial passes clipped to the
@@ -164,8 +200,7 @@
     --fl-leaf-a: radial-gradient(at 100% 100%, #DFCB92 0%, #C6B279 8%, #8B8058 30%, #7A7052 40%, rgba(0, 0, 0, 0) 80%);
     --fl-leaf-b: radial-gradient(at 0 0, #FFFEF8 0%, #EFEBD3 8%, #BAB08B 25%, #55503D 62.5%, #55503D 100%);
     /* A rolled edge rather than a leafed corner: lit along the top, falling
-       away down the sides. This is the form that reads as ONE piece with a
-       horizontal metal rule, so tabs and rules can be cut from it together. */
+       away down the sides. It is the bezel of a stone on the band. */
     --fl-rolled: linear-gradient(180deg, #FFFDF3 0%, #E4DCB8 22%, #C6B279 52%, #8B8058 100%);
     --fl-rule-metal-bg: linear-gradient(90deg,
         rgba(122, 112, 82, 0.5) 0%,
@@ -176,60 +211,16 @@
         rgba(198, 178, 121, 0.95) 84%,
         rgba(122, 112, 82, 0.5) 100%);
 
-    /* ---- THE RIBBON -------------------------------------------------------
-            The rule that closes the strip and the three borders of the selected
-            tab are ONE piece of metal. These are the numbers that make the two
-            halves meet; nothing below is tuned by eye.
-
-              --fl-metal    the ribbon's gauge. It is the rule's height AND the
-                            tab's border-width - one number, used twice.
-              --fl-cove     the radius the ribbon turns through where it leaves
-                            the rule and climbs the tab, measured on its OUTER
-                            (strip-facing) side. --fl-cove-o is the same arc
-                            measured on the inner side, and is therefore also
-                            the size of every corner element.
-              --fl-runout   how far along the rule the strip's travelling
-                            specular is eased into the turn value before the
-                            turn, so the two never meet as a step.
-              --fl-metal-turn
-                            the value the ribbon HAS at the turn. Everything
-                            that arrives at the corner - the rule from the side,
-                            the tab's bead from above, the arc between them -
-                            arrives at this one colour. Its zero-alpha twin is
-                            spelled out rather than written `transparent`, so a
-                            renderer that interpolates straight (rather than
-                            premultiplied) RGBA cannot fringe the run-out.
-            ---------------------------------------------------------------- */
-    --fl-metal:  2px;
-    --fl-cove:   12px;
-    --fl-cove-o: calc(var(--fl-cove) + var(--fl-metal));
-    --fl-runout: 34px;
-    --fl-metal-turn:   #C6B279;
-    --fl-metal-turn-0: rgba(198, 178, 121, 0);
-    /* The bead the tab's three borders are cut from. Same roll as
-       --fl-rolled, but it arrives at --fl-metal-turn exactly at the cove's
-       tangent (--fl-cove-o above the foot) and holds it below, so the side
-       edge and the arc are the same value where they touch - at any tab
-       height, in either theme. */
-    --fl-rolled-tab: linear-gradient(180deg,
-        #FFFDF3 0%,
-        #E4DCB8 22%,
-        var(--fl-metal-turn) calc(100% - var(--fl-cove-o)),
-        var(--fl-metal-turn) 100%);
-
     /* ---- the stone: light entering at 30% 12%, upper left ---- */
     --fl-gem: radial-gradient(ellipse 130% 100% at 30% 12%, var(--fl-glow) 0%, var(--fl-acc) 48%, var(--fl-deep) 100%);
     --fl-gem-sunken: linear-gradient(175deg, var(--fl-deep) 0%, var(--fl-acc) 96%);
 
-    /* ---- the band: the page the selected tab belongs to. It starts at the
-            colour the tab's foot ends on, so the two are continuous, and
-            darkens away from it. The figure printed over it is the house
-            mark, tiled - a mask, so its ink is a token like everything else.
-            ---- */
-    --fl-band:       linear-gradient(180deg, #2B4477 0%, #1B2C4C 46%, #16233D 100%);
+    /* ---- the band: the page the hero sits on. It is darkest at the foot.
+            The figure printed over it is the house mark, tiled. It is a mask,
+            so its ink is a token like everything else. ---- */
+    --fl-band:       linear-gradient(180deg, var(--site-accent-blue-band));
     --fl-band-ink:   #ECEEF4;
     --fl-band-soft:  rgba(236, 238, 244, 0.74);
-    --fl-band-edge:  rgba(236, 238, 244, 0.16);
     --fl-band-fig:   rgba(198, 178, 121, 0.06);
     --fl-figure: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10.5832 10.5832'><g><g transform='rotate(270 2.6458 2.6458) matrix(0 .072784 -.072784 0 14.124 -5.7428)' fill='%23fff'> <path d='m109.77 173.53c-0.896 3.2059-6.8131 9.434-8.0516 10.303 1.9694 0.70774 8.0938-1.8637 9.64-2.9601-0.32514 2.9675 1.5339 12.903 3.8893 12.769 2.5788-0.72015 4.3088-10.93 4.1636-12.878 0.8414 1.2268 7.58 3.7138 9.0928 3.0693-1.9732-1.1212-6.6716-7.4871-7.8878-10.303m-1.3688-4.3097c0.57954-2.6037 0.10921-12.503 7.3182-18.743 3.9538-3.4232 8.0441-3.6951 12.075-2.8508 1.7598 0.37001 4.6761 3.3686 4.4986 7.5082-0.17996 4.2191-0.46042 6.0766-3.3693 9.3173-2.8965 3.2245-7.5775 4.1893-9.6785 4.1098 0.57582-2.4448 2.1643-4.9752 1.7101-6.4665-1.3788-4.2551-7.5539 3.9633-8.5207 7.1519m-11.757 0.036c-0.57336-2.6112-0.48772-11.851-7.6135-18.852-3.8744-3.8044-8.234-3.7175-12.38-2.8496-1.8019 0.37622-4.3435 3.3139-4.1623 7.4523 0.18491 4.2191 0.37974 5.7923 3.2862 9.0975 3.0839 3.5064 7.6694 4.9057 9.6401 4.3842-0.58822-2.4448-2.2177-4.974-1.7523-6.4665 1.4135-4.2551 7.7724 4.0453 8.7639 7.2338m-4.6004-0.0285h25.306v4.2747h-25.306zm12.555-47.499c-13.958 13.411-7.7935 25.824-3.5443 38.575 0.97417 2.9216 1.591 5.6718 1.3961 8.8628l4.3832 0.0347c5e-3 -3.1277 0.26555-6.2467 1.5363-9.1372 6.1554-13.993 9.9615-24.654-3.7639-38.312' fill='%23fff'/> </g></g><g transform='translate(5.2916 5.2916)'><g transform='rotate(270 2.6458 2.6458) matrix(0 .072784 -.072784 0 14.124 -5.7428)' fill='%23fff'> <path d='m109.77 173.53c-0.896 3.2059-6.8131 9.434-8.0516 10.303 1.9694 0.70774 8.0938-1.8637 9.64-2.9601-0.32514 2.9675 1.5339 12.903 3.8893 12.769 2.5788-0.72015 4.3088-10.93 4.1636-12.878 0.8414 1.2268 7.58 3.7138 9.0928 3.0693-1.9732-1.1212-6.6716-7.4871-7.8878-10.303m-1.3688-4.3097c0.57954-2.6037 0.10921-12.503 7.3182-18.743 3.9538-3.4232 8.0441-3.6951 12.075-2.8508 1.7598 0.37001 4.6761 3.3686 4.4986 7.5082-0.17996 4.2191-0.46042 6.0766-3.3693 9.3173-2.8965 3.2245-7.5775 4.1893-9.6785 4.1098 0.57582-2.4448 2.1643-4.9752 1.7101-6.4665-1.3788-4.2551-7.5539 3.9633-8.5207 7.1519m-11.757 0.036c-0.57336-2.6112-0.48772-11.851-7.6135-18.852-3.8744-3.8044-8.234-3.7175-12.38-2.8496-1.8019 0.37622-4.3435 3.3139-4.1623 7.4523 0.18491 4.2191 0.37974 5.7923 3.2862 9.0975 3.0839 3.5064 7.6694 4.9057 9.6401 4.3842-0.58822-2.4448-2.2177-4.974-1.7523-6.4665 1.4135-4.2551 7.7724 4.0453 8.7639 7.2338m-4.6004-0.0285h25.306v4.2747h-25.306zm12.555-47.499c-13.958 13.411-7.7935 25.824-3.5443 38.575 0.97417 2.9216 1.591 5.6718 1.3961 8.8628l4.3832 0.0347c5e-3 -3.1277 0.26555-6.2467 1.5363-9.1372 6.1554-13.993 9.9615-24.654-3.7639-38.312' fill='%23fff'/> </g></g></svg>");
 
@@ -341,6 +332,19 @@
            ground it sits on stays neutral. */
         --fl-qt: #C4B58E;  --fl-qt2: #DED3B4;
 
+        /* the strip's buttons at night */
+        --fl-gold-t:  #CDB26C; --fl-gold-r:  #A88F50; --fl-gold-b:  #85703A; --fl-gold-l:  #A88F50;
+        --fl-gold-ht: #DCC27C; --fl-gold-hr: #B79D5C; --fl-gold-hb: #927B42; --fl-gold-hl: #B79D5C;
+        --fl-lf-t:  rgba(51, 51, 51, 0.86); --fl-lf-b:  rgba(41, 41, 41, 0.86);
+        --fl-lf-ht: rgba(58, 58, 58, 0.90); --fl-lf-hb: rgba(47, 47, 47, 0.90);
+        --fl-lf-pt: rgba(30, 30, 30, 0.90); --fl-lf-pb: rgba(38, 38, 38, 0.90);
+        /* the band of each site accent at night */
+        --site-accent-blue-band: #24395F 0%, #141F35 46%, #101827 100%;
+        --site-accent-green-band: #2B4A38 0%, #14241B 46%, #101914 100%;
+        --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
+        --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
+        --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
+
         --fl-sbA: #3F3F3F; --fl-sbB: #333333;
         --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
 
@@ -365,7 +369,7 @@
         --fl-shadow-3: 0 6px 14px rgba(0, 0, 0, 0.55), 0 22px 48px rgba(0, 0, 0, 0.5);
         --fl-lip:  inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -2px 3px rgba(0, 0, 0, 0.4);
     --fl-recess: rgba(0, 0, 0, 0.75);
-    --fl-band: linear-gradient(180deg, #24395F 0%, #141F35 46%, #101827 100%);
+    --fl-band: linear-gradient(180deg, var(--site-accent-blue-band));
     --fl-band-fig: rgba(198, 178, 121, 0.055);
     --fl-bounce: rgba(255, 255, 255, 0.34);
         --fl-well: inset 0 1px 2px rgba(0, 0, 0, 0.45);
@@ -397,6 +401,19 @@
        ground it sits on stays neutral. */
     --fl-qt: #C4B58E;  --fl-qt2: #DED3B4;
 
+    /* the strip's buttons at night */
+    --fl-gold-t:  #CDB26C; --fl-gold-r:  #A88F50; --fl-gold-b:  #85703A; --fl-gold-l:  #A88F50;
+    --fl-gold-ht: #DCC27C; --fl-gold-hr: #B79D5C; --fl-gold-hb: #927B42; --fl-gold-hl: #B79D5C;
+    --fl-lf-t:  rgba(51, 51, 51, 0.86); --fl-lf-b:  rgba(41, 41, 41, 0.86);
+    --fl-lf-ht: rgba(58, 58, 58, 0.90); --fl-lf-hb: rgba(47, 47, 47, 0.90);
+    --fl-lf-pt: rgba(30, 30, 30, 0.90); --fl-lf-pb: rgba(38, 38, 38, 0.90);
+    /* the band of each site accent at night */
+    --site-accent-blue-band: #24395F 0%, #141F35 46%, #101827 100%;
+    --site-accent-green-band: #2B4A38 0%, #14241B 46%, #101914 100%;
+    --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
+    --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
+    --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
+
     --fl-sbA: #3F3F3F; --fl-sbB: #333333;
     --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
 
@@ -421,7 +438,7 @@
     --fl-shadow-3: 0 6px 14px rgba(0, 0, 0, 0.55), 0 22px 48px rgba(0, 0, 0, 0.5);
     --fl-lip:  inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -2px 3px rgba(0, 0, 0, 0.4);
     --fl-recess: rgba(0, 0, 0, 0.75);
-    --fl-band: linear-gradient(180deg, #24395F 0%, #141F35 46%, #101827 100%);
+    --fl-band: linear-gradient(180deg, var(--site-accent-blue-band));
     --fl-band-fig: rgba(198, 178, 121, 0.055);
     --fl-bounce: rgba(255, 255, 255, 0.34);
     --fl-well: inset 0 1px 2px rgba(0, 0, 0, 0.45);
@@ -620,9 +637,6 @@ main {
     min-height: 42px;
 }
 
-/* The strip is short, so the links carry it: they sit on the left where the
-   eye starts, and the socket anchors the right. */
-.navbar .nav-links { margin-right: auto; align-items: flex-end; }
 /* The lamp and the socket are not tabs - they stay centred on the strip, and
    they stay hard right even when the tabs are gone (below 900px the strip is
    just these two, and space-between would otherwise park them on the left). */
@@ -816,264 +830,205 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
     gap: 14px;
 }
 
+/* ==========================================================================
+   THE TABS
+   A tab is a button of the house, in the color of its product. A raised
+   tab is the stone of its product. The tab of the product the reader is in
+   is sunken, and the light falls into it in shafts: the same recipe as the
+   selected tab of the apps. The size is the apps' size (--fl-pill-*), and
+   the gold edge is theirs too.
+
+   Under a tab opens its flyover: a leaf as wide as the page, attached to
+   the strip and laid over the content. It lists the groups and pages of
+   the product by name. Without script it opens on hover and on focus.
+   templates/site-nav.js takes over from there (html.has-nav-js).
+   ========================================================================== */
 .nav-links {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: var(--fl-pill-gap);
+    list-style: none;
 }
 
-/* Nav items are tabs: capitals in the UI hand, square-shouldered at the
-   bottom so they close on the strip's rule. Unselected tabs sit BEHIND the
-   rule (it crosses their foot); the selected one sits above it and breaks
-   it, which is what "selected" means in a tab bar. */
-.nav-links a {
-    position: relative;
-    z-index: 1;
-    color: var(--fl-soft1);
-    text-decoration: none;
+/* The strip is short, so the tabs carry it: they sit on the left where the
+   eye starts, and the socket anchors the right. The 1px puts the row in the
+   middle of the strip. */
+.navbar .nav-links { align-self: flex-start; margin: 1px auto 0 0; }
+.nav-item { position: static; display: flex; align-items: center; }
+
+.fl-tab.btn {
+    height: var(--fl-pill-h);
+    /* the trailing tracking of the last letter is given back on the right */
+    padding: 0 calc(var(--fl-pill-side) - var(--fl-pill-track)) 0 var(--fl-pill-side);
+    font-size: var(--fl-pill-fs);
+    font-variant: normal;
+    text-transform: uppercase;
+    letter-spacing: var(--fl-pill-track);
+    line-height: calc(var(--fl-pill-h) - 2px);
+    white-space: nowrap;
+    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
+    background: linear-gradient(180deg, var(--tab-acc), var(--tab-deep));
+    transition: background var(--fl-pill-fade) var(--fl-ease),
+                border-color var(--fl-pill-fade) var(--fl-ease),
+                color var(--fl-pill-fade) var(--fl-ease),
+                box-shadow var(--fl-pill-fade) var(--fl-ease),
+                filter var(--fl-pill-fade) var(--fl-ease);
+}
+
+.fl-tab.btn:hover,
+.nav-item[data-open] > .fl-tab.btn {
+    border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
+    /* the stone's own hover brightens the face, and the label loses its contrast */
+    filter: none;
+}
+
+/* The reflection and the bloom of a raised stone are kept faint, for the same reason. */
+.fl-tab.btn:not([aria-current])::before { opacity: 0.3; }
+.fl-tab.btn:not([aria-current])::after { opacity: 0.35; }
+
+/* The sunken tab: the face turns over, and the shafts of light fall into
+   the well from the upper left corner. The shafts and the bloom are kept
+   faint over the label, so that it reads on every color. */
+.fl-tab[aria-current] {
+    background: linear-gradient(175deg, var(--tab-deep) 0%, var(--tab-acc) 96%);
+    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+}
+
+.fl-tab[aria-current]::before {
+    content: "";
+    position: absolute;
+    inset: -12% -8%;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(114deg,
+        rgba(255, 253, 244, 0)    4%,
+        rgba(255, 253, 244, 0.50) 9%,
+        rgba(255, 253, 244, 0.50) 17%,
+        rgba(255, 253, 244, 0)    22%,
+        rgba(255, 253, 244, 0)    33%,
+        rgba(255, 253, 244, 0.30) 37%,
+        rgba(255, 253, 244, 0.30) 42%,
+        rgba(255, 253, 244, 0)    47%,
+        rgba(255, 253, 244, 0)    57%,
+        rgba(255, 253, 244, 0.18) 60%,
+        rgba(255, 253, 244, 0.18) 63%,
+        rgba(255, 253, 244, 0)    67%);
+    clip-path: polygon(0% 0%, 48% 0%, 100% 100%, 0% 100%);
+    -webkit-mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
+            mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
+    filter: blur(3px);
+    opacity: var(--fl-tab-ray);
+    transform: translateX(0);
+    transition: opacity var(--fl-dur-ray) ease-in-out,
+                transform var(--fl-dur-drift) var(--fl-ease-out);
+}
+
+.fl-tab[aria-current]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.85;
+    background:
+        radial-gradient(ellipse 62% 170% at 4% -26%,
+            rgba(255, 253, 238, 0.14) 0%, rgba(255, 253, 238, 0) 62%),
+        linear-gradient(180deg, rgba(8, 6, 2, 0.48) 0%, rgba(8, 6, 2, 0) 42%),
+        linear-gradient(90deg,  rgba(8, 6, 2, 0.30) 0%, rgba(8, 6, 2, 0) 18%),
+        linear-gradient(0deg,   rgba(255, 253, 238, 0.06) 0%, rgba(255, 253, 238, 0) 14%);
+    transition: opacity var(--fl-dur-bloom) ease-in-out;
+}
+
+.fl-tab[aria-current]:hover::before {
+    opacity: var(--fl-tab-ray-hover);
+    transform: translateX(6px);
+}
+.fl-tab[aria-current]:hover::after { opacity: 1; }
+
+/* ---- THE FLYOVER ------------------------------------------------------
+   Closed it is hidden with `visibility`, not `display`, so that its box
+   stays measurable and its links leave the tab order. The delay on
+   `visibility` is the grace period before it closes. It hangs from the
+   strip, so there is no gap for the pointer to cross. */
+.fl-fly {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 20;
+    background: var(--fl-sur);
+    background-image: var(--fl-grain);
+    border-bottom: 1px solid var(--fl-bd2);
+    box-shadow: var(--fl-shadow-3);
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s var(--fl-ease), visibility 0s linear 0.16s;
+}
+
+.nav-item[data-open] > .fl-fly,
+html:not(.has-nav-js) .nav-item:hover > .fl-fly,
+html:not(.has-nav-js) .nav-item:focus-within > .fl-fly {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    transition-delay: 0s;
+}
+
+/* Without script the card opens after a short pause, so a pointer passing
+   over the strip does not flash it. */
+html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
+
+/* The names line up with the tabs, whatever the width of the page. */
+.fl-fly-in {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 18px 24px 16px;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(150px, 1fr);
+    gap: 4px 28px;
+}
+.fl-fly-group p {
+    margin: 0 0 2px;
+    padding: 0 10px;
     font-family: var(--font-caps);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--fl-soft1);
+}
+.fl-fly ul { list-style: none; margin: 0; padding: 0; }
+
+.fl-fly a,
+.fl-fly a:visited {
+    display: block;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--fl-r);
+    text-decoration: none;
+    font-family: var(--font-ui);
     font-size: 17px;
     font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.07em;
-    transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
-    cursor: pointer;
-    padding: 3px 12px 4px;
-    border: 1px solid transparent;
-    border-bottom: none;
-    border-radius: 4px 4px 0 0;
-}
-
-.nav-links a:hover {
+    line-height: 1.35;
     color: var(--fl-ink);
+    transition: background var(--fl-dur) var(--fl-ease),
+                border-color var(--fl-dur) var(--fl-ease);
+}
+.fl-fly a:hover,
+.fl-fly a:focus-visible {
     background: linear-gradient(var(--fl-hT), var(--fl-hB));
     border-color: var(--fl-bd);
 }
-
-.nav-links a:active {
-    background: linear-gradient(var(--fl-pT), var(--fl-pB));
-    border-color: var(--fl-bd3);
-    box-shadow: inset 0 1px 3px rgba(48, 45, 38, 0.2);
+.fl-fly a[aria-current="page"] {
+    box-shadow: inset 3px 0 0 var(--tab-acc, var(--fl-acc));
+    padding-left: 13px;
 }
 
-/* The selected tab: a sunken stone in a metal surround, open at the foot so
-   the strip's rule runs straight into it. */
-.nav-links a.active {
-    z-index: 4;
-    color: var(--fl-on-acc);
-    /* the same metal as the rule, on three sides, cut to the same gauge */
-    border: var(--fl-metal) solid transparent;
-    border-bottom: none;
-    /* the metal edge eats into the corner, so the outer radius has to grow
-       to keep the same shoulder the unselected tabs show */
-    border-radius: 6px 6px 0 0;
-    /* The foot lands ON the rule's bottom edge - tab foot and rule bottom are
-       the same line, which is what lets the two read as one ribbon. The label
-       does not move, because padding-bottom + margin-bottom stays equal to
-       the unselected tab's padding-bottom (4px). */
-    margin-bottom: 0;
-    padding: 3px 12px 4px;
-    background:
-        var(--fl-gem-sunken) padding-box,
-        var(--fl-rolled-tab) border-box;
-    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
-    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
-    /* the corner assembly lives outside the tab's box */
-    overflow: visible;
-}
-
-/* The depth rig normally bleeds past its host and relies on the host
-   clipping it. The selected tab cannot clip (its shoulders hang outside),
-   so the rig is pulled back inside instead. */
-.nav-links a.active::before { inset: 0; }
-
-/* ---- THE SHOULDERS ----------------------------------------------------
-   A tab does not meet its page at a right angle; it flares out and the
-   corner is coved. Each shoulder is one element carrying one radial
-   gradient with hard stops, measured from the corner the arc turns about:
-
-     r <  W        outside the tab   - the strip shows through
-     W <= r < W+2  the metal edge    - the same edge the tab and rule share
-     r >= W+2      the tab's own face, flaring to meet the rule
-
-   No mask, no SVG: position plus a three-stop radial. That is the whole
-   construction, and it ports as-is.
-   --------------------------------------------------------------------- */
-.navbar .nav-links a.active { overflow: visible; }
-
-/* The rig follows the tab's head instead of overdrawing its corners, and
-   the shafts are held back: on a 30px tab they fought the metal edge for
-   attention and lost the corner in the process. */
-.navbar .nav-links a.active::before,
-.navbar .nav-links a.active::after {
-    inset: 0;
-    border-radius: 4px 4px 0 0;
-}
-.navbar .nav-links a.active::before { opacity: 0.18; }
-.navbar .nav-links a.active:hover::before { opacity: 0.42; }
-
-/* ---- THE CORNER ASSEMBLY ----------------------------------------------
-   A tab does not meet its page at a right angle: the ribbon that closes the
-   strip turns through a cove and climbs the tab. Four facts, seven elements,
-   each one a rectangle carrying one gradient - no SVG, nothing a widget
-   toolkit cannot draw:
-
-     .fl-tab-flare-l/-r   the tab's FACE widening out into the cove. A square
-                          of side --fl-cove-o hung off the tab's outer edge,
-                          filled with the face's colour and cut back by a
-                          radial whose centre is the arc's centre: everything
-                          further from that centre than --fl-cove-o is face,
-                          everything nearer is left to the cove. It also
-                          covers the stub of the tab's own side border that
-                          hangs below the turn.
-
-     .fl-tab-cove-l/-r    the RIBBON turning. The same square, filled flat
-                          with --fl-metal-turn and masked to the ring
-                          --fl-cove .. --fl-cove-o about the same centre.
-                          Because the centre sits exactly --fl-cove out from
-                          the tab's edge and exactly --fl-cove-o up from its
-                          foot, the ring leaves the tab's side vertically
-                          (tangent to the border's outer face) and arrives at
-                          the rule horizontally (tangent to the rule's top).
-
-     .fl-tab-runout-l/-r  the RULE easing into the turn. A --fl-metal band
-                          lying exactly on the rule for --fl-runout outward
-                          from the cove, --fl-metal-turn at the cove end,
-                          transparent at the far end. The strip's rule is a
-                          specular that travels with page x and cannot be
-                          known here; this is what makes it arrive at the
-                          corner as the same value the corner is, wherever
-                          on the page the tab happens to sit.
-
-     .fl-tab-foot         the face bleeding down into the page, blurred, so
-                          the tab dissolves into the band instead of ending
-                          on a line. Held inside the metal (left/right 3px)
-                          and painted below the ribbon (z-index -2) so it can
-                          never fog it.
-
-   Paint order matters and is DOM order: flare, then cove, then run-out. The
-   corner elements sit at z-index -1, i.e. above the tab's own background and
-   border and below its label.
-   --------------------------------------------------------------------- */
-
-.fl-tab-flare,
-.fl-tab-cove {
-    position: absolute;
-    bottom: 0;
-    width:  var(--fl-cove-o);
-    height: var(--fl-cove-o);
-    z-index: -1;
-    pointer-events: none;
-}
-
-/* 1. the face, flaring. The fill is the sunken gem's last stretch (it only
-      ever covers the bottom --fl-cove-o of the tab) under the same edge
-      shadow the depth rig lays on the face, so flare and face are the same
-      colour where they touch, and the flare's foot is the band's own value
-      where IT touches. The right-hand cove is lit, not shadowed - the rig
-      darkens the left edge only - so it takes a much lighter wash. */
-.fl-tab-flare-l {
-    left: calc(-1 * var(--fl-cove-o));
-    right: auto;
-    background:
-        linear-gradient(90deg, rgba(8, 6, 2, 0.32) 0%, rgba(8, 6, 2, 0.24) 100%),
-        linear-gradient(180deg, var(--fl-deep) 0%, var(--fl-acc) 100%);
-    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
-        transparent 0 calc(var(--fl-cove-o) - 0.35px),
-        #000 calc(var(--fl-cove-o) + 0.35px));
-            mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
-        transparent 0 calc(var(--fl-cove-o) - 0.35px),
-        #000 calc(var(--fl-cove-o) + 0.35px));
-}
-
-.fl-tab-flare-r {
-    right: calc(-1 * var(--fl-cove-o));
-    left: auto;
-    background:
-        linear-gradient(270deg, rgba(8, 6, 2, 0.10) 0%, rgba(8, 6, 2, 0.02) 100%),
-        linear-gradient(180deg, var(--fl-deep) 0%, var(--fl-acc) 100%);
-    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
-        transparent 0 calc(var(--fl-cove-o) - 0.35px),
-        #000 calc(var(--fl-cove-o) + 0.35px));
-            mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
-        transparent 0 calc(var(--fl-cove-o) - 0.35px),
-        #000 calc(var(--fl-cove-o) + 0.35px));
-}
-
-/* 2. the ribbon turning. Flat --fl-metal-turn, masked to a ring of gauge
-      --fl-metal. The 0.35px feather on each mask edge is antialiasing, not
-      a blur: the ring's 50% points stay exactly on --fl-cove and
-      --fl-cove-o, so its gauge is still --fl-metal. */
-.fl-tab-cove {
-    background: var(--fl-metal-turn);
-}
-
-.fl-tab-cove-l {
-    left: calc(-1 * var(--fl-cove-o));
-    right: auto;
-    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
-        transparent 0 calc(var(--fl-cove) - 0.35px),
-        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
-        transparent calc(var(--fl-cove-o) + 0.35px));
-            mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
-        transparent 0 calc(var(--fl-cove) - 0.35px),
-        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
-        transparent calc(var(--fl-cove-o) + 0.35px));
-}
-
-.fl-tab-cove-r {
-    right: calc(-1 * var(--fl-cove-o));
-    left: auto;
-    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
-        transparent 0 calc(var(--fl-cove) - 0.35px),
-        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
-        transparent calc(var(--fl-cove-o) + 0.35px));
-            mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
-        transparent 0 calc(var(--fl-cove) - 0.35px),
-        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
-        transparent calc(var(--fl-cove-o) + 0.35px));
-}
-
-/* 3. the rule easing into the turn */
-.fl-tab-runout {
-    position: absolute;
-    bottom: 0;
-    height: var(--fl-metal);
-    width:  var(--fl-runout);
-    z-index: -1;
-    pointer-events: none;
-}
-
-.fl-tab-runout-l {
-    left: calc(-1 * (var(--fl-cove-o) + var(--fl-runout)));
-    right: auto;
-    background: linear-gradient(90deg,
-        var(--fl-metal-turn-0) 0%, var(--fl-metal-turn) 100%);
-}
-
-.fl-tab-runout-r {
-    right: calc(-1 * (var(--fl-cove-o) + var(--fl-runout)));
-    left: auto;
-    background: linear-gradient(270deg,
-        var(--fl-metal-turn-0) 0%, var(--fl-metal-turn) 100%);
-}
-
-/* 4. the foot. The tab's own colour, blurred, bleeding down into the page. */
-.fl-tab-foot {
-    position: absolute;
-    /* inside the metal edge: the bleed goes down into the page, never out
-       past the border, and never up onto the ribbon */
-    left: 3px;
-    right: 3px;
-    bottom: -3px;
-    height: 9px;
-    z-index: -2;
-    pointer-events: none;
-    opacity: 0.9;
-    filter: blur(3px);
-    background: linear-gradient(180deg,
-        var(--fl-acc) 0%,
-        var(--fl-acc) 45%,
-        rgba(43, 68, 119, 0) 100%);
+@media (prefers-reduced-motion: reduce) {
+    .fl-fly { transition: none; }
 }
 
 
@@ -1283,7 +1238,9 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
     text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
 }
 
-.btn-primary:hover { filter: brightness(1.06) drop-shadow(0 0 10px var(--fl-gla)); }
+/* `a:hover` is more specific than the ink of a button, and it turned the label
+   of a hovered link-button into dark brass on the stone. */
+.btn-primary:hover { color: var(--fl-on-acc); filter: brightness(1.06) drop-shadow(0 0 10px var(--fl-gla)); }
 .btn-primary:active { filter: brightness(0.94); }
 
 /* -- raised paper: the standard command -- */
@@ -2392,11 +2349,6 @@ footer {
         gap: 12px;
     }
     
-    .nav-links {
-        flex-wrap: wrap;
-        justify-content: flex-end;
-    }
-    
     .lang-switcher {
         border-left: none;
         padding-left: 0;
@@ -2785,7 +2737,6 @@ a:hover {
 }
 /* Buttons / nav / pills define their own colours — restore them. */
 .btn, .btn:visited,
-.nav-links a, .nav-links a:visited,
 .mobile-menu a, .mobile-menu a:visited,
 .skip-to-content, .skip-to-content:visited {
     color: inherit;
@@ -2799,8 +2750,6 @@ a:hover {
 .btn-primary.btn-hero-primary:visited { color: var(--fl-on-acc); }
 .btn-secondary, .btn-secondary:visited { color: var(--fl-ink); }
 .btn-hero-secondary, .btn-hero-secondary:visited { color: var(--fl-ink); }
-.nav-links a, .nav-links a:visited { color: var(--fl-soft1); }
-.nav-links a.active, .nav-links a.active:visited { color: var(--fl-on-acc); }
 .mobile-menu a, .mobile-menu a:visited { color: var(--color-text); }
 .skip-to-content, .skip-to-content:visited { color: var(--fl-on-acc); }
 
@@ -2905,7 +2854,7 @@ body.nav-open .navbar { z-index: 1450; }
     top: 44px;
     right: 0;
     bottom: 0;
-    width: min(320px, 86vw);
+    width: min(440px, 92vw);
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     padding: 14px 12px calc(20px + env(safe-area-inset-bottom));
@@ -2914,20 +2863,29 @@ body.nav-open .navbar { z-index: 1450; }
     background: var(--fl-sur);
     box-shadow: -12px 0 42px rgba(0, 0, 0, 0.4);
     transform: translateX(100%);
-    transition: transform 0.32s var(--fl-ease-out);
+    /* closed, its links are out of the tab order and out of the reading order */
+    visibility: hidden;
+    transition: transform 0.32s var(--fl-ease-out), visibility 0s linear 0.32s;
 }
 
-body.nav-open .mobile-menu { transform: translateX(0); }
+body.nav-open .mobile-menu {
+    transform: translateX(0);
+    visibility: visible;
+    transition-delay: 0s;
+}
 
 .mobile-menu a {
+    display: flex;
+    align-items: center;
+    min-height: var(--fl-touch-h);
     color: var(--color-text);
     text-decoration: none;
     font-family: var(--font-caps);
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.07em;
-    padding: 7px 12px;
+    text-transform: uppercase;
+    letter-spacing: var(--fl-pill-track);
+    padding: 4px var(--fl-touch-side);
     border: 1px solid transparent;
     border-radius: var(--fl-r);
     transition: background var(--fl-dur) var(--fl-ease),
@@ -2941,7 +2899,7 @@ body.nav-open .mobile-menu { transform: translateX(0); }
     color: var(--fl-ink);
 }
 
-.mobile-menu a.active {
+.mobile-menu a[aria-current="page"] {
     color: var(--fl-on-acc);
     border-color: transparent;
     background:
@@ -2950,6 +2908,28 @@ body.nav-open .mobile-menu { transform: translateX(0); }
         var(--fl-leaf-b) border-box;
     box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
 }
+
+/* One block per product: its name, then its pages in two columns. */
+.fl-m {
+    padding: 6px 0 10px;
+    border-bottom: 1px solid var(--fl-sep);
+}
+.mobile-menu .fl-m-head {
+    font-size: 18px;
+    letter-spacing: 0.06em;
+    border-left: 3px solid var(--tab-acc, var(--fl-acc));
+    border-radius: 0 var(--fl-r) var(--fl-r) 0;
+}
+.fl-m ul {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 8px;
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 0;
+}
+.mobile-menu .fl-m li a { font-size: 15px; font-weight: 600; }
+.mobile-menu .fl-m-road { margin-top: 10px; border-radius: var(--fl-r); border-left-width: 1px; }
 
 body.nav-open { overflow: hidden; }
 
@@ -3317,7 +3297,6 @@ pre[class*="language-"] code {
    ========================================================================== */
 
 .btn-primary,
-.nav-links a.active,
 .lang-grid button.active,
 .pill-live,
 .feature-card.has-gradient,
@@ -3328,7 +3307,6 @@ pre[class*="language-"] code {
 }
 
 .btn-primary::before,
-.nav-links a.active::before,
 .lang-grid button.active::before,
 .pill-live::before,
 .feature-card.has-gradient::before,
@@ -3365,7 +3343,6 @@ pre[class*="language-"] code {
 }
 
 .btn-primary::after,
-.nav-links a.active::after,
 .lang-grid button.active::after,
 .pill-live::after,
 .feature-card.has-gradient::after,
@@ -3387,7 +3364,6 @@ pre[class*="language-"] code {
 }
 
 .btn-primary:hover::before,
-.nav-links a.active:hover::before,
 .lang-grid button.active:hover::before,
 .feature-card.has-gradient:hover::before,
 .feature-category.has-gradient:hover::before {
@@ -3396,7 +3372,6 @@ pre[class*="language-"] code {
 }
 
 .btn-primary:hover::after,
-.nav-links a.active:hover::after,
 .lang-grid button.active:hover::after,
 .feature-card.has-gradient:hover::after,
 .feature-category.has-gradient:hover::after {
@@ -3406,7 +3381,6 @@ pre[class*="language-"] code {
 /* A sunken stone is lit from below the near edge instead of above it: the
    light falls INTO the well, so the top edge darkens and the bottom lifts.
    That inversion is the whole difference between "pressed" and "raised". */
-.nav-links a.active::after,
 .lang-grid button.active::after {
     background:
         radial-gradient(ellipse 62% 170% at 4% -26%,
@@ -3433,7 +3407,6 @@ pre[class*="language-"] code {
 .btn-secondary,
 .btn-hero-secondary,
 .fl-lamp,
-.nav-links a:not(.active),
 .lang-grid button:not(.active),
 .docs-card {
     position: relative;
@@ -3444,7 +3417,6 @@ pre[class*="language-"] code {
 .btn-secondary::after,
 .btn-hero-secondary::after,
 .fl-lamp::after,
-.nav-links a:not(.active)::after,
 .lang-grid button:not(.active)::after,
 .docs-card::after {
     content: "";
@@ -3467,7 +3439,6 @@ pre[class*="language-"] code {
 .btn-secondary:hover::after,
 .btn-hero-secondary:hover::after,
 .fl-lamp:hover::after,
-.nav-links a:not(.active):hover::after,
 .lang-grid button:not(.active):hover::after,
 .docs-card:hover::after {
     animation: fl-sheen 0.85s var(--fl-ease) 1;
@@ -3600,7 +3571,6 @@ pre[class*="language-"] code {
 
 .btn,
 .fl-lamp,
-.nav-links a,
 .lang-grid button,
 .tab-bar select,
 .lang-tab-dropdown .dialect-select {
@@ -3613,7 +3583,6 @@ pre[class*="language-"] code {
 
 .btn:active,
 .fl-lamp:active,
-.nav-links a:active,
 .lang-grid button:active {
     transition-duration: var(--fl-dur-fast);
 }
@@ -3632,7 +3601,6 @@ pre[class*="language-"] code {
         scroll-behavior: auto !important;
     }
     .btn-primary:hover::before,
-    .nav-links a.active:hover::before,
     .lang-grid button.active:hover::before,
     .feature-card.has-gradient:hover::before,
     .feature-category.has-gradient:hover::before {
@@ -3666,24 +3634,20 @@ pre[class*="language-"] code {
 }
 
 /* ---- SUNKEN: the shafts, at the specimen's pace ---- */
-.nav-links a.active::before,
 .lang-grid button.active::before {
     transition: opacity var(--fl-dur-ray) ease-in-out,
                 transform var(--fl-dur-drift) var(--fl-ease-out);
 }
 
-.nav-links a.active::after,
 .lang-grid button.active::after {
     transition: opacity var(--fl-dur-bloom) ease-in-out;
 }
 
-.nav-links a.active:hover::before,
 .lang-grid button.active:hover::before {
     opacity: 0.78;
     transform: translateX(6px);
 }
 
-.nav-links a.active:hover::after,
 .lang-grid button.active:hover::after { opacity: 1; }
 
 /* ---- RAISED: no shafts. A reflection instead. ---- */
@@ -3762,5 +3726,166 @@ pre[class*="language-"] code {
    not light. */
 .fl-orb:active .fl-orb-stone,
 .btn:active,
-.nav-links a:active,
 .lang-grid button:active { transition-duration: var(--fl-dur-fast); }
+
+/* ==========================================================================
+   THE SITE ACCENTS
+   <html data-accent="green"> gives one page the colors of its product: the
+   stone of its buttons, the focus ring, the selection and the band of its
+   hero. The values are the --site-accent-* tokens near the top of this file.
+   A page with no attribute keeps the blue. The tokens derived from the stone
+   (--fl-gem and the rest) follow by themselves, because they are declared on
+   the same element.
+
+   [data-accent] on any other element only names a color for its subtree
+   (--tab-acc, --tab-deep): the face of a tab, a block of the drawer, a
+   feature of a product page.
+   ========================================================================== */
+:root[data-accent="green"] {
+    --fl-acc: var(--site-accent-green); --fl-deep: var(--site-accent-green-deep);
+    --fl-glow: var(--site-accent-green-glow); --fl-soft: var(--site-accent-green-soft);
+    --fl-band: linear-gradient(180deg, var(--site-accent-green-band));
+}
+:root[data-accent="pink"] {
+    --fl-acc: var(--site-accent-pink); --fl-deep: var(--site-accent-pink-deep);
+    --fl-glow: var(--site-accent-pink-glow); --fl-soft: var(--site-accent-pink-soft);
+    --fl-band: linear-gradient(180deg, var(--site-accent-pink-band));
+}
+:root[data-accent="red"] {
+    --fl-acc: var(--site-accent-red); --fl-deep: var(--site-accent-red-deep);
+    --fl-glow: var(--site-accent-red-glow); --fl-soft: var(--site-accent-red-soft);
+    --fl-band: linear-gradient(180deg, var(--site-accent-red-band));
+}
+:root[data-accent="violet"] {
+    --fl-acc: var(--site-accent-violet); --fl-deep: var(--site-accent-violet-deep);
+    --fl-glow: var(--site-accent-violet-glow); --fl-soft: var(--site-accent-violet-soft);
+    --fl-band: linear-gradient(180deg, var(--site-accent-violet-band));
+}
+[data-accent="blue"] { --tab-acc: var(--site-accent-blue); --tab-deep: var(--site-accent-blue-deep); }
+[data-accent="green"] { --tab-acc: var(--site-accent-green); --tab-deep: var(--site-accent-green-deep); }
+[data-accent="pink"] { --tab-acc: var(--site-accent-pink); --tab-deep: var(--site-accent-pink-deep); }
+[data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); }
+[data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); }
+
+/* ==========================================================================
+   THE BETA BANNER
+   A slim bar in the color of the product, directly under the strip. It lies
+   over the empty top of the hero, so nothing moves when it closes. The
+   dismiss button needs script, so it shows only once site-nav.js has run.
+   ========================================================================== */
+.fl-beta {
+    position: absolute;
+    top: 42px;
+    left: 0;
+    right: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 32px;
+    padding: 0 12px;
+    background: var(--fl-acc);
+    color: var(--fl-on-acc);
+    border-top: 1px solid var(--fl-gold-t);
+    border-bottom: 1px solid var(--fl-deep);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+    transition: opacity 0.2s var(--fl-ease), transform 0.2s var(--fl-ease-out);
+}
+.fl-beta[hidden] { display: none; }
+.fl-beta.is-closing { opacity: 0; transform: translateY(-100%); }
+.fl-beta > span {
+    font-family: var(--font-caps);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    line-height: 1.2;
+}
+/* The sign-up button is a product button: the plain button on leather, at the size of a tab. It is
+   a link when script is off, and a button once script runs. */
+.fl-beta .fl-notify {
+    height: var(--fl-pill-h);
+    padding: 0 calc(var(--fl-pill-side) - var(--fl-pill-track)) 0 var(--fl-pill-side);
+    font-size: var(--fl-pill-fs);
+    font-variant: normal;
+    text-transform: uppercase;
+    letter-spacing: var(--fl-pill-track);
+    line-height: calc(var(--fl-pill-h) - 2px);
+    white-space: nowrap;
+    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
+    background: linear-gradient(var(--fl-lf-t), var(--fl-lf-b));
+    text-shadow: none;
+}
+.fl-beta .fl-notify:hover {
+    border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
+    background: linear-gradient(var(--fl-lf-ht), var(--fl-lf-hb));
+}
+html:not(.has-nav-js) .fl-beta button.fl-notify { display: none; }
+.fl-beta-x {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--fl-r);
+    background: transparent;
+    color: inherit;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+}
+.has-nav-js .fl-beta-x { display: inline-flex; }
+.fl-beta-x:hover { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.35); }
+.fl-beta-x:focus-visible { outline: 2px solid var(--fl-on-acc); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+    .fl-beta { transition: none; }
+    .fl-beta.is-closing { transform: none; }
+}
+body.nav-open .fl-beta { visibility: hidden; }
+/* The orb hangs over the right end of the strip. The bar keeps clear of it. */
+@media (max-width: 900px) {
+    .fl-beta { padding: 0 76px 0 12px; }
+}
+
+/* ==========================================================================
+   THE FEATURES - the page of a product that is not shipped lists what it
+   will do, one block for each feature. The label of a feature comes off
+   when the feature ships.
+   ========================================================================== */
+.pf-section { padding: 56px 0 24px; }
+.pf-list {
+    list-style: none;
+    display: grid;
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    max-width: 46em;
+}
+.pf {
+    padding: 14px 18px 16px;
+    background: var(--fl-sur);
+    border: 1px solid var(--fl-bd);
+    border-left: 4px solid var(--tab-acc, var(--fl-acc));
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-shadow-1);
+}
+.pf h2 { margin: 0 0 4px; font-size: 24px; }
+.pf p { margin: 0 0 10px; }
+.pf-status {
+    display: inline-block;
+    padding: 1px 10px;
+    font-family: var(--font-caps);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fl-ink);
+    background: var(--fl-strip);
+    border: 1px solid var(--fl-gold-b);
+    border-radius: var(--fl-r);
+}
+.pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
+.pf pre { margin: 0 0 10px; overflow-x: auto; }

@@ -2672,7 +2672,7 @@ pub fn generate_releases_index(versions: &[String]) -> String {
 /// HTML body for a redirect stub: meta-refresh + JS replace + `rel=canonical`,
 /// preserving any query string / hash. `target` is a site-absolute clean URL
 /// (e.g. `/ui/guide/dom`).
-fn redirect_stub_html(target: &str) -> String {
+pub(crate) fn redirect_stub_html(target: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta \
          charset=\"utf-8\">\n<title>Redirecting\u{2026}</title>\n<link rel=\"canonical\" \

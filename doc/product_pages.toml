@@ -1,0 +1,52 @@
+# The pages of the products that are not shipped. A page has one block for each feature: a name and
+# one plain sentence. `status = "planned"` shows the label "Status: planned". Take the line off a
+# feature when it ships. The nav and the other shell elements hold no text of their own.
+#
+# A feature may also carry a picture (`image`: `src`, `alt`, `width`, `height`) and code (`code`: HTML
+# that is already rendered). Keep the sentences short, and keep out prices, security details,
+# hardware numbers and internal names.
+
+[[page]]
+product = "wasm-ci"
+
+[[page.feature]]
+name = "Your own devices first"
+text = "Jobs run on the servers, desktops and phones of your own team."
+status = "planned"
+
+[[page.feature]]
+name = "Cloud runners as overflow"
+text = "When none of your machines is free, a job moves to a cloud runner."
+status = "planned"
+
+[[page.feature]]
+name = "Your pipelines, unchanged"
+text = "It reads GitHub Actions and GitLab CI files and runs them as they are."
+status = "planned"
+
+[[page.feature]]
+name = "Everything at once"
+text = "Steps start together and wait only for the files they need."
+status = "planned"
+
+[[page.feature]]
+name = "The same result everywhere"
+text = "The same plan runs on your machines and in the cloud."
+status = "planned"
+
+[[page.feature]]
+name = "Tools as WebAssembly"
+text = "Compilers and shells come as WebAssembly modules from one tools store."
+status = "planned"
+
+[[page.feature]]
+name = "Only what can run"
+text = "A job goes to a machine only when every step of it can run there."
+status = "planned"
+
+# The content of the next two pages is written elsewhere. Until it lands, they show the title.
+[[page]]
+product = "storage-server"
+
+[[page]]
+product = "storage-sdk"

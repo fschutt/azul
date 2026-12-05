@@ -33,6 +33,17 @@ pub struct SiteMap {
     /// The products, in the order of the navigation.
     #[serde(default, rename = "product")]
     pub products: Vec<Product>,
+    /// Old addresses that forward to a page.
+    #[serde(default, rename = "redirect")]
+    pub redirects: Vec<Redirect>,
+}
+
+/// An old address. The build writes a small page there that forwards to `to`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Redirect {
+    pub from: String,
+    pub to: String,
 }
 
 /// One product: a tab of the navigation.
@@ -199,6 +210,30 @@ impl SiteMap {
                 );
             }
         }
+        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        for product in &self.products {
+            paths.extend(product.pages().filter(|p| !p.external).map(Page::path));
+        }
+        let mut froms: BTreeSet<&str> = BTreeSet::new();
+        for redirect in &self.redirects {
+            let (from, to) = (redirect.from.as_str(), redirect.to.as_str());
+            if !from.starts_with('/') || from.contains(".html") || from.contains('#') {
+                problems.push(format!(
+                    "the redirect from `{from}` must be a path that starts with `/`"
+                ));
+            }
+            if paths.contains(from) {
+                problems.push(format!("the redirect from `{from}` would hide a page"));
+            }
+            if !froms.insert(from) {
+                problems.push(format!("the address `{from}` is redirected twice"));
+            }
+            if !paths.contains(to) {
+                problems.push(format!(
+                    "the redirect from `{from}` goes to `{to}`, which is no page of the map"
+                ));
+            }
+        }
         problems
     }
 
@@ -337,6 +372,20 @@ impl SiteMap {
                     }
                 }
                 _ => {}
+            }
+        }
+        for redirect in &self.redirects {
+            match page_file(root, &redirect.from) {
+                None => problems.push(format!("the redirect from {} has no file", redirect.from)),
+                Some(file) => {
+                    let html = std::fs::read_to_string(&file).unwrap_or_default();
+                    if !html.contains(&format!("url={}", redirect.to)) {
+                        problems.push(format!(
+                            "the redirect page of {} does not forward to {}",
+                            redirect.from, redirect.to
+                        ));
+                    }
+                }
             }
         }
         problems

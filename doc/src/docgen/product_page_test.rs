@@ -1,0 +1,259 @@
+use super::*;
+
+fn map() -> SiteMap {
+    SiteMap::embedded()
+}
+
+fn page(product: &str) -> String {
+    let m = map();
+    let data = embedded()
+        .into_iter()
+        .find(|d| d.product == product)
+        .unwrap();
+    page_html(m.product(product).unwrap(), &data.features)
+}
+
+fn feature(name: &str, text: &str) -> Feature {
+    Feature {
+        name: name.to_string(),
+        text: text.to_string(),
+        status: None,
+        image: None,
+        code: None,
+    }
+}
+
+#[test]
+fn the_data_of_the_pages_is_valid() {
+    let problems = parse(EMBEDDED).err().unwrap_or_default();
+    assert!(problems.is_empty(), "doc/product_pages.toml: {problems:#?}");
+}
+
+#[test]
+fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
+    let paths: Vec<String> = pages(&map()).into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, ["wasm-ci", "storage-server", "storage-sdk"]);
+}
+
+#[test]
+fn a_feature_is_a_name_one_sentence_and_a_label_of_its_own() {
+    let html = page("wasm-ci");
+    let data = embedded()
+        .into_iter()
+        .find(|d| d.product == "wasm-ci")
+        .unwrap();
+    assert_eq!(data.features.len(), 7);
+    for f in &data.features {
+        assert!(
+            html.contains(&format!(
+                "<h2>{}</h2>\n<p>{}</p>",
+                esc(&f.name),
+                esc(&f.text)
+            )),
+            "{}",
+            f.name
+        );
+    }
+    assert_eq!(
+        html.matches("<span class=\"pf-status\">Status: planned</span>")
+            .count(),
+        7
+    );
+}
+
+#[test]
+fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
+    let mut f = feature("A", "One sentence.");
+    assert!(!feature_blocks_html(&[f.clone()]).contains("pf-status"));
+    f.status = Some("planned".into());
+    assert!(feature_blocks_html(&[f]).contains("<span class=\"pf-status\">Status: planned</span>"));
+}
+
+/// A page holds a title and its features. No subtitle, no summary, no section of its own.
+#[test]
+fn a_page_has_a_title_and_the_features_and_nothing_else() {
+    let html = page("wasm-ci");
+    assert_eq!(html.matches("<h1 ").count(), 1);
+    assert!(html.contains("<h1 id=\"hero-heading\">WASM CI</h1>"));
+    for extra in [
+        "hero-subtitle",
+        "hero-badge",
+        "What it is",
+        "Who it is for",
+        "Where it stands",
+        "roadmap",
+        "Roadmap",
+    ] {
+        assert!(!html.contains(extra), "{extra}");
+    }
+    assert_eq!(
+        html.matches("<h2>").count(),
+        7,
+        "each feature is a heading, nothing else is"
+    );
+}
+
+#[test]
+fn a_page_without_features_shows_the_title_only() {
+    let html = page("storage-sdk");
+    assert!(html.contains("<h1 id=\"hero-heading\">Storage SDK</h1>"));
+    assert!(!html.contains("pf-section"));
+}
+
+#[test]
+fn a_feature_may_carry_a_picture_and_code() {
+    let mut f = feature("With extras", "Shows a picture and code.");
+    f.image = Some(Image {
+        src: "/shots/a.webp".into(),
+        alt: "The window".into(),
+        width: 640,
+        height: 400,
+    });
+    f.code = Some("<pre><code>let a = 1;</code></pre>".into());
+    let html = feature_blocks_html(&[f]);
+    assert!(html.contains("<img src=\"/shots/a.webp\" alt=\"The window\" width=\"640\" height=\"400\" loading=\"lazy\">"), "{html}");
+    assert!(
+        html.contains("<pre><code>let a = 1;</code></pre>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_page_wears_the_color_of_its_product() {
+    let m = map();
+    for id in ["wasm-ci", "storage-server", "storage-sdk"] {
+        let accent = &m.product(id).unwrap().accent;
+        assert!(
+            page(id).starts_with(&format!(
+                "<!DOCTYPE html>\n<html lang=\"en\" data-accent=\"{accent}\">"
+            )),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_page_has_the_navigation_once_the_beta_banner_and_the_title() {
+    for id in ["wasm-ci", "storage-server", "storage-sdk"] {
+        let html = page(id);
+        assert_eq!(html.matches("<ul class=\"nav-links\">").count(), 1, "{id}");
+        assert_eq!(
+            html.matches("fl-tab\"").count(),
+            map().public_products().len(),
+            "{id}"
+        );
+        assert!(
+            html.contains("aria-current=\"page\" aria-expanded"),
+            "{id}: the tab of the product is not lit"
+        );
+        assert!(html.contains("<span>Product still in Beta:</span>"), "{id}");
+        assert_eq!(html.matches("<main ").count(), 1);
+    }
+}
+
+#[test]
+fn the_title_is_the_name_of_the_product() {
+    assert!(page("wasm-ci").contains("<title>WASM CI - Azlin</title>"));
+}
+
+#[test]
+fn text_is_escaped() {
+    let html = feature_blocks_html(&[feature("A & B", "x < y.")]);
+    assert!(
+        html.contains("<h2>A &amp; B</h2>") && html.contains("x &lt; y."),
+        "{html}"
+    );
+}
+
+// ---- the checks of the data ------------------------------------------------------------------
+
+fn broken(extra: &str) -> Vec<String> {
+    parse(&format!("[[page]]\nproduct = \"wasm-ci\"\n{extra}"))
+        .err()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_feature_is_one_short_sentence() {
+    let two = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two.\"\n";
+    assert!(broken(two).iter().any(|p| p.contains("one sentence")));
+    let long = format!(
+        "[[page.feature]]\nname = \"A\"\ntext = \"{}.\"\n",
+        "word ".repeat(21).trim()
+    );
+    assert!(broken(&long).iter().any(|p| p.contains("20 words")));
+}
+
+#[test]
+fn a_page_names_a_product_of_the_site_map() {
+    let problems = parse("[[page]]\nproduct = \"nowhere\"\n").unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("does not have")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_status_must_be_known() {
+    let odd = "[[page.feature]]\nname = \"A\"\ntext = \"One.\"\nstatus = \"soon\"\n";
+    assert!(broken(odd).iter().any(|p| p.contains("status `soon`")));
+}
+
+#[test]
+fn a_picture_needs_a_description_and_a_size() {
+    let odd = "[[page.feature]]\nname = \"A\"\ntext = \"One.\"\n[page.feature.image]\nsrc = \"/a.webp\"\nalt = \"\"\nwidth = 0\nheight = 1\n";
+    assert!(broken(odd)
+        .iter()
+        .any(|p| p.contains("needs a description and a size")));
+}
+
+#[test]
+fn an_unknown_key_is_refused() {
+    let odd = "[[page.feature]]\nname = \"A\"\ntext = \"One.\"\nflavour = \"x\"\n";
+    assert!(broken(odd).iter().any(|p| p.contains("not readable")));
+}
+
+/// The text is public. These are the kinds of words that belong to private planning notes.
+#[test]
+fn the_text_names_no_price_no_security_design_and_no_internal_name() {
+    let mut text = String::new();
+    for data in embedded() {
+        for f in &data.features {
+            text.push_str(&format!("{} {} ", f.name, f.text));
+        }
+    }
+    let text = text.to_lowercase();
+    let words: std::collections::BTreeSet<&str> = text
+        .split(|c: char| !c.is_alphanumeric() && c != '/')
+        .filter(|w| !w.is_empty())
+        .collect();
+    for word in [
+        "price",
+        "prices",
+        "pricing",
+        "euro",
+        "eur",
+        "raft",
+        "quic",
+        "wireguard",
+        "azlin/1",
+        "azlinfs",
+        "libazlinfs",
+        "sharedot",
+        "azmeet",
+        "sev",
+        "snp",
+        "gbit",
+        "terabyte",
+        "tb",
+        "wasmer",
+    ] {
+        assert!(!words.contains(word), "the public text contains `{word}`");
+    }
+    for phrase in ["$", "€", "per month", "zero-knowledge"] {
+        assert!(
+            !text.contains(phrase),
+            "the public text contains `{phrase}`"
+        );
+    }
+}
