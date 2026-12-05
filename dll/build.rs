@@ -321,6 +321,11 @@ fn configure_android() {
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,max-page-size=16384");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,common-page-size=16384");
 
+    // Packed relocations (the APS2 form of lld). About 9 percent of the library is the table of its
+    // relative relocations; packed it takes a sixth of that. The dynamic linker of Android 6
+    // (API 23) and later unpacks it, and the minimum here is API 24.
+    println!("cargo:rustc-cdylib-link-arg=-Wl,--pack-dyn-relocs=android");
+
     if env::var("ANDROID_NDK_HOME").is_err() && env::var("ANDROID_HOME").is_err() {
         println!(
             "cargo:warning=ANDROID_NDK_HOME / ANDROID_HOME not set. Install with: brew install \
