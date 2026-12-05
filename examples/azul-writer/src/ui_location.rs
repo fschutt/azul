@@ -19,7 +19,7 @@ use azul_appkit::{
 };
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command, View},
+    app::{command, AppState, BackstagePage, Command},
     commands::on_command,
     ids, ui_search,
 };
