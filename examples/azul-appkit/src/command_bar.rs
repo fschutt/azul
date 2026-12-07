@@ -61,7 +61,7 @@ pub use crate::command_bar_rules::{
     Args, BarLimits, BarState, Capped, Command, Ctx, Effect, Hit, Key, Mode, Registry, SearchStatus, ACTION_HELP, ACTION_SHORTCUTS,
 };
 use crate::{
-    command_bar_rules::{popup_height, popup_width, ROW_PX_DESKTOP, ROW_PX_PHONE},
+    command_bar_rules::{popup_height, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
     l10n::{is_key, t_args, t_label, translate, Arg},
     shortcuts::display_keys,
 };
@@ -795,12 +795,10 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
     info.prevent_default();
     with_state::<S>(&mut data, &mut info, |info, _app, s| {
         let ctx = context_in(info, s);
-        match s.bar_mut().press(key, &ctx) {
-            Effect::Pass | Effect::Nothing => Update::DoNothing,
-            Effect::Redraw => Update::RefreshDom,
-            other => {
-                s.bar_mut().defer(other);
-                s.bar_mut().close_popup();
+        match s.bar_mut().list_key(key, &ctx) {
+            PopupKey::Ignore => Update::DoNothing,
+            PopupKey::Redraw => Update::RefreshDom,
+            PopupKey::Dismiss => {
                 info.set_transient_window_open(popup, false);
                 Update::RefreshDom
             }

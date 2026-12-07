@@ -730,6 +730,18 @@ pub enum Effect {
     Blur,
 }
 
+/// What the popup's window does after a key of its list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupKey {
+    /// The key is not the list's.
+    Ignore,
+    /// The highlight moved: the popup is drawn again.
+    Redraw,
+    /// The key asks for more than the popup can do (a command runs). The effect waits in the bar's state for the main window and the
+    /// popup closes.
+    Dismiss,
+}
+
 /// What an app keeps for its bar.
 #[derive(Debug, Clone)]
 pub struct BarState {
@@ -911,6 +923,20 @@ impl BarState {
     /// The effect the popup left for the main window, once.
     pub fn take_deferred(&mut self) -> Option<Effect> {
         self.deferred.take()
+    }
+
+    /// A key reached the popup's window. The highlight moves there. A key that asks for more is left for the main window
+    /// ([`Self::defer`]) and the popup closes.
+    pub fn list_key(&mut self, key: Key, ctx: &Ctx<'_>) -> PopupKey {
+        match self.press(key, ctx) {
+            Effect::Pass | Effect::Nothing => PopupKey::Ignore,
+            Effect::Redraw => PopupKey::Redraw,
+            other => {
+                self.defer(other);
+                self.close_popup();
+                PopupKey::Dismiss
+            }
+        }
     }
 
     /// The room between the bar and the window's edge or the keyboard, as the window measured it last.
