@@ -12,7 +12,7 @@ use azul::{
     prelude::*,
     widgets::{ActionSheet, ActionSheetEvent, ActionSheetEventKind, ActionSheetItem},
 };
-use azul_appkit::l10n::{label, t, t_args, Arg};
+use azul_appkit::l10n::{label, t, Arg};
 use chrono::NaiveDate;
 
 use crate::{
@@ -123,7 +123,7 @@ pub(crate) fn run_event_action(
                 return Update::DoNothing;
             };
             crate::copy_text(info, &link);
-            s.notice = t("azcalendar-link-copied");
+            s.notice = azul_appkit::l10n::Text::key("azcalendar-link-copied");
             Update::RefreshDom
         }
         EventAction::DeleteOccurrence => {
@@ -145,9 +145,9 @@ pub(crate) fn run_event_action(
 
 /// What the notice says after a delete: the title (never empty).
 #[must_use]
-pub(crate) fn deleted_text(title: &str) -> String {
+pub(crate) fn deleted_text(title: &str) -> azul_appkit::l10n::Text {
     let title = if title.trim().is_empty() { t(crate::UNTITLED) } else { title.to_string() };
-    t_args("azcalendar-deleted-event", &[("title", Arg::from(title))])
+    crate::l10n::say("azcalendar-deleted-event", &[("title", Arg::from(title))])
 }
 
 #[cfg(test)]

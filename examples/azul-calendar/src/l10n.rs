@@ -22,6 +22,17 @@ pub(crate) fn sources() -> Vec<(String, String)> {
     l10n::sources(&RESOURCES)
 }
 
+/// The message `key` with its arguments, to be said in the language of the layout pass that shows it (a notice stays in the state until
+/// then, so a language that changes meanwhile changes it too).
+#[must_use]
+pub(crate) fn say(key: &str, args: &[(&str, l10n::Arg)]) -> l10n::Text {
+    let mut phrase = l10n::Phrase::new(key);
+    for (name, value) in args {
+        phrase = phrase.arg(name, value.clone());
+    }
+    l10n::Text::from(phrase)
+}
+
 /// Gives the engine AzCalendar's resources (where the app config is built).
 pub(crate) fn register(config: &mut AppConfig) {
     l10n::register(config, &RESOURCES);

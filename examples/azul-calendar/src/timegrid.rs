@@ -895,7 +895,7 @@ extern "C" fn on_day_release(mut data: RefAny, info: CallbackInfo) -> Update {
         error: String::new(),
     });
     s.selected = None;
-    s.notice.clear();
+    s.notice = azul_appkit::l10n::Text::default();
     Update::RefreshDom
 }
 
@@ -1064,11 +1064,11 @@ fn save_draft(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     match s.store_event(event) {
         Ok(_) => {
             s.notice = match &meeting {
-                Some(m) => t_args(
+                Some(m) => crate::l10n::say(
                     "azcalendar-saved-with-link",
                     &[("title", Arg::from(&title)), ("link", Arg::from(&m.link))],
                 ),
-                None => t_args("azcalendar-saved-event", &[("title", Arg::from(&title))]),
+                None => crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]),
             };
             s.draft = None;
             reveal(s, info, date, start);

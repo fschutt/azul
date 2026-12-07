@@ -311,7 +311,7 @@ pub(crate) struct CalState {
     pub(crate) ribbon_tab: usize,
     /// FILE is open on this page.
     pub(crate) backstage: Option<BackstagePage>,
-    pub(crate) notice: String,
+    pub(crate) notice: azul_appkit::l10n::Text,
     /// The state of the search and command bar (row 3 of the Home tab).
     pub(crate) bar: azul_appkit::command_bar::BarState,
     /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
@@ -769,7 +769,7 @@ extern "C" fn on_main_close_requested(mut data: RefAny, mut info: CallbackInfo) 
             Update::DoNothing
         }
         MainClose::Tell => {
-            s.notice = azul_appkit::l10n::t_args(
+            s.notice = l10n::say(
                 "azcalendar-changes-not-written",
                 &[("count", azul_appkit::l10n::Arg::from(failures))],
             );
@@ -1347,14 +1347,14 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         let opened = azul::url::Url::parse(meet.link.as_str()).into_result().is_ok_and(|url| url.open());
         if opened {
             eprintln!("[azcalendar] the system opens {}", meet.link);
-            s.notice = azul_appkit::l10n::t_args(
+            s.notice = l10n::say(
                 "azcalendar-opening-azmeet",
                 &[("title", azul_appkit::l10n::Arg::from(&title))],
             );
         } else {
             copy_text(info, &meet.link);
             eprintln!("[azcalendar] no app opened {}; link copied", meet.link);
-            s.notice = azul_appkit::l10n::t_args(
+            s.notice = l10n::say(
                 "azcalendar-azmeet-not-started",
                 &[
                     ("why", azul_appkit::l10n::Arg::from(azul_appkit::l10n::t("azcalendar-azmeet-no-handler"))),
@@ -1386,7 +1386,7 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
                 meet.link,
                 child.id()
             );
-            s.notice = azul_appkit::l10n::t_args(
+            s.notice = l10n::say(
                 "azcalendar-opening-azmeet",
                 &[("title", azul_appkit::l10n::Arg::from(&title))],
             );
@@ -1395,7 +1395,7 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         Err(e) => {
             copy_text(info, &meet.link);
             eprintln!("[azcalendar] AzMeet not started ({e}); link copied");
-            s.notice = azul_appkit::l10n::t_args(
+            s.notice = l10n::say(
                 "azcalendar-azmeet-not-started",
                 &[
                     ("why", azul_appkit::l10n::Arg::from(e.to_string())),
@@ -1619,7 +1619,7 @@ pub fn start() {
         // File, the location, is the first tab and the one the window starts on
         ribbon_tab: 0,
         backstage,
-        notice: String::new(),
+        notice: azul_appkit::l10n::Text::default(),
         bar: azul_appkit::command_bar::BarState::default(),
         queued_commands: Vec::new(),
         search_hits: Vec::new(),

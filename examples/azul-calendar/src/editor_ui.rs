@@ -139,7 +139,7 @@ pub(crate) fn open_form(
         return Update::DoNothing;
     };
     if s.editor.is_some() {
-        s.notice = t("azcalendar-editor-already-open");
+        s.notice = azul_appkit::l10n::Text::key("azcalendar-editor-already-open");
         return Update::RefreshDom;
     }
     let title = form.window_title();
@@ -155,7 +155,7 @@ pub(crate) fn open_form(
     s.editor = Some(form);
     s.editor_occurrence = occurrence;
     s.draft = None;
-    s.notice.clear();
+    s.notice = azul_appkit::l10n::Text::default();
     println!("AZCAL_EDITOR open");
     let mut window = WindowCreateOptions::create(editor_layout);
     window.window_state.size.dimensions = LogicalSize::create(size.0, size.1);
@@ -1034,7 +1034,7 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
             return Update::RefreshDom;
         }
     }
-    s.notice = t_args("azcalendar-saved-event", &[("title", Arg::from(&title))]);
+    s.notice = crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]);
     closed(s);
     timegrid::reveal(s, info, date, start);
     info.close_window();
@@ -1071,7 +1071,7 @@ extern "C" fn on_delete(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.announce_on_landing(&event::object_key(&id), format!("AZCAL_DELETED {id}"));
         s.events.retain(|e| e.id != id);
         s.selected = None;
-        s.notice = t_args("azcalendar-deleted-event", &[("title", Arg::from(&title))]);
+        s.notice = crate::l10n::say("azcalendar-deleted-event", &[("title", Arg::from(&title))]);
     }
     closed(s);
     info.close_window();
@@ -1099,7 +1099,7 @@ extern "C" fn on_delete_occurrence(mut data: RefAny, mut info: CallbackInfo) -> 
     match stored {
         Ok(_) => {
             s.selected = None;
-            s.notice = t_args(
+            s.notice = crate::l10n::say(
                 "azcalendar-occurrence-removed",
                 &[(
                     "day",

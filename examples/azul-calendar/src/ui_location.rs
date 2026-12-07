@@ -175,7 +175,7 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
             match nav::parse_goto(&typed, s.today, s.anchor) {
                 Some(day) => s.set_anchor(day),
                 None if typed.trim().is_empty() => {}
-                None => s.notice = t("azcalendar-goto-not-a-date"),
+                None => s.notice = azul_appkit::l10n::Text::key("azcalendar-goto-not-a-date"),
             }
         }
         LocationEventKind::EditCancelled => {

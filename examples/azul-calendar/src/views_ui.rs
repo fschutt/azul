@@ -106,7 +106,7 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
     if s.undo.is_some() && !s.notice.is_empty() {
         // a delete: what was deleted, and Undo
         pane.add_child(
-            InfoBar::create(s.notice.as_str())
+            InfoBar::create(azul_appkit::l10n::t_text(&s.notice).as_str())
                 .with_icon("delete")
                 .with_kind(AlertKind::Info)
                 .with_action(azul_appkit::l10n::label("azcalendar-undo"))
@@ -116,7 +116,7 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
         );
     } else if !s.notice.is_empty() {
         pane.add_child(
-            Dom::create_span_with_text(s.notice.as_str())
+            Dom::create_span_with_text(azul_appkit::l10n::t_text(&s.notice).as_str())
                 .with_id(ids::NOTICE)
                 .with_css(NOTICE),
         );
