@@ -16,6 +16,7 @@
 
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
+    option::OptionDuration,
     prelude::*,
     task::{Timer, TimerId},
     time::{Duration, Instant, SystemTimeDiff},
@@ -58,9 +59,9 @@ extern "C" fn look<S: NoticeHost>(mut data: RefAny, info: TimerCallbackInfo) -> 
     };
     let now = info.frame_start.clone();
     let first = watcher.first.get_or_insert_with(|| now.clone()).clone();
-    let now_ms = match now.duration_since(&first) {
-        Duration::System(passed) => passed.millis(),
-        Duration::Tick(_) => 0,
+    let now_ms = match now.duration_since(first) {
+        OptionDuration::Some(Duration::System(passed)) => passed.millis(),
+        _ => 0,
     };
     let mut app = watcher.app.clone();
     // the state is in the hands of a callback just now: the next look finds it free
