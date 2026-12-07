@@ -139,7 +139,7 @@ fn the_rules_for_lines_catch_what_the_wording_guide_forbids() {
         ("Pick a colour.", "British"),
         ("See https://example.org for it.", "public page"),
         ("Status: soon", "only status"),
-        ("It costs a lot, see the pricing.", "public page"),
+        ("Write to someone@example.org.", "public page"),
     ];
     for (line, expected) in cases {
         let mut apps = everything();

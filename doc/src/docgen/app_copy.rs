@@ -62,25 +62,14 @@ pub const SECTION_SENTENCE_MAX_WORDS: usize = 25;
 /// The most characters of the alt text of a picture.
 pub const ALT_MAX_CHARS: usize = 160;
 
-/// Words that must not reach a public page: addresses, and planning that is private.
+/// Strings that must not reach a public page: web addresses, mail addresses, the header of a key
+/// and notes to self. What a product is, how it works and what is built or planned may be public.
 static PRIVATE: &[&str] = &[
     "http://",
     "https://",
     "www.",
     "@",
-    ".io",
-    ".com",
-    "azul-apps",
-    "planning",
-    "threat",
-    "ticket",
-    "pricing",
-    "per month",
-    "per year",
-    "per user",
-    "euro",
-    "subscription plan",
-    "partner",
+    "-----begin",
     "todo",
     "fixme",
 ];
