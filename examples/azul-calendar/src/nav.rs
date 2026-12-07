@@ -475,13 +475,12 @@ fn parse_named_month(parts: &[&str], shown: NaiveDate) -> Option<NaiveDate> {
             } else {
                 return None;
             }
-        } else if let Some(m) = month_of(p) {
+        } else {
+            let m = month_of(p)?;
             if month.is_some() {
                 return None;
             }
             month = Some(m);
-        } else {
-            return None;
         }
     }
     crate::week::picked_date(year.unwrap_or(shown.year()), month?, day.unwrap_or(1))

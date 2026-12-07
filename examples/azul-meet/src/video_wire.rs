@@ -1453,7 +1453,7 @@ mod tests {
     fn the_test_pattern_is_eight_colour_bars_moving_left() {
         let first = test_pattern(320, 180, 0);
         assert_eq!(first.len(), 320 * 180 * 4);
-        assert!(first.chunks_exact(4).all(|p| p[3] == 255), "opaque");
+        assert!(first.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "opaque");
         assert_eq!(pixel(&first, 0), [235, 235, 235, 255], "white first");
         assert_eq!(pixel(&first, 40), [235, 235, 16, 255], "then yellow");
         assert_eq!(pixel(&first, 319), [16, 16, 16, 255], "black last");

@@ -148,10 +148,7 @@ pub fn decode_frame(bytes: &[u8]) -> Option<WireFrame> {
         let len = usize::from(u16::from_le_bytes([head[4], head[5]]));
         let end = PACKET_HEADER_BYTES + 2 * len;
         let body = rest.get(PACKET_HEADER_BYTES..end)?;
-        let samples = body
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
-            .collect();
+        let samples = body.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
         packets.push(Packet { sequence, samples });
         rest = &rest[end..];
     }
