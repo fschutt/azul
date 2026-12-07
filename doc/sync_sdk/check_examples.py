@@ -623,14 +623,14 @@ def check_pascal(folder, work):
     gen_pascal(os.path.join(work, "stub"))
     out_dir = os.path.join(work, "o")
     os.makedirs(out_dir)
-    rc, out = sh([fpc, "-Fu" + out_dir, "-FU" + out_dir, "-Cn", os.path.join(work, "stub", "Azlinfs.pas")])
+    rc, out = sh([fpc, "-Fu" + out_dir, "-FU" + out_dir, "-Cn", os.path.join(work, "stub", "Azlinfs.pas")], cwd=work)
     if rc != 0:
         raise Skip("fpc does not build the stub: " + out.strip()[-80:])
     bad = []
     for f in files(folder, "pas"):
         target = os.path.join(out_dir, "example.pas")
         shutil.copy(f, target)
-        rc, out = sh([fpc, "-Fu" + out_dir, "-FU" + out_dir, "-Fe" + out_dir, "-Cn", target])
+        rc, out = sh([fpc, "-Fu" + out_dir, "-FU" + out_dir, "-Fe" + out_dir, "-Cn", target], cwd=work)
         errors = [l for l in out.splitlines() if "Error" in l or "Fatal" in l]
         if errors:
             bad.append((os.path.basename(f), "\n".join(errors[:4])))
