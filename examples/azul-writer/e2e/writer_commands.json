@@ -335,5 +335,225 @@
     "op": "take_screenshot"
    }
   ]
+ },
+ {
+  "name": "azwriter_commands_desktop",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzWriter on a desktop: Ctrl+F (Cmd+F on a Mac) gives the bar of the Home band the keyboard, a slash opens the popup of the commands, two Escapes close it and empty the bar, a click on the bar takes the keyboard again, and a word searches the text. A picture after each. The popup is a window of its own, so it is counted, not seen.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "off"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "text_input",
+    "text": "/pa"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":0"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "text_input",
+    "text": "Costs"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait",
+    "ms": 600,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
  }
 ]
