@@ -43,6 +43,13 @@
     "tolerance": 3.0
    },
    {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band",
+    "property": "height",
+    "expected": 102.0,
+    "tolerance": 6.0
+   },
+   {
     "op": "assert_not_exists",
     "selector": ".__azul-native-statusbar"
    },

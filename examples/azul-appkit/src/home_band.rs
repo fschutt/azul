@@ -183,6 +183,9 @@ impl HomeBand {
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
         let band = home_band(&self.id, rows, button_grid(cells, phone), self.search);
+        // A phone's band has no room to spare: its rows, its buttons and the 40 px bar fill the 106 px, so the band keeps no padding
+        // above and below (the tab strip spaces it already).
+        let band = if phone { band.with_css("padding: 0px 12px;") } else { band };
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,

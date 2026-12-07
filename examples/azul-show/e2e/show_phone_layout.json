@@ -58,6 +58,13 @@
         "tolerance": 3.0
       },
       {
+        "op": "assert_layout",
+        "selector": "#__azshow_band",
+        "property": "height",
+        "expected": 102.0,
+        "tolerance": 6.0
+      },
+      {
         "op": "take_screenshot"
       },
       {
