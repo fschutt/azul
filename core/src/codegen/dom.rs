@@ -657,15 +657,14 @@ struct ChildValues {
     consumed: Vec<usize>,
 }
 
-/// The api.json class of the instance `el` when it is a widget that builds a value, not a
-/// `Dom` (a constructor call without a finishing method).
-fn value_class(reg: &Registry<'_>, el: &XmlNode) -> Option<String> {
+/// The api.json class of the instance `el` when its component is a widget constructor call,
+/// whether it finishes with a `Dom` or not. A widget can be the value another widget takes
+/// (a toast in a stack of toasts).
+fn instance_class(reg: &Registry<'_>, el: &XmlNode) -> Option<String> {
     let (library, name) = component_tag(el.node_type.as_str())?;
     let def = reg.components.map.get(library, name)?;
     match &def.codegen {
-        ComponentCodegen::Call(call) if call.finish.as_str().is_empty() => {
-            Some(call.class.as_str().to_string())
-        }
+        ComponentCodegen::Call(call) => Some(call.class.as_str().to_string()),
         _ => None,
     }
 }
@@ -1411,7 +1410,7 @@ impl Lower<'_, '_> {
                 if base.is_none() && out.consumed.contains(&i) {
                     continue;
                 }
-                if value_class(reg, el).as_deref() == Some(class) {
+                if instance_class(reg, el).as_deref() == Some(class) {
                     items.push(self.value_instance(reg, el, matcher, depth + 1, in_pre));
                     used.push(i);
                 }
@@ -1573,7 +1572,11 @@ impl Lower<'_, '_> {
             return Expr::unsupported(&format!("`{library}:{name}` is no widget"));
         };
         let text = node_direct_text(el);
-        self.widget(reg, call, def, el, &text, matcher, depth, in_pre).0
+        // A widget used as a value stops at its constructor and its setters: no `dom()`.
+        let mut value_call = call.clone();
+        value_call.finish = AzString::from("");
+        self.widget(reg, &value_call, def, el, &text, matcher, depth, in_pre)
+            .0
     }
 
     /// `kids`: the children to emit. Structural selectors (`:first-child`,

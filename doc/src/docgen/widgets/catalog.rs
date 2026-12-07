@@ -26,7 +26,7 @@ use azul_css::{
 };
 
 use super::{
-    def::{Omit, WidgetDef},
+    def::{Omit, Surface, WidgetDef},
     eval::{self, Value},
 };
 use crate::api::{ClassData, FunctionData, VersionData};
@@ -102,15 +102,12 @@ impl FieldType {
                     let elem = vec_element(class)?;
                     return item_class_ok(&elem, version).then_some(Self::Items { elem });
                 }
-                let is_widget = class
-                    .functions
-                    .as_ref()
-                    .is_some_and(|f| f.contains_key("dom"));
-                (is_value_class(module, other) && !is_widget && item_class_ok(other, version)).then(
-                    || Self::Struct {
+                // A widget is a value too when another widget takes it (a toast in a stack).
+                (is_value_class(module, other) && item_class_ok(other, version)).then(|| {
+                    Self::Struct {
                         class: other.to_string(),
-                    },
-                )
+                    }
+                })
             }
         }
     }
@@ -418,6 +415,10 @@ pub struct Widget {
     pub gap: Option<String>,
     /// `Some(reason)`: the widget draws nothing in the page, so the card has no picture.
     pub blank: Option<String>,
+    /// What the picture shows: the widget, or the content of the window it opens.
+    pub surface: Surface,
+    /// A color behind the picture, for a widget that overlays another.
+    pub backdrop: Option<String>,
     pub stage: (u32, u32),
     /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
@@ -559,7 +560,8 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
     }
     while let Some(class) = queue.pop() {
-        if items.iter().any(|i| i.class == class) {
+        // A widget that another widget takes as a value is its own component.
+        if items.iter().any(|i| i.class == class) || classes.contains(&class) {
             continue;
         }
         match resolve_item(version, &class) {
@@ -776,6 +778,8 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
         omits: Vec::new(),
         gap: None,
         blank: None,
+        surface: Surface::Widget,
+        backdrop: None,
         stage: (0, 0),
         code_only,
     })
@@ -814,6 +818,8 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             omits: Vec::new(),
             gap: Some(reason.clone()),
             blank: None,
+            surface: Surface::Widget,
+            backdrop: None,
             stage: (0, 0),
             code_only: 0,
         });
@@ -996,6 +1002,8 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         omits: def.omits.clone(),
         gap: None,
         blank: def.blank.clone(),
+        surface: def.surface,
+        backdrop: def.backdrop.clone(),
         stage: def.stage,
         code_only,
     })

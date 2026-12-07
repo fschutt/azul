@@ -32,6 +32,17 @@ use std::path::Path;
 
 use azul_core::xml::{XmlNode, XmlNodeChild};
 
+/// What the picture of a widget shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Surface {
+    /// The widget as the page lays it out.
+    #[default]
+    Widget,
+    /// The content of the window the widget opens (a dialog, a menu). The widget holds it in a
+    /// `<transient-window>` that the page does not open, so the picture is that window's panel.
+    Window,
+}
+
 /// One field a definition shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldUse {
@@ -71,6 +82,11 @@ pub struct WidgetDef {
     /// `Some(reason)`: the widget draws nothing in the page (a window of its own opens, or it is
     /// not visual). The card has code and XML but no picture; the test checks the render is blank.
     pub blank: Option<String>,
+    /// What the picture shows: the widget, or the content of the window it opens.
+    pub surface: Surface,
+    /// A color behind the picture of a widget that overlays another (the dimmed parent of a
+    /// modal dialog): `#rrggbb` or `#rrggbbaa`.
+    pub backdrop: Option<String>,
     /// The size the preview is laid out in, in CSS pixels: `(width, height)`; 0 means the
     /// widget's own size.
     pub stage: (u32, u32),
@@ -111,6 +127,25 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                 "{source}: stage=\"{s}\" is not WIDTHxHEIGHT in pixels (0 for the widget's own)"
             )
         })?,
+    };
+
+    let surface = match attr(root, "surface") {
+        None | Some("widget") => Surface::Widget,
+        Some("window") => Surface::Window,
+        Some(other) => {
+            return Err(format!(
+                "{source}: surface=\"{other}\" is neither \"widget\" nor \"window\""
+            ))
+        }
+    };
+    let backdrop = match attr(root, "backdrop") {
+        None => None,
+        Some(c) if c.starts_with('#') && matches!(c.len(), 7 | 9) => Some(c.to_string()),
+        Some(c) => {
+            return Err(format!(
+                "{source}: backdrop=\"{c}\" is not a color like #00000066"
+            ))
+        }
     };
 
     let mut fields = Vec::new();
@@ -180,6 +215,8 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         omits,
         gap,
         blank,
+        surface,
+        backdrop,
         stage,
         source: source.to_string(),
     })

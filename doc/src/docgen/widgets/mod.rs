@@ -142,7 +142,13 @@ fn build_widget(
     let mut blank_looks = 0usize;
     for look in render::Look::ALL {
         match renderer
-            .render(&module, widget.stage, look)
+            .render(
+                &module,
+                widget.stage,
+                widget.surface,
+                widget.backdrop.as_deref(),
+                look,
+            )
             .map_err(|e| format!("{}: {e}", look.name()))?
         {
             render::Rendered::Blank => blank_looks += 1,

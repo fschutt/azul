@@ -43,7 +43,13 @@ fn a_widget_is_drawn_in_each_look_and_the_looks_differ() {
     let mut shots = Vec::new();
     for look in Look::ALL {
         let Rendered::Picture(shot) = renderer
-            .render(&module, button.stage, look)
+            .render(
+                &module,
+                button.stage,
+                button.surface,
+                button.backdrop.as_deref(),
+                look,
+            )
             .expect("renders")
         else {
             panic!("{look:?} draws nothing");
@@ -80,7 +86,10 @@ fn a_dark_picture_is_darker_than_a_light_one() {
         .expect("CheckBox");
     let module = catalog.module(w, false).expect("lowers");
     let mean = |look| {
-        let Rendered::Picture(s) = renderer.render(&module, w.stage, look).expect("renders") else {
+        let Rendered::Picture(s) = renderer
+            .render(&module, w.stage, w.surface, w.backdrop.as_deref(), look)
+            .expect("renders")
+        else {
             panic!("{look:?} draws nothing");
         };
         let sum: u64 = s

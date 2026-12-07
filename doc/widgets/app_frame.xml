@@ -19,4 +19,6 @@
     </div>
   </field>
   <field name="sheet"/>
+  <omit name="preview" reason="The preview pane is a widget of its own, shown on its own card."/>
+  <omit name="sidebar" reason="The sidebar is a widget of its own, shown on its own card."/>
 </widget>
