@@ -761,6 +761,9 @@ struct MeetState {
     bar: azul_appkit::command_bar::BarState,
     /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
     queued_commands: Vec<commands::Queued>,
+    /// The rooms the bar's last search found (their ids, in the order of the list) and the one shown, if any: Enter shows the next.
+    search_hits: Vec<String>,
+    search_shown: Option<usize>,
     /// When (`now_ms`) the statistics were gathered last.
     stats_at_ms: u64,
     /// The statistics text the overlay showed last: the window changes for the statistics only
@@ -989,6 +992,8 @@ impl MeetState {
             notice: Text::default(),
             bar: azul_appkit::command_bar::BarState::default(),
             queued_commands: Vec::new(),
+            search_hits: Vec::new(),
+            search_shown: None,
             stats_at_ms: 0,
             stats_shown: Vec::new(),
             pace: pace::PumpPace::new(),

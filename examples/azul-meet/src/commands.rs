@@ -4,7 +4,9 @@
 //! of the ribbon, so the two cannot drift apart. The bar calls [`BarHost::run`] while the window's state is borrowed, and the callbacks
 //! borrow it again, so a command is queued and a timer runs it a moment later ([`queue`]).
 //!
-//! The bar's search has nothing to search in a room yet: it finds no match.
+//! The bar's search looks through the rooms of this device: a room is found by its title or by a line of its chat, and showing a
+//! hit opens that room. The search only counts the rooms while it is typed; Enter opens the first, then the next. While a call runs
+//! the search finds nothing: a room view would replace the call.
 
 use azul::callbacks::ButtonOnClickCallbackType;
 use azul_appkit::command_bar::{Args, BarHost, BarState, Command, Reply, SearchStatus};
@@ -156,6 +158,81 @@ extern "C" fn on_queued(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallb
     }
 }
 
+/// The newest lines of a room's chat the search looks through.
+pub(crate) const SEARCH_LINES_PER_ROOM: usize = 500;
+
+/// The most rooms one search looks through.
+pub(crate) const SEARCH_ROOMS_MAX: usize = 2000;
+
+/// A room as the search sees it: its id, its title and the newest lines of its chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Searchable {
+    pub id: String,
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+/// The positions of the rooms `needle` finds, in the order of `rooms`: by the title or by a line of the chat. Case does not matter.
+/// Nothing is found for an empty needle.
+#[must_use]
+pub(crate) fn matching(rooms: &[Searchable], needle: &str) -> Vec<usize> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    rooms
+        .iter()
+        .enumerate()
+        .filter(|(_, room)| {
+            room.title.to_lowercase().contains(&needle) || room.lines.iter().any(|line| line.to_lowercase().contains(&needle))
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+impl MeetState {
+    /// The rooms of this device as the search sees them, newest first as the list shows them. The count of rooms and the lines of a
+    /// chat are capped ([`SEARCH_ROOMS_MAX`], [`SEARCH_LINES_PER_ROOM`]).
+    fn searchable_rooms(&self) -> Vec<Searchable> {
+        let Some(me) = &self.identity else {
+            return Vec::new();
+        };
+        let entries = self.index.rooms_of(me.device());
+        if entries.len() > SEARCH_ROOMS_MAX {
+            eprintln!("[azmeet] the search looks through {SEARCH_ROOMS_MAX} of {} rooms", entries.len());
+        }
+        entries
+            .into_iter()
+            .take(SEARCH_ROOMS_MAX)
+            .map(|entry| {
+                let row = room_row(self, entry);
+                let lines = self.chats.get(&entry.room).map_or_else(Vec::new, |chat| {
+                    let all = chat.messages();
+                    let from = all.len().saturating_sub(SEARCH_LINES_PER_ROOM);
+                    all[from..].iter().map(|message| message.text.clone()).collect()
+                });
+                Searchable { id: row.room, title: row.title, lines }
+            })
+            .collect()
+    }
+
+    /// Shows the hit `at` of the last search: the room's view opens.
+    fn show_hit(&mut self, at: usize) {
+        let Some(id) = self.search_hits.get(at).cloned() else {
+            return;
+        };
+        self.search_shown = Some(at);
+        if self.open_room.as_deref() != Some(id.as_str()) {
+            room_view::open_room_view(self, &id, false);
+        }
+    }
+
+    /// What the bar's counter says.
+    fn search_status(&self) -> SearchStatus {
+        SearchStatus { total: self.search_hits.len(), current: self.search_shown.map_or(0, |at| at + 1) }
+    }
+}
+
 impl BarHost for MeetState {
     fn bar(&self) -> &BarState {
         &self.bar
@@ -177,12 +254,26 @@ impl BarHost for MeetState {
         ui_frame::phone_now(self.form, self.window_width)
     }
 
-    fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, _needle: &str) -> SearchStatus {
-        SearchStatus::default()
+    fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        let in_call = self.room.as_ref().is_some_and(|room| room.stage == Stage::InRoom);
+        let rooms = if in_call { Vec::new() } else { self.searchable_rooms() };
+        self.search_hits = matching(&rooms, needle).into_iter().filter_map(|at| rooms.get(at).map(|room| room.id.clone())).collect();
+        self.search_shown = None;
+        self.search_status()
     }
 
-    fn step(&mut self, _info: &mut CallbackInfo, _app: &RefAny, _forward: bool) -> SearchStatus {
-        SearchStatus::default()
+    fn step(&mut self, _info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
+        let count = self.search_hits.len();
+        if count > 0 {
+            let next = match (self.search_shown, forward) {
+                (None, true) => 0,
+                (None, false) => count - 1,
+                (Some(at), true) => (at + 1) % count,
+                (Some(at), false) => (at + count - 1) % count,
+            };
+            self.show_hit(next);
+        }
+        self.search_status()
     }
 
     fn run(&mut self, info: &mut CallbackInfo, app: &RefAny, command: &Command, args: &str) -> Reply {
