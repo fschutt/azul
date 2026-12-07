@@ -52,7 +52,9 @@ pub mod refs;
 pub mod sample;
 pub mod storage;
 mod ui_chart;
+mod ui_commands;
 mod ui_frame;
+mod ui_location;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
@@ -99,6 +101,7 @@ use azul::{
     },
 };
 use azul_appkit::{
+    home_band::{Binding, HomeBand, Row},
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
     ribbon::{column, group, icon_button, large, row, small, toggle, RibbonCommand},
     shell,
@@ -181,6 +184,9 @@ pub const BACKSTAGE_ITEMS: [&str; 9] = [
 ];
 /// "Options" in [`BACKSTAGE_ITEMS`].
 pub const OPTIONS_PANE: usize = 7;
+
+/// The tab the window starts on: Home, the three rows of the band.
+const START_TAB: usize = 1;
 
 /// A side panel over the grid's right edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +327,8 @@ pub struct AppState {
     pub panel: Panel,
     /// The Find / Replace dialog's fields, options and result line.
     pub find: String,
+    /// The state of the band's search and command bar.
+    pub bar: azul_appkit::command_bar::BarState,
     pub replace: String,
     pub find_opts: ops::FindOptions,
     pub find_status: String,
@@ -414,7 +422,7 @@ impl AppState {
             },
             screen: Screen::Workbook,
             backstage_pane: 0,
-            ribbon_tab: 0,
+            ribbon_tab: START_TAB,
             name_box: None,
             renaming: None,
             panel: Panel::None,
@@ -422,6 +430,7 @@ impl AppState {
             replace: String::new(),
             find_opts: ops::FindOptions::default(),
             find_status: String::new(),
+            bar: azul_appkit::command_bar::BarState::default(),
             show_replace: false,
             message: String::new(),
             opening: false,
@@ -995,8 +1004,16 @@ fn apply_reply(
                 let cell = to_cell(at);
                 go_to(s, at.sheet, CellGridRange { first: cell, last: cell });
                 s.find_status = t_args("azsheets-found-in", &[("cell", Arg::from(a1(at)))]);
+                s.bar.set_search_status(azul_appkit::command_bar::SearchStatus { total: 1, current: 1 });
             }
-            None => s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]),
+            None => {
+                s.bar.set_search_status(azul_appkit::command_bar::SearchStatus::default());
+                s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]);
+                // the search line has no dialog to say it in
+                if s.panel != Panel::Find {
+                    s.message = s.find_status.clone();
+                }
+            }
         },
         Pending::Replaced => {
             if let Some(n) = reply.count {
@@ -1594,7 +1611,8 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     // no lines: a dot where the corners of the cells would be (the workbook's gridlines setting turns the dots on or off)
     .with_show_grid_lines(false)
     .with_grid_dots(snap.grid_lines)
-    .with_show_headers(s.show_headers)
+    // A phone shows no column letters and no row numbers: the address of the selection stands in the band.
+    .with_show_headers(s.show_headers && !s.phone)
     .with_data_source(source.clone(), cell_data as CellGridDataSourceCallbackType)
     .with_style_source(source, cell_look as CellGridStyleSourceCallbackType)
     .with_on_event(app.clone(), on_grid_event as CellGridOnEventCallbackType)
@@ -1975,13 +1993,15 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
             ),
         ],
     );
-    // File (tab 0) is the selected range and the formula in two rows, with the editing buttons; the other tabs are the bands
+    // File (tab 0) is the location of the workbook. Home (tab 1) is the three rows: on a phone they are the whole tab, on a desktop the
+    // groups follow them. The other tabs are the bands.
     let file = RibbonTab::create(label("azsheets-tab-file"))
         .with_icon("folder")
-        .with_location(band(s, app, strip.phone));
+        .with_location(crate::ui_location::location(s, app));
+    let home = if strip.phone { tab("azsheets-tab-home", Vec::new()) } else { home };
     let tabs = vec![
         file,
-        home.with_icon("home"),
+        home.with_icon("home").with_location(band(s, app, strip.phone, strip.width)),
         insert.with_icon("add_circle"),
         formulas.with_icon("functions"),
         data.with_icon("table_chart"),
@@ -2034,78 +2054,63 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-/// The File tab's band (tab 0): the selected range and the formula in two rows on top of each other, with the editing buttons: `fx`
-/// opens the functions pane, the tick enters what is typed, the cross gives it up, the sigma sums, the dots open the File pages.
-fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
+/// One button of the band's grid: an icon, a name for a screen reader, the action it runs. A button that has nothing to do says why.
+fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: Option<&str>, phone: bool) -> Dom {
+    azul_appkit::edit_line::band_button(
+        icon,
+        key,
+        action_ref(app, action),
+        on_action as ButtonOnClickCallbackType,
+        false,
+        unavailable,
+        phone,
+    )
+}
+
+/// The Home tab's band, three rows.
+///
+/// - The selected range, small, in a fixed-width face, with a pencil.
+/// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
+///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages.
+/// - A search bar for the sheet. A line that starts with a slash is a command.
+///
+/// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.
+///
+/// The function catalogue is the rail's button, and the sum is the rail's too; both are here for a mouse as well.
+fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let at = s.active();
     let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
-    let formula = if s.view.edit_mode == CellGridEditMode::None {
-        s.cache.input(at.row, at.column)
-    } else {
+    let editing = s.view.edit_mode != CellGridEditMode::None;
+    let formula = if editing {
         s.view.edit_text.as_str().to_string()
-    };
-    let icon = |name: &str, key: &str, action: Action| {
-        Button::create(AzString::from(""))
-            .with_icon(AzString::from(name))
-            .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType)
-            .dom()
-            .with_accessibility_name(label(key))
-            .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;")
-    };
-    let fx = Button::create(AzString::from("fx"))
-        .with_on_click(action_ref(app, Action::InsertFunction), on_action as ButtonOnClickCallbackType)
-        .dom()
-        .with_accessibility_name(label("azsheets-insert-function"))
-        .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;");
-    // A fixed-width box around the name box on a desktop: the field's own (inline) style makes it grow, which beats a sheet on its
-    // root. A phone's grows to the room the buttons leave.
-    let name_box_box = if phone {
-        "flex-grow: 1; min-width: 0px;"
     } else {
-        "width: 180px; flex-grow: 0; flex-shrink: 0;"
+        s.cache.input(at.row, at.column)
     };
-    // a touch screen's fields and buttons are 48 px tall: two rows must still fit the band, so a phone keeps its padding tight
-    let (padding, gap) = if phone { ("2px 8px", "0px") } else { ("6px 12px", "6px") };
-    let mut top = Dom::create_div().with_css(format!(
-        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px; margin-bottom: {gap};"
-    ));
-    if !phone {
-        top.add_child(
-            Dom::create_p_with_text(label("azsheets-range"))
-                .with_css("margin: 0px 8px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: 0.8rem;"),
-        );
+    let reporting = |which: Field| RefAny::new(FieldRef { app: app.clone(), field: which });
+    let binding = |id: &str, text: &str, name: &str, which: Field| {
+        Binding::create(id, text, name)
+            .with_on_text(reporting(which), on_field_text as TextInputOnTextInputCallbackType)
+            .with_on_key(reporting(which), on_field_key as TextInputOnVirtualKeyDownCallbackType)
+    };
+    let idle = (!editing).then_some("azsheets-not-editing");
+    let band = HomeBand::create(
+        ids::FORMULA_ROW.as_str(),
+        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
+        Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
+        azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width),
+    )
+    .with_buttons(vec![
+        band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
+        band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone),
+        band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
+        band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
+    ])
+    .with_phone(phone);
+    if phone {
+        band.dom()
+    } else {
+        band.with_width(azul_appkit::home_band::LEAD_PX).dom()
     }
-    top.add_child(
-        Dom::create_div()
-            .with_css(format!("display: flex; flex-direction: row; min-width: 0px; {name_box_box}"))
-            .with_child(
-                field(app, Field::NameBox, &range, "azsheets-name-box")
-                    .with_accessibility_name(label("azsheets-name-box"))
-                    .dom()
-                    .with_id(ids::NAME_BOX),
-            ),
-    );
-    top.add_child(fx);
-    top.add_child(icon("check", "azsheets-enter-edit", Action::CommitEdit));
-    top.add_child(icon("close", "azsheets-cancel-edit", Action::CancelEdit));
-    top.add_child(icon("functions", "azsheets-autosum", Action::AutoSum));
-    top.add_child(icon("more_horiz", "azsheets-file-pages", Action::FilePages));
-    let input = field(app, Field::Formula, &formula, "")
-        .with_accessibility_name(label("azsheets-formula-bar"))
-        .dom()
-        .with_id(ids::FORMULA)
-        .with_css("flex-grow: 1; min-width: 0px;");
-    let bottom = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
-        .with_child(input);
-    Dom::create_div()
-        .with_id(ids::FORMULA_ROW)
-        .with_css(format!(
-            "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; \
-             padding: {padding}; box-sizing: border-box;"
-        ))
-        .with_child(top)
-        .with_child(bottom)
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
@@ -2154,7 +2159,10 @@ fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
             .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
             .with_child(grid(s, app)),
     );
-    document.add_child(sheet_tabs(s, app));
+    // A phone lists the sheets in its sidebar and keeps the room for the grid.
+    if !s.phone {
+        document.add_child(sheet_tabs(s, app));
+    }
     if let Some(d) = &s.format {
         document.add_child(format_dialog::dialog(d, app));
     }
@@ -2288,7 +2296,12 @@ fn action_ref(app: &RefAny, action: Action) -> RefAny {
     })
 }
 
-fn status_bar(s: &AppState, app: &RefAny, phone: bool) -> Dom {
+/// The thin bar of a phone. It exists only while the app has something to say.
+fn message_bar(s: &AppState) -> Dom {
+    StatusBar::create(vec![StatusBarSegment::create(AzString::from(s.message.as_str()))]).dom()
+}
+
+fn status_bar(s: &AppState, app: &RefAny) -> Dom {
     let state = if s.in_flight > 0 { "azsheets-calculating" } else { "azsheets-ready" };
     let mut segments = vec![StatusBarSegment::create(label(state))];
     if !s.message.is_empty() {
@@ -2296,12 +2309,6 @@ fn status_bar(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     }
     for text in model::stats_segments(&s.cache.snapshot.stats) {
         segments.push(StatusBarSegment::create(AzString::from(text)));
-    }
-    // A phone shows the state and the numbers and nothing to press, as AzWriter and AzShow do.
-    // The keys and the slider of the zoom are 20 px controls, too small for a finger.
-    // With them the segments ran out of the width of a phone and read "RE...", "Cou...", "Sum: ...".
-    if phone {
-        return StatusBar::create(segments).dom();
     }
     // The slider spans the buttons' whole range: a fixed 10..190 window
     // pinned a 400 % zoom's thumb to its end (DEDUP_OFFICE D28).
@@ -3187,7 +3194,13 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::CancelEdit => cancel_edit(s),
         Action::FilePages => backstage_pane(info, app, s, 0),
         Action::ExportChartPdf => export_chart_pdf(info, app, s),
-        Action::Chart => s.panel = Panel::Chart,
+        Action::Chart => {
+            s.panel = Panel::Chart;
+            // A phone's pane opens at 60 % of the window height the first time. The default peek is too short to show the chart.
+            if s.phone && s.pane_size <= 0.0 {
+                s.pane_size = (s.window.1 * 0.6).round();
+            }
+        }
         Action::InsertFunction => s.panel = Panel::Functions,
         Action::NameManager => s.panel = Panel::Names,
         Action::DefineName => {
@@ -3843,7 +3856,6 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Some(VirtualKeyCode::B) if command => Some(Action::Bold),
         Some(VirtualKeyCode::I) if command => Some(Action::Italic),
         Some(VirtualKeyCode::U) if command => Some(Action::Underline),
-        Some(VirtualKeyCode::F) if command => Some(Action::Find),
         Some(VirtualKeyCode::H) if command => Some(Action::Replace),
         Some(VirtualKeyCode::Key1) if command => Some(Action::FormatCells(0)),
         Some(VirtualKeyCode::F9) => Some(Action::CalculateNow),

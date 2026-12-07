@@ -1,136 +1,210 @@
 [
-  {
-    "name": "azsheets_a11y_names_desktop",
-    "only_on": [
-      "linux",
-      "windows",
-      "macos"
-    ],
-    "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The sync pie of the status slot is named Sync and says the state in its text.",
-    "steps": [
-      {
-        "op": "set_display_preset",
-        "preset": "off"
-      },
-      {
-        "op": "resize",
-        "width": 1280,
-        "height": 800
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "get_accessibility_tree"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Name box\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Formula bar\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Insert Function\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Enter\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Cancel the edit\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"File pages\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"AutoSum\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Sync, Unsaved changes\""
-      }
-    ]
-  },
-  {
-    "name": "azsheets_a11y_names_phone",
-    "only_on": [
-      "linux",
-      "windows",
-      "macos"
-    ],
-    "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too.",
-    "steps": [
-      {
-        "op": "set_display_preset",
-        "preset": "pixel8"
-      },
-      {
-        "op": "resize",
-        "width": 412,
-        "height": 915
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "get_accessibility_tree"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Fill colour\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Sum\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Percent\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Undo\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Chart\""
-      }
-    ]
-  }
+ {
+  "name": "azsheets_a11y_names_desktop",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula and the File pages; the tick and the cross exist and are named while a cell is edited; AutoSum is named on the Home band. The sync pie of the status slot is named Sync and says the state in its text.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "off"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Name box\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Formula bar\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"File pages\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Sync, Unsaved changes\""
+   },
+   {
+    "op": "click",
+    "selector": "#__azsheets_grid"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "F2"
+   },
+   {
+    "op": "key_up",
+    "key": "F2"
+   },
+   {
+    "op": "text_input",
+    "text": "5"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Enter\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Cancel the edit\""
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "click",
+    "text": "HOME"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"AutoSum\""
+   }
+  ]
+ },
+ {
+  "name": "azsheets_a11y_names_phone",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too. The rail's function button is named Insert function.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Fill colour\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Sum\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Percent\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Undo\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Chart\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Insert function\""
+   }
+  ]
+ }
 ]

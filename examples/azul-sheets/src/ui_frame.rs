@@ -39,12 +39,23 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
     let header = crate::ribbon(s, app, &shell.strip);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
     let body = crate::workbook_body(s, app);
-    shell.frame(
+    // A phone has no status bar to keep up: the sheets are in its sidebar and the sums are in the drawer. What the app has to say
+    // (a search that found nothing, an error) is still said, in a bar that exists only while there is something to say.
+    let footer = if !phone {
+        crate::status_bar(s, app)
+    } else if s.message.is_empty() {
+        Dom::create_div()
+    } else {
+        crate::message_bar(s)
+    };
+    let frame = shell.frame(
         header,
         body,
-        crate::status_bar(s, app, phone),
+        footer,
         ui_pane::pane(s, app),
         ui_sheet::sheet(s, app, phone),
         ids::FRAME,
-    )
+    );
+    // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
+    azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
 }
