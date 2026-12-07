@@ -730,6 +730,18 @@ pub enum Effect {
     Blur,
 }
 
+/// What the popup's window does after a key of its list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupKey {
+    /// The key is not the list's.
+    Ignore,
+    /// The highlight moved: the popup is drawn again.
+    Redraw,
+    /// The key asks for more than the popup can do (a command runs). The effect waits in the bar's state for the main window and the
+    /// popup is dismissed.
+    Dismiss,
+}
+
 /// What an app keeps for its bar.
 #[derive(Debug, Clone)]
 pub struct BarState {
@@ -904,8 +916,8 @@ impl BarState {
     }
 
     /// A key the popup's window took (a desktop's popup is a window of its own and the shell hands it the keys that move in a list)
-    /// asks for something only the main window can do (run a command, put text into the field). The popup keeps it here and closes. The
-    /// main window hears the close and carries it out.
+    /// asks for something only the main window can do (run a command, put text into the field). The popup keeps it here and asks the
+    /// engine to close it. The main window hears `Dismissed` and carries it out.
     pub fn defer(&mut self, effect: Effect) {
         self.deferred = Some(effect);
     }
@@ -930,6 +942,23 @@ impl BarState {
             return true;
         }
         false
+    }
+
+    /// A key reached the popup's window. The highlight moves there. A key that asks for more is left for the main window
+    /// ([`Self::defer`]) and the popup is dismissed.
+    ///
+    /// The state keeps the popup open here. The engine closes the window as the user's own close and the main window hears `Dismissed`
+    /// ([`Self::close_popup`] and the effect follow there). A state that closed the popup first would make the close the app's own, which
+    /// raises no `Dismissed`: the popup would go and the command would never run.
+    pub fn list_key(&mut self, key: Key, ctx: &Ctx<'_>) -> PopupKey {
+        match self.press(key, ctx) {
+            Effect::Pass | Effect::Nothing => PopupKey::Ignore,
+            Effect::Redraw => PopupKey::Redraw,
+            other => {
+                self.defer(other);
+                PopupKey::Dismiss
+            }
+        }
     }
 
     /// The room between the bar and the window's edge or the keyboard, as the window measured it last.

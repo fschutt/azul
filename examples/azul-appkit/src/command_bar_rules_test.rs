@@ -496,3 +496,38 @@ fn a_popup_does_not_come_back_over_a_text_that_is_no_command_any_more() {
     assert!(!bar.take_reopen());
     assert!(!bar.popup_open());
 }
+
+/// The popup of a desktop is a window of its own. A key that runs a command is left for the main window, and the engine closes the popup as
+/// the user's own close: the main window hears `Dismissed` and runs the command. A bar that closed the popup itself made the close its own
+/// (the engine raises no `Dismissed` for that), and the command never ran.
+#[test]
+fn a_key_that_runs_a_command_leaves_the_popup_open_for_the_engine_to_close() {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text("/bold", &ctx);
+    assert!(bar.popup_open());
+    assert_eq!(bar.list_key(Key::Enter, &ctx), PopupKey::Dismiss);
+    assert!(bar.popup_open(), "the engine closes the popup, the state does it when the window has heard the close");
+    assert_eq!(bar.take_deferred(), Some(Effect::Run { index: 0, args: String::new() }));
+    bar.close_popup();
+    assert!(!bar.popup_open());
+}
+
+#[test]
+fn a_key_that_moves_the_highlight_redraws_and_leaves_nothing_for_the_main_window() {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text("/b", &ctx);
+    assert_eq!(bar.list_key(Key::Down, &ctx), PopupKey::Redraw);
+    assert_eq!(bar.take_deferred(), None);
+    assert!(bar.popup_open());
+}
+
+#[test]
+fn a_command_that_needs_an_argument_leaves_its_name_for_the_field() {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text("/goto", &ctx);
+    assert_eq!(bar.list_key(Key::Enter, &ctx), PopupKey::Dismiss);
+    assert_eq!(bar.take_deferred(), Some(Effect::Complete("/goto ".to_string())), "the field is in the main window");
+}
