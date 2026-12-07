@@ -231,6 +231,8 @@ fn a_worker_thread_that_adopts_the_ui_threads_voice_says_its_words_in_its_langua
     let voice = Voice::here();
     set_locale("en-US");
     let (before, after) = std::thread::spawn(move || {
+        // a release build says appkit's own words here and logs; a debug build panics
+        crate::l10n::lenient();
         let before = t("kit-general-language");
         voice.adopt();
         (before, t("kit-general-language"))
@@ -258,6 +260,8 @@ fn a_worker_that_spoke_before_it_adopts_a_voice_speaks_the_voices_words() {
     let voice = Voice::here();
     set_locale("en-US");
     let said = std::thread::spawn(move || {
+        // a release build says appkit's own words here and logs; a debug build panics
+        crate::l10n::lenient();
         let _appkits_own = t("kit-general-language");
         voice.adopt();
         t("aztest-voice")

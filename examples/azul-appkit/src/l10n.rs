@@ -31,8 +31,10 @@
 //!   in force after the callback returns, not in it.
 //! - **A thread that is neither**: a worker thread has no window. [`Voice::here`] on the UI
 //!   thread and [`Voice::adopt`] on the worker hand it the words. A [`t`] with no words at all
-//!   is a bug in the app, not a missing translation: it logs `[l10n]` once per key and thread
-//!   ([`context_problems`] lists them), and says the key as the last resort.
+//!   is a bug in the app, not a missing translation. In a debug build and in a test it panics
+//!   with a line that names the key and the thread. In a release build it logs `[l10n]` once per
+//!   key and thread ([`context_problems`] lists them) and says the key as the last resort.
+//!   [`deny_missing_words`] makes a release thread panic too.
 //! - **The language:** the engine's (the system's), or the Language setting / `--language`
 //!   (`ui` applies it with `CallbackInfo::set_locale`). The words said in `start()`, before a
 //!   window exists, are in the system's language too: [`register`] hands the thread the language
@@ -80,7 +82,8 @@ struct Context {
     locale: String,
     /// The keys this thread said with no words at all, each reported once ([`context_problems`]).
     reported: BTreeSet<String>,
-    /// A test's choice ([`deny_missing_words`]): a [`t`] with no words panics instead of logging.
+    /// Whether a [`t`] with no words panics instead of logging: on in a build with debug
+    /// assertions (a debug build, a test), off in a release build, until [`deny_missing_words`].
     strict: bool,
     /// appkit's own words alone, for a [`t`] that has no words (made once, on the first).
     own: Option<FluentLocalizerHandle>,
@@ -95,7 +98,7 @@ thread_local! {
         localizer: None,
         locale: String::from("en-US"),
         reported: BTreeSet::new(),
-        strict: false,
+        strict: cfg!(debug_assertions),
         own: None,
         chosen: false,
     });
@@ -330,10 +333,18 @@ pub fn context_problems() -> Vec<String> {
     CONTEXT.with(|c| c.borrow().reported.iter().cloned().collect())
 }
 
-/// From now on a [`t`] on this thread that has no words at all panics instead of logging: a
-/// test that must not say a key without a window's words (a callback test, a gate).
+/// From now on a [`t`] on this thread that has no words at all panics instead of logging, in a
+/// release build too (a debug build and a test do from the start): a gate that must not say a
+/// key without a window's words.
 pub fn deny_missing_words() {
     CONTEXT.with(|c| c.borrow_mut().strict = true);
+}
+
+/// A test of what a release build does: this thread says the key and logs, as a release build
+/// does, instead of panicking (a worker that speaks before it adopts a [`Voice`]).
+#[cfg(test)]
+pub(crate) fn lenient() {
+    CONTEXT.with(|c| c.borrow_mut().strict = false);
 }
 
 /// Whether `text` is a key (`kit-general-theme`): lowercase letters, digits and hyphens, at
@@ -468,10 +479,10 @@ fn own_words() -> FluentLocalizerHandle {
     own
 }
 
-/// A [`t`] that has no words at all: logged once per key and thread (`[l10n]`), kept for
-/// [`context_problems`], a panic for a thread that [`deny_missing_words`]. It is a bug of the
-/// app, not a missing translation: the resources are in the window, and the words never
-/// reached the thread that asked.
+/// A [`t`] that has no words at all: a panic in a build with debug assertions and for a thread
+/// that [`deny_missing_words`]; else logged once per key and thread (`[l10n]`) and kept for
+/// [`context_problems`]. It is a bug of the app, not a missing translation: the resources are
+/// in the window, and the words never reached the thread that asked.
 fn missing_words(key: &str, in_callback: bool) {
     let (first, strict) = CONTEXT.with(|c| {
         let mut c = c.borrow_mut();
@@ -480,8 +491,9 @@ fn missing_words(key: &str, in_callback: bool) {
     let thread = std::thread::current();
     let line = format!(
         "[l10n] `{key}` said with no words on thread {}: {}; say it in a callback or a layout \
-         pass (the engine hands those the window's words), or give a worker thread the UI \
-         thread's `Voice`; the key stands for the word",
+         pass (the engine hands those the window's words), give a worker thread the UI \
+         thread's `Voice`, or keep the app's words on the thread (`l10n::keep`, in a test the \
+         app's `in_english()`); a release build says the key",
         thread.name().unwrap_or("(unnamed)"),
         if in_callback {
             "the window of this callback has no resources and the thread kept none"

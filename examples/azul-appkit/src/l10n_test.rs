@@ -37,11 +37,12 @@ fn thread_with(localizer: Option<FluentLocalizerHandle>, locale: &str) -> Contex
 }
 
 /// A key said where there is neither a layout pass nor a callback nor anything kept has no
-/// words: the key stands for the word, and the app is told once per key. (A job's answer that
+/// words. A release build says the key and tells the app once per key. (A job's answer that
 /// names a list with it would save the key.)
 #[test]
 fn a_thread_with_no_words_says_the_key_and_tells_once_per_key() {
     std::thread::spawn(|| {
+        lenient();
         assert_eq!(t("aztasks-tasks"), "aztasks-tasks", "the key is the last resort");
         assert_eq!(t("aztasks-tasks"), "aztasks-tasks");
         assert_eq!(context_problems(), vec!["aztasks-tasks".to_string()], "told once");
@@ -68,6 +69,33 @@ fn a_thread_that_kept_the_apps_words_says_them_and_tells_nothing() {
         assert_eq!(t("app-hello"), "Hallo");
         assert_eq!(locale(), "de-DE");
         assert!(context_problems().is_empty(), "{:?}", context_problems());
+    })
+    .join()
+    .expect("the thread ends");
+}
+
+/// A debug build and a test do not say a key without words: the key is a panic, and the line
+/// names the key and what to do. A release build says the key (above).
+#[cfg(debug_assertions)]
+#[test]
+fn a_thread_with_no_words_panics_in_a_debug_build_and_in_a_test() {
+    let said = std::thread::spawn(|| t("aztasks-tasks")).join();
+    let panic = said.expect_err("no words, no key said");
+    let line = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_default();
+    assert!(line.contains("[l10n] `aztasks-tasks` said with no words"), "{line}");
+    assert!(line.contains("l10n::keep"), "the line says how to give the thread its words: {line}");
+}
+
+/// A thread that kept the app's words says them with no complaint in a debug build too.
+#[test]
+fn a_thread_that_kept_words_does_not_panic_by_default() {
+    std::thread::spawn(|| {
+        keep(&sources(&[("en", "app-hello = Hello\n")]));
+        assert_eq!(t("app-hello"), "Hello");
     })
     .join()
     .expect("the thread ends");
