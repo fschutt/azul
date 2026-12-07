@@ -1504,7 +1504,7 @@ mod stylesheet_contract {
 
     const LANDING_REQUIRED: &[&str] = &[
         ".ui-hero {",
-        // AzBuilder, front and center under the hero (index.template.html #azbuilder).
+        // The GUI builder, the last section of the page (index.template.html #azbuilder).
         ".ui-builder {",
         ".ui-builder-grid {",
         ".feature-section {",
