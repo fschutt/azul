@@ -14662,6 +14662,8 @@ fn accessibility_tree_json(lw: &crate::window::LayoutWindow) -> serde_json::Valu
             parents.insert(child.0, id.0);
         }
     }
+    // the tree is read once for the bounds of every node: reading it for each node made the dump of a big document quadratic
+    let window = crate::managers::a11y::WindowBounds::new(&update);
     let nodes: Vec<serde_json::Value> = update
         .nodes
         .iter()
@@ -14687,8 +14689,7 @@ fn accessibility_tree_json(lw: &crate::window::LayoutWindow) -> serde_json::Valu
                 "clickable": n.supports_action(Action::Click),
                 "clips_children": n.clips_children(),
                 // Window space: a node's own bounds are in its parent's space.
-                "bounds": crate::managers::a11y::window_bounds_of(&update, *id)
-                    .map(|r| [r.x0, r.y0, r.x1, r.y1]),
+                "bounds": window.of(*id).map(|r| [r.x0, r.y0, r.x1, r.y1]),
                 "children": n.children().iter().map(|c| c.0).collect::<Vec<_>>(),
                 "parent": parents.get(&id.0),
             })
