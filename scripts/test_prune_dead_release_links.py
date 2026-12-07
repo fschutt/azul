@@ -39,7 +39,7 @@ def link(name, label=".tar.gz"):
     return f"<a href='{RELEASE}/{name}' title='{name}' aria-label='x'>{label}</a>"
 
 
-class PruneTest(unittest.TestCase):
+class Harness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -47,14 +47,14 @@ class PruneTest(unittest.TestCase):
         self.release_dir = self.dir / "release"
         self.release_dir.mkdir()
 
-    def run_prune(self, html, assets=(), status=None, status_text=None):
+    def run_prune(self, html, assets=(), status=None, status_text=None, extra=(), version=VERSION, repo=REPO):
         """Run the script on one page -> (the page afterwards, stdout)."""
         page = self.dir / "page.html"
         page.write_text(html, encoding="utf-8")
         names = self.dir / "assets.txt"
         names.write_text("".join(a + "\n" for a in assets), encoding="utf-8")
-        cmd = [sys.executable, str(SCRIPT), "--version", VERSION, "--repo", REPO,
-               "--release-dir", str(self.release_dir), "--release-assets", str(names)]
+        cmd = [sys.executable, str(SCRIPT), "--version", version, "--repo", repo,
+               "--release-dir", str(self.release_dir), "--release-assets", str(names), *extra]
         if status is not None or status_text is not None:
             path = self.dir / "demo-status.json"
             path.write_text(status_text if status_text is not None else json.dumps(status), encoding="utf-8")
@@ -63,6 +63,8 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return page.read_text(encoding="utf-8"), done.stdout
 
+
+class PruneTest(Harness):
     # ---- what the script did before the status file: these must not change ---------------------
     def test_a_published_release_link_is_kept(self):
         html = f"<p>{link('AzWidgets-linux.tar.gz')}</p>"
@@ -253,6 +255,59 @@ class PruneTest(unittest.TestCase):
         self.assertIsNone(prune.why_failed("AzFoo-macos.tar.gz", failed))
         self.assertEqual(prune.failed_builds(None), {})
         self.assertEqual(prune.failed_builds({}), {})
+
+
+# The Storage Server page: its buttons link a release of another repository under a stable tag, and a file
+# that is not published says "Coming soon" (rust.yml, "Mark the Storage Server downloads ..."). The two
+# anchors are the text docgen's downloads_test.rs holds the button function to.
+STORAGE_REPO = "owner/files"
+STORAGE_TAG = "storage-latest"
+STORAGE_URL = f"https://github.com/{STORAGE_REPO}/releases/download/{STORAGE_TAG}"
+STORAGE_PRIMARY = (f'<a class="btn btn-primary" href="{STORAGE_URL}/StorageServer-x86_64.iso" '
+                   'title="Storage Server ISO for x86-64">Download ISO</a>')
+STORAGE_SECONDARY = (f'<a class="btn btn-secondary" href="{STORAGE_URL}/StorageServer-x86_64.iso" '
+                     'title="Storage Server ISO for x86-64">Download ISO</a>')
+STORAGE_MORE = f'<a href="{STORAGE_URL}/SHA256SUMS">SHA-256 checksums</a>'
+
+
+class StorageDownloadsTest(Harness):
+    def storage(self, html, assets=()):
+        return self.run_prune(html, assets=assets, extra=["--missing-label", "Coming soon"],
+                              version=STORAGE_TAG, repo=STORAGE_REPO)
+
+    def test_a_published_button_is_kept(self):
+        html = f"<div>{STORAGE_PRIMARY}\n{STORAGE_MORE}</div>"
+        out, _ = self.storage(html, assets=["StorageServer-x86_64.iso", "SHA256SUMS"])
+        self.assertEqual(out, html)
+
+    def test_a_missing_primary_button_is_a_disabled_button_that_says_coming_soon(self):
+        out, log = self.storage(STORAGE_PRIMARY, assets=["SHA256SUMS"])
+        self.assertEqual(out, "<span class='btn btn-primary is-disabled' role='link' aria-disabled='true'>"
+                              "Download ISO<small class='btn-note'>Coming soon</small></span>")
+        self.assertNotIn("href", out)
+        self.assertIn("Coming soon", log)
+
+    def test_a_missing_secondary_button_keeps_its_stone(self):
+        out, _ = self.storage(STORAGE_SECONDARY, assets=[])
+        self.assertTrue(out.startswith("<span class='btn btn-secondary is-disabled'"), out)
+
+    def test_a_missing_plain_link_says_coming_soon_not_not_available(self):
+        out, _ = self.storage(STORAGE_MORE, assets=[])
+        self.assertEqual(out, "<span class='release-link-missing is-missing'>SHA-256 checksums &mdash; Coming soon</span>")
+
+    def test_an_empty_release_disables_every_button_and_is_not_an_error(self):
+        out, _ = self.storage(f"{STORAGE_PRIMARY} {STORAGE_SECONDARY} {STORAGE_MORE}", assets=[])
+        self.assertNotIn("href", out)
+        self.assertEqual(out.count("Coming soon"), 3)
+
+    def test_without_the_flag_a_button_is_the_old_span(self):
+        out, _ = self.run_prune(STORAGE_PRIMARY, assets=[], version=STORAGE_TAG, repo=STORAGE_REPO)
+        self.assertEqual(out, "<span class='release-link-missing is-missing'>Download ISO &mdash; not available</span>")
+
+    def test_a_link_of_another_release_is_left_alone(self):
+        html = f'<a class="btn" href="https://github.com/owner/files/releases/download/other/x.iso">x</a>'
+        out, _ = self.storage(html, assets=[])
+        self.assertEqual(out, html)
 
 
 if __name__ == "__main__":
