@@ -19,6 +19,7 @@ pub mod def;
 pub mod definition;
 pub mod eval;
 pub mod events;
+pub mod fixtures;
 pub mod groups;
 pub mod images;
 pub mod page;
@@ -219,6 +220,10 @@ fn build_widget(
 #[cfg(test)]
 #[path = "definition_test.rs"]
 mod definition_test;
+
+#[cfg(test)]
+#[path = "fixtures_test.rs"]
+mod fixtures_test;
 
 #[cfg(test)]
 #[path = "render_test.rs"]

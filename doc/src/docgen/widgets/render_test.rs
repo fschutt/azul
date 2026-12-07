@@ -6,14 +6,14 @@ use super::{
 };
 use crate::{api::ApiData, settings::ToolSettings};
 
-fn api() -> ApiData {
+pub(super) fn api() -> ApiData {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("api.json");
     ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
 }
 
-fn load(api: &ApiData) -> Catalog {
+pub(super) fn load(api: &ApiData) -> Catalog {
     let version = api
         .get_version(api.get_latest_version_str().expect("a version"))
         .expect("version");
@@ -21,7 +21,7 @@ fn load(api: &ApiData) -> Catalog {
     catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn distinct_colors(shot: &Shot) -> usize {
+pub(super) fn distinct_colors(shot: &Shot) -> usize {
     let mut seen = std::collections::HashSet::new();
     for px in shot.rgba.chunks_exact(4) {
         seen.insert([px[0], px[1], px[2], px[3]]);
@@ -245,7 +245,7 @@ fn a_picture_is_cut_to_what_is_not_ground_and_all_ground_is_blank() {
 }
 
 /// The share of the pixels of `shot` that are not its ground, in percent.
-fn coverage(shot: &Shot) -> f32 {
+pub(super) fn coverage(shot: &Shot) -> f32 {
     let g = shot.ground;
     let differs = |px: &[u8]| {
         px[0].abs_diff(g[0]) > 6 || px[1].abs_diff(g[1]) > 6 || px[2].abs_diff(g[2]) > 6
