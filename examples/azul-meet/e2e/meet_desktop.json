@@ -404,6 +404,11 @@
     "selector": ".__azul-native-sidebar-toggle"
    },
    {
+    "op": "wait",
+    "ms": 800,
+    "real": true
+   },
+   {
     "op": "wait_frame"
    },
    {
@@ -445,6 +450,11 @@
    {
     "op": "click",
     "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait",
+    "ms": 800,
+    "real": true
    },
    {
     "op": "wait_frame"

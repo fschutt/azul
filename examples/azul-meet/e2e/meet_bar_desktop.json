@@ -108,37 +108,7 @@
    },
    {
     "op": "text_input",
-    "text": "/"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "list_popups"
-   },
-   {
-    "op": "assert_response",
-    "contains": "\"popup_count\":1"
-   },
-   {
-    "op": "print",
-    "text": "picture: a first slash: the popup lists the commands of AzMeet, those that need a call or a room dimmed with their reason"
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "text_input",
-    "text": "direct call"
+    "text": "/direct call"
    },
    {
     "op": "wait_frame"
@@ -285,6 +255,76 @@
    },
    {
     "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "/"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
+   },
+   {
+    "op": "print",
+    "text": "picture: a first slash: the popup lists the commands of AzMeet, those that need a call or a room dimmed with their reason"
+   },
+   {
+    "op": "take_screenshot"
    }
   ]
  },
@@ -399,6 +439,9 @@
    },
    {
     "op": "wait_settled"
+   },
+   {
+    "op": "take_screenshot"
    },
    {
     "op": "find_node_by_text",

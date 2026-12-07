@@ -113,37 +113,7 @@
    },
    {
     "op": "text_input",
-    "text": "/"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "list_popups"
-   },
-   {
-    "op": "assert_response",
-    "contains": "\"popup_count\":1"
-   },
-   {
-    "op": "print",
-    "text": "picture: a first slash: the popup lists the commands of the calendar"
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "text_input",
-    "text": "month"
+    "text": "/month"
    },
    {
     "op": "wait_frame"
@@ -247,6 +217,9 @@
    },
    {
     "op": "wait_settled"
+   },
+   {
+    "op": "take_screenshot"
    },
    {
     "op": "find_node_by_text",
@@ -370,6 +343,76 @@
    {
     "op": "print",
     "text": "picture: /go with something that is no date: the bar says so under the field and keeps the text"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "/"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
+   },
+   {
+    "op": "print",
+    "text": "picture: a first slash: the popup lists the commands of the calendar"
    },
    {
     "op": "take_screenshot"
