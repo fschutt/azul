@@ -91,7 +91,7 @@ next to your program.
 ```fortran
 module counter
   use azul, only: dom_t, button_t, layout_callback_info_t, callback_info_t, &
-                  dom_create_body, dom_create_p_with_text, &
+                  dom_create_body, dom_create_p_with_text, button_create, &
                   ButtonType_Primary, Update_DoNothing, Update_RefreshDom, &
                   AppLogLevel_Error
   implicit none
@@ -116,7 +116,7 @@ contains
       label = dom_create_p_with_text(trim(text))
       call label%with_css('font-size: 32px; margin: 0;')
 
-      button = button_t('Increase counter')
+      button = button_create('Increase counter')
       call button%with_button_type(ButtonType_Primary)
       call button%with_on_click(model, on_click)
 
@@ -197,15 +197,17 @@ result (`Update_DoNothing`) instead:
 ### Class Constructors
 
 In modern Fortran, you can often use the type name as a constructor 
-(e.g., `button_t('Increase counter')` or `app_t(model, config)`). Under the hood, 
-this routes to the explicit constructor function (like `button_create(...)`). You 
+(e.g., `app_t(model, config)`). Under the hood, 
+this routes to the explicit constructor function (like `app_create(...)`). You 
 can use either spelling freely.
 
-However, some types like `dom_t` have dozens of constructors with identical argument 
-signatures (e.g., `create_body()` and `create_div()` both take zero arguments). 
-Because Fortran cannot resolve overloaded interfaces with identical signatures, `dom_t` 
-does not have a generic constructor. For these types, you must call the explicit creation 
-functions by name, such as `dom_create_body()` or `dom_create_p_with_text(text)`.
+However, some types like `dom_t` and `button_t` have several constructors with identical argument 
+signatures (e.g., `create_body()` and `create_div()` both take zero arguments, `button_create` and 
+`button_create_submit` both take one string).
+
+Because Fortran cannot resolve overloaded interfaces with identical signatures, these types 
+do not have a generic constructor. For these types, you must call the explicit creation 
+functions by name, such as `dom_create_body()`, `dom_create_p_with_text(text)` or `button_create(text)`.
 
 ## Build and run
 
