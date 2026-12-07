@@ -37,6 +37,9 @@
 //!   network); only the number may ever travel, never its parts.
 //! - [`files`]: file jobs (put / get / get-all / delete) on an azul-storage drive.
 //! - [`history`]: undo / redo of whole-state snapshots ([`UndoHistory`]).
+//! - [`job`]: background jobs of the document apps (open, calculate, save, export, import): a token with progress, a cancel flag and a
+//!   time budget, the board of running jobs, and the one line that says "Opening ..."; `job_ui` (feature `azul`) runs them on an azul
+//!   `Thread` and draws the line and its Cancel button in a status bar.
 //! - [`arrive`]: what every app asks of a file that arrives (dropped, picked, sent by the system): is it a kind
 //!   it means, is it there, small enough, text - and the words for a refusal (`kit-arrive-*`), plain data; and
 //!   `arrive::opened` (feature `azul`), the one reading of the engine's open request as files, texts and links.
@@ -128,6 +131,7 @@ pub mod flow_rules;
 pub mod follow;
 pub mod history;
 pub mod icons;
+pub mod job;
 pub mod insets;
 pub mod l10n_check;
 pub mod migrate;
@@ -172,6 +176,8 @@ pub mod frame;
 pub mod handover;
 #[cfg(feature = "azul")]
 pub mod home_band;
+#[cfg(feature = "azul")]
+pub mod job_ui;
 #[cfg(feature = "azul")]
 pub mod list;
 #[cfg(feature = "azul")]

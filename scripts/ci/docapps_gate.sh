@@ -89,10 +89,10 @@ clippy() {
   cargo clippy "${packages[@]}" --all-targets --no-deps -- -D warnings 2>&1 | tee apps-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   # azul-appkit as a whole is the lint sweep's after the app landings: the warnings that point into the modules the document apps
-  # added (docs, docs_ui, flow, flow_rules and their tests) are ours and fail this step
+  # added (docs, docs_ui, flow, flow_rules, job, job_ui and their tests) are ours and fail this step
   cargo clippy -p azul-appkit --features azul --all-targets --no-deps > appkit-clippy.txt 2>&1
   echo "=== clippy warnings of azul-appkit: $(grep -c '^warning' appkit-clippy.txt) in all"
-  if grep -B2 -A12 -E '^\s+--> examples/azul-appkit/src/(docs|docs_ui|flow|flow_rules)(_test)?\.rs' appkit-clippy.txt; then
+  if grep -B2 -A12 -E '^\s+--> examples/azul-appkit/src/(docs|docs_ui|flow|flow_rules|job|job_ui)(_test)?\.rs' appkit-clippy.txt; then
     echo "clippy: warnings in the document apps' modules of azul-appkit"
     code=1
   fi
