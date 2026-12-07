@@ -86,6 +86,7 @@ mod mail_commands;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
+pub(crate) mod sample_showcase;
 pub mod sending;
 pub mod sync;
 pub mod todo;

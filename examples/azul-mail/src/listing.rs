@@ -126,7 +126,7 @@ pub fn unread_count(entries: &[IndexEntry], flags: &LocalFlags) -> usize {
     entries.iter().filter(|e| !flags.is_read(e)).count()
 }
 
-/// Whether `entry` matches the search box: every word of `query` is in its sender, recipients
+/// Whether `entry` matches the search bar's text: every word of `query` is in its sender, recipients
 /// or subject, ignoring case and diacritics (the PIM apps' rule, `azul_pim::search`). An empty
 /// query matches everything.
 pub fn matches_search(entry: &IndexEntry, query: &str) -> bool {

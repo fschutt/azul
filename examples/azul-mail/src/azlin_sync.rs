@@ -1754,10 +1754,12 @@ mod tests {
     /// through the drive's encryption.
     #[test]
     fn a_default_build_of_azmail_writes_mail_through_the_encryption() {
-        assert!(
-            cfg!(feature = "encryption"),
-            "AzMail's default features take `encryption`"
-        );
+        const {
+            assert!(
+                cfg!(feature = "encryption"),
+                "AzMail's default features take `encryption`"
+            );
+        }
     }
 
     /// 2026-09-30T08:42:00Z
