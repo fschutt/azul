@@ -807,10 +807,13 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
             Effect::Pass | Effect::Nothing => Update::DoNothing,
             Effect::Redraw => Update::RefreshDom,
             other => {
+                // The popup posts that it is dismissed and the main window runs `on_dismissed`. The bar's state still has the popup
+                // open until then: a rebuild now would close the popup by its config first, and the main window never hears that it
+                // was dismissed, so the command that waits for it would not run.
                 s.bar_mut().defer(other);
-                s.bar_mut().close_popup();
                 info.set_transient_window_open(popup, false);
-                Update::RefreshDom
+                eprintln!("[bar-diag] on_list_key deferred, asked the popup to close");
+                Update::DoNothing
             }
         }
     })
