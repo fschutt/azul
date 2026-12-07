@@ -120,26 +120,39 @@ fn the_styles_are_the_ribbons_six_with_the_carets_style_selected() {
 }
 
 #[test]
-fn the_rails_quick_access_ends_with_bold_nearest_the_thumb() {
+fn the_rails_quick_access_is_the_view_switch_then_the_formatting_and_ends_with_bold_nearest_the_thumb() {
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), WRITER_QUICK.len());
-    assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Undo"));
+    assert_eq!(quick.len(), RAIL.len() + 1, "the formatting and the view switch");
+    assert_eq!(quick.first().map(|q| q.tag), Some(VIEW_TAG), "the view switch is the top button");
+    assert_eq!(quick.get(1).map(|q| q.label.as_str()), Some("Undo"));
     assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Bold"));
     assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Bold.tag()));
-    assert!(quick.iter().all(|q| q.tag < flow::TAG_LIMIT));
+    assert!(quick.iter().skip(1).all(|q| q.tag < flow::TAG_LIMIT), "the kit's tags are below the limit");
+    assert_eq!(VIEW_TAG, flow::TAG_LIMIT, "the app's own tags start at the limit");
 }
 
 #[test]
-fn with_no_document_the_quick_access_is_disabled() {
+fn the_view_switch_names_the_view_a_tap_goes_to_and_is_lit_while_the_pages_show() {
+    crate::l10n::in_english();
+    let mut st = state();
+    let flow_switch = view_switch(&st);
+    assert_eq!(flow_switch.label.as_str(), "Page layout", "in the flow, the tap goes to the pages");
+    assert_eq!(flow_switch.state, SidebarQuickState::Off);
+    st.view = View::Pages;
+    let pages_switch = view_switch(&st);
+    assert_eq!(pages_switch.label.as_str(), "Flow", "in the pages, the tap goes back to the flow");
+    assert_eq!(pages_switch.state, SidebarQuickState::On);
+}
+
+#[test]
+fn with_no_document_the_formatting_quick_access_is_disabled_and_the_view_switch_is_not() {
     let sidebar = build(&state(), &RefAny::new(()));
-    assert!(sidebar
-        .quick_access
-        .as_slice()
-        .iter()
-        .all(|q| q.state == azul::widgets::SidebarQuickState::Disabled));
+    let quick = sidebar.quick_access.as_slice();
+    assert!(quick.iter().skip(1).all(|q| q.state == SidebarQuickState::Disabled));
+    assert_ne!(quick[0].state, SidebarQuickState::Disabled);
 }
 
 #[test]

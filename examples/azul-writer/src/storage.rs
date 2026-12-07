@@ -125,8 +125,13 @@ pub fn delete_job(id: &str) -> FileJob {
     FileJob::Delete { key: doc_key(id) }
 }
 
-/// The sample document of `--sample` (an empty data folder only).
-pub const SAMPLE: &str = "# Welcome to AzWriter\n\nAzWriter keeps your documents as **Markdown files** in your data folder, one per document. The text flows as you type; *A4 pages* are a View option.\n\n## What you can do\n\n- Format text: **bold**, *italic*, <u>underline</u>, ~~strike~~ and `code`\n- Headings, bulleted and numbered lists, check items, quotes, code blocks\n- Tables, horizontal rules and page breaks\n- Import Word and Markdown files, export PDF\n\n1. Write\n2. Save (Ctrl/Cmd+S)\n3. Export as PDF from the File pages (the `...` beside the title)\n\n- [x] Open AzWriter\n- [ ] Write the first page\n\n> Every change is one step of one undo history: Ctrl/Cmd+Z takes it back.\n\n| Feature | Shortcut |\n| --- | --- |\n| Bold | Ctrl/Cmd+B |\n| Undo | Ctrl/Cmd+Z |\n\n---\n\nThe end of the first page.\n\n<!-- pagebreak -->\n\n# A second page\n\nA page break starts a new sheet.\n";
+/// The documents of `--sample`, for an empty data folder only. The first is a trip plan with a table, lists, check items and a page break.
+/// Two short documents follow, so that the sidebar has open documents to list. The first is shown. All text is made up.
+pub static SAMPLES: [&str; 3] = [
+    "# Lake Sorrel weekend\n\n*A plan for the first weekend of June, written for the six of us.*\n\nWe leave on Friday after work and come back on Sunday evening. The cabin has four beds and a loft, so two of us will sleep upstairs. The lake is a ten minute walk from the door, and the nearest shop is in the village, twenty minutes by car.\n\n## Itinerary\n\n| Day | Plan | Meet at |\n|---|---|---|\n| Friday | Drive up, a light dinner, a walk to the jetty | 6:30 pm, the car park |\n| Saturday | Canoes in the morning, a long lunch, the ridge trail | 9:00 am, the boathouse |\n| Sunday | Pancakes, a last swim, pack up and drive home | 10:30 am, the cabin |\n\n## What to bring\n\n- Warm layers for the evenings\n- Sunscreen and a hat\n- A towel for the lake\n- Something to read by the fire\n\n## Before we go\n\n- [x] Book the cabin\n- [x] Share the route with everyone\n- [ ] Order the groceries\n- [ ] Charge the speaker\n\n> The forecast looks good. The water will still be cold.\n\n<!-- pagebreak -->\n\n## Getting there\n\nTake the coast road north and turn inland at the second bridge. The last four kilometres are gravel, so drive slowly after dark. The cabin key is in the grey box by the woodshed.\n\n## Costs\n\n| Item | Per person |\n|---|---|\n| The cabin, two nights | 64 |\n| Groceries | 38 |\n| Canoe hire | 15 |\n| Fuel | 12 |\n| **Total** | **129** |\n",
+    "# Packing list\n\n## Clothes\n\n- [x] Rain jacket\n- [x] Two warm layers\n- [ ] Swimsuit and towel\n- [ ] Walking shoes\n\n## Kitchen\n\n- [ ] Coffee and a pot\n- [ ] Pancake mix\n- [ ] Cutting board and a sharp knife\n",
+    "# Notes from the planning call\n\nThe six of us agreed on the first weekend of June.\n\n## Decisions\n\n- Two canoes are enough, three of us per boat.\n- Dinner on Friday is simple, the long meal is on Saturday.\n- Nobody drives after the Saturday lunch.\n\n## Open questions\n\n1. Who brings the speaker?\n2. Is the ridge trail too long for the afternoon?\n",
+];
 
 #[cfg(test)]
 mod tests {
@@ -162,13 +167,16 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_document_has_a_title_and_two_pages_of_blocks() {
-        let doc = azul::widgets::RichTextDoc::create_from_markdown(SAMPLE);
-        assert_eq!(crate::model::title_of(&doc), "Welcome to AzWriter");
-        assert!(doc
-            .blocks
-            .as_slice()
+    fn the_samples_are_three_documents_and_the_first_has_a_table_and_two_pages() {
+        let titles: Vec<String> = SAMPLES
             .iter()
-            .any(|b| b.kind == azul::widgets::RichBlockKind::PageBreak));
+            .copied()
+            .map(|md| crate::model::title_of(&azul::widgets::RichTextDoc::create_from_markdown(md)))
+            .collect();
+        assert_eq!(titles, ["Lake Sorrel weekend", "Packing list", "Notes from the planning call"]);
+        let plan = azul::widgets::RichTextDoc::create_from_markdown(SAMPLES[0]);
+        let has = |kind: fn(&azul::widgets::RichBlockKind) -> bool| plan.blocks.as_slice().iter().any(|b| kind(&b.kind));
+        assert!(has(|k| matches!(k, azul::widgets::RichBlockKind::PageBreak)), "a page break starts the second page");
+        assert!(has(|k| matches!(k, azul::widgets::RichBlockKind::Table(..))), "the itinerary is a table");
     }
 }

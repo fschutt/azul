@@ -23,7 +23,7 @@ use azul::{
     widgets::{RichPageStart, RichTextDoc, RichTextEditor, RichTextEditorState},
 };
 
-use crate::AppState;
+use crate::{app::View, AppState};
 
 /// An A4 sheet at 96 dpi, in logical pixels.
 pub const A4_W: f32 = 794.0;
@@ -259,6 +259,26 @@ pub fn ensure(state: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     info.add_thread(ThreadId::unique(), Thread::create(init, app.clone(), paginate_worker));
 }
 
+/// How many ticks of the pagination timer (400 ms each) the text must rest before its pages are laid out, about 1.6 s.
+/// While the text flows nobody looks at the pages. Laying out a long document after every key is work a phone should not do.
+pub const QUIET_TICKS: u32 = 4;
+
+/// Whether the pages of the shown document are due.
+/// They are due when they are stale and either the page layout is on screen, which follows the text at once, or the text has rested for [`QUIET_TICKS`].
+#[must_use]
+pub const fn is_due(pages_shown: bool, stale: bool, quiet_ticks: u32) -> bool {
+    stale && (pages_shown || quiet_ticks >= QUIET_TICKS)
+}
+
+/// Calls [`ensure`] when the pages are due ([`is_due`]). Every caller that wants the pages goes through it.
+pub fn ensure_when_due(state: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let shown = state.view == View::Pages;
+    let stale = state.doc().is_some_and(|doc| doc.pages.generation != doc.generation);
+    if is_due(shown, stale, state.quiet_ticks) {
+        ensure(state, info, app);
+    }
+}
+
 extern "C" fn on_paginated(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some((doc_id, generation, starts)) = msg
         .downcast_mut::<PaginateDone>()
@@ -284,7 +304,7 @@ extern "C" fn on_paginated(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
             println!("AZWRITER_PAGES {}", doc.pages.starts.len());
         }
     }
-    ensure(state, &mut info, &handle);
+    ensure_when_due(state, &mut info, &handle);
     if changed && shown {
         Update::RefreshDom
     } else {
@@ -414,3 +434,7 @@ mod tests {
         assert_eq!(starts.len(), 2, "a page break starts a page: {starts:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "paginate_test.rs"]
+mod paginate_test;

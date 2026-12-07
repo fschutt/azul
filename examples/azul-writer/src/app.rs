@@ -69,11 +69,11 @@ impl BackstagePage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {
     /// The text FLOWS: one continuous column as wide as is comfortable, like a mobile Markdown
-    /// editor. The default, and the only layout a phone has.
+    /// editor. The default, and where a phone always starts.
     #[default]
     Flow,
-    /// A4 sheets, as printed: the page layout (a View option; a window narrower than a sheet shows
-    /// the flow instead).
+    /// A4 sheets, as printed: the page layout (a View option). A phone shows them as a read-only
+    /// preview scaled to its width; another window narrower than a sheet shows the flow instead.
     Pages,
 }
 
@@ -89,6 +89,15 @@ impl View {
         }
     }
 
+    /// The other view: where a switch from this one goes.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            View::Flow => View::Pages,
+            View::Pages => View::Flow,
+        }
+    }
+
     #[must_use]
     pub fn index(self) -> usize {
         VIEWS.iter().position(|v| *v == self).unwrap_or(0)
@@ -99,7 +108,7 @@ impl View {
 pub const ZOOM_MIN: f32 = 50.0;
 pub const ZOOM_MAX: f32 = 200.0;
 
-/// The ribbon's tabs (keys of the resources): File shows the location, the rest are bands.
+/// The ribbon's tabs (keys of the resources): File shows the location, Home the three rows, the rest are bands.
 pub static TABS: [&str; 6] = [
     "azwriter-tab-file",
     "azwriter-tab-home",
@@ -112,8 +121,8 @@ pub static TABS: [&str; 6] = [
 /// The icons of the tabs, where a phone's pills are icons (the same order as [`TABS`]).
 pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "view_quilt", "rate_review", "visibility"];
 
-/// The tab the window starts on: File, the location of the document (the wireframe's first tab).
-pub const START_TAB: usize = 0;
+/// The tab the window starts on: Home, the three rows of the band.
+pub const START_TAB: usize = 1;
 
 /// Everything AzWriter knows.
 pub struct AppState {
@@ -134,6 +143,17 @@ pub struct AppState {
     pub listed: bool,
     /// The window's fonts, for the pagination thread (taken in `layout`).
     pub fonts: Option<FontCacheSnapshot>,
+    /// What is typed in the band's search line.
+    pub find: String,
+    /// The match of the last search that the text shows, counted from 0 among the blocks that hold it.
+    pub find_at: usize,
+    /// The state of the band's search and command bar.
+    pub bar: azul_appkit::command_bar::BarState,
+    /// The block to scroll to the top of the text once the next layout stands.
+    /// A switch between the flow and the page layout sets it (`place::reveal_later`), and the timer of the switch takes it.
+    pub reveal_block: Option<usize>,
+    /// Ticks of the pagination timer since the text last changed (`paginate::is_due`). While the text flows, its pages wait for a rest.
+    pub quiet_ticks: u32,
     pub zoom_percent: f32,
     pub view: View,
     /// Whether the view a person chose last time (`pages::VIEW_KEY`, kept per device) was looked at: once, at the first layout, when
@@ -183,6 +203,11 @@ impl AppState {
             docs: Vec::new(),
             listed: false,
             fonts: None,
+            find: String::new(),
+            find_at: 0,
+            bar: azul_appkit::command_bar::BarState::default(),
+            reveal_block: None,
+            quiet_ticks: 0,
             zoom_percent: 100.0,
             view: View::Flow,
             view_applied: false,
