@@ -59,7 +59,7 @@ use super::super::managed_host_invoker::{
     host_invoker_kinds, layout_callback_factory_info, to_snake_case, wrapper_name,
     LayoutCallbackFactoryInfo,
 };
-use super::super::managed_lang_helpers::is_refany_type;
+use super::super::managed_lang_helpers::{is_refany_type, vec_list, VecItems};
 use super::{ffi_type_name, idiomatic_method_name, sanitize_identifier};
 
 /// Generate the contents of `wrappers.go`.
@@ -513,6 +513,8 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR, confi
         }
     }
 
+    emit_vec_from_list(b, s, &go_name, ir);
+
     // Instance methods.
     for f in ir.functions_for_class(&s.name) {
         match f.kind {
@@ -563,6 +565,116 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR, confi
         b.dedent();
         b.line("}");
         b.blank();
+    }
+}
+
+/// `<Vec>FromList(items)`: a Vec built from a Go slice. `copyFromPtr` clones the items, so the
+/// caller keeps its own.
+///
+/// The items are Go `string`s, Go numbers or wrapper pointers. A Vec of anything else has no
+/// list constructor.
+fn emit_vec_from_list(b: &mut CodeBuilder, s: &StructDef, go_name: &str, ir: &CodegenIR) {
+    let Some(list) = vec_list(s, ir) else {
+        return;
+    };
+    let copy = format!("{}_copyFromPtr", ffi_type_name(&s.name));
+    let wrap = |b: &mut CodeBuilder| {
+        b.line(&format!("self := &{go_name}{{ inner: &self_val }}"));
+        b.line(&format!("runtime.SetFinalizer(self, func(x *{go_name}) {{ x.Close() }})"));
+        b.line("return self");
+    };
+    match &list.items {
+        VecItems::Prim(p) => {
+            let ty = match p.as_str() {
+                "u8" => "uint8",
+                "i8" => "int8",
+                "u16" => "uint16",
+                "i16" => "int16",
+                "u32" => "uint32",
+                "i32" => "int32",
+                "u64" => "uint64",
+                "i64" => "int64",
+                "usize" => "uintptr",
+                "f32" => "float32",
+                "f64" => "float64",
+                _ => return,
+            };
+            b.line(&format!(
+                "// {go_name}FromList builds a `{}` from a slice (`copyFromPtr` copies the items).",
+                s.name
+            ));
+            b.line(&format!("func {go_name}FromList(items []{ty}) *{go_name} {{"));
+            b.indent();
+            b.line(&format!("var first *{ty}"));
+            b.line("if len(items) > 0 {");
+            b.line("    first = &items[0]");
+            b.line("}");
+            b.line(&format!("self_val := {copy}(first, uintptr(len(items)))"));
+            b.line("runtime.KeepAlive(items)");
+            wrap(b);
+            b.dedent();
+            b.line("}");
+            b.blank();
+        }
+        VecItems::Str => {
+            b.line(&format!(
+                "// {go_name}FromList builds a `{}` from Go strings (`copyFromPtr` clones them).",
+                s.name
+            ));
+            b.line(&format!("func {go_name}FromList(items []string) *{go_name} {{"));
+            b.indent();
+            b.line("raw := make([]AzString, len(items))");
+            b.line("for i, item := range items {");
+            b.line("    raw[i] = azGoAzString(item)");
+            b.line("}");
+            b.line("var first *AzString");
+            b.line("if len(raw) > 0 {");
+            b.line("    first = &raw[0]");
+            b.line("}");
+            b.line(&format!("self_val := {copy}(first, uintptr(len(raw)))"));
+            b.line("for i := range raw {");
+            b.line("    AzString_delete(&raw[i])");
+            b.line("}");
+            wrap(b);
+            b.dedent();
+            b.line("}");
+            b.blank();
+        }
+        VecItems::Wrapper(item) | VecItems::Raw(item) => {
+            let owning = has_destructor(item, ir);
+            let item_go = sanitize_identifier(item);
+            let item_ffi = ffi_type_name(item);
+            b.line(&format!(
+                "// {go_name}FromList builds a `{}` from clones of the items (the caller keeps its own).",
+                s.name
+            ));
+            b.line(&format!(
+                "func {go_name}FromList(items []*{item_go}) *{go_name} {{"
+            ));
+            b.indent();
+            b.line(&format!("raw := make([]{item_ffi}, len(items))"));
+            b.line("for i, item := range items {");
+            if owning {
+                b.line("    if item == nil || item.inner == nil {");
+                b.line("        panic(\"azul: an item of the list is closed\")");
+                b.line("    }");
+                b.line("    raw[i] = *item.inner");
+            } else {
+                // a plain struct: the wrapper holds its value
+                b.line("    raw[i] = item.inner");
+            }
+            b.line("}");
+            b.line(&format!("var first *{item_ffi}"));
+            b.line("if len(raw) > 0 {");
+            b.line("    first = &raw[0]");
+            b.line("}");
+            b.line(&format!("self_val := {copy}(first, uintptr(len(raw)))"));
+            b.line("runtime.KeepAlive(items)");
+            wrap(b);
+            b.dedent();
+            b.line("}");
+            b.blank();
+        }
     }
 }
 

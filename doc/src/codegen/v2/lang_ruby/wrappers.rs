@@ -590,6 +590,7 @@ fn emit_class_wrapper(
     // (ptr/len/cap/destructor shape), include Enumerable + emit `each`.
     if let Some(s) = target.struct_def() {
         emit_rb_each_if_vec(builder, s, ir, config);
+        emit_rb_from_list(builder, s, ir);
     }
 
     builder.dedent();
@@ -810,6 +811,81 @@ fn emit_field_accessors(
         emitted = true;
     }
     emitted
+}
+
+/// `Vec.from_list(items)`: a Vec built from a Ruby array. `copy_from_ptr` clones the items, so
+/// the caller keeps its own.
+///
+/// The items are Ruby strings, Ruby numbers or wrappers of a class. A Vec of anything else has
+/// no list constructor.
+fn emit_rb_from_list(builder: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR) {
+    use super::super::managed_lang_helpers::{vec_list, VecItems};
+    let Some(list) = vec_list(s, ir) else {
+        return;
+    };
+    let copy = ruby_attach_name(&list.copy.c_name);
+    match &list.items {
+        VecItems::Prim(p) => {
+            let (ty, writer) = match p.as_str() {
+                "u8" => (":uint8", "write_array_of_uint8"),
+                "i8" => (":int8", "write_array_of_int8"),
+                "u16" => (":uint16", "write_array_of_uint16"),
+                "i16" => (":int16", "write_array_of_int16"),
+                "u32" => (":uint32", "write_array_of_uint32"),
+                "i32" => (":int32", "write_array_of_int32"),
+                "u64" => (":uint64", "write_array_of_uint64"),
+                "i64" => (":int64", "write_array_of_int64"),
+                "f32" => (":float", "write_array_of_float"),
+                "f64" => (":double", "write_array_of_double"),
+                _ => return,
+            };
+            builder.line("# A Vec of the numbers (copied into native memory by `copy_from_ptr`).");
+            builder.line("def self.from_list(items)");
+            builder.indent();
+            builder.line("items = items.to_a");
+            builder.line(&format!("buf = FFI::MemoryPointer.new({ty}, [items.size, 1].max)"));
+            builder.line(&format!("buf.{writer}(items) unless items.empty?"));
+            builder.line(&format!("new(Native.{copy}(buf, items.size))"));
+            builder.dedent();
+            builder.line("end");
+            builder.blank();
+        }
+        VecItems::Str => {
+            // allow-api-name: the items of a Vec of texts are the API's String class; its
+            // delete function frees the temporaries (`copy_from_ptr` clones them).
+            let delete = ruby_attach_name("AzString_delete");
+            builder.line("# A Vec of the strings (`copy_from_ptr` clones them).");
+            builder.line("def self.from_list(items)");
+            builder.indent();
+            builder.line("made = items.map { |x| Azul._az_string(x) }");
+            builder.line("size = Native::AzString.size");
+            builder.line("buf = FFI::MemoryPointer.new(size, [made.size, 1].max)");
+            builder.line("made.each_with_index { |m, i| buf.put_bytes(i * size, m.to_ptr.read_bytes(size)) }");
+            builder.line(&format!("vec = Native.{copy}(buf, made.size)"));
+            builder.line(&format!("made.each {{ |m| Native.{delete}(m) }}"));
+            builder.line("new(vec)");
+            builder.dedent();
+            builder.line("end");
+            builder.blank();
+        }
+        VecItems::Wrapper(item) | VecItems::Raw(item) => {
+            builder.line("# A Vec of clones of the items (the caller keeps its own).");
+            builder.line("def self.from_list(items)");
+            builder.indent();
+            builder.line("items = items.to_a");
+            builder.line("raw = items.map do |x|");
+            builder.line("  raise ArgumentError, 'an item of the list was moved' if x.ptr.nil?");
+            builder.line("  x.ptr");
+            builder.line("end");
+            builder.line(&format!("size = Native::Az{item}.size"));
+            builder.line("buf = FFI::MemoryPointer.new(size, [raw.size, 1].max)");
+            builder.line("raw.each_with_index { |r, i| buf.put_bytes(i * size, r.to_ptr.read_bytes(size)) }");
+            builder.line(&format!("new(Native.{copy}(buf, raw.size))"));
+            builder.dedent();
+            builder.line("end");
+            builder.blank();
+        }
+    }
 }
 
 /// Phase I.1.6 (Ruby): if this wrapper's underlying struct matches the
