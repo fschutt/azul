@@ -301,3 +301,32 @@ fn the_defaults_ask_for_nothing_and_change_nothing() {
     assert_eq!(flags.system_bars, options);
     assert_eq!(flags.display_preset, DisplayPreset::Off);
 }
+
+#[test]
+fn a_simulated_bar_the_window_hides_is_not_on_screen() {
+    let phone = DisplayFeatures::simulate(DisplayPreset::Pixel8, size(412.0, 915.0));
+    let shown = |features: &DisplayFeatures| (
+        features.bars.status.into_option().map(|b| b.visible),
+        features.bars.navigation.into_option().map(|b| b.visible),
+    );
+    assert_eq!(shown(&phone), (Some(true), Some(true)), "the simulation shows both bars");
+    assert_eq!(shown(&phone.clone().as_requested(&SystemBarsOptions::default())), (Some(true), Some(true)), "nothing asked");
+    let hides_status = SystemBarsOptions { status: SystemBarMode::HiddenTransient, ..SystemBarsOptions::default() };
+    let hidden = phone.clone().as_requested(&hides_status);
+    assert_eq!(shown(&hidden), (Some(false), Some(true)), "the status bar goes, the navigation bar stays");
+    assert_eq!(
+        hidden.bars.status.into_option().map(|b| b.rect),
+        phone.bars.status.into_option().map(|b| b.rect),
+        "a hidden bar keeps its rect: the strip that takes its place needs it"
+    );
+    let hides_both = SystemBarsOptions { status: SystemBarMode::HiddenSticky, navigation: SystemBarMode::HiddenTransient, ..hides_status };
+    assert_eq!(shown(&phone.as_requested(&hides_both)), (Some(false), Some(false)));
+}
+
+#[test]
+fn a_bar_a_display_does_not_have_stays_none_whatever_the_window_asks() {
+    let hides = SystemBarsOptions { status: SystemBarMode::HiddenTransient, navigation: SystemBarMode::HiddenSticky, ..SystemBarsOptions::default() };
+    let none = DisplayFeatures::none().as_requested(&hides);
+    assert!(none.is_none(), "a desktop window has no bars to hide");
+    assert_eq!(none.bars.status.into_option(), None);
+}

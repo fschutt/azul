@@ -456,6 +456,27 @@ impl DisplayPreset {
 }
 
 impl DisplayFeatures {
+    /// These features for a window that asked for `options`: a bar the window hides is not on screen.
+    ///
+    /// A real shell reports what the system does after the request. A simulation has no system, so it
+    /// answers with what the request makes of the simulated bar. An app that hides the bars of a
+    /// simulated phone then sees the same as on a phone: a status bar that is not visible, the band its
+    /// tab strip stands in. A bar that is not there (`None`) stays not there.
+    #[must_use]
+    pub fn as_requested(mut self, options: &SystemBarsOptions) -> Self {
+        let shown = |bar: OptionSystemBar, mode: SystemBarMode| {
+            bar.into_option().map_or(OptionSystemBar::None, |bar| {
+                OptionSystemBar::Some(SystemBar {
+                    visible: matches!(mode, SystemBarMode::Visible),
+                    ..bar
+                })
+            })
+        };
+        self.bars.status = shown(self.bars.status, options.status);
+        self.bars.navigation = shown(self.bars.navigation, options.navigation);
+        self
+    }
+
     /// Returns simulated [`DisplayFeatures`] for `preset` and `size` (landscape moves cutouts to the
     /// left edge); all simulated cutouts have `approximate: true`, and `Off` returns [`Self::none`].
     #[must_use]
