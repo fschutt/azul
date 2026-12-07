@@ -37,8 +37,11 @@ fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::V
     }
 }
 
-/// The laid-out box of the node of the `get_node_layout` step `step`: `(x, y, width, height)`.
-fn laid_out_rect(result: &E2eTestResult, step: usize) -> (f64, f64, f64, f64) {
+/// A laid-out box: `(x, y, width, height)`.
+type Rect = (f64, f64, f64, f64);
+
+/// The laid-out box of the node of the `get_node_layout` step `step`.
+fn laid_out_rect(result: &E2eTestResult, step: usize) -> Rect {
     let response = result.steps.get(step).and_then(|s| s.response.as_ref()).expect("the step has a response");
     let rect = find(response, "rect").unwrap_or_else(|| panic!("the response of step {step} has no rect: {response}"));
     let number = |key: &str| rect.get(key).and_then(serde_json::Value::as_f64).unwrap_or_else(|| panic!("no {key} in {rect}"));
@@ -46,7 +49,7 @@ fn laid_out_rect(result: &E2eTestResult, step: usize) -> (f64, f64, f64, f64) {
 }
 
 /// The pill's box and the icon's, from a window that lays `side` px pill out.
-fn boxes(side: f32) -> ((f64, f64, f64, f64), (f64, f64, f64, f64)) {
+fn boxes(side: f32) -> (Rect, Rect) {
     let test: E2eTest = serde_json::from_value(serde_json::json!({
         "name": "icon_in_pill",
         "config": { "continue_on_failure": true },
