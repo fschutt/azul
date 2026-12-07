@@ -168,21 +168,19 @@ pub(crate) fn is_break_opportunity_with_word_break(
                     return true;
                 }
             }
-            false
         }
         WordBreak::BreakAll => {
             // Every typographic letter unit is a break opportunity.
             if let ShapedItem::Cluster(_) = item {
                 return true;
             }
-            false
         }
         WordBreak::KeepAll => {
             // +spec:line-breaking:aa3044 - keep-all suppresses CJK (incl. Korean) inter-character
             // breaks Only break at spaces/hyphens (already handled above).
-            false
         }
     }
+    false
 }
 
 /// Whether a line may break between `prev` and `next`, two items next to

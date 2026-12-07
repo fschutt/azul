@@ -804,7 +804,7 @@ macro_rules! impl_managed_callback {
         $info.get_ctx()
     };
     (@thunk_ctx [ invocation ] $thunk_fn:ident) => {
-        $crate::host_invoker::invocation_ctx($thunk_fn as usize)
+        $crate::host_invoker::invocation_ctx($thunk_fn as *const () as usize)
     };
     // What `invoke` installs besides the invocation slot.
     (@install [ info $info:ident ] $ctx:expr) => {
@@ -996,7 +996,7 @@ macro_rules! impl_managed_callback {
             ) -> $ret {
                 $crate::impl_managed_callback!(@install [ $( $ctx_from )* ] &self.$ctx_field);
                 let _invocation = $crate::host_invoker::enter_invocation(
-                    self.cb as usize,
+                    self.cb as *const () as usize,
                     &self.$ctx_field,
                     $crate::impl_managed_callback!(@words [ $( $ctx_from )* ]),
                 );

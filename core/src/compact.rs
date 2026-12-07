@@ -313,23 +313,19 @@ impl CssPropertyCache {
                 let bts = self
                     .get_border_top_style(nd, &node_id, &default_state)
                     .and_then(|v| v.get_property().copied())
-                    .map(|v| v.inner)
-                    .unwrap_or_default();
+                    .map_or_default(|v| v.inner);
                 let brs = self
                     .get_border_right_style(nd, &node_id, &default_state)
                     .and_then(|v| v.get_property().copied())
-                    .map(|v| v.inner)
-                    .unwrap_or_default();
+                    .map_or_default(|v| v.inner);
                 let bbs = self
                     .get_border_bottom_style(nd, &node_id, &default_state)
                     .and_then(|v| v.get_property().copied())
-                    .map(|v| v.inner)
-                    .unwrap_or_default();
+                    .map_or_default(|v| v.inner);
                 let bls = self
                     .get_border_left_style(nd, &node_id, &default_state)
                     .and_then(|v| v.get_property().copied())
-                    .map(|v| v.inner)
-                    .unwrap_or_default();
+                    .map_or_default(|v| v.inner);
                 result.tier2_cold[i].border_styles_packed =
                     encode_border_styles_packed(bts, brs, bbs, bls);
             }
@@ -2326,11 +2322,10 @@ fn apply_css_property_to_compact(
                 cold.extra_flags |= EXTRA_FLAG_HAS_FILTER;
             }
         }
-        CssProperty::MixBlendMode(v) => {
-            if v.get_property().is_some() {
+        CssProperty::MixBlendMode(v)
+            if v.get_property().is_some() => {
                 cold.extra_flags |= EXTRA_FLAG_HAS_MIX_BLEND_MODE;
             }
-        }
 
         // Non-compact properties (background, etc.) — handled by get_property_slow fallback
         _ => {}
@@ -2775,11 +2770,10 @@ fn update_dom_declared_flags(prop: &CssProperty, flags: &mut u64) {
                 *flags |= DOM_HAS_TEXT_ALIGN_LAST;
             }
         }
-        CssProperty::LineHeight(v) => {
-            if v.get_property().is_some() {
+        CssProperty::LineHeight(v)
+            if v.get_property().is_some() => {
                 *flags |= DOM_HAS_LINE_HEIGHT;
             }
-        }
         _ => {}
     }
 }

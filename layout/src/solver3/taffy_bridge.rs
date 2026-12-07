@@ -407,8 +407,7 @@ fn compute_taffy_scrollbar_info<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|s| s.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|s| s.styled_node_state);
 
     // Compute padding + border from the node's box_props
     let (padding_width, padding_height, border_width, border_height, border_left, border_top) =
@@ -787,8 +786,7 @@ fn gutter_dom_id<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|s| s.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|s| s.styled_node_state);
     matches!(
         get_overflow_y(ctx.styled_dom, dom_id, &state).unwrap_or_default(),
         LayoutOverflow::Auto | LayoutOverflow::Scroll
@@ -1539,8 +1537,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map(grid_template_rows_to_taffy)
-                .unwrap_or_default();
+                .map_or_default(grid_template_rows_to_taffy);
 
             // Grid template columns - convert GridTemplate to Vec<GridTemplateComponent>
             taffy_style.grid_template_columns = cache
@@ -1557,8 +1554,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map(grid_template_columns_to_taffy)
-                .unwrap_or_default();
+                .map_or_default(grid_template_columns_to_taffy);
 
             // Grid template areas - convert GridTemplateAreas to
             // Vec<taffy::GridTemplateArea<String>>
@@ -1576,7 +1572,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map(|areas| {
+                .map_or_default(|areas| {
                     areas
                         .areas
                         .as_ref()
@@ -1589,8 +1585,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                             column_end: a.column_end,
                         })
                         .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+                });
 
             taffy_style.grid_auto_rows = cache
                 .get_property(node_data, &id, node_state, &CssPropertyType::GridAutoRows)
@@ -1601,8 +1596,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map(grid_auto_rows_to_taffy)
-                .unwrap_or_default();
+                .map_or_default(grid_auto_rows_to_taffy);
 
             taffy_style.grid_auto_columns = cache
                 .get_property(
@@ -1618,8 +1612,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map(grid_auto_columns_to_taffy)
-                .unwrap_or_default();
+                .map_or_default(grid_auto_columns_to_taffy);
 
             taffy_style.grid_auto_flow = cache.compact_cache.as_ref().map_or_else(
                 || {
@@ -1632,8 +1625,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                                 None
                             }
                         })
-                        .map(grid_auto_flow_to_taffy)
-                        .unwrap_or_default()
+                        .map_or_default(grid_auto_flow_to_taffy)
                 },
                 |cc| {
                     #[allow(clippy::wildcard_imports)]
@@ -2594,8 +2586,7 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
         let fc = self
             .tree
             .get(LayoutNodeId::new(node_idx))
-            .map(|s| s.formatting_context)
-            .unwrap_or_default();
+            .map_or_default(|s| s.formatting_context);
 
         // A WIDTH-ONLY measure of a flex ROW (a parent asking for its
         // min-/max-content width, or its width at a known height): taffy runs
@@ -2793,8 +2784,7 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
             let fc = tree
                 .tree
                 .get(LayoutNodeId::new(node_idx))
-                .map(|s| s.formatting_context)
-                .unwrap_or_default();
+                .map_or_default(|s| s.formatting_context);
 
             // Whatever this computes - a measure or the final layout - it
             // rewrites the subtree's state (children's used sizes and
@@ -3324,8 +3314,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .styled_nodes
             .as_container()
             .get(dom_id)
-            .map(|s| s.styled_node_state)
-            .unwrap_or_default();
+            .map_or_default(|s| s.styled_node_state);
         let overflow_x = azul_overflow_to_taffy(get_overflow_x(self.ctx.styled_dom, dom_id, &state));
         if let Some(style) = self
             .ctx
@@ -3589,13 +3578,12 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .tree
             .get(LayoutNodeId::new(node_idx))
             .and_then(|node| node.dom_node_id)
-            .map(|dom_id| {
+            .map_or_default(|dom_id| {
                 let node_state =
                     &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
                 crate::solver3::getters::get_text_align(self.ctx.styled_dom, dom_id, node_state)
                     .unwrap_or_default()
-            })
-            .unwrap_or_default();
+            });
 
         // Convert CSS text-align to our internal TextAlign enum
         let fc_text_align = match text_align {
@@ -3725,8 +3713,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                 let fc = self
                     .tree
                     .get(LayoutNodeId::new(node_idx))
-                    .map(|s| s.formatting_context)
-                    .unwrap_or_default();
+                    .map_or_default(|s| s.formatting_context);
 
                 let is_shrink_to_fit = matches!(fc, FormattingContext::InlineBlock)
                     && inputs.known_dimensions.width.is_none();
@@ -3841,7 +3828,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                 let final_width = inputs
                     .known_dimensions
                     .width
-                    .map_or(border_box_width, |border_box_w| border_box_w);
+                    .unwrap_or(border_box_width);
 
                 // For grid items: if known_dimensions.height is None but available_space.height
                 // is definite, use the available space. This ensures empty grid items stretch

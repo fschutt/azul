@@ -303,7 +303,6 @@ fn fingerprint_into(mut h: u64, token: &BreakToken) -> u64 {
                     }
                 }
             }
-            h
         }
         BreakToken::Inline(t) => {
             h = fnv(h, 0x04);
@@ -318,9 +317,9 @@ fn fingerprint_into(mut h: u64, token: &BreakToken) -> u64 {
                     h = fnv_u64(h, u64::from(src.item_index));
                 }
             }
-            h
         }
     }
+    h
 }
 
 // Returns Option to mirror the other `*_source` accessors and to stay

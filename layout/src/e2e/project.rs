@@ -1134,8 +1134,7 @@ fn type_name(display: &str) -> String {
         .map(|w| {
             let mut cs = w.chars();
             cs.next()
-                .map(|f| f.to_ascii_uppercase().to_string() + cs.as_str())
-                .unwrap_or_default()
+                .map_or_default(|f| f.to_ascii_uppercase().to_string() + cs.as_str())
         })
         .collect();
     if s.starts_with(|c: char| c.is_ascii_digit()) || s.is_empty() {

@@ -158,13 +158,11 @@ fn node_css(doc: &BuilderDocument, map: &ComponentMap, uid: u64) -> Result<Strin
     let classes: Vec<&str> = node
         .attrs
         .get("class")
-        .map(|c| c.split_whitespace().collect())
-        .unwrap_or_default();
+        .map_or_default(|c| c.split_whitespace().collect());
     let ids: Vec<&str> = node
         .attrs
         .get("id")
-        .map(|c| c.split_whitespace().collect())
-        .unwrap_or_default();
+        .map_or_default(|c| c.split_whitespace().collect());
     let mut out = String::new();
     let own_selector = match &node.kind {
         BuilderNodeKind::Text { .. } => {

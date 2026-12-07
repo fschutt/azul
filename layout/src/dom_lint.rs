@@ -1989,7 +1989,7 @@ pub fn warn_composite_navigation(styled_dom: &StyledDom) {
             if stops > 1
                 && report_once(styled_dom, node_id, A11Y_NAV_SUPPRESS_TAG, || {
                     let who = describe_node(styled_dom, node_id);
-                    let role = role.map(|r| format!("{r:?}")).unwrap_or_default();
+                    let role = role.map_or_default(|r| format!("{r:?}"));
                     format!(
                         "[azul][a11y-nav] {who} is a {role} with {stops} Tab stops inside it. A \
                          composite is ONE stop in the Tab order and the arrow keys move between \

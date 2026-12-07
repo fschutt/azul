@@ -303,7 +303,7 @@ impl ScrollInputQueue {
     /// Check if there are pending inputs without consuming them
     #[must_use]
     pub fn has_pending(&self) -> bool {
-        self.inner.lock().map(|q| !q.is_empty()).unwrap_or(false)
+        self.inner.lock().is_ok_and(|q| !q.is_empty())
     }
 }
 
@@ -1167,7 +1167,7 @@ impl ScrollManager {
         // handoff. Read once, when the gesture starts ([`ScrollGestureLatch`]).
         let under_pointer = || {
             hit_test
-                .map(|ht| {
+                .map_or_default(|ht| {
                     ht.hovered_nodes
                         .iter()
                         .flat_map(|(dom_id, hit_node)| {
@@ -1179,7 +1179,6 @@ impl ScrollManager {
                         })
                         .collect::<Vec<_>>()
                 })
-                .unwrap_or_default()
         };
         let pointer = hit_test.and_then(|ht| {
             ht.hovered_nodes.values().find_map(|h| {

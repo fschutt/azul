@@ -3138,7 +3138,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 });
             if !cell.icon.as_str().is_empty() && !editing_here {
                 node = node.with_child(
-                    Dom::create_icon(cell.icon.clone())
+                    Dom::create_icon(cell.icon)
                         .with_css_props(CssPropertyWithConditionsVec::from_const_slice(DATA_TABLE_ICON_BASE)),
                 );
             }

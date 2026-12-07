@@ -2763,15 +2763,14 @@ fn spatial_navigation_containers(
         node,
         Inclusivity::SelfAndAncestors,
     )
-    .map(|scroll_chain| {
+    .map_or_default(|scroll_chain| {
         scroll_chain
             .links
             .iter()
             .map(|link| link.node)
             .filter(|n| is_css_scroll_container(&lr.styled_dom, *n))
             .collect()
-    })
-    .unwrap_or_default();
+    });
     // Bounded by the node count: a corrupt hierarchy whose parent chain loops
     // must not hang the event loop, and a valid chain can never be longer.
     for _ in 0..hierarchy.internal.len().saturating_add(1) {
