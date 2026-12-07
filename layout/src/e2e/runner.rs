@@ -256,6 +256,16 @@ impl Runner {
         (self.system_callbacks.get_system_time_fn.cb)()
     }
 
+    /// One frame of the scroll easings (a smooth `scroll_into_view`, the glide of a key that scrolls a box), on the
+    /// runner's clock. What a shell does before it paints a frame; the one body is the scroll manager's.
+    /// Returns whether a repaint is owed.
+    fn advance_scroll_easings(&mut self) -> bool {
+        let clock = self.system_callbacks.get_system_time_fn.cb;
+        self.layout_window
+            .scroll_manager
+            .advance_easings(|| clock())
+    }
+
     /// Build a `CallbackInfo` over the current window/state and run `f` with it.
     /// `ref_data` and the transient locals it borrows are dropped when `f`
     /// returns, releasing the borrow so the caller can relayout.
@@ -629,6 +639,13 @@ impl Runner {
             .safe_area_moved_since_layout(&self.window_state)
         {
             result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
+
+        // The scroll easings move one step with the frame, as a shell moves them before it paints: a `wait` is a
+        // turn of this loop on a clock it has moved, and the glide of a smooth scroll is where that clock puts it.
+        // Idle windows are not charged a frame: nothing is asked of the manager when no easing runs.
+        if self.advance_scroll_easings() {
+            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
         }
 
         self.layout_window.sync_frame_report();
@@ -2406,17 +2423,10 @@ impl Runner {
                     self.layout_window.tick_animations(dt);
                 }
                 // The easing of a smooth scroll (`scroll_into_view` smooth, a programmatic `scroll_to`) is advanced by the
-                // scroll manager's own tick, which every shell calls once per rendered frame ("Advance easing-based scroll
-                // animations"). The runner never did: a smooth scroll stayed at its start offset for ever and `wait_settled`
-                // reported "a scroll easing" until its timeout.
-                let scroll_ticked = {
-                    let now = self.now();
-                    let tick = self.layout_window.scroll_manager.tick(now);
-                    if tick.needs_repaint {
-                        self.layout_window.scroll_manager.calculate_scrollbar_states();
-                    }
-                    tick.needs_repaint
-                };
+                // scroll manager's own tick, which every shell calls once per rendered frame. A tick is a frame: without
+                // this a smooth scroll stays at its start offset for ever and `wait_settled` reports "a scroll easing"
+                // until its timeout. (A turn of `service` moves it as well, so a plain `wait` is enough.)
+                let scroll_ticked = self.advance_scroll_easings();
                 // Sample the tracks for THIS frame — may invoke COMPONENT
                 // animation functions with a full TimerCallbackInfo; their
                 // queued changes apply exactly like timer changes.
@@ -8661,6 +8671,13 @@ mod tooling_tests;
 #[cfg(test)]
 #[path = "keyboard_inset_ops_tests.rs"]
 mod keyboard_inset_ops_tests;
+
+// ==== A smooth scroll moves with the waits of a scenario ====
+// A smooth scroll is an easing of the scroll manager, moved by the frame of the window: a scenario that waits sees it move. A child
+// of this module: the tests read the scroll offset and the easing the finished `Runner` holds.
+#[cfg(test)]
+#[path = "scroll_easing_ops_tests.rs"]
+mod scroll_easing_ops_tests;
 
 // ==== The debug timer waits for the window's first layout ====
 // A scenario `AZ_E2E` queued before the window existed is served at the first tick after the
