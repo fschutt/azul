@@ -21,6 +21,10 @@
  *   flat (-1)    0xRRGGBB: post a flat frame of that colour the moment the surface is there, -1 = none
  *   geom (1)     call setBuffersGeometry before the first post   shift (128) rows the second frame is lower
  *   sig (0)      ms between the first post and firstFramePresented
+ *   started (0)  1: tell AzulActivity.engineStarted at the surface (the engine's thread runs: the hold of the first draw lasts ENGINE_HOLD_MS, not 4 s)
+ *   fail (0)     N > 0: tell AzulActivity.firstPictureFailed N ms after the surface (the window must not wait), the picture still comes at p1
+ *   ins (0)      1: the first picture was laid out WITHOUT the window's final insets, as the real engine tells it: AzulActivity.insetsMissing before
+ *                firstFramePresented, AzulActivity.insetsFinal after the second frame (the one that has them); needs p2 > 0
  *   dark (0)     1: the pictures are dark (the night mode's), 0: light
  * Every step logs `[azctl] ...` with CLOCK_MONOTONIC milliseconds.
  */
@@ -149,20 +153,21 @@ static int post(struct ctl *c, const char *what, const uint32_t *px, int w, int 
     return 0;
 }
 
-static void signal_first_frame(struct ctl *c, JNIEnv *env) {
+/* What the Rust shell tells the activity (`signal_first_frame`, `tell_activity`): `firstFramePresented`, `engineStarted`, `firstPictureFailed`, `insetsMissing`, `insetsFinal`. */
+static void signal_activity(struct ctl *c, JNIEnv *env, const char *method) {
     jobject activity = c->activity->clazz;
     jclass cls = (*env)->GetObjectClass(env, activity);
-    jmethodID m = (*env)->GetStaticMethodID(env, cls, "firstFramePresented", "(Landroid/app/Activity;)V");
+    jmethodID m = (*env)->GetStaticMethodID(env, cls, method, "(Landroid/app/Activity;)V");
     if (!m) {
         (*env)->ExceptionClear(env);
-        LOGI("[azctl] AzulActivity has no firstFramePresented");
+        LOGI("[azctl] AzulActivity has no %s", method);
         return;
     }
     (*env)->CallStaticVoidMethod(env, cls, m, activity);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
     }
-    LOGI("[azctl] firstFramePresented called at %.1f ms", now_ms());
+    LOGI("[azctl] %s called at %.1f ms", method, now_ms());
 }
 
 static int surface_size(struct ctl *c, int *w, int *h) {
@@ -216,7 +221,10 @@ static void run_surface(struct ctl *c, JNIEnv *env, int generation, struct retai
     long sig = prop("sig", 0);
     long shift = prop("shift", 128);
     long dark = prop("dark", 0);
-    LOGI("[azctl] surface %dx%d gen %d at %.1f ms: flat=%ld p1=%ld p2=%ld geom=%ld sig=%ld shift=%ld dark=%ld", w, h, generation, now_ms(), flat, p1, p2, geom, sig, shift, dark);
+    long ins = prop("ins", 0);
+    long started = prop("started", 0);
+    long fail = prop("fail", 0);
+    LOGI("[azctl] surface %dx%d gen %d at %.1f ms: flat=%ld p1=%ld p2=%ld geom=%ld sig=%ld shift=%ld dark=%ld ins=%ld started=%ld fail=%ld", w, h, generation, now_ms(), flat, p1, p2, geom, sig, shift, dark, ins, started, fail);
     if (keep->last && keep->w == w && keep->h == h) {
         /* home and back: the frame that was on the screen goes on the new surface at once, before anything else */
         post(c, "retained", keep->last, w, h, (int)geom);
@@ -241,16 +249,31 @@ static void run_surface(struct ctl *c, JNIEnv *env, int generation, struct retai
     if (!keep->page1) {
         return;
     }
-    sleep_ms(p1);
+    if (started) {
+        signal_activity(c, env, "engineStarted");
+    }
+    if (fail > 0 && fail < p1) {
+        sleep_ms(fail);
+        signal_activity(c, env, "firstPictureFailed");
+        sleep_ms(p1 - fail);
+    } else {
+        sleep_ms(p1);
+    }
     keep->last = keep->page1;
     if (post(c, "page1", keep->page1, w, h, (int)geom) == 0) {
+        if (ins) {
+            signal_activity(c, env, "insetsMissing");
+        }
         sleep_ms(sig);
-        signal_first_frame(c, env);
+        signal_activity(c, env, "firstFramePresented");
     }
     if (keep->page2) {
         sleep_ms(p2);
         if (post(c, "page2", keep->page2, w, h, (int)geom) == 0) {
             keep->last = keep->page2;
+            if (ins) {
+                signal_activity(c, env, "insetsFinal");
+            }
         }
     }
     redraw_loop(c, generation, &keep->last, w, h, (int)geom);

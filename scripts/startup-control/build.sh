@@ -4,6 +4,7 @@
 # engine (no layout, no fonts, no libazul: a build of about a minute instead of half an hour).
 #
 #   bash scripts/startup-control/build.sh <out.apk> [--android-dir <dir>] [--activity <AzulActivity.java>] [--package <id>] [--abi x86_64|arm64-v8a] [--label <name>]
+#                                         [--link-platform <platforms/android-NN dir>]
 #
 # What is the real thing: scripts/android/AndroidManifest.xml (the template, filled in the way scripts/build-android.sh fills it),
 # scripts/android/res (the theme of every Azul activity, light and night), the launcher icon (scripts/demo_icon.py), every
@@ -23,6 +24,7 @@ android_dir=""
 package="com.azul.startctl"
 abi="x86_64"
 label="AzStartCtl"
+link_platform=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --activity) activity="$2"; shift 2 ;;
@@ -30,6 +32,7 @@ while [ $# -gt 0 ]; do
         --package) package="$2"; shift 2 ;;
         --abi) abi="$2"; shift 2 ;;
         --label) label="$2"; shift 2 ;;
+        --link-platform) link_platform="$2"; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -41,13 +44,14 @@ android_dir="$(cd "${android_dir:-$root/scripts/android}" && pwd)"
 : "${ANDROID_NDK_HOME:=$ANDROID_HOME/ndk/27.0.12077973}"
 BT="$ANDROID_HOME/build-tools/34.0.0"
 PLATFORM="$ANDROID_HOME/platforms/android-34"
+LINK_PLATFORM="${link_platform:-$PLATFORM}"
 NDKBIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 case "$abi" in
     x86_64) clang="$NDKBIN/x86_64-linux-android24-clang" ;;
     arm64-v8a) clang="$NDKBIN/aarch64-linux-android24-clang" ;;
     *) echo "unknown ABI $abi" >&2; exit 2 ;;
 esac
-for need in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$PLATFORM/android.jar" "$clang"; do
+for need in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$PLATFORM/android.jar" "$LINK_PLATFORM/android.jar" "$clang"; do
     [ -e "$need" ] || { echo "missing $need" >&2; exit 3; }
 done
 JAVAC="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
@@ -90,7 +94,7 @@ sed \
     -e 's|android:hasCode="false"|android:hasCode="true"|g' \
     "$android_dir/AndroidManifest.xml" > "$work/AndroidManifest.xml"
 
-( cd "$work" && "$BT/aapt2" link --manifest AndroidManifest.xml -I "$PLATFORM/android.jar" -o base.apk compiled-res.zip \
+( cd "$work" && "$BT/aapt2" link --manifest AndroidManifest.xml -I "$LINK_PLATFORM/android.jar" -o base.apk compiled-res.zip \
     && zip -qr base.apk "lib/$abi/" && ( cd dex && zip -q ../base.apk classes.dex ) \
     && "$BT/zipalign" -f 4 base.apk aligned.apk \
     && "$BT/apksigner" sign --ks "$root/scripts/android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android aligned.apk )
