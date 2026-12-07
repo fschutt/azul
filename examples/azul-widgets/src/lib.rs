@@ -571,6 +571,10 @@ const TOOLBAR_CAPTION_CSS: &str =
 /// it is what makes a mode switch - or a desktop flip while on System -
 /// re-run this `layout()`; an app whose `layout()` never reads it is only
 /// re-styled, its DOM kept.
+///
+/// The bar is chrome: its text grows with the system's text size up to 1.3
+/// times (`--azul-text-scale-max`), so the two segments stay on a phone's
+/// screen at the largest size.
 fn toolbar(data: &RefAny, w: &Words, mode_index: usize, theme: UiTheme, shown: DarkLightMode) -> Dom {
     // The note says which light / dark the window shows, pinned or following the system, in the page's language.
     let mode_note = w.say(match (mode_index, shown) {
@@ -594,7 +598,7 @@ fn toolbar(data: &RefAny, w: &Words, mode_index: usize, theme: UiTheme, shown: D
             "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
              column-gap: 24px; row-gap: 8px; flex-grow: 0; \
              flex-shrink: 0; padding: 8px 24px; border-bottom: 1px solid system:separator; \
-             background-color: system:window-background;",
+             background-color: system:window-background; --azul-text-scale-max: 1.3;",
         )
         .with_child(group(
             w.say("toolbar-mode").as_str(),
