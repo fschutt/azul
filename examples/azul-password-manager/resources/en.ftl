@@ -406,3 +406,5 @@ azpasswordmanager-device-unlock-off = This device no longer unlocks the vault wi
 azpasswordmanager-biometric-cancelled = Cancelled: unlock with the master password.
 azpasswordmanager-biometric-failed = The biometric check did not pass: unlock with the master password.
 azpasswordmanager-saving-before-closing = Saving before closing…
+azpasswordmanager-vault-upgraded = The vault is now one encrypted database file. The earlier file is kept next to it, ending in .bak, until you delete it.
+azpasswordmanager-merged-copy = Changes from another device were merged into this vault.

@@ -994,7 +994,7 @@ pub(crate) fn new_item(s: &mut KeysApp, kind: Kind) {
     if !leave_form(session) {
         return;
     }
-    session.reading = Reading::Edit(Form::new_item(kind, now()));
+    session.reading = Reading::Edit(Box::new(Form::new_item(kind, now())));
 }
 
 extern "C" fn on_new(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -1309,7 +1309,12 @@ fn settings_sections(s: &KeysApp, app: &RefAny) -> Vec<AppSection> {
     let mut vault = Vec::new();
     match s.session.as_ref() {
         Some(session) => {
-            let kdf = &session.open.envelope.kdf;
+            let (memory_kib, iterations, parallelism) = session
+                .open
+                .file
+                .header
+                .password_kdf()
+                .map_or((0, 0, 0), |k| (k.memory_kib, k.iterations, k.parallelism));
             vault.push(kit::row(
                 "azpasswordmanager-vault",
                 text(session.open.vault.name.as_str()),
@@ -1327,9 +1332,9 @@ fn settings_sections(s: &KeysApp, app: &RefAny) -> Vec<AppSection> {
                 text(t_args(
                     "azpasswordmanager-kdf-value",
                     &[
-                        ("mib", Arg::from(kdf.memory_kib / 1024)),
-                        ("passes", Arg::from(kdf.iterations)),
-                        ("lanes", Arg::from(kdf.parallelism)),
+                        ("mib", Arg::from(memory_kib / 1024)),
+                        ("passes", Arg::from(iterations)),
+                        ("lanes", Arg::from(parallelism)),
                     ],
                 )),
             ));
@@ -1415,9 +1420,9 @@ extern "C" fn on_device_unlock(
     mut info: CallbackInfo,
     state: SwitchState,
 ) -> Update {
-    with_app(&mut data, &mut info, |s, info, _| {
+    with_app(&mut data, &mut info, |s, info, app| {
         if state.checked {
-            jobs::enable_device_unlock(s, info);
+            jobs::enable_device_unlock(s, info, app);
         } else {
             jobs::disable_device_unlock(s, info);
         }
@@ -1497,8 +1502,7 @@ extern "C" fn on_change_password(mut data: RefAny, mut info: CallbackInfo) -> Up
         };
         let work = Work::ChangePassword {
             key: session.open.key.clone(),
-            envelope: session.open.envelope.clone(),
-            vault_key: session.open.vault_key.clone(),
+            state: session.open.file.clone(),
             password: Zeroizing::new(s.change.password.as_str().to_string()),
             kdf: None,
         };

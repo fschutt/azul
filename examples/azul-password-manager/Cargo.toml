@@ -6,10 +6,13 @@ authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     AzPasswordManager - the password manager of the Azlin apps. One encrypted vault
-    FILE per vault, keys/vaults/<uuid>.azkv in the user's data folder
-    (Argon2id derives the key that wraps the vault key, XChaCha20-Poly1305
-    seals the items), written on an azul Thread through azul-storage (a
-    LocalDrive today, the user's S3 bucket later). Master password, or the
+    FILE per vault, keys/vaults/<uuid>.azvault in the user's data folder: one SQLite
+    database sealed in one container (Argon2id wraps the data key under the master
+    password, a device key in the system keychain wraps it for the device,
+    XChaCha20-Poly1305 seals the database), written on an azul Thread through
+    azul-storage (a LocalDrive today, the user's S3 bucket later) and carried
+    between devices by AzDrive's folder sync, two devices' edits merged entry by
+    entry. No network request. Master password, or the
     OS keyring with biometrics after a first password unlock; logins,
     cards, notes, identities and SSH keys with custom fields, tags and
     favourites, one-time codes (RFC 6238 TOTP), a password generator,
@@ -30,15 +33,10 @@ azul-pim = { path = "../azul-pim" }
 azul-storage = { path = "../azul-storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The vault file, its SQLite database, the key slots, the merge and the keychain seam (no libazul;
+# its own tests run without one). Argon2id and XChaCha20-Poly1305 are its dependencies now.
+azul-password-core = { path = "../azul-password-core" }
 # ---- crypto (KEYS9 decision, scripts/KEYS9_2026_10_03.md "Crypto") ----
-# NEW crate: Argon2id, the memory-hard password KDF (RFC 9106; OWASP's first choice). RustCrypto,
-# the same project as chacha20poly1305 below. Brings blake2 0.10 (new) and base64ct (in the lock).
-# No default features: no password-hash string API, no rand; `alloc` for `hash_password_into`,
-# `zeroize` to wipe its memory blocks.
-argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
-# In Cargo.lock (AzMeet, azcloud-kit): XChaCha20-Poly1305 AEAD; a random 192-bit nonce per save is
-# safe without a counter (two devices, a synced bucket). Zeroizes its key on drop.
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 # In Cargo.lock: wiping keys, the master password and decrypted bytes.
 zeroize = { version = "1.8", features = ["alloc"] }
 # In Cargo.lock: the OS random source (salts, nonces, the vault key, the generator).

@@ -496,7 +496,7 @@ pub fn import_bitwarden_json(text: &str, now: u64) -> Result<Imported, Text> {
             })
             .filter(|p| !p.password.is_empty())
             .collect();
-        history.sort_by(|a, b| b.until.cmp(&a.until));
+        history.sort_by_key(|a| std::cmp::Reverse(a.until));
         history.truncate(crate::vault::HISTORY_KEPT);
         item.history = history;
         if let Some(card) = entry.get("card") {

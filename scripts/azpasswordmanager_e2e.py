@@ -3,7 +3,7 @@
 
     1. starts AzPasswordManager with --sample on an empty, temporary data folder: the sample vault is made
        (Argon2id + XChaCha20-Poly1305) and opens; the vault FILE on disk is checked: an
-       azkeys-vault envelope that holds neither an item title nor a password in plain text;
+       azvault container (one SQLite database inside, nothing of it in plain text, one file in the folder);
     2. searches ("codehost" finds one item), selects it, reads its one-time code (six digits),
        copies its password (the clipboard countdown starts);
     3. locks the vault (the toolbar), tries a wrong master password (the message counts the
@@ -242,19 +242,44 @@ def unlock(app, password):
     app.click(sel("unlock-button"))
 
 
-def check_vault_file(data, vault_id):
-    path = os.path.join(data, "keys", "vaults", "%s.azkv" % vault_id)
-    with open(path, "r", encoding="utf-8") as f:
-        text = f.read()
-    envelope = json.loads(text)
-    if envelope.get("format") != "azkeys-vault" or envelope.get("version") != 1:
-        raise Failure("%s is no azkeys-vault v1 envelope: %s" % (path, text[:200]))
-    if envelope.get("kdf", {}).get("algorithm") != "argon2id":
-        raise Failure("%s does not derive with Argon2id" % path)
-    for plain in ("CodeHost", "q7#Rt!vW2mZp8&Lk", "dev@example.org", SAMPLE_PASSWORD + '"'):
-        if plain in text:
+def read_header(path):
+    """The vault file's header: magic, version, the JSON header. Raises Failure for anything else."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"AZVAULT\0":
+        raise Failure("%s does not start with the vault magic: %r" % (path, data[:16]))
+    version = int.from_bytes(data[8:10], "little")
+    header_len = int.from_bytes(data[12:16], "little")
+    if version != 1 or header_len > 64 * 1024 or len(data) < 24 + header_len:
+        raise Failure("%s has a bad container header (version %d, header %d bytes)" % (path, version, header_len))
+    header = json.loads(data[16:16 + header_len].decode("utf-8"))
+    body_len = int.from_bytes(data[16 + header_len:24 + header_len], "little")
+    if body_len != len(data) - 24 - header_len:
+        raise Failure("%s: the body length does not match the file" % path)
+    return header, data
+
+
+def check_vault_file(data_dir, vault_id):
+    """ONE file, a container around ONE SQLite database: a readable header (name, Argon2id cost, key
+    slots), a sealed body, nothing of the content in plain text, no journal or temporary next to it."""
+    folder = os.path.join(data_dir, "keys", "vaults")
+    path = os.path.join(folder, "%s.azvault" % vault_id)
+    header, data = read_header(path)
+    if header.get("format") != "azvault" or header.get("version") != 1:
+        raise Failure("%s is no azvault v1 header: %s" % (path, header))
+    slots = header.get("slots") or []
+    password = [x for x in slots if x.get("kind") == "password"]
+    if len(password) != 1 or (password[0].get("kdf") or {}).get("algorithm") != "argon2id":
+        raise Failure("%s has no Argon2id password slot: %s" % (path, slots))
+    for plain in (b"CodeHost", b"q7#Rt!vW2mZp8&Lk", b"dev@example.org", SAMPLE_PASSWORD.encode() + b'"',
+                  b"SQLite format 3", b"CREATE TABLE"):
+        if plain in data:
             raise Failure("%s holds %r in plain text" % (path, plain))
-    log("vault file %s: sealed, %d bytes" % (path, len(text)))
+    others = sorted(os.listdir(folder))
+    if others != ["%s.azvault" % vault_id]:
+        raise Failure("the vault folder holds more than the vault file: %s" % others)
+    log("vault file %s: sealed, %d bytes, revision %s" % (path, len(data), header["revision"]["n"]))
+    return header
 
 
 def run(args):
@@ -308,6 +333,9 @@ def run(args):
         app.click(sel("edit-save"))
         app.until("the item saved", lambda: "E2E site" in app.printed("AZPASSWORDMANAGER_ITEM_SAVED"))
         app.until("the vault written", lambda: count(app, "AZPASSWORDMANAGER_SAVED") > saves)
+        header = check_vault_file(data, vault_id)
+        if header["revision"]["n"] < 1:
+            raise Failure("a save did not count the revision up: %s" % header["revision"])
         app.click(sel("toolbar-lock"))
         unlocked = count(app, "AZPASSWORDMANAGER_UNLOCKED")
         unlock(app, SAMPLE_PASSWORD)

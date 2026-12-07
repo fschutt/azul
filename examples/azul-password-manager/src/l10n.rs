@@ -22,7 +22,9 @@ pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 /// AzPasswordManager's resources per language.
 const RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];
 
-/// Every resource the engine gets, per language: appkit's, then AzPasswordManager's.
+/// Every resource the engine gets, per language: appkit's, then AzPasswordManager's (the tests
+/// load them on their own thread; the app registers them with [`register`]).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn sources() -> Vec<(String, String)> {
     l10n::sources(&RESOURCES)

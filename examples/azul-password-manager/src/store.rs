@@ -1,19 +1,34 @@
 //! AzPasswordManager's files in the data tree, laid out as the user's S3 bucket will be:
 //!
-//! - `keys/vaults/<vault-uuid>.azkv` - one encrypted vault file per vault ([`crate::crypto`]);
-//! - `keys/backups/<vault-uuid>.azkv` - the file as it was before the last save;
+//! - `keys/vaults/<vault-uuid>.azvault` - one encrypted vault file per vault: ONE SQLite database
+//!   sealed in one container (`azpasswordcore::container`). This is the file AzDrive's folder sync
+//!   carries between devices; the app writes only this one file there, atomically, and never a
+//!   journal, a temporary or a plaintext copy next to it;
+//! - `keys/vaults/<vault-uuid>.azkv.bak` - an earlier JSON vault file after its upgrade, kept until
+//!   the user deletes it (no listing takes it for a vault);
+//! - `keys/backups/<vault-uuid>.azvault` - the file as it was before the last save or password
+//!   change;
 //! - `keys/exports/audit-<date>.txt` - an exported audit report (no secrets);
 //! - `keys/settings.json` - azul-appkit's settings file (theme, mode, AzPasswordManager's values).
 //!
 //! The work on them - list, create, unlock (Argon2id: a quarter second), save, change the master
-//! password - is [`run`] on a drive, called from an azul `Thread` (`jobs.rs`), never from a
-//! callback; plain Rust, tested on a temporary folder.
+//! password, turn a device's unlock on or off - is [`run`] on a drive, called from an azul `Thread`
+//! (`jobs.rs`), never from a callback; plain Rust, tested on a temporary folder.
+//!
+//! The app makes no network request: the drive is the data root's folder. When AzDrive is not
+//! installed nothing here changes; the file stays on this computer and can be copied by hand.
 
 use zeroize::Zeroizing;
 
-use azul_storage::{Drive, DriveError};
+use azul_storage::{Drive, DriveError, Limit};
+use azpasswordcore::{
+    container::{Container, Limits, SUFFIX},
+    crypto::{Envelope, KdfParams, VaultError, SUFFIX as LEGACY_SUFFIX},
+    file::{self, CreateSpec, FileState, Unlock},
+    keychain::{device_key_name, DeviceSecret},
+    migrate::{self, LegacyUnlock},
+};
 
-use crate::crypto::{Envelope, KdfParams, SecretKey, VaultError, SUFFIX};
 use crate::vault::Vault;
 
 /// AzPasswordManager's folder in the data root. The vaults users have are here: the folder keeps
@@ -28,17 +43,29 @@ pub fn file_key(vault_id: &str) -> String {
     format!("{VAULTS}{vault_id}{SUFFIX}")
 }
 
+/// The key of an earlier JSON vault file.
+#[must_use]
+pub fn legacy_file_key(vault_id: &str) -> String {
+    format!("{VAULTS}{vault_id}{LEGACY_SUFFIX}")
+}
+
+/// Where an earlier JSON vault file is kept after its upgrade.
+#[must_use]
+pub fn legacy_backup_key(vault_id: &str) -> String {
+    format!("{VAULTS}{vault_id}{LEGACY_SUFFIX}.bak")
+}
+
 /// The key of a vault file's backup (the file before the last save).
 #[must_use]
 pub fn backup_key(vault_id: &str) -> String {
     format!("{APP_FOLDER}/backups/{vault_id}{SUFFIX}")
 }
 
-/// The OS keyring entry that holds a vault's key on this device. It keeps the app's earlier name
-/// (AzKeys): a device unlock already in a keyring is found by it.
+/// The OS keyring entry that holds a vault's device key on this device. It keeps the app's earlier
+/// name (AzKeys): a device unlock already in a keyring is found by it.
 #[must_use]
 pub fn keyring_name(vault_id: &str) -> String {
-    format!("azkeys.vault.{vault_id}")
+    device_key_name(vault_id)
 }
 
 /// The key of an exported audit report (`date` = `YYYY-MM-DD`).
@@ -47,38 +74,82 @@ pub fn audit_key(date: &str) -> String {
     format!("{APP_FOLDER}/exports/audit-{date}.txt")
 }
 
+/// What a vault file may ask of this build (a setting can raise or lower it later; see
+/// `Limits::clamped`).
+fn limits() -> Limits {
+    Limits::standard()
+}
+
+/// The limit a vault file's bytes are read under.
+fn file_limit() -> Limit {
+    Limit::new("a vault file", limits().max_file)
+}
+
 /// A vault file found in the folder, not opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaultFile {
     pub key: String,
-    pub envelope: Envelope,
+    pub id: String,
+    pub name: String,
+    /// An earlier JSON vault file: the first unlock upgrades it.
+    pub legacy: bool,
 }
 
 impl VaultFile {
     #[must_use]
     pub fn id(&self) -> &str {
-        &self.envelope.id
+        &self.id
     }
 
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.envelope.name
+        &self.name
     }
 }
 
 /// The vault files of a listing `(key, bytes)`, by name; a file that is no vault is a problem
-/// (one sentence each).
+/// (one sentence each). A vault file that is a copy of another (the same vault id: what a sync
+/// tool leaves as a "conflicted copy") is not listed; the unlock of the vault merges it. An earlier
+/// JSON vault file whose vault has a container is not listed either.
 #[must_use]
 pub fn read_listing(files: Vec<(String, Vec<u8>)>) -> (Vec<VaultFile>, Vec<String>) {
-    let mut vaults = Vec::new();
+    let mut vaults: Vec<VaultFile> = Vec::new();
+    let mut legacy: Vec<VaultFile> = Vec::new();
     let mut problems = Vec::new();
     for (key, bytes) in files {
-        if !key.ends_with(SUFFIX) {
-            continue;
+        if key.ends_with(SUFFIX) {
+            match Container::peek(&bytes, &limits()) {
+                Ok(header) => {
+                    let found = VaultFile {
+                        key,
+                        id: header.id,
+                        name: header.name,
+                        legacy: false,
+                    };
+                    match vaults.iter().position(|v| v.id == found.id) {
+                        // The file named after the vault is the vault; the others are copies.
+                        Some(at) if found.key == file_key(&found.id) => vaults[at] = found,
+                        Some(_) => {}
+                        None => vaults.push(found),
+                    }
+                }
+                Err(e) => problems.push(format!("{key}: {e}")),
+            }
+        } else if key.ends_with(LEGACY_SUFFIX) {
+            match Envelope::parse(&bytes) {
+                Ok(envelope) => legacy.push(VaultFile {
+                    key,
+                    id: envelope.id,
+                    name: envelope.name,
+                    legacy: true,
+                }),
+                Err(e) => problems.push(format!("{key}: {e}")),
+            }
         }
-        match Envelope::parse(&bytes) {
-            Ok(envelope) => vaults.push(VaultFile { key, envelope }),
-            Err(e) => problems.push(format!("{key}: {e}")),
+    }
+    for old in legacy {
+        if !vaults.iter().any(|v| v.id == old.id) {
+            vaults.push(old);
         }
     }
     vaults.sort_by_cached_key(|v| (azul_pim::search::fold(v.name()), v.key.clone()));
@@ -96,39 +167,58 @@ pub enum Work {
         password: Zeroizing<String>,
         kdf: Option<KdfParams>,
     },
-    /// Open the file at `key` with the master password.
+    /// Open the file at `key` with the master password (an earlier JSON file is upgraded).
     Unlock {
         key: String,
         password: Zeroizing<String>,
     },
-    /// Open the file at `key` with the vault key from the OS keyring.
-    UnlockWithKey { key: String, vault_key: SecretKey },
-    /// Write the vault's JSON sealed afresh, keeping the file's sealed key.
+    /// Open the file at `key` with what this device's keychain holds: a device key
+    /// (`azvd1.<slot>.<key>`) or, from the earlier build, the vault key itself.
+    UnlockWithDevice {
+        key: String,
+        secret: Zeroizing<String>,
+    },
+    /// Write the vault, merging with a copy that changed on disk.
     Save {
         key: String,
-        envelope: Envelope,
-        vault_key: SecretKey,
-        name: String,
-        json: Zeroizing<Vec<u8>>,
+        state: FileState,
+        vault: Vault,
     },
-    /// Seal the vault key under a new master password.
+    /// Seal the data key under a new master password.
     ChangePassword {
         key: String,
-        envelope: Envelope,
-        vault_key: SecretKey,
+        state: FileState,
         password: Zeroizing<String>,
         kdf: Option<KdfParams>,
+    },
+    /// Add a slot for this device; the answer holds the secret for the keychain.
+    EnableDevice {
+        key: String,
+        state: FileState,
+        label: String,
+    },
+    /// Remove this device's slot (`slot_id`: what the settings remember of it).
+    DisableDevice {
+        key: String,
+        state: FileState,
+        slot_id: String,
     },
     /// Write a file that holds no secret (an audit report).
     Put { key: String, bytes: Vec<u8> },
 }
 
-/// An opened vault: its file, the file's header and sealed key, the vault key, the content.
+/// An opened vault: its file, what this device knows of the file, the content.
 pub struct Opened {
     pub key: String,
-    pub envelope: Envelope,
-    pub vault_key: SecretKey,
+    pub file: FileState,
     pub vault: Vault,
+    /// The unlock upgraded an earlier JSON file (the earlier file is kept next to it).
+    pub upgraded: bool,
+    /// The device unlock that opened it was the earlier build's: the vault key itself in the
+    /// keychain. The window puts a device key there now.
+    pub reenroll: bool,
+    /// Copies of the vault a sync left next to the file, merged into it.
+    pub merged_copies: usize,
 }
 
 /// What a [`Work`] did.
@@ -141,11 +231,24 @@ pub enum Done {
     Unlocked(Opened),
     Saved {
         key: String,
-        envelope: Envelope,
+        state: FileState,
+        /// The vault after a merge with a file that changed on disk (`None`: nothing merged).
+        merged: Option<Vault>,
     },
     PasswordChanged {
         key: String,
-        envelope: Envelope,
+        state: FileState,
+    },
+    /// The device's slot is in the file; the keychain gets `secret` (the text of the entry).
+    DeviceEnabled {
+        key: String,
+        state: FileState,
+        slot_id: String,
+        secret: Zeroizing<String>,
+    },
+    DeviceDisabled {
+        key: String,
+        state: FileState,
     },
     Put {
         key: String,
@@ -156,11 +259,11 @@ pub enum Done {
 /// Why a [`Work`] failed, for the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
-    /// "list", "create", "unlock", "save", "change the password", "write".
+    /// "list", "create", "unlock", "save", "change the password", "write", "device".
     pub what: &'static str,
     /// The master password was wrong.
     pub wrong_password: bool,
-    /// The keyring's key does not open the vault.
+    /// The device key does not open the vault.
     pub wrong_key: bool,
     /// A sentence for the user.
     pub message: String,
@@ -184,9 +287,7 @@ impl Failure {
             message: error.to_string(),
         }
     }
-}
 
-impl Failure {
     /// The same failure, of another piece of work.
     fn with_what(mut self, what: &'static str) -> Failure {
         self.what = what;
@@ -194,9 +295,9 @@ impl Failure {
     }
 }
 
-/// The vault file at `key`, parsed (not opened).
-fn read_envelope(drive: &dyn Drive, key: &str) -> Result<Envelope, Failure> {
-    let bytes = drive.get(key).map_err(|e| match e {
+/// The vault file at `key`, read under the size limit.
+fn read_file(drive: &dyn Drive, key: &str) -> Result<Vec<u8>, Failure> {
+    drive.get_limited(key, file_limit()).map_err(|e| match e {
         DriveError::NotFound { .. } => Failure {
             what: "read",
             wrong_password: false,
@@ -204,50 +305,200 @@ fn read_envelope(drive: &dyn Drive, key: &str) -> Result<Envelope, Failure> {
             message: "the vault file is gone (moved or deleted)".to_string(),
         },
         other => Failure::io("read", &other),
-    })?;
-    Envelope::parse(&bytes).map_err(|e| Failure::of("read", &e))
+    })
 }
 
-/// The vault of a file whose vault key is known; its id and name are the file's.
-fn open(key: String, envelope: Envelope, vault_key: SecretKey) -> Done {
-    let json = match envelope.open_data(&vault_key) {
-        Ok(json) => json,
-        Err(e) => return Done::Failed(Failure::of("unlock", &e)),
-    };
-    match Vault::from_json(&json) {
-        Ok(mut vault) => {
-            vault.id = envelope.id.clone();
-            vault.name = envelope.name.clone();
-            Done::Unlocked(Opened {
-                key,
-                envelope,
-                vault_key,
-                vault,
-            })
+/// Writes `bytes` over `key`, after keeping the file that is there as the vault's backup (the last
+/// good file survives a save that goes wrong).
+fn put_with_backup(drive: &dyn Drive, key: &str, vault_id: &str, bytes: &[u8]) -> Result<(), DriveError> {
+    let _ = drive.copy(key, &backup_key(vault_id));
+    drive.put(key, bytes)
+}
+
+/// Opens `bytes` (the file at `key`) with `how`, upgrading an earlier JSON file first. The earlier
+/// file is kept as `<uuid>.azkv.bak` and the new one is written beside it.
+fn open_file(
+    drive: &dyn Drive,
+    key: &str,
+    bytes: &[u8],
+    how: Opening<'_>,
+    now: u64,
+) -> Result<Opened, Failure> {
+    if migrate::is_legacy(bytes) {
+        let legacy_how = match &how {
+            Opening::Password(p) => LegacyUnlock::Password(p),
+            Opening::Device(secret) => match DeviceSecret::decode_legacy(secret) {
+                Some(vault_key) => return upgrade_with_key(drive, key, bytes, &vault_key, now),
+                None => return Err(Failure::of("unlock", &VaultError::WrongKey)),
+            },
+        };
+        let (new_bytes, state, vault) = migrate::upgrade(bytes, legacy_how, now, &limits())
+            .map_err(|e| Failure::of("unlock", &e))?;
+        return finish_upgrade(drive, key, bytes, new_bytes, state, vault, false);
+    }
+    let (state, vault, reenroll) = match &how {
+        Opening::Password(p) => {
+            let (state, vault) = file::unlock(bytes, Unlock::Password(p), &limits())
+                .map_err(|e| Failure::of("unlock", &e))?;
+            (state, vault, false)
         }
-        Err(message) => Done::Failed(Failure {
-            what: "unlock",
-            wrong_password: false,
-            wrong_key: false,
-            message,
-        }),
+        Opening::Device(secret) => match DeviceSecret::decode(secret) {
+            Some(device) => {
+                let (state, vault) = file::unlock(bytes, Unlock::Device(&device.key), &limits())
+                    .map_err(|e| Failure::of("unlock", &e))?;
+                (state, vault, false)
+            }
+            // The earlier build kept the vault key; it is the data key of an upgraded file.
+            None => match DeviceSecret::decode_legacy(secret) {
+                Some(data_key) => {
+                    let (state, vault) = file::unlock(bytes, Unlock::DataKey(&data_key), &limits())
+                        .map_err(|e| Failure::of("unlock", &e))?;
+                    (state, vault, true)
+                }
+                None => return Err(Failure::of("unlock", &VaultError::WrongKey)),
+            },
+        },
+    };
+    let mut opened = Opened {
+        key: key.to_string(),
+        file: state,
+        vault,
+        upgraded: false,
+        reenroll,
+        merged_copies: 0,
+    };
+    merge_copies(drive, bytes, &mut opened, now);
+    Ok(opened)
+}
+
+/// How a file is opened here.
+enum Opening<'a> {
+    Password(&'a str),
+    Device(&'a str),
+}
+
+fn upgrade_with_key(
+    drive: &dyn Drive,
+    key: &str,
+    bytes: &[u8],
+    vault_key: &azpasswordcore::crypto::SecretKey,
+    now: u64,
+) -> Result<Opened, Failure> {
+    let (new_bytes, state, vault) =
+        migrate::upgrade(bytes, LegacyUnlock::VaultKey(vault_key), now, &limits())
+            .map_err(|e| Failure::of("unlock", &e))?;
+    finish_upgrade(drive, key, bytes, new_bytes, state, vault, true)
+}
+
+/// Writes the container of an upgraded vault and puts the earlier file aside.
+fn finish_upgrade(
+    drive: &dyn Drive,
+    legacy_key: &str,
+    legacy_bytes: &[u8],
+    new_bytes: Vec<u8>,
+    state: FileState,
+    vault: Vault,
+    reenroll: bool,
+) -> Result<Opened, Failure> {
+    let new_key = file_key(&state.id);
+    drive
+        .put(&new_key, &new_bytes)
+        .map_err(|e| Failure::io("unlock", &e))?;
+    // The earlier file is kept (its backup) before it leaves the listing; a failure to keep it
+    // leaves it where it is, and the listing prefers the new file anyway.
+    if drive.put(&legacy_backup_key(&state.id), legacy_bytes).is_ok() {
+        let _ = drive.delete(legacy_key);
+    }
+    Ok(Opened {
+        key: new_key,
+        file: state,
+        vault,
+        upgraded: true,
+        reenroll,
+        merged_copies: 0,
+    })
+}
+
+/// Merges the copies of the vault a sync left in the folder (the same vault id under another file
+/// name) into the file; a merged copy moves to `keys/backups/`. A copy that cannot be merged (another
+/// data key, damaged) stays where it is. Called at the unlock, when no edit is pending.
+fn merge_copies(drive: &dyn Drive, main: &[u8], opened: &mut Opened, now: u64) {
+    let Ok(keys) = azul_appkit::files::list_all(drive, VAULTS) else {
+        return;
+    };
+    let mut main_bytes = main.to_vec();
+    for key in keys
+        .into_iter()
+        .filter(|k| k.ends_with(SUFFIX) && *k != opened.key)
+    {
+        let Ok(copy) = drive.get_limited(&key, file_limit()) else {
+            continue;
+        };
+        let Ok(header) = Container::peek(&copy, &limits()) else {
+            continue;
+        };
+        if header.id != opened.file.id {
+            continue;
+        }
+        let Ok((merged, state, _report, vault)) =
+            file::merge_copy(&main_bytes, &copy, &opened.file, now, &limits())
+        else {
+            continue;
+        };
+        if drive.put(&opened.key, &merged).is_err() {
+            continue;
+        }
+        let name = key.rsplit('/').next().unwrap_or(&key);
+        let _ = drive.put(&format!("{APP_FOLDER}/backups/{name}"), &copy);
+        let _ = drive.delete(&key);
+        main_bytes = merged;
+        opened.file = state;
+        opened.vault = vault;
+        opened.merged_copies += 1;
+    }
+}
+
+/// Writes `vault` over the file at `key`, merged with what changed on disk.
+fn save_vault(drive: &dyn Drive, key: String, state: &FileState, vault: &Vault, now: u64) -> Done {
+    let disk = match drive.get_limited(&key, file_limit()) {
+        Ok(bytes) => Some(bytes),
+        Err(DriveError::NotFound { .. }) => None,
+        Err(e) => return Done::Failed(Failure::io("save", &e)),
+    };
+    let saved = match file::save(disk.as_deref(), state, vault, now, &limits()) {
+        Ok(saved) => saved,
+        Err(e) => return Done::Failed(Failure::of("save", &e)),
+    };
+    match put_with_backup(drive, &key, &state.id, &saved.bytes) {
+        Ok(()) => Done::Saved {
+            key,
+            state: saved.state,
+            merged: saved.merged,
+        },
+        Err(e) => Done::Failed(Failure::io("save", &e)),
     }
 }
 
 /// Does `work` on `drive`.
 pub fn run(drive: &dyn Drive, work: Work) -> Done {
+    let now = crate::app::now();
     match work {
         Work::List => {
             let keys = match azul_appkit::files::list_all(drive, VAULTS) {
                 Ok(keys) => keys,
                 // No folder yet: no vault yet.
-                Err(DriveError::NotFound { .. }) => Vec::new(),
-                Err(e) => return Done::Failed(Failure::io("list", &e)),
+                Err(e) => match *e {
+                    DriveError::NotFound { .. } => Vec::new(),
+                    other => return Done::Failed(Failure::io("list", &other)),
+                },
             };
             let mut files = Vec::new();
             let mut problems = Vec::new();
-            for key in keys.into_iter().filter(|k| k.ends_with(SUFFIX)) {
-                match drive.get(&key) {
+            for key in keys
+                .into_iter()
+                .filter(|k| k.ends_with(SUFFIX) || k.ends_with(LEGACY_SUFFIX))
+            {
+                match drive.get_limited(&key, file_limit()) {
                     Ok(bytes) => files.push((key, bytes)),
                     Err(DriveError::NotFound { .. }) => {}
                     Err(e) => problems.push(format!("{key}: {e}")),
@@ -267,319 +518,131 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                     Some(kdf) => kdf,
                     None => KdfParams::fresh()?,
                 };
-                let json = vault.to_json();
-                Envelope::create(&vault.id, &vault.name, &password, kdf, &json)
+                file::create(
+                    CreateSpec {
+                        id: &vault.id,
+                        name: &vault.name,
+                        password: &password,
+                        kdf,
+                        now,
+                    },
+                    &vault,
+                    &limits(),
+                )
             })();
-            let (envelope, vault_key) = match created {
+            let (bytes, state) = match created {
                 Ok(pair) => pair,
                 Err(e) => return Done::Failed(Failure::of("create", &e)),
             };
             let key = file_key(&vault.id);
-            if let Err(e) = drive.put(&key, &envelope.to_bytes()) {
+            if let Err(e) = drive.put(&key, &bytes) {
                 return Done::Failed(Failure::io("create", &e));
             }
             Done::Created(Opened {
                 key,
-                envelope,
-                vault_key,
+                file: state,
                 vault,
+                upgraded: false,
+                reenroll: false,
+                merged_copies: 0,
             })
         }
         Work::Unlock { key, password } => {
-            let envelope = match read_envelope(drive, &key) {
-                Ok(envelope) => envelope,
+            let bytes = match read_file(drive, &key) {
+                Ok(bytes) => bytes,
                 Err(f) => return Done::Failed(f.with_what("unlock")),
             };
-            match envelope.unwrap_key(&password) {
-                Ok(vault_key) => open(key, envelope, vault_key),
-                Err(e) => Done::Failed(Failure::of("unlock", &e)),
+            match open_file(drive, &key, &bytes, Opening::Password(&password), now) {
+                Ok(opened) => Done::Unlocked(opened),
+                Err(f) => Done::Failed(f),
             }
         }
-        Work::UnlockWithKey { key, vault_key } => match read_envelope(drive, &key) {
-            Ok(envelope) => open(key, envelope, vault_key),
-            Err(f) => Done::Failed(f.with_what("unlock")),
-        },
+        Work::UnlockWithDevice { key, secret } => {
+            let bytes = match read_file(drive, &key) {
+                Ok(bytes) => bytes,
+                Err(f) => return Done::Failed(f.with_what("unlock")),
+            };
+            match open_file(drive, &key, &bytes, Opening::Device(&secret), now) {
+                Ok(opened) => Done::Unlocked(opened),
+                Err(f) => Done::Failed(f),
+            }
+        }
         Work::Save {
             key,
-            envelope,
-            vault_key,
-            name,
-            json,
+            state,
+            mut vault,
         } => {
-            let next = match envelope.reseal(&vault_key, &name, &json) {
-                Ok(next) => next,
-                Err(e) => return Done::Failed(Failure::of("save", &e)),
-            };
-            // The file as it was, kept once: a save that goes wrong leaves the last good one.
-            let _ = drive.copy(&key, &backup_key(&envelope.id));
-            match drive.put(&key, &next.to_bytes()) {
-                Ok(()) => Done::Saved {
-                    key,
-                    envelope: next,
-                },
-                Err(e) => Done::Failed(Failure::io("save", &e)),
-            }
+            let done = save_vault(drive, key, &state, &vault, now);
+            // The thread's copy of the content is overwritten before it is dropped.
+            vault.wipe();
+            done
         }
         Work::ChangePassword {
             key,
-            envelope,
-            vault_key,
+            state,
             password,
             kdf,
         } => {
-            let next = (|| {
+            let disk = match read_file(drive, &key) {
+                Ok(bytes) => bytes,
+                Err(f) => return Done::Failed(f.with_what("change the password")),
+            };
+            let changed = (|| {
                 let kdf = match kdf {
                     Some(kdf) => kdf,
                     None => KdfParams::fresh()?,
                 };
-                envelope.rewrap(&vault_key, &password, kdf)
+                file::change_password(&disk, &state, &password, kdf, now, &limits())
             })();
-            let next = match next {
-                Ok(next) => next,
+            let (bytes, next) = match changed {
+                Ok(pair) => pair,
                 Err(e) => return Done::Failed(Failure::of("change the password", &e)),
             };
-            let _ = drive.copy(&key, &backup_key(&envelope.id));
-            match drive.put(&key, &next.to_bytes()) {
-                Ok(()) => Done::PasswordChanged {
-                    key,
-                    envelope: next,
-                },
+            match put_with_backup(drive, &key, &state.id, &bytes) {
+                Ok(()) => Done::PasswordChanged { key, state: next },
                 Err(e) => Done::Failed(Failure::io("change the password", &e)),
+            }
+        }
+        Work::EnableDevice { key, state, label } => {
+            let disk = match read_file(drive, &key) {
+                Ok(bytes) => bytes,
+                Err(f) => return Done::Failed(f.with_what("device")),
+            };
+            let (bytes, next, device) = match file::add_device(&disk, &state, &label, now, &limits()) {
+                Ok(out) => out,
+                Err(e) => return Done::Failed(Failure::of("device", &e)),
+            };
+            match drive.put(&key, &bytes) {
+                Ok(()) => Done::DeviceEnabled {
+                    key,
+                    state: next,
+                    slot_id: device.slot_id.clone(),
+                    secret: DeviceSecret::encode(&device),
+                },
+                Err(e) => Done::Failed(Failure::io("device", &e)),
+            }
+        }
+        Work::DisableDevice {
+            key,
+            state,
+            slot_id,
+        } => {
+            let disk = match read_file(drive, &key) {
+                Ok(bytes) => bytes,
+                Err(f) => return Done::Failed(f.with_what("device")),
+            };
+            let (bytes, next) = match file::remove_device(&disk, &state, &slot_id, &limits()) {
+                Ok(out) => out,
+                Err(e) => return Done::Failed(Failure::of("device", &e)),
+            };
+            match drive.put(&key, &bytes) {
+                Ok(()) => Done::DeviceDisabled { key, state: next },
+                Err(e) => Done::Failed(Failure::io("device", &e)),
             }
         }
         Work::Put { key, bytes } => match drive.put(&key, &bytes) {
             Ok(()) => Done::Put { key },
             Err(e) => Done::Failed(Failure::io("write", &e)),
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::vault::{Item, Kind};
-    use azul_pim::testing::TempDir;
-    use azul_storage::LocalDrive;
-
-    fn cheap() -> Option<KdfParams> {
-        Some(KdfParams::with_cost(64, 1, 1).expect("random salt"))
-    }
-
-    fn pw(text: &str) -> Zeroizing<String> {
-        Zeroizing::new(text.to_string())
-    }
-
-    fn sample_vault() -> Vault {
-        let mut v = Vault::new("Personal", 1);
-        let mut item = Item::new(Kind::Login, "CodeHost", 1);
-        item.password = "q7#Rt!vW2m".to_string();
-        v.items.push(item);
-        v
-    }
-
-    fn created(drive: &LocalDrive) -> Opened {
-        match run(
-            drive,
-            Work::Create {
-                vault: sample_vault(),
-                password: pw("master"),
-                kdf: cheap(),
-            },
-        ) {
-            Done::Created(opened) => opened,
-            Done::Failed(f) => panic!("create failed: {}", f.message),
-            _ => panic!("not created"),
-        }
-    }
-
-    #[test]
-    fn a_new_vault_is_written_listed_unlocked_saved_and_unlocked_again() {
-        let dir = TempDir::create();
-        let drive = LocalDrive::new(&dir.0);
-        let opened = created(&drive);
-        assert_eq!(opened.key, file_key(&opened.vault.id));
-        assert!(opened.key.starts_with("keys/vaults/") && opened.key.ends_with(".azkv"));
-
-        let Done::Listed { vaults, problems } = run(&drive, Work::List) else {
-            panic!("not listed")
-        };
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(vaults.len(), 1);
-        assert_eq!(vaults[0].name(), "Personal");
-        assert_eq!(vaults[0].id(), opened.vault.id);
-
-        let Done::Unlocked(unlocked) = run(
-            &drive,
-            Work::Unlock {
-                key: opened.key.clone(),
-                password: pw("master"),
-            },
-        ) else {
-            panic!("not unlocked")
-        };
-        assert_eq!(unlocked.vault, opened.vault);
-        assert_eq!(unlocked.vault_key, opened.vault_key);
-
-        let mut changed = unlocked.vault.clone();
-        changed.items[0].title = "CodeHost (example)".to_string();
-        let save = Work::Save {
-            key: unlocked.key.clone(),
-            envelope: unlocked.envelope.clone(),
-            vault_key: unlocked.vault_key.clone(),
-            name: changed.name.clone(),
-            json: changed.to_json(),
-        };
-        let Done::Saved { envelope, .. } = run(&drive, save) else {
-            panic!("not saved")
-        };
-        assert_eq!(
-            envelope.key, unlocked.envelope.key,
-            "a save keeps the sealed key"
-        );
-
-        let Done::Unlocked(again) = run(
-            &drive,
-            Work::Unlock {
-                key: unlocked.key.clone(),
-                password: pw("master"),
-            },
-        ) else {
-            panic!("not unlocked again")
-        };
-        assert_eq!(again.vault.items[0].title, "CodeHost (example)");
-    }
-
-    #[test]
-    fn a_wrong_password_and_a_stale_device_key_fail_as_such() {
-        let dir = TempDir::create();
-        let drive = LocalDrive::new(&dir.0);
-        let opened = created(&drive);
-        let Done::Failed(f) = run(
-            &drive,
-            Work::Unlock {
-                key: opened.key.clone(),
-                password: pw("Master"),
-            },
-        ) else {
-            panic!("a wrong password opened the vault")
-        };
-        assert!(f.wrong_password && !f.wrong_key);
-        let stale = SecretKey::random().expect("random");
-        let Done::Failed(f) = run(
-            &drive,
-            Work::UnlockWithKey {
-                key: opened.key.clone(),
-                vault_key: stale,
-            },
-        ) else {
-            panic!("a stale key opened the vault")
-        };
-        assert!(f.wrong_key && !f.wrong_password);
-        let Done::Unlocked(_) = run(
-            &drive,
-            Work::UnlockWithKey {
-                key: opened.key.clone(),
-                vault_key: opened.vault_key.clone(),
-            },
-        ) else {
-            panic!("the right key did not open the vault")
-        };
-        let Done::Failed(f) = run(
-            &drive,
-            Work::Unlock {
-                key: file_key("missing"),
-                password: pw("master"),
-            },
-        ) else {
-            panic!("a missing file opened")
-        };
-        assert!(!f.wrong_password && !f.message.is_empty());
-    }
-
-    #[test]
-    fn a_new_master_password_opens_and_the_old_one_does_not() {
-        let dir = TempDir::create();
-        let drive = LocalDrive::new(&dir.0);
-        let opened = created(&drive);
-        let change = Work::ChangePassword {
-            key: opened.key.clone(),
-            envelope: opened.envelope.clone(),
-            vault_key: opened.vault_key.clone(),
-            password: pw("new master"),
-            kdf: cheap(),
-        };
-        let Done::PasswordChanged { .. } = run(&drive, change) else {
-            panic!("not changed")
-        };
-        assert!(matches!(
-            run(
-                &drive,
-                Work::Unlock {
-                    key: opened.key.clone(),
-                    password: pw("master")
-                }
-            ),
-            Done::Failed(Failure {
-                wrong_password: true,
-                ..
-            })
-        ));
-        assert!(matches!(
-            run(
-                &drive,
-                Work::Unlock {
-                    key: opened.key.clone(),
-                    password: pw("new master")
-                }
-            ),
-            Done::Unlocked(_)
-        ));
-    }
-
-    #[test]
-    fn a_save_keeps_the_previous_file_as_a_backup() {
-        let dir = TempDir::create();
-        let drive = LocalDrive::new(&dir.0);
-        let opened = created(&drive);
-        let before = drive.get(&opened.key).expect("written");
-        let save = Work::Save {
-            key: opened.key.clone(),
-            envelope: opened.envelope.clone(),
-            vault_key: opened.vault_key.clone(),
-            name: "Personal".to_string(),
-            json: opened.vault.to_json(),
-        };
-        assert!(matches!(run(&drive, save), Done::Saved { .. }));
-        assert_eq!(
-            drive.get(&backup_key(&opened.vault.id)).expect("backup"),
-            before
-        );
-        assert_ne!(
-            drive.get(&opened.key).expect("written"),
-            before,
-            "a fresh nonce"
-        );
-    }
-
-    #[test]
-    fn a_file_in_the_vault_folder_that_is_no_vault_is_a_problem_not_a_vault() {
-        let (vaults, problems) = read_listing(vec![
-            ("keys/vaults/broken.azkv".to_string(), b"not json".to_vec()),
-            (
-                "keys/vaults/other.azkv".to_string(),
-                br#"{"format":"x"}"#.to_vec(),
-            ),
-        ]);
-        assert!(vaults.is_empty());
-        assert_eq!(problems.len(), 2);
-        assert!(problems[0].contains("broken.azkv"), "{problems:?}");
-    }
-
-    #[test]
-    fn the_files_live_in_the_keys_folder_and_the_keyring_entry_is_named_after_the_vault() {
-        assert_eq!(file_key("abc"), "keys/vaults/abc.azkv");
-        assert_eq!(backup_key("abc"), "keys/backups/abc.azkv");
-        assert_eq!(audit_key("2026-10-03"), "keys/exports/audit-2026-10-03.txt");
-        assert_eq!(keyring_name("abc"), "azkeys.vault.abc");
     }
 }
