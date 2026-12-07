@@ -149,6 +149,8 @@ jobs:
       - name: The combined hash of the locked wording matches the secret
         env:
           DOCS_LOCK_HASH: ${{ secrets.DOCS_LOCK_HASH }}
+          # a website or deploy run needs the secret; an ordinary ci run skips the check while the secret is missing
+          DOCS_LOCK_STRICT: ${{ (github.event.inputs.run_mode == 'website' || github.event.inputs.run_mode == 'deploy') && '1' || '' }}
         run: python3 scripts/docs_lock.py ci
 
   content_state_lint:

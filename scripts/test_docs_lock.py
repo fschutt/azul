@@ -60,10 +60,12 @@ class Tree(unittest.TestCase):
             code = lock.cmd_check(self.root)
         return code, out.getvalue(), err.getvalue()
 
-    def run_ci(self, secret):
+    def run_ci(self, secret, strict=False):
         err = io.StringIO()
         out = io.StringIO()
         env = {} if secret is None else {"DOCS_LOCK_HASH": secret}
+        if strict:
+            env["DOCS_LOCK_STRICT"] = "1"
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
             code = lock.cmd_ci(self.root, env)
         return code, out.getvalue(), err.getvalue()
@@ -239,12 +241,26 @@ class CiTest(Tree):
     def test_the_secret_may_carry_a_newline(self):
         self.assertEqual(self.run_ci(self.secret() + "\n")[0], 0)
 
-    def test_a_missing_secret_says_what_the_owner_runs(self):
+    def test_a_missing_secret_says_what_the_owner_runs_when_the_run_is_strict(self):
         for secret in (None, "", "   \n"):
-            code, _, err = self.run_ci(secret)
+            code, _, err = self.run_ci(secret, strict=True)
             self.assertEqual(code, 1)
             self.assertIn("DOCS_LOCK_HASH is not set", err)
             self.assertIn("python3 scripts/docs_lock.py hash | gh secret set DOCS_LOCK_HASH", err)
+
+    def test_a_missing_secret_is_skipped_in_an_ordinary_run(self):
+        for secret in (None, "", "   \n"):
+            code, out, err = self.run_ci(secret)
+            self.assertEqual(code, 0, err)
+            self.assertIn("secret not set: skipped; website and deploy runs require it", out)
+            self.assertEqual(err, "")
+
+    def test_a_secret_that_is_set_and_does_not_match_fails_in_every_mode(self):
+        self.write("doc/guide/en/a.md", "# A\n\nThe owner wrote this, and then an agent added more.\n")
+        for strict in (False, True):
+            code, _, err = self.run_ci("0" * 64, strict=strict)
+            self.assertEqual(code, 1, strict)
+            self.assertIn("mismatch", err)
 
     def test_a_changed_file_is_a_mismatch_and_is_named_and_no_hash_is_printed(self):
         secret = self.secret()
@@ -290,12 +306,20 @@ class CommandLineTest(unittest.TestCase):
         done = self.run_cli("check")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_the_real_tree_in_ci_without_the_secret_fails_with_the_command(self):
+    def test_the_real_tree_in_ci_without_the_secret_fails_with_the_command_when_strict(self):
         import os
         env = {k: v for k, v in os.environ.items() if k != "DOCS_LOCK_HASH"}
+        env["DOCS_LOCK_STRICT"] = "1"
         done = subprocess.run([sys.executable, str(HERE / "docs_lock.py"), "ci"], capture_output=True, text=True, env=env)
         self.assertEqual(done.returncode, 1)
         self.assertIn("gh secret set DOCS_LOCK_HASH", done.stderr)
+
+    def test_the_real_tree_in_an_ordinary_ci_run_without_the_secret_passes(self):
+        import os
+        env = {k: v for k, v in os.environ.items() if k not in ("DOCS_LOCK_HASH", "DOCS_LOCK_STRICT")}
+        done = subprocess.run([sys.executable, str(HERE / "docs_lock.py"), "ci"], capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("skipped", done.stdout)
 
 
 if __name__ == "__main__":
