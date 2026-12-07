@@ -634,6 +634,35 @@ fn main() -> anyhow::Result<()> {
                 }
             }
 
+            // Lint 7: the lock on the owner's wording (scripts/docs_lock.py). The guide, the blog, the /ui page text, the
+            // release notes and the release page text are the owner's: a changed word fails the check, with the rule and the name
+            // of the file. Skipped under `check layout`. The authoritative value is a repository secret that CI compares; this
+            // is the local check against doc/DOCS_LOCK.toml.
+            if args.get(2).is_none() {
+                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."));
+                match std::process::Command::new("python3")
+                    .arg("scripts/docs_lock.py")
+                    .arg("check")
+                    .current_dir(root)
+                    .output()
+                {
+                    Ok(out) if out.status.success() => {
+                        println!("[ok] {}", String::from_utf8_lossy(&out.stdout).trim());
+                    }
+                    Ok(out) => {
+                        eprintln!("[FAIL] the owner's wording changed:");
+                        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                        problems += 1;
+                    }
+                    Err(e) => {
+                        eprintln!("[FAIL] the docs lock cannot run (scripts/docs_lock.py needs python3): {e}");
+                        problems += 1;
+                    }
+                }
+            }
+
             if problems > 0 {
                 anyhow::bail!("azul-doc check failed: {} problem(s)", problems);
             }
