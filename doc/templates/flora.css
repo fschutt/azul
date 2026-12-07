@@ -751,19 +751,6 @@ main {
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
-/* On the pages of a product the ring and the glow of the socket take the color of the
-   product (data-accent on .nav-right). Elsewhere they stay gold. */
-.nav-right[data-accent] .fl-orb-collar {
-    background: conic-gradient(from 208deg,
-        var(--tab-acc) 0%, var(--tab-glow) 15%, var(--tab-acc) 31%, var(--tab-deep) 49%,
-        var(--tab-acc) 68%, var(--tab-glow) 80%, var(--tab-deep) 92%, var(--tab-acc) 100%);
-}
-.nav-right[data-accent] .fl-orb-well {
-    box-shadow: 0 5px 12px rgba(48, 45, 38, 0.32),
-                0 0 14px color-mix(in srgb, var(--tab-glow) 55%, transparent);
-}
-.nav-right[data-accent] .fl-orb { --fl-glow: var(--tab-glow); }
-
 /* 5. the mark, domed: dark falloff along the lower right, seated shadow */
 .fl-orb-stone {
     position: absolute;

@@ -63,23 +63,52 @@ fn the_landing_templates_carry_the_navigation_marker_once_and_no_skip_link_of_th
     }
 }
 
-/// On the pages of a product the ring and the glow of the orb take its color. Elsewhere they stay
-/// gold.
+/// On the pages of a product the glass disc of the orb takes its color: both orbs hold the mark
+/// with the stops of the accent. Elsewhere they hold the blue of the logo. The ids of the two marks
+/// differ. The well and the collar are the same on every page.
 #[test]
-fn the_orb_takes_the_color_of_the_product_and_stays_gold_on_other_pages() {
+fn the_orb_holds_the_mark_in_the_color_of_the_product_and_the_blue_logo_elsewhere() {
     let map = apps::site_map();
     for product in map.public_products() {
         let home = product.home().unwrap();
         let html = azlin_nav(&home.id);
-        assert!(
-            html.contains(&format!(
-                "<div class=\"nav-right\" data-accent=\"{}\">",
-                product.accent
-            )),
+        let tones = orb::tones(include_str!("../../templates/flora.css"), &product.accent).unwrap();
+        assert_eq!(
+            html.matches(&format!("<stop stop-color=\"{}\" offset=\"0\"/>", tones.hi)).count(),
+            2,
             "{}",
             product.id
         );
+        assert_eq!(html.matches("<svg class=\"nav-brand-logo\"").count(), 2, "{}", product.id);
+        assert!(!html.contains("src=\"/logo.svg\""), "{}", product.id);
     }
     let html = azlin_nav("nowhere");
-    assert!(html.contains("<div class=\"nav-right\">"), "{html}");
+    assert_eq!(html.matches("<stop stop-color=\"#0071d3\" offset=\"0\"/>").count(), 2);
+}
+
+#[test]
+fn the_ids_of_the_two_orbs_are_unique_in_the_navigation() {
+    let html = azlin_nav("workspace");
+    let mut ids: Vec<&str> = html
+        .split("id=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let all = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "an id is used twice in the navigation");
+    assert!(html.contains("id=\"orb-h-a\"") && html.contains("id=\"orb-m-a\""));
+}
+
+#[test]
+fn the_ring_is_the_same_on_every_page() {
+    let rest = |html: &str| {
+        let a = html.find("<span class=\"fl-orb-well\"").unwrap();
+        let b = html.find("<span class=\"fl-orb-stone\">").unwrap();
+        html[a..b].to_string()
+    };
+    assert_eq!(rest(&azlin_nav("workspace")), rest(&azlin_nav("ci")));
+    assert_eq!(rest(&azlin_nav("workspace")), rest(&azlin_nav("nowhere")));
+    assert!(!azlin_nav("workspace").contains("<div class=\"nav-right\" data-accent"));
 }
