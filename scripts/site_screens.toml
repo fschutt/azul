@@ -313,3 +313,51 @@ steps = [
   { op = "click", text = "PRESENT" },
   { op = "click", text = "Slide Sorter" },
 ]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMail"
+slug = "mail"
+name = "Azlin Mail"
+# The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Inbox"
+key = "inbox"
+alt = "An inbox on a phone: the first message under the list, with the search line above."
+
+[[app.scene]]
+platform = "mobile"
+name = "Folders"
+key = "folders"
+alt = "The sidebar of a phone with the folders of the account."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Attachment"
+key = "attachment"
+alt = "A message with an attached invoice, open under the list."
+steps = [
+  { op = "click", text = "Invoice 2026-11" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Inbox"
+key = "inbox"
+alt = "The mail window: folders at the left, the search line above the list, the first message at the right."
+
+[[app.scene]]
+platform = "desktop"
+name = "Thread"
+key = "thread"
+alt = "A reply with its quote, in the dark theme."
+mode = "dark"
+steps = [
+  { op = "click", text = "Re: Spring catalogue: proof and paper" },
+]
