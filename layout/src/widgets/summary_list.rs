@@ -472,7 +472,7 @@ impl_vec_clone!(SummaryRow, SummaryRowVec, SummaryRowVecDestructor);
 impl_vec_debug!(SummaryRow, SummaryRowVec);
 impl_vec_mut!(SummaryRow, SummaryRowVec);
 
-/// The message list: a search row, the sort header and the rows in view.
+/// The message list: a search row, the sort header (both optional) and the rows in view.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct SummaryList {
@@ -538,6 +538,10 @@ pub struct SummaryList {
     /// the scroll report names the row at the top edge exactly. Off: the rows are as tall as their
     /// content and the heights are estimates.
     pub fixed_heights: bool,
+    /// The search row and the sort header stand over the rows (the default). Off: the list is
+    /// its rows only, for a phone whose search is the command line at its foot and whose order is
+    /// a command of its ribbon.
+    pub header: bool,
 }
 
 /// What a theme decides about a message list: the SKIN of each part, laid
@@ -744,6 +748,7 @@ impl SummaryList {
             theme: crate::widgets::themes::OptionUiTheme::None,
             sort_descending: true,
             fixed_heights: false,
+            header: true,
         }
     }
 
@@ -807,6 +812,18 @@ impl SummaryList {
     #[must_use]
     pub const fn with_fixed_heights(mut self, fixed_heights: bool) -> Self {
         self.set_fixed_heights(fixed_heights);
+        self
+    }
+
+    /// Shows the search row and the sort header over the rows (the default) or leaves them out.
+    pub const fn set_header(&mut self, header: bool) {
+        self.header = header;
+    }
+
+    /// Builder method for `set_header`.
+    #[must_use]
+    pub const fn with_header(mut self, header: bool) -> Self {
+        self.set_header(header);
         self
     }
 
@@ -1662,6 +1679,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         theme,
         sort_descending,
         fixed_heights,
+        header,
     } = list;
     let theme = theme.into_option();
     let row_height = row_height.max(1);
@@ -1993,7 +2011,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_vec(classes))
         .with_css_props(part(SUMMARY_LIST_BASE, &look.list))
-        .with_children(DomVec::from_vec(alloc::vec![toolbar, sort, rows_box]))
+        .with_children(DomVec::from_vec(if header {
+            alloc::vec![toolbar, sort, rows_box]
+        } else {
+            alloc::vec![rows_box]
+        }))
 }
 
 #[cfg(test)]
@@ -2750,3 +2772,7 @@ mod a_sort_header_fits_its_column_tests {
 #[cfg(test)]
 #[path = "summary_list_fixed_test.rs"]
 mod summary_list_fixed_test;
+
+#[cfg(test)]
+#[path = "summary_list_header_test.rs"]
+mod summary_list_header_test;
