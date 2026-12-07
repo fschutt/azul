@@ -188568,15 +188568,12 @@
                         "functions": {
                             "running_address": {
                                 "doc": [
-                                    "The address of the debug server this process runs, `http://127.0.0.1:<port>/`, with the key of this run when the config asked for one (`require_key`).",
-                                    "None when no debug server runs: it was not asked for, it could not start, or the libazul the app links has none."
+                                    "`http://127.0.0.1:<port>/` of the running debug server, with `?key=<key>` when the app's config",
+                                    "asked for a key (`RemoteControlConfig::require_key`); `None` when no debug server runs."
                                 ],
                                 "fn_args": [],
                                 "returns": {
-                                    "type": "OptionString",
-                                    "doc": [
-                                        "The address to open in a browser, or `None` when no debug server runs."
-                                    ]
+                                    "type": "OptionString"
                                 },
                                 "fn_body": "azul_dll::unified::remote_control::running_address()"
                             }
