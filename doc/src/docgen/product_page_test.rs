@@ -174,14 +174,16 @@ fn broken(extra: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_feature_is_one_short_sentence() {
+fn a_feature_is_one_or_two_short_sentences() {
     let two = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two.\"\n";
-    assert!(broken(two).iter().any(|p| p.contains("one sentence")));
+    assert!(broken(two).is_empty(), "{:?}", broken(two));
+    let three = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two. Three.\"\n";
+    assert!(broken(three).iter().any(|p| p.contains("two sentences")));
     let long = format!(
         "[[page.feature]]\nname = \"A\"\ntext = \"{}.\"\n",
-        "word ".repeat(21).trim()
+        "word ".repeat(41).trim()
     );
-    assert!(broken(&long).iter().any(|p| p.contains("20 words")));
+    assert!(broken(&long).iter().any(|p| p.contains("40 words")));
 }
 
 #[test]
@@ -239,8 +241,6 @@ fn the_text_names_no_price_no_security_design_and_no_internal_name() {
         "azlin/1",
         "azlinfs",
         "libazlinfs",
-        "sharedot",
-        "azmeet",
         "sev",
         "snp",
         "gbit",

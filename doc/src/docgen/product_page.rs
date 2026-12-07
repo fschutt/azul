@@ -1,6 +1,6 @@
 //! The pages of the products that are not shipped: a title, and one block for each feature.
 //!
-//! The text is in `doc/product_pages.toml`. A feature has a name and one sentence. It may carry a
+//! The text is in `doc/product_pages.toml`. A feature has a name and one or two short sentences. It may carry a
 //! label (`status = "planned"` shows "Status: planned"), a picture and code. The label comes off
 //! when the feature ships.
 //!
@@ -104,10 +104,10 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
             if name.trim().is_empty() || feature.text.trim().is_empty() {
                 problems.push(format!("{what}: a feature needs a name and a sentence"));
             }
-            if feature.text.split(". ").count() > 1 || feature.text.split_whitespace().count() > 20
+            if feature.text.split(". ").count() > 2 || feature.text.split_whitespace().count() > 40
             {
                 problems.push(format!(
-                    "{what}: `{name}` must be one sentence of at most 20 words"
+                    "{what}: `{name}` must be one or two sentences of at most 40 words"
                 ));
             }
             if let Some(status) = &feature.status {
