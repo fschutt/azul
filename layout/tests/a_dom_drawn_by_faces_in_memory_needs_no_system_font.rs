@@ -347,3 +347,31 @@ fn a_run_of_typed_text_no_face_of_its_chain_draws_asks_before_its_face_is_looked
     let _ = lookup(&[run("Hello 漢")]);
     assert_eq!(gate.asked().len(), 1, "the character no face draws is looked up in the system: {:?}", gate.asked());
 }
+
+/// A page of the widget `widget`, set in the registered family "Mem" as an app with its own faces
+/// sets it.
+fn page_of_widget(widget: Dom) -> StyledDom {
+    let mut dom = Dom::create_body().with_child(
+        Dom::create_div()
+            .with_css("font-family: \"Mem\"; font-size: 16px;")
+            .with_child(widget),
+    );
+    StyledDom::create(&mut dom, azul_css::css::Css::empty())
+}
+
+#[test]
+fn a_time_pickers_arrows_are_icons_and_name_no_character_to_wait_for() {
+    // The arrows were the characters U+25B2 and U+25BC: no face an app bundles draws them, so a
+    // time picker made the layout wait for the whole listing of the system's fonts.
+    use azul_layout::widgets::time_picker::TimePicker;
+    for is_24h in [false, true] {
+        let styled = page_of_widget(TimePicker::create(7, 8).with_24h(is_24h).dom());
+        let asked = primary_asks(&[("Mem", latin())], &styled);
+        assert!(asked.is_empty(), "24h {is_24h}: the layout waits for the system fonts: {asked:?}");
+    }
+    // The check does see such a character: the old arrows, as text, name themselves.
+    let arrows = Dom::create_div().with_child(Dom::create_text_do_not_use_without_block_level_wrapper("\u{25B2}"));
+    let asked = primary_asks(&[("Mem", latin())], &page_of_widget(arrows));
+    assert_eq!(asked.len(), 1, "premise: the triangle waits: {asked:?}");
+    assert!(asked[0].1.contains("U+25B2"), "the reason names the character: {:?}", asked[0].1);
+}
