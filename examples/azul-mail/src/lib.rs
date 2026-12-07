@@ -130,6 +130,7 @@ mod ui_frame;
 mod ui_home;
 mod ui_location;
 mod ui_main;
+mod ui_migrate;
 mod ui_open;
 mod ui_options;
 mod ui_preview;
@@ -318,6 +319,10 @@ pub(crate) struct MailApp {
     pub(crate) print: Option<ui_backstage::PrintJob>,
     /// The account being added (the wizard) or edited (Account Settings).
     pub(crate) editor: Option<ui_account::AccountEditor>,
+    /// File > Info > Move Mail: the accounts chosen and the copy's run; it stays while the page is closed.
+    pub(crate) migration: Option<ui_migrate::Page>,
+    /// How mail is moved to a new account (File > Options > Mail; Pull unless the settings say another).
+    pub(crate) migration_method: migrate::Method,
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
@@ -450,6 +455,8 @@ pub(crate) enum KeyringOp {
     StoreRelay,
     /// The key of the account's relay service read to send its mail.
     GetRelay { account: String },
+    /// A password read for File > Info > Move Mail.
+    GetMigrate { account: String },
     /// The Azlin Bridge's password, read into the clipboard (Account Settings, Other programs).
     GetBridge,
 }
@@ -586,6 +593,8 @@ impl MailApp {
             backstage: None,
             print: None,
             editor: None,
+            migration: None,
+            migration_method: migrate::Method::default(),
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
@@ -1262,6 +1271,14 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                 );
                 start_sync_for(s, &mut info, app, &account);
             }
+            (Some(KeyringOp::GetMigrate { account }), KeyringResult::Retrieved(secret)) => {
+                s.secrets
+                    .insert(account.clone(), Secret::new(secret.as_str().to_string()));
+                ui_migrate::key_arrived(s, &mut info, app);
+            }
+            (Some(KeyringOp::GetMigrate { account }), _) => {
+                ui_migrate::key_missing(s, &account, &outcome_text(outcome));
+            }
             (Some(KeyringOp::GetBridge), KeyringResult::Retrieved(secret)) => {
                 ui_bridge::copy_password(s, &mut info, secret.as_str());
             }
@@ -1397,6 +1414,11 @@ pub(crate) fn start_sync(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) 
 /// keyring's answer for the account that asked): [`start_sync`] for any account, not the shown one.
 pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, account_id: &str) {
     if matches!(s.sync, SyncState::Running { .. }) {
+        return;
+    }
+    // A copy of mail from one account into another owns their folders until it ends.
+    if ui_migrate::busy(s) {
+        s.sync = SyncState::Waiting(t("azmail-migrate-busy"));
         return;
     }
     let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {

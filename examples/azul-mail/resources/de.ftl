@@ -689,3 +689,44 @@ azmail-keyring-relay-saved = Der Schlüssel des Relay-Dienstes ist im Schlüssel
 azmail-keyring-relay-not-saved = Der Schlüssel des Relay-Dienstes konnte nicht im Schlüsselbund des Systems gespeichert werden ({ $outcome }): AzMail behält ihn nur, bis es geschlossen wird – gib ihn dann erneut ein.
 azmail-keyring-no-relay = Der Schlüsselbund des Systems hat keinen Schlüssel des Relay-Dienstes für dieses Konto ({ $outcome }): E-Mails warten im Postausgang, bis du unter Kontoeinstellungen, Senden den Schlüssel eingibst.
 azmail-reading-relay = Der Schlüssel des Relay-Dienstes wird aus dem Schlüsselbund des Systems gelesen…
+
+## Postfach von einem alten Konto umziehen (Beta)
+azmail-info-move-mail = E-Mails umziehen (Beta)
+azmail-info-move-mail-what = Die E-Mails eines alten Kontos in ein neues kopieren.
+azmail-option-migration-method = E-Mails umziehen mit (Beta)
+azmail-migrate-title = E-Mails umziehen (Beta)
+azmail-migrate-intro = AzMail liest die E-Mails eines alten Kontos und legt sie in einem neuen ab, Ordner für Ordner, mit Gelesen-Markierungen und Datum. Das alte Konto behält seine E-Mails. Du kannst jederzeit anhalten: Der nächste Lauf macht dort weiter, wo dieser endete, und E-Mails, die schon da sind, werden nicht doppelt kopiert.
+azmail-migrate-need-two = Füge zuerst das alte und das neue Konto hinzu (Datei > Informationen > Konto hinzufügen). Das neue Konto muss ein IMAP- oder ein JMAP-Konto sein. Azlin-Laufwerke werden von hier aus nicht umgezogen.
+azmail-migrate-from = E-Mails von:
+azmail-migrate-to = umziehen nach:
+azmail-migrate-method = Verfahren: { $method }. Unter Datei > Optionen > E-Mail änderst du es.
+azmail-migrate-choice-pull = Abholen (Beta)
+azmail-migrate-choice-imap-copy = IMAP-Kopie (Beta)
+azmail-migrate-choice-gmail-forwarding = Weiterleitungsregel bei Gmail (Beta)
+azmail-migrate-choice-graph-forwarding = Weiterleitungsregel bei Outlook und Microsoft 365 (Beta)
+azmail-migrate-choice-manual-forwarding = Weiterleitung von Hand eingerichtet (Beta)
+azmail-migrate-pull-what = Abholen: Solange du angemeldet bist, liest AzMail das alte Konto und legt dessen E-Mails im neuen ab. Beim alten Anbieter wird nichts eingerichtet.
+azmail-migrate-unfinished = Dieses Verfahren gibt es noch nicht: Es braucht eine App von uns, die beim Anbieter angemeldet ist. Wähle Abholen unter Datei > Optionen > E-Mail.
+azmail-migrate-start = Umzug starten
+azmail-migrate-stop = Anhalten
+azmail-migrate-waiting-key = Die Kennwörter werden aus dem Schlüsselbund des Systems gelesen…
+azmail-migrate-connecting = Verbindung mit den beiden Konten wird hergestellt…
+azmail-migrate-running = { $folder } wird kopiert: bisher { $done } Nachrichten.
+azmail-migrate-stopping = Es wird nach dem laufenden Stapel angehalten…
+azmail-migrate-done = { $copied ->
+    [one] 1 Nachricht umgezogen.
+   *[other] { $copied } Nachrichten umgezogen.
+ } { $skipped } waren schon da, { $failed } ließen sich nicht umziehen.
+azmail-migrate-done-stopped = Angehalten. { $copied ->
+    [one] 1 Nachricht umgezogen.
+   *[other] { $copied } Nachrichten umgezogen.
+ } „Umzug starten“ macht dort weiter, wo dieser endete.
+azmail-migrate-folders-made = Im neuen Konto angelegte Ordner: { $folders }
+azmail-migrate-same = Wähle zwei verschiedene Konten.
+azmail-migrate-wait-for-sync = Senden/Empfangen läuft: Warte, bis es fertig ist.
+azmail-migrate-busy = Senden/Empfangen wartet, bis der Umzug fertig ist.
+azmail-migrate-no-key = Der Schlüsselbund des Systems hat kein Kennwort für { $account } ({ $outcome }): Gib es zuerst unter Kontoeinstellungen ein.
+azmail-migrate-old-failed = Das alte Konto { $account } ließ sich nicht öffnen: { $why }
+azmail-migrate-new-failed = Das neue Konto { $account } ließ sich nicht öffnen: { $why }
+azmail-migrate-copy-failed = Das Kopieren wurde abgebrochen: { $why }
+azmail-migrate-crashed = Das Kopieren wurde unerwartet abgebrochen. „Umzug starten“ macht dort weiter, wo es endete.

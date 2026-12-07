@@ -328,6 +328,27 @@ fn name_for_new(old: &LocalMailbox, delimiter: &str) -> String {
     crate::mutf7::encode(&old.display.replace('/', delimiter))
 }
 
+/// The messages the new account's local copy has already, by folder key: the keys ([`message_key`]) of the messages
+/// with a Message-ID in each folder's index. A message without a Message-ID is not in it (its key needs its bytes); the
+/// journal catches that message when a run copied it before.
+pub fn existing_ids(store: &MailStore) -> BTreeMap<String, BTreeSet<String>> {
+    let mut existing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for folder in store.folders() {
+        let Ok(text) = store.get(&crate::store::index_key(&folder)) else {
+            continue;
+        };
+        let keys: BTreeSet<String> = crate::store::index_from_jsonl(&String::from_utf8_lossy(&text))
+            .into_iter()
+            .filter(|entry| !entry.message_id.is_empty())
+            .map(|entry| format!("id:{}", entry.message_id))
+            .collect();
+        if !keys.is_empty() {
+            existing.insert(folder, keys);
+        }
+    }
+    existing
+}
+
 /// Copies every folder of `old` into `new`. `existing` is the Message-IDs the new account's folders have by folder key
 /// (from its local copy after a sync), so a message that is there is not copied. `progress` is told the folder and how
 /// many messages are done; when it answers `false` the run stops cleanly with what it has.

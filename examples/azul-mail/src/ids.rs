@@ -41,6 +41,8 @@ pub const PAGE_HELP: AzString = AzString::from_const_str("__azmail_page_help");
 pub const ADD_ACCOUNT: AzString = AzString::from_const_str("__azmail_add_account");
 /// Info's "Account Settings" button.
 pub const ACCOUNT_SETTINGS: AzString = AzString::from_const_str("__azmail_account_settings");
+/// Info's "Move Mail" button.
+pub const INFO_MOVE_MAIL: AzString = AzString::from_const_str("__azmail_info_move_mail");
 /// Info's "Send/Receive" button.
 pub const INFO_SEND_RECEIVE: AzString = AzString::from_const_str("__azmail_info_send_receive");
 /// Print's "Print" button (to a PDF file).
@@ -67,6 +69,19 @@ pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_optio
 pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
 pub const OPTION_THREADS: AzString = AzString::from_const_str("__azmail_option_threads");
 pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_option_isp_database");
+/// Options > Mail: the drop-down of the methods of moving mail.
+pub const OPTION_MIGRATION_METHOD: AzString = AzString::from_const_str("__azmail_option_migration_method");
+
+// ==== File > Info > Move Mail ====
+
+/// The drop-down of the old account.
+pub const MIGRATE_FROM: AzString = AzString::from_const_str("__azmail_migrate_from");
+/// The drop-down of the new account.
+pub const MIGRATE_TO: AzString = AzString::from_const_str("__azmail_migrate_to");
+/// The "Start moving" button.
+pub const MIGRATE_START: AzString = AzString::from_const_str("__azmail_migrate_start");
+/// The "Stop" button.
+pub const MIGRATE_STOP: AzString = AzString::from_const_str("__azmail_migrate_stop");
 
 // ==== File > Info > Add Account / Account Settings ====
 

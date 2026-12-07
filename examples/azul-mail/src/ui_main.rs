@@ -143,6 +143,7 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.plain_text = view(SET_PLAIN_TEXT, false);
     s.threads = view(SET_THREADS, true);
     s.isp_database = view(SET_ISP_DATABASE, false);
+    s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
         settings.get(SET_WINDOW_MONTHS),
@@ -519,6 +520,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
                 check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
+                azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
@@ -587,6 +589,8 @@ pub(crate) enum Action {
     LoadPictures,
     AddAccount,
     AccountSettings,
+    /// File > Info > Move Mail: copy an old account's mail into a new one.
+    MoveMail,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -1353,6 +1357,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::LoadPictures => load_pictures(s, info, &app),
         Action::AddAccount => ui_account::open_wizard(s, None),
         Action::AccountSettings => ui_account::open_settings(s),
+        Action::MoveMail => crate::ui_migrate::open(s),
         Action::Back => back(s),
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {

@@ -689,3 +689,44 @@ azmail-keyring-relay-saved = The key of the relay service is saved in the system
 azmail-keyring-relay-not-saved = The key of the relay service could not be saved in the system keyring ({ $outcome }): AzMail keeps it only until it is closed - enter it again then.
 azmail-keyring-no-relay = The system keyring has no key of the relay service for this account ({ $outcome }): mail waits in the Outbox until you enter the key under Account Settings, Sending.
 azmail-reading-relay = Reading the key of the relay service from the system keyring…
+
+## Moving mail from an old account (beta)
+azmail-info-move-mail = Move Mail (beta)
+azmail-info-move-mail-what = Copy the mail of an old account into a new one.
+azmail-option-migration-method = Move mail with (beta)
+azmail-migrate-title = Move Mail (beta)
+azmail-migrate-intro = AzMail reads the mail of an old account and files it in a new one, folder by folder, with its read marks and dates. The old account keeps its mail. You can stop at any time: the next run goes on where this one ended, and mail that is there already is not copied twice.
+azmail-migrate-need-two = Add the old account and the new account first (File > Info > Add Account). The new account has to be an IMAP or a JMAP account. Azlin drives are not moved from here.
+azmail-migrate-from = Move the mail of:
+azmail-migrate-to = into:
+azmail-migrate-method = Method: { $method }. File > Options > Mail changes it.
+azmail-migrate-choice-pull = Pull (beta)
+azmail-migrate-choice-imap-copy = IMAP copy (beta)
+azmail-migrate-choice-gmail-forwarding = Gmail forwarding rule (beta)
+azmail-migrate-choice-graph-forwarding = Outlook and Microsoft 365 forwarding rule (beta)
+azmail-migrate-choice-manual-forwarding = Forwarding set by hand (beta)
+azmail-migrate-pull-what = Pull: while you are signed in, AzMail reads the old account and files its mail in the new one. Nothing is set up at the old provider.
+azmail-migrate-unfinished = This method is not available yet: it needs an app of ours registered at the provider. Choose Pull under File > Options > Mail.
+azmail-migrate-start = Start moving
+azmail-migrate-stop = Stop
+azmail-migrate-waiting-key = Reading the passwords from the system keyring…
+azmail-migrate-connecting = Connecting to the two accounts…
+azmail-migrate-running = Copying { $folder }: { $done } messages so far.
+azmail-migrate-stopping = Stopping after the batch in progress…
+azmail-migrate-done = { $copied ->
+    [one] Moved 1 message.
+   *[other] Moved { $copied } messages.
+ } { $skipped } were there already, { $failed } could not be moved.
+azmail-migrate-done-stopped = Stopped. { $copied ->
+    [one] Moved 1 message.
+   *[other] Moved { $copied } messages.
+ } Start moving goes on where this ended.
+azmail-migrate-folders-made = Folders made in the new account: { $folders }
+azmail-migrate-same = Choose two different accounts.
+azmail-migrate-wait-for-sync = Send / Receive is running: wait until it is done.
+azmail-migrate-busy = Send / Receive waits until the mail is moved.
+azmail-migrate-no-key = The system keyring has no password for { $account } ({ $outcome }): enter it under Account Settings first.
+azmail-migrate-old-failed = The old account { $account } could not be opened: { $why }
+azmail-migrate-new-failed = The new account { $account } could not be opened: { $why }
+azmail-migrate-copy-failed = The copy stopped: { $why }
+azmail-migrate-crashed = The copy stopped unexpectedly. Start moving goes on where it ended.
