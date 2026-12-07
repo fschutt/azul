@@ -334,25 +334,16 @@ body.ui-landing {
 }
 .example-code > .copy-btn:hover { opacity: 1; background: rgba(232, 222, 198, 0.2); }
 
-/* ---- AzBuilder: the visual builder, right under the hero ----
-   The section is the first thing below the band, before the code examples. */
+/* ---- The GUI builder: the last section of the page, below the examples ---- */
 .ui-builder {
     padding: 80px 0;
-    border-bottom: 1px solid var(--color-border);
+    border-top: 1px solid var(--color-border);
 }
 .ui-builder-grid {
     display: grid;
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
     gap: 32px 48px;
     align-items: center;
-}
-.ui-builder-kicker {
-    font-family: var(--font-caps);
-    font-variant: all-small-caps;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    color: var(--color-accent);
-    margin-bottom: 8px;
 }
 .ui-builder h2 {
     font-family: var(--font-display);
