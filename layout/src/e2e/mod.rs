@@ -156,6 +156,10 @@ mod sidebar_family_ops_tests;
 #[cfg(test)]
 mod icon_centering_tests;
 
+// `assert_layout` with `center_x`, `center_y` and `within`: a box is centred in its container whatever the page around them does.
+#[cfg(test)]
+mod assert_layout_centre_tests;
+
 // The size of a flex item with a `flex-basis` beside its width and height: the basis is the main size, in a row the width and in a
 // column the height; the width of an item of a column stays.
 #[cfg(test)]
