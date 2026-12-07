@@ -157,7 +157,9 @@ platform = "mobile"
 name = "Monthly"
 key = "monthly"
 alt = "The monthly sheet of the budget workbook on a phone."
+# A phone has no sheet tabs: its sheets are rows of the sidebar, which closes once a sheet is chosen.
 steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
   { op = "click", text = "Monthly" },
 ]
 
