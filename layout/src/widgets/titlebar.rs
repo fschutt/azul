@@ -32,6 +32,8 @@ use azul_css::{
 };
 use azul_css::system::DarkLightMode;
 
+use crate::widgets::sidebar_layout::chrome_text_cap;
+
 // ── Compile-time defaults (used when no SystemStyle is available) ─────────
 
 // Verified: macOS 11 Big Sur – macOS 15 Sequoia (2020–2025)
@@ -810,6 +812,7 @@ impl Titlebar {
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_vec(container_classes))
             .with_css_props(look.container)
+            .with_css(&chrome_text_cap())
             .with_child(button_container)
     }
 
@@ -888,7 +891,8 @@ impl Titlebar {
         }
         let mut root = Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_vec(container_classes))
-            .with_css_props(container_style);
+            .with_css_props(container_style)
+            .with_css(&chrome_text_cap());
 
         // Three blocks, not two. The buttons take one end; an EMPTY block of
         // the same flex claims the other; the title sits between them. Both
@@ -4354,6 +4358,10 @@ pub fn handle_fullscreen_keys(info: &mut crate::callbacks::CallbackInfo) -> bool
 #[cfg(test)]
 #[path = "titlebar_names_test.rs"]
 mod titlebar_names_test;
+
+#[cfg(test)]
+#[path = "titlebar_text_scale_test.rs"]
+mod titlebar_text_scale_test;
 
 #[cfg(test)]
 mod drag_region_tests {
