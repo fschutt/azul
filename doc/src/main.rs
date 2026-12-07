@@ -634,6 +634,26 @@ fn main() -> anyhow::Result<()> {
                 }
             }
 
+            // Lint 7: the pictures of the generated site. Every <img> has a width and a
+            // height (or sits in a box with an aspect ratio), so that nothing shifts when a
+            // picture loads. It looks at the site that `azul-doc deploy` wrote and is
+            // skipped when there is none. See doc/src/docgen/img_dims.rs.
+            if args.get(2).is_none() {
+                let site = project_root.join("doc").join("target").join("deploy");
+                if site.is_dir() {
+                    let found = docgen::img_dims::verify_tree(&site);
+                    if found.is_empty() {
+                        println!("[ok] every picture of the generated site has a size");
+                    } else {
+                        eprintln!("[FAIL] pictures without a size in the generated site ({}):", found.len());
+                        for p in found.iter().take(40) {
+                            eprintln!("    {p}");
+                        }
+                        problems += found.len();
+                    }
+                }
+            }
+
             if problems > 0 {
                 anyhow::bail!("azul-doc check failed: {} problem(s)", problems);
             }
@@ -2460,6 +2480,23 @@ fn main() -> anyhow::Result<()> {
                 Ok(n) => println!("  [OK] Generated {} legacy-URL redirect stub(s)", n),
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
+
+            // The size of every picture goes into the markup, so that nothing shifts
+            // when a picture loads: the pass works on the finished pages, so the
+            // markdown of the guide and the templates need no change. A picture with no
+            // size that is not on the list of exceptions fails the build.
+            let pictures = docgen::img_dims::annotate_tree(&root_dir)?;
+            if !pictures.problems.is_empty() {
+                anyhow::bail!(
+                    "{} picture(s) have no size:\n  {}\nSee docgen/img_dims.rs.",
+                    pictures.problems.len(),
+                    pictures.problems.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")
+                );
+            }
+            println!(
+                "  [OK] pictures: {} got a size, {} had one, {} address(es) corrected in a twin page ({} pages changed)",
+                pictures.sized, pictures.had_size, pictures.fixed, pictures.pages_changed
+            );
 
             // The pages of the site map: the sitemap, robots.txt and the search
             // index are written from it, and the finished tree is held against
