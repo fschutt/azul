@@ -935,19 +935,19 @@ pub struct SidebarQuickAction {
     pub label: AzString,
     /// The icon, a Material name (`Dom::create_icon`).
     pub icon: AzString,
-    /// What the app calls this action: handed back in the event.
-    pub tag: usize,
-    /// A toggle's state, or `Plain`, or `Disabled`.
-    pub state: SidebarQuickState,
-    /// A colour bar under the icon (the current font colour, the highlight colour); none for no
-    /// bar.
-    pub swatch: OptionColorU,
     /// The group of the tool ("Character", "Paragraph"): the title over the group's buttons in the expanded sidebar.
     /// Tools that follow each other with the same group form one group.
     /// An empty group has no title. The rail shows no titles.
     pub group: AzString,
+    /// What the app calls this action: handed back in the event.
+    pub tag: usize,
+    /// A toggle's state, or `Plain`, or `Disabled`.
+    pub state: SidebarQuickState,
     /// Where the tool shows: in the rail only (the default), in the tools zone only, or in both.
     pub place: SidebarToolPlace,
+    /// A colour bar under the icon (the current font colour, the highlight colour); none for no
+    /// bar.
+    pub swatch: OptionColorU,
 }
 
 impl_option!(SidebarQuickAction, OptionSidebarQuickAction, copy = false, [Debug, Clone, PartialEq]);

@@ -169385,6 +169385,14 @@
                                         "The icon, a Material name (`Dom::create_icon`)."
                                     ]
                                 },
+                                "group": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The group of the tool (\"Character\", \"Paragraph\"): the title over the group's buttons in the expanded sidebar.",
+                                        "Tools that follow each other with the same group form one group.",
+                                        "An empty group has no title. The rail shows no titles."
+                                    ]
+                                },
                                 "tag": {
                                     "type": "usize",
                                     "doc": [
@@ -169397,25 +169405,17 @@
                                         "A toggle's state, or `Plain`, or `Disabled`."
                                     ]
                                 },
+                                "place": {
+                                    "type": "SidebarToolPlace",
+                                    "doc": [
+                                        "Where the tool shows: in the rail only (the default), in the tools zone only, or in both."
+                                    ]
+                                },
                                 "swatch": {
                                     "type": "OptionColorU",
                                     "doc": [
                                         "A colour bar under the icon (the current font colour, the highlight colour); none for no",
                                         "bar."
-                                    ]
-                                },
-                                "group": {
-                                    "type": "String",
-                                    "doc": [
-                                        "The group of the tool (\"Character\", \"Paragraph\"): the title over the group's buttons in the expanded sidebar.",
-                                        "Tools that follow each other with the same group form one group.",
-                                        "An empty group has no title. The rail shows no titles."
-                                    ]
-                                },
-                                "place": {
-                                    "type": "SidebarToolPlace",
-                                    "doc": [
-                                        "Where the tool shows: in the rail only (the default), in the tools zone only, or in both."
                                     ]
                                 }
                             }
