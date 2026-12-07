@@ -106,6 +106,8 @@ fn a_name_ranks_before_a_prefix_a_keyword_and_a_title() {
     assert_eq!(listed("green"), ["fill green"], "a word of the name finds it");
     assert_eq!(listed("close"), ["exit"], "the title finds it");
     assert_eq!(listed("quit"), ["exit"], "an alias is a name");
+    assert_eq!(listed("colo"), ["fill"], "a word of the title starts with it");
+    assert_eq!(listed("olor"), Vec::<&str>::new(), "the middle of a word of the title is no match");
     assert_eq!(listed("zzz"), Vec::<&str>::new());
 }
 
