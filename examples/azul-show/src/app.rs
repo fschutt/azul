@@ -5,7 +5,7 @@
 use std::{cell::Cell, collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use azul::{
-    callbacks::RefAny,
+    callbacks::{CallbackInfo, RefAny, Update},
     image::ImageRef,
     option::OptionString,
     vec::MonitorVec,
@@ -14,7 +14,7 @@ use azul::{
 use azul_appkit::{
     docs::{self, DocRow, DocSync},
     job::Board,
-    l10n::{t_args, Arg},
+    l10n::{t, t_args, Arg},
 };
 use azul_storage::{Drive, LocalDrive};
 
@@ -470,6 +470,8 @@ pub struct AppState {
     pub next_opening: u64,
     /// The pictures of decks that are not decoded yet, decoded a few at a time (`crate::opening`).
     pub pictures: Vec<Pictures>,
+    /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
+    pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
 }
 
 /// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
@@ -480,6 +482,21 @@ impl azul_appkit::notice::NoticeHost for AppState {
 
     fn clear_notice(&mut self) {
         self.message.clear();
+    }
+}
+
+impl azul_appkit::office_password_ui::PasswordHost for AppState {
+    fn password_ask(&mut self) -> &mut Option<azul_appkit::office_password::PasswordAsk> {
+        &mut self.password_ask
+    }
+
+    fn open_with(&mut self, info: &mut CallbackInfo, app: &RefAny, answer: azul_appkit::office_password::Answer) -> Update {
+        crate::opening::reopen(self, info, app, answer)
+    }
+
+    fn cancelled(&mut self, _name: &str) -> Update {
+        self.message = t(azul_appkit::job::Stop::Cancelled.key());
+        Update::RefreshDom
     }
 }
 
@@ -530,6 +547,7 @@ impl AppState {
             opening: Vec::new(),
             next_opening: 0,
             pictures: Vec::new(),
+            password_ask: None,
         }
     }
 

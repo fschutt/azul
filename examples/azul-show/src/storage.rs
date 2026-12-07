@@ -307,14 +307,21 @@ pub struct PptxRead {
 /// # Errors
 /// The sentence the person reads: the file is no PowerPoint file, too big, a bomb, protected, or damaged.
 pub fn read_pptx(bytes: &[u8], title: String, id: &str) -> Result<PptxRead, azul_appkit::phrase::Text> {
-    use azul_appkit::phrase::Text;
-    let phrase = |refusal: &azoffice::package::Refusal| Text::from(azul_appkit::office::refusal_phrase(refusal));
-    let opened = azoffice::open::open(bytes, &azoffice::package::STANDARD, None).map_err(|r| phrase(&r))?;
+    read_pptx_with(bytes, title, id, None).map_err(|refusal| azul_appkit::phrase::Text::from(azul_appkit::office::refusal_phrase(&refusal)))
+}
+
+/// [`read_pptx`] with the password of a protected file, and the refusal as it is: the window asks for the password when it is
+/// [`Refusal::Encrypted`] or [`Refusal::WrongPassword`] (`azul_appkit::office_password`), and says the sentence of any other.
+///
+/// # Errors
+/// What `azoffice` refuses with.
+pub fn read_pptx_with(bytes: &[u8], title: String, id: &str, password: Option<&str>) -> Result<PptxRead, azoffice::package::Refusal> {
+    let opened = azoffice::open::open(bytes, &azoffice::package::STANDARD, password)?;
     if opened.family != azoffice::open::Family::PowerPoint {
-        return Err(phrase(&azoffice::package::Refusal::WrongKind { found: opened.family.kind() }));
+        return Err(azoffice::package::Refusal::WrongKind { found: opened.family.kind() });
     }
     let legacy = opened.origin == azoffice::open::Origin::Legacy;
-    let read = azoffice::pptx_read::read(&opened.package, &azoffice::package::STANDARD).map_err(|r| phrase(&r))?;
+    let read = azoffice::pptx_read::read(&opened.package, &azoffice::package::STANDARD)?;
     let mut deck_in = read.deck;
     deck_in.title = title;
     Ok(PptxRead { imported: crate::office::from_office(&deck_in, id, &mut azul_storage::ids::new_uuid), lost: read.report, legacy })

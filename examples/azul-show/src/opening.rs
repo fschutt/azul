@@ -23,7 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azoffice::{package::STANDARD, pptx_peek};
+use azoffice::{
+    package::{Refusal, STANDARD},
+    pptx_peek,
+};
 use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update},
     task::{Timer, TimerId},
@@ -34,6 +37,7 @@ use azul_appkit::{
     job::{Failure, JobId, Outcome, Stop, Token},
     job_ui,
     l10n::{label, t, t_args, t_text, Arg},
+    office_password::{Answer, PasswordAsk},
     phrase::Text,
 };
 use azul_storage::Drive;
@@ -187,17 +191,36 @@ fn read_first(path: &Path, deck_id: &str, title: &str, token: &Token) -> Result<
     Ok(FirstDone { bytes: Arc::new(bytes), easy })
 }
 
+/// What the job of the whole file hands over.
+enum Whole {
+    /// The file is read, mapped and written into the data tree.
+    Opened(OfficeImport),
+    /// The file is protected, or the password was not its own: the refusal and the file's bytes, for the question.
+    Asks { refusal: Refusal, bytes: Arc<Vec<u8>> },
+}
+
+/// Whether the refusal is a question for the person: a protected file asks for its password, a wrong password asks again.
+#[must_use]
+pub const fn asks_for_a_password(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Encrypted | Refusal::WrongPassword)
+}
+
 /// The second job: the whole file is read and mapped, and the deck is written into the data tree. The token is looked at before and after
-/// the reader, which cannot be stopped inside, and between the files.
-fn read_whole(drive: &dyn Drive, bytes: &[u8], deck_id: &str, title: String, token: &Token) -> Result<OfficeImport, Failure> {
+/// the reader, which cannot be stopped inside, and between the files. `password` is what the person typed for a protected file; it is
+/// held by this job alone and gone when the job ends.
+fn read_whole(drive: &dyn Drive, bytes: Arc<Vec<u8>>, deck_id: &str, title: String, password: Option<String>, token: &Token) -> Result<Whole, Failure> {
     token.check()?;
     token.working("kit-job-word-unpacking");
-    let read = storage::read_pptx(bytes, title, deck_id).map_err(Failure::from)?;
+    let read = match storage::read_pptx_with(&bytes, title, deck_id, password.as_deref()) {
+        Ok(read) => read,
+        Err(refusal) if asks_for_a_password(&refusal) => return Ok(Whole::Asks { refusal, bytes }),
+        Err(refusal) => return Err(Failure::from(Text::from(azul_appkit::office::refusal_phrase(&refusal)))),
+    };
     token.check()?;
     token.working("kit-job-word-writing");
-    storage::store_imported(drive, deck_id, &read.imported, (!read.legacy).then_some(bytes), token)?;
+    storage::store_imported(drive, deck_id, &read.imported, (!read.legacy).then_some(bytes.as_slice()), token)?;
     let storage::PptxRead { imported, lost, legacy } = read;
-    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, legacy })
+    Ok(Whole::Opened(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, legacy }))
 }
 
 /// The part of the app the board's timer and the Cancel button tell.
@@ -316,7 +339,7 @@ extern "C" fn on_first_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             return Update::RefreshDom;
         }
     }
-    spawn_whole(st, &mut info, &handle, at, first.bytes);
+    spawn_whole(st, &mut info, &handle, at, first.bytes, None);
     Update::RefreshDom
 }
 
@@ -338,12 +361,12 @@ fn show_first(st: &mut AppState, app: &RefAny, info: &mut CallbackInfo, at: usiz
     true
 }
 
-/// Starts the job of the whole file.
-fn spawn_whole(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, bytes: Arc<Vec<u8>>) {
+/// Starts the job of the whole file, with the password the person typed when the file is protected.
+fn spawn_whole(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, bytes: Arc<Vec<u8>>, password: Option<String>) {
     let (deck_id, title, name) = (st.opening[at].deck_id.clone(), st.opening[at].title.clone(), st.opening[at].name.clone());
     let drive = Arc::clone(&st.drive);
     let spec = job_ui::Spec { verb: VERB, subject: &name, budget: Some(OPEN_BUDGET) };
-    let work = move |token: &Token| read_whole(&*drive, &bytes, &deck_id, title, token);
+    let work = move |token: &Token| read_whole(&*drive, bytes, &deck_id, title, password, token);
     let hard = job_ui::spawn(info, app, &st.board, spec, work, on_whole_done, Some(on_stopped));
     st.opening[at].hard = Some(hard);
 }
@@ -355,7 +378,7 @@ extern "C" fn on_whole_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
         return Update::DoNothing;
     };
     let st = &mut *guard;
-    let Some((job, outcome)) = job_ui::finished::<OfficeImport>(&mut msg, &st.board) else {
+    let Some((job, outcome)) = job_ui::finished::<Whole>(&mut msg, &st.board) else {
         return Update::DoNothing;
     };
     // an opening that was cancelled is gone: what its job made is thrown away
@@ -364,7 +387,13 @@ extern "C" fn on_whole_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
     };
     st.opening[at].hard = None;
     match outcome {
-        Outcome::Done(import) => finish(st, &mut info, &handle, at, import),
+        Outcome::Done(Whole::Opened(import)) => finish(st, &mut info, &handle, at, import),
+        Outcome::Done(Whole::Asks { refusal, bytes }) => {
+            // the opening ends here: the answer of the dialog starts a new one with the password
+            let name = st.opening[at].name.clone();
+            drop_opening(st, at);
+            ask_for_password(st, &refusal, name, bytes);
+        }
         Outcome::Stopped(stop) => {
             st.message = t(stop.key());
             drop_opening(st, at);
@@ -374,6 +403,43 @@ extern "C" fn on_whole_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             drop_opening(st, at);
         }
     }
+    Update::RefreshDom
+}
+
+/// Puts the question for the password of the file `name` on the screen. One question is open at a time: when another file asks while
+/// the dialog is open, the file is not opened and the status line says to answer the first question and open it again.
+pub fn ask_for_password(st: &mut AppState, refusal: &Refusal, name: String, bytes: Arc<Vec<u8>>) {
+    if st.password_ask.is_some() {
+        st.message = t_args("kit-office-password-busy", &[("name", Arg::from(name))]);
+        return;
+    }
+    st.password_ask = PasswordAsk::from_refusal(refusal, name, bytes);
+}
+
+/// OK in the dialog: the file is opened again with the password, from the bytes the question kept (the disk is not read twice). The
+/// first slides are not shown again: a protected file has none to show before it is open.
+pub fn reopen(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, answer: Answer) -> Update {
+    if !st.can_open_more() {
+        st.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
+        return Update::RefreshDom;
+    }
+    let Answer { name, bytes, password } = answer;
+    st.next_opening += 1;
+    let path = PathBuf::from(&name);
+    st.opening.push(Opening {
+        id: st.next_opening,
+        title: storage::title_of_path(&path),
+        deck_id: commands::new_deck_id(),
+        name,
+        path,
+        first: None,
+        hard: None,
+        shown: false,
+        total: 0,
+    });
+    let at = st.opening.len() - 1;
+    spawn_whole(st, info, app, at, bytes, Some(password));
+    st.message.clear();
     Update::RefreshDom
 }
 

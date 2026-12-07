@@ -190,9 +190,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_asking(st.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
-    let root = Dom::create_div()
+    let mut root = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(guarded);
+    // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
+    if let Some(ask) = &st.password_ask {
+        root.add_child(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
+    }
     // The scope as the window's body: no UA margin, the full window height.
     Dom::create_body()
         .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")

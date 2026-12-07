@@ -313,6 +313,7 @@ kit-office-password-title = Passwort
 kit-office-password-ask = { $name } ist mit einem Passwort geschützt. Gib das Passwort ein, um die Datei zu öffnen.
 kit-office-password-field = Passwort
 kit-office-password-too-long = Ein Passwort hat höchstens { $max } Zeichen. Der Rest wurde weggelassen.
+kit-office-password-busy = { $name } ist auch mit einem Passwort geschützt. Beantworte zuerst die Frage zur anderen Datei und öffne diese danach noch einmal.
 kit-office-cut = Die Datei hat mehr Absätze, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
 kit-office-lost-notes = { $count ->
     [one] 1 Fuß- oder Endnote

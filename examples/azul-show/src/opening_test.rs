@@ -181,3 +181,82 @@ fn closing_the_first_slides_cancels_the_opening_and_the_deck_goes() {
     assert_eq!(st.board.running(), 0, "both jobs are cancelled");
     assert_eq!(st.board.detached(), 2, "their threads run on until they end, and nobody waits for them");
 }
+
+/// The sample deck of `e2e_files/marlow_pitch.pptx`, protected with the password `open-sesame` (Office's own form, so the test reads what
+/// PowerPoint writes).
+const LOCKED: &[u8] = include_bytes!("../e2e_files/locked.pptx");
+const PASSWORD: &str = "open-sesame";
+
+fn temp_drive(tag: &str) -> azul_storage::LocalDrive {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("azshow-open-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a temp folder");
+    azul_storage::LocalDrive::new(dir)
+}
+
+#[test]
+fn a_protected_file_is_refused_as_a_question_and_the_right_password_opens_it() {
+    crate::l10n::in_english();
+    let asked = storage::read_pptx_with(LOCKED, "locked".into(), "d9", None).map(|_| ()).unwrap_err();
+    assert_eq!(asked, Refusal::Encrypted);
+    let wrong = storage::read_pptx_with(LOCKED, "locked".into(), "d9", Some("not-it")).map(|_| ()).unwrap_err();
+    assert_eq!(wrong, Refusal::WrongPassword);
+    let opened = storage::read_pptx_with(LOCKED, "locked".into(), "d9", Some(PASSWORD)).expect("the right password opens the file");
+    assert!(!opened.imported.deck.slides.is_empty());
+    assert_eq!(opened.imported.deck.title, "locked");
+    // without the password the plain entry still says a sentence, never a panic
+    let said = storage::read_pptx(LOCKED, "locked".into(), "d9").map(|_| ()).unwrap_err();
+    assert!(t_text(&said).contains("protected with a password"), "{}", t_text(&said));
+}
+
+#[test]
+fn only_a_protected_file_is_a_question() {
+    assert!(asks_for_a_password(&Refusal::Encrypted));
+    assert!(asks_for_a_password(&Refusal::WrongPassword));
+    for other in [Refusal::NotAZip, Refusal::Unreadable("x".into()), Refusal::Unsupported { what: "a thing".into() }] {
+        assert!(!asks_for_a_password(&other), "{other:?}");
+    }
+}
+
+#[test]
+fn the_job_of_a_protected_file_hands_the_question_back_and_not_a_failure() {
+    crate::l10n::in_english();
+    let drive = temp_drive("asks");
+    let bytes = Arc::new(LOCKED.to_vec());
+    match read_whole(&drive, bytes.clone(), "d9", "locked".into(), None, &Token::free()) {
+        Ok(Whole::Asks { refusal, bytes: back }) => {
+            assert_eq!(refusal, Refusal::Encrypted);
+            assert_eq!(back.len(), LOCKED.len(), "the file comes back, so the disk is not read twice");
+        }
+        _ => panic!("a protected file is a question"),
+    }
+    match read_whole(&drive, bytes.clone(), "d9", "locked".into(), Some("not-it".into()), &Token::free()) {
+        Ok(Whole::Asks { refusal, .. }) => assert_eq!(refusal, Refusal::WrongPassword),
+        _ => panic!("a wrong password asks again"),
+    }
+    match read_whole(&drive, bytes, "d9", "locked".into(), Some(PASSWORD.into()), &Token::free()) {
+        Ok(Whole::Opened(import)) => assert_eq!(import.loaded.0.title, "locked"),
+        _ => panic!("the right password opens the file"),
+    }
+    // a file that is damaged is a failure with its sentence, not a question
+    assert!(matches!(read_whole(&drive, Arc::new(b"plain text".to_vec()), "d9", "x".into(), None, &Token::free()), Err(Failure::Said(_))));
+}
+
+#[test]
+fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_first() {
+    crate::l10n::in_english();
+    let mut st = state();
+    ask_for_password(&mut st, &Refusal::Encrypted, "one.pptx".into(), Arc::new(vec![1]));
+    let ask = st.password_ask.as_ref().expect("the dialog is open");
+    assert_eq!((ask.name(), ask.is_wrong()), ("one.pptx", false));
+    ask_for_password(&mut st, &Refusal::Encrypted, "two.pptx".into(), Arc::new(vec![2]));
+    assert_eq!(st.password_ask.as_ref().map(PasswordAsk::name), Some("one.pptx"), "the first question stays");
+    assert_eq!(st.message, "two.pptx is protected with a password too. Answer the question about the other file first, then open this one again.");
+    st.password_ask = None;
+    ask_for_password(&mut st, &Refusal::WrongPassword, "one.pptx".into(), Arc::new(vec![1]));
+    assert!(st.password_ask.as_ref().is_some_and(PasswordAsk::is_wrong), "a wrong password asks again, with its note");
+    st.password_ask = None;
+    ask_for_password(&mut st, &Refusal::NotAZip, "one.pptx".into(), Arc::new(vec![1]));
+    assert!(st.password_ask.is_none(), "a refusal that is no question opens no dialog");
+}
+
