@@ -220,6 +220,13 @@ static O10_SYNC_ERROR_DARK: ColorU = ColorU {
 const BAR_HEIGHT: isize = 23;
 /// Status text size.
 const TEXT_PX: isize = 11;
+/// A phone's bar and its clickable segments, px: a finger's 48, where the wireframe's 29 px command line comes to at the
+/// phone's scale (`PHONE_SCALE`).
+const PHONE_BAR_PX: isize = 48;
+/// A phone's status text, px: the wireframe's 11 px at the phone's scale.
+const PHONE_TEXT_PX: isize = 18;
+/// A phone's view-switcher / zoom glyph, px: the wireframe's 15 px at the phone's scale.
+const PHONE_ICON_PX: isize = 24;
 /// View-switcher / zoom glyph size.
 const ICON_PX: isize = 15;
 /// Width of one view-switcher button.
@@ -1931,6 +1938,10 @@ impl StatusBar {
         if theme == UiTheme::Flora {
             self.style = crate::widgets::themes::flora::statusbar_style(self.style);
         }
+        // On a phone the bar and what is tapped on it are a finger tall, and the text keeps the wireframe's proportion.
+        if crate::widgets::tabs::phone_build() {
+            self.style = phone_style(self.style);
+        }
         let Self {
             segments,
             views,
@@ -1973,6 +1984,25 @@ impl StatusBar {
             .with_css_props(style.resolved_bar_style())
             .with_children(DomVec::from_vec(children))
     }
+}
+
+/// `style` as a phone shows it: the bar, its segments and the buttons of the view switcher and the zoom [`PHONE_BAR_PX`] tall, the text
+/// [`PHONE_TEXT_PX`], the glyphs [`PHONE_ICON_PX`]. What the caller or the theme set stays; these are laid after it.
+fn phone_style(mut style: StatusBarStyle) -> StatusBarStyle {
+    let tall = || vec![Cond::simple(P::const_height(LayoutHeight::const_px(PHONE_BAR_PX)))];
+    let text = || vec![Cond::simple(P::const_font_size(StyleFontSize::const_px(PHONE_TEXT_PX)))];
+    let glyph = || vec![Cond::simple(P::const_font_size(StyleFontSize::const_px(PHONE_ICON_PX)))];
+    let stack = |base: CssPropertyWithConditionsVec, extra: Vec<Cond>| {
+        OptionCssPropertyWithConditionsVec::Some(merged_style(&base, &CssPropertyWithConditionsVec::from_vec(extra)))
+    };
+    style.bar_style = stack(style.resolved_bar_style(), tall());
+    style.segment_style = stack(style.resolved_segment_style(), tall());
+    style.segment_label_style = stack(style.resolved_segment_label_style(), text());
+    style.segment_icon_style = stack(style.resolved_segment_icon_style(), glyph());
+    style.view_button_style = stack(style.resolved_view_button_style(), tall());
+    style.zoom_button_style = stack(style.resolved_zoom_button_style(), tall());
+    style.zoom_label_style = stack(style.resolved_zoom_label_style(), text());
+    style
 }
 
 impl Default for StatusBar {
@@ -2445,6 +2475,41 @@ mod tests {
         let dom = bar.dom();
         // 2 segments + filler + views + zoom
         assert_eq!(dom.children.as_ref().len(), 5);
+    }
+
+    /// The last unconditional `height` a node declares inline, in px.
+    fn height_px(dom: &Dom) -> Option<f32> {
+        dom.root
+            .style
+            .iter_inline_properties()
+            .filter_map(|(p, conditions)| match p {
+                CssProperty::Height(v) if conditions.as_ref().is_empty() => match v.get_property() {
+                    Some(LayoutHeight::Px(px)) => Some(px.number.get()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .last()
+    }
+
+    #[test]
+    fn on_a_phone_the_bar_and_its_segments_are_a_finger_tall_and_elsewhere_they_are_not() {
+        let desktop = StatusBar::new(segs(2)).dom();
+        assert_eq!(height_px(&desktop), Some(BAR_HEIGHT as f32), "a desktop's bar is its 23 px");
+        let phone = {
+            let _scope = azul_core::callbacks::WindowSizeScope::enter_for_window(
+                azul_core::geom::LogicalSize { width: 411.0, height: 914.0 },
+                false,
+                true,
+            );
+            StatusBar::new(segs(2)).dom()
+        };
+        assert_eq!(height_px(&phone), Some(PHONE_BAR_PX as f32), "a phone's bar is a finger tall");
+        for segment in phone.children.as_ref().iter().filter(|c| {
+            c.root.get_ids_and_classes().as_ref().iter().any(|id| id.as_class() == Some("__azul-native-statusbar-segment"))
+        }) {
+            assert_eq!(height_px(segment), Some(PHONE_BAR_PX as f32), "a segment is as tall as the bar");
+        }
     }
 
     #[test]
