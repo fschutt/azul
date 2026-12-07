@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Starts the servers of the real-server mail job (scripts/ci/mail_server_job.sh) on a CI runner and
-fills the fixture mailboxes: Dovecot (IMAP: plain on 1143, implicit TLS on 1993) and an aiosmtpd
+fills the fixture mailboxes: Dovecot (IMAP: plain on 1143, implicit TLS on 1993; POP3: plain on 1110 with STLS,
+implicit TLS on 1995) and an aiosmtpd
 submission server (STARTTLS on 2525, implicit TLS on 2465). Everything lives under --dir; nothing
 of the machine's own mail setup is touched.
 
@@ -33,10 +34,13 @@ from imap_server import encode_mutf7  # noqa: E402
 PASSWORD = 'fixture-password'
 IMAP_PLAIN = 1143
 IMAP_TLS = 1993
+POP3_PLAIN = 1110
+POP3_TLS = 1995
 SMTP_STARTTLS = 2525
 SMTP_TLS = 2465
 USERS = ['t%02d' % n for n in range(1, 25)]
-FULL = USERS[:12]
+# t21..t24 hold the fixture too: the POP3 tests read it (POP3 cannot file mail, so the mail is there before).
+FULL = USERS[:12] + USERS[20:24]
 HUGE = 't13'
 BULK = 't20'
 BULK_COUNT = 2000
@@ -84,7 +88,7 @@ def dovecot_conf(work, cert, key, dh):
 state_dir = {work}/state
 log_path = {work}/dovecot.log
 info_log_path = {work}/dovecot.log
-protocols = imap
+protocols = imap pop3
 listen = 127.0.0.1
 mail_uid = {uid}
 mail_gid = {gid}
@@ -110,6 +114,15 @@ service imap-login {{
   }}
   inet_listener imaps {{
     port = {IMAP_TLS}
+    ssl = yes
+  }}
+}}
+service pop3-login {{
+  inet_listener pop3 {{
+    port = {POP3_PLAIN}
+  }}
+  inet_listener pop3s {{
+    port = {POP3_TLS}
     ssl = yes
   }}
 }}
@@ -188,6 +201,8 @@ def main():
         raise SystemExit('dovecot did not start (exit %d)' % code)
     wait_port(IMAP_PLAIN)
     wait_port(IMAP_TLS)
+    wait_port(POP3_PLAIN)
+    wait_port(POP3_TLS)
     wait_login('t01')
 
     small = mail_fixture.messages()
@@ -212,6 +227,8 @@ def main():
         f.write(f'''export AZMAIL_REAL_HOST=127.0.0.1
 export AZMAIL_REAL_IMAP_PLAIN_PORT={IMAP_PLAIN}
 export AZMAIL_REAL_IMAP_TLS_PORT={IMAP_TLS}
+export AZMAIL_REAL_POP3_PLAIN_PORT={POP3_PLAIN}
+export AZMAIL_REAL_POP3_TLS_PORT={POP3_TLS}
 export AZMAIL_REAL_SMTP_STARTTLS_PORT={SMTP_STARTTLS}
 export AZMAIL_REAL_SMTP_TLS_PORT={SMTP_TLS}
 export AZMAIL_REAL_CA={cert}

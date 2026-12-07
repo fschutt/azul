@@ -341,7 +341,9 @@ pub fn provider_for(email: &str) -> Option<&'static Provider> {
 /// Whether the account's provider files a copy of a sent mail in the Sent folder by itself (Gmail,
 /// Outlook): AzMail then files none on the server. Every other server gets the copy from AzMail.
 pub fn saves_sent_copy(account: &Account) -> bool {
+    // A JMAP account that sends by JMAP has its copy filed by the server (the submission moves the email to Sent).
     provider_for(&account.email).is_some_and(|provider| provider.saves_sent)
+        || (matches!(account.protocol, Protocol::Jmap { .. }) && account.smtp.host.trim().is_empty())
 }
 
 /// The IMAP and SMTP servers to prefill for an address: the provider's, else `imap.<domain>`
@@ -1341,6 +1343,14 @@ mod tests {
         assert!(!saves_sent_copy(&account("ada@fastmail.com")));
         assert!(!saves_sent_copy(&account("ada@icloud.com")));
         assert!(!saves_sent_copy(&account("ada@example.org")));
+        // A JMAP account without an SMTP server: the server files the copy; with one, we do.
+        let jmap = |smtp: &str| Account {
+            protocol: Protocol::Jmap { session_url: String::new() },
+            smtp: Server { host: smtp.to_string(), port: if smtp.is_empty() { 0 } else { 587 } },
+            ..account("ada@example.org")
+        };
+        assert!(saves_sent_copy(&jmap("")));
+        assert!(!saves_sent_copy(&jmap("smtp.example.org")));
     }
 
     /// What discovery found stands for the empty fields, for the address it was found for only.

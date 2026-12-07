@@ -22,9 +22,10 @@ work="$(mktemp -d)"
 stop_servers() {
   sudo dovecot stop -c "$work/dovecot.conf" >/dev/null 2>&1
   [ -f "$work/smtp.pid" ] && kill "$(cat "$work/smtp.pid")" 2>/dev/null
+  [ -f "$work/stalwart/stalwart.pid" ] && kill "$(cat "$work/stalwart/stalwart.pid")" 2>/dev/null
 }
 trap stop_servers EXIT
-core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1 lint_core=1 check_shared=1
+core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1 lint_core=1 check_shared=1 pop3=1 stalwart_setup=1 stalwart=1
 
 echo "##### srcgate (the source rules of the repository)"
 cargo test -p azul-srcgate --no-fail-fast > "$work/srcgate.log" 2>&1
@@ -39,7 +40,7 @@ check_shared=${PIPESTATUS[0]}
 
 echo "##### servers"
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dovecot-core dovecot-imapd >/dev/null
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dovecot-core dovecot-imapd dovecot-pop3d >/dev/null
 sudo systemctl stop dovecot 2>/dev/null
 python3 -m pip install --quiet --user aiosmtpd
 python3 scripts/ci/mail_server_setup.py --dir "$work"
@@ -51,6 +52,15 @@ if [ "$setup" -ne 0 ]; then
 fi
 # shellcheck disable=SC1091
 . "$work/env.sh"
+echo "##### Stalwart (IMAP, POP3, SMTP submission, JMAP in one server)"
+python3 scripts/ci/stalwart_setup.py --dir "$work/stalwart" --cert "$work/cert.pem" --key "$work/key.pem" 2>&1 | tail -80
+stalwart_setup=${PIPESTATUS[0]}
+if [ "$stalwart_setup" -eq 0 ]; then
+  # shellcheck disable=SC1091
+  . "$work/stalwart/stalwart-env.sh"
+else
+  echo "=== Stalwart did not start; its tests are skipped"; tail -60 "$work/stalwart/stalwart.log" 2>/dev/null
+fi
 if [ "${1:-}" = "--servers-only" ]; then
   # A quick look that the servers and the fixture are there (a minute), without the compile.
   python3 - "$work" <<'PY'
@@ -76,9 +86,11 @@ smtp=${PIPESTATUS[0]}
 export MAIL_WORK="$work"
 echo "##### AzMail over the stub: unit tests of the sync, the actions, the clock; then IMAP against Dovecot"
 bash scripts/ci/api_stub_check.sh AzMail --no-clippy AzMail \
-  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server --skip azlin_sync > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; grep -E "^test result|FAILED|panicked|^error" "$MAIL_WORK/unit.log" | head -40; timeout 900 cargo test -p AzMail --features real-server --lib real_server_test -- --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"' 2>&1 | tail -220
+  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server pop3_source local_actions jmap_source sources:: migrate categorize --skip azlin_sync > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; echo "=== azmail unit tests: exit $(cat $MAIL_WORK/unit.exit)"; grep -aE "test result|FAILED|panicked|error" "$MAIL_WORK/unit.log" | cut -c1-240 | head -40; tail -12 "$MAIL_WORK/unit.log" | cut -c1-240; timeout 900 cargo test -p AzMail --features real-server --lib real_server_test -- --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"; timeout 600 cargo test -p AzMail --features real-server --lib real_pop3_test -- --test-threads 2 --nocapture > "$MAIL_WORK/pop3.log" 2>&1; echo $? > "$MAIL_WORK/pop3.exit"; tail -60 "$MAIL_WORK/pop3.log"; if [ -n "${AZMAIL_STALWART_HOST:-}" ]; then timeout 1500 cargo test -p AzMail --features real-server --lib real_stalwart_test -- --test-threads 3 --nocapture > "$MAIL_WORK/stalwart.log" 2>&1; echo $? > "$MAIL_WORK/stalwart.exit"; tail -150 "$MAIL_WORK/stalwart.log"; fi' 2>&1 | tail -330
 unit=$(cat "$work/unit.exit" 2>/dev/null || echo 1)
 imap=$(cat "$work/imap.exit" 2>/dev/null || echo 1)
+pop3=$(cat "$work/pop3.exit" 2>/dev/null || echo 1)
+stalwart=$(cat "$work/stalwart.exit" 2>/dev/null || echo 1)
 
 echo "##### check and clippy of AzMail over the stub (-D warnings)"
 bash scripts/ci/api_stub_check.sh azul-appkit AzMail AzDrive --no-clippy azul-appkit --no-clippy AzDrive 2>&1 | grep -E "^STUB " | head -40
@@ -87,5 +99,7 @@ lint_app=${PIPESTATUS[0]}
 echo "##### server logs (the end)"
 sudo tail -30 "$work/dovecot.log" 2>/dev/null
 tail -10 "$work/smtp.log" 2>/dev/null
-echo "=== steps: srcgate $srcgate, lint-core $lint_core, check-shared $check_shared, servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, lint-azmail $lint_app"
-[ "$srcgate" -eq 0 ] && [ "$lint_core" -eq 0 ] && [ "$check_shared" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$lint_app" -eq 0 ]
+echo "##### Stalwart's log (the end)"
+tail -40 "$work/stalwart/stalwart.log" 2>/dev/null
+echo "=== steps: srcgate $srcgate, lint-core $lint_core, check-shared $check_shared, servers $setup, stalwart-setup $stalwart_setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, pop3 $pop3, stalwart $stalwart, lint-azmail $lint_app"
+[ "$srcgate" -eq 0 ] && [ "$lint_core" -eq 0 ] && [ "$check_shared" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$stalwart_setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$pop3" -eq 0 ] && [ "$stalwart" -eq 0 ] && [ "$lint_app" -eq 0 ]
