@@ -1,24 +1,36 @@
-<widget class="AppFrame" stage="520x240">
+<widget class="AppFrame" stage="640x340">
   <field name="header">
-    <div style="padding:8px 16px">
-      <h3>Quarterly report</h3>
-    </div>
+    <widgets:toolbar accessibility_name="Document">
+      <widgets:toolbar-item id="bold" label="Bold" icon="format_bold"/>
+      <widgets:toolbar-item id="italic" label="Italic" icon="format_italic"/>
+      <widgets:toolbar-item id="link" label="Link" icon="link"/>
+    </widgets:toolbar>
   </field>
   <field name="body">
     <div style="padding:16px">
       <h3>Overview</h3>
       <p>Sales grew in every region this quarter.</p>
+      <widgets:progress-bar percent_done="72" accessibility_name="Goal"/>
     </div>
   </field>
   <field name="dom_id"/>
   <field name="form"/>
   <field name="rail_top"/>
   <field name="footer">
-    <div style="padding:6px 16px">
-      <span>Page 1 of 12</span>
-    </div>
+    <widgets:status-bar>
+      <widgets:status-bar-segment label="Page 1 of 12"/>
+      <widgets:status-bar-segment label="412 words"/>
+    </widgets:status-bar>
   </field>
   <field name="sheet"/>
+  <field name="sidebar">
+    <widgets:sidebar label="Folders" state="Expanded" form="Desktop">
+      <widgets:sidebar-section title="Favorites">
+        <widgets:sidebar-row label="Inbox" icon="inbox" selected="true"/>
+        <widgets:sidebar-row label="Sent" icon="send"/>
+        <widgets:sidebar-row label="Drafts" icon="drafts"/>
+      </widgets:sidebar-section>
+    </widgets:sidebar>
+  </field>
   <omit name="preview" reason="The preview pane is a widget of its own, shown on its own card."/>
-  <omit name="sidebar" reason="The sidebar is a widget of its own, shown on its own card."/>
 </widget>

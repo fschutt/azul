@@ -1,8 +1,8 @@
-<widget class="Frame">
+<widget class="Frame" stage="320x0">
   <field name="content">
-    <p>Name: report.pdf</p>
-    <p>Size: 48 KB</p>
-    <p>Modified: Dec 8, 2026</p>
+    <widgets:text-input text="report.pdf" accessibility_name="Name"/>
+    <widgets:drop-down choices="PDF|Word|Text" selected="0" accessibility_name="Type"/>
+    <widgets:switch checked="true" accessibility_name="Shared"/>
   </field>
   <field name="title" value="Details"/>
   <field name="flex_grow"/>

@@ -1,16 +1,17 @@
-<widget class="SplitPane" stage="420x150">
+<widget class="SplitPane" stage="520x220">
   <field name="first">
-    <div style="padding:8px">
-      <h3>Folders</h3>
-      <p>Inbox</p>
-      <p>Sent</p>
-      <p>Drafts</p>
-    </div>
+    <widgets:tree-view>
+      <widgets:tree-view-node label="my-app" icon="folder" expanded="true">
+        <widgets:tree-view-node label="src" icon="folder" expanded="true">
+          <widgets:tree-view-node label="main.rs" icon="description" selected="true"/>
+        </widgets:tree-view-node>
+      </widgets:tree-view-node>
+    </widgets:tree-view>
   </field>
   <field name="second">
     <div style="padding:8px">
-      <h3>Weekly update</h3>
-      <p>The release is on track for Friday.</p>
+      <h3>main.rs</h3>
+      <p>The entry point of the app.</p>
       <p>Two items are open.</p>
     </div>
   </field>
