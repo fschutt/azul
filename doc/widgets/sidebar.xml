@@ -14,9 +14,9 @@
     <p>maria@example.com</p>
   </field>
   <field name="quick_access">
-    <widgets:sidebar-quick-action label="Search" icon="search"/>
-    <widgets:sidebar-quick-action label="Mark all read" icon="done_all"/>
-    <widgets:sidebar-quick-action label="New message" icon="edit"/>
+    <widgets:sidebar-quick-action label="Search" icon="search" place="Zone" group="Mailbox"/>
+    <widgets:sidebar-quick-action label="Mark all read" icon="done_all" place="Zone" group="Mailbox"/>
+    <widgets:sidebar-quick-action label="New message" icon="edit" place="Both" group="Compose"/>
   </field>
   <field name="quick_action"/>
   <field name="section">
