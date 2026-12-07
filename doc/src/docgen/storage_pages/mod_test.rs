@@ -69,7 +69,7 @@ fn the_sdk_page_has_a_block_a_label_and_a_copy_button_for_every_use_case() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let product = map.product(SDK_PRODUCT).unwrap();
-    let html = sdk_page(product, &snippets, &installation()).unwrap();
+    let html = sdk_page(product, &snippets, &installation(), &[]).unwrap();
     for case in &snippets.cases {
         assert!(html.contains(&format!("data-target=\"sp-code-{}\"", case.id)), "{}", case.id);
         assert!(html.contains(&format!("id=\"sp-code-{}\"", case.id)), "{}", case.id);
@@ -121,9 +121,46 @@ fn a_content_file_with_a_mistake_is_refused() {
     let status = "[[feature]]\nname = \"A\"\ntext = \"One.\"\nstatus = \"beta\"\n";
     assert!(server::Content::parse(status).unwrap_err().contains("use `planned`"));
     let two = "[[feature]]\nname = \"A\"\ntext = \"One. Two.\"\n";
-    assert!(server::Content::parse(two).unwrap_err().contains("one sentence"));
+    assert!(server::Content::parse(two).is_ok(), "two short sentences are fine");
+    let three = "[[feature]]\nname = \"A\"\ntext = \"One. Two. Three.\"\n";
+    assert!(server::Content::parse(three).unwrap_err().contains("two sentences"));
+    let long = format!("[[feature]]\nname = \"A\"\ntext = \"{}\"\n", vec!["word"; 41].join(" "));
+    assert!(server::Content::parse(&long).unwrap_err().contains("40 words"));
     let alt = "[[feature]]\nname = \"A\"\ntext = \"One.\"\nimage = { file = \"a.webp\", alt = \"\", width = 1, height = 1 }\n";
     assert!(server::Content::parse(alt).unwrap_err().contains("alt text"));
+}
+
+#[test]
+fn a_block_may_carry_a_list_and_a_flag() {
+    let ok = "[[feature]]\nname = \"A\"\ntext = \"One.\"\nflag = \"Preliminary\"\nitems = [\"First line\", \"Second line\"]\n";
+    let content = server::Content::parse(ok).unwrap();
+    let feature = &content.features()[0];
+    assert_eq!(feature.items, ["First line", "Second line"]);
+    assert_eq!(feature.flag.as_deref(), Some("Preliminary"));
+    let nine = format!(
+        "[[feature]]\nname = \"A\"\ntext = \"One.\"\nitems = [{}]\n",
+        vec!["\"x\""; 9].join(", ")
+    );
+    assert!(server::Content::parse(&nine).unwrap_err().contains("at most 8 items"));
+    let long = format!(
+        "[[feature]]\nname = \"A\"\ntext = \"One.\"\nitems = [\"{}\"]\n",
+        vec!["word"; 15].join(" ")
+    );
+    assert!(server::Content::parse(&long).unwrap_err().contains("at most 14 words"));
+    let flag = "[[feature]]\nname = \"A\"\ntext = \"One.\"\nflag = \"Not yet final\"\n";
+    assert!(server::Content::parse(flag).unwrap_err().contains("one or two words"));
+}
+
+#[test]
+fn the_prices_are_listed_under_the_flag_preliminary() {
+    let content = server::Content::parse(server::CONTENT).unwrap();
+    let prices = content.features.iter().find(|f| f.name == "Prices").unwrap();
+    assert_eq!(prices.flag.as_deref(), Some("Preliminary"));
+    assert_eq!(prices.items.len(), 8, "one line for each size");
+    let map = SiteMap::embedded();
+    let html = server_page(map.product(SERVER_PRODUCT).unwrap(), &content);
+    assert!(html.contains("<h2>Prices <span class=\"pf-flag\">Preliminary</span></h2>"), "{html}");
+    assert_eq!(html.matches("pf-flag").count(), 1, "no other block is flagged");
 }
 
 #[test]
@@ -151,4 +188,34 @@ fn the_tabs_of_the_picker_are_the_languages_of_the_printers() {
     // a tab without a printer fails the build
     installation.tab_order.push("ada".into());
     assert!(check_languages(&installation).is_ok(), "`ada` is not shipped, so it has no tab");
+}
+
+#[test]
+fn the_sdk_page_shows_its_blocks_above_the_use_cases() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let product = map.product(SDK_PRODUCT).unwrap();
+    let about = vec![Feature {
+        name: "What the Sync SDK is".to_string(),
+        text: "It adds backup and sync to your own app.".to_string(),
+        status: Some("planned".to_string()),
+        image: None,
+        code: None,
+        ..Feature::default()
+    }];
+    let html = sdk_page(product, &snippets, &installation(), &about).unwrap();
+    let first = html.find("What the Sync SDK is").unwrap();
+    let cases = html.find("aria-label=\"Use cases\"").unwrap();
+    assert!(first < cases, "the blocks of the page come before the use cases");
+    assert_eq!(html.matches("Status: planned").count(), snippets.cases.len() + 1);
+}
+
+#[test]
+fn the_sdk_blocks_of_the_product_page_data_reach_the_page() {
+    let installation = installation();
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation).unwrap();
+    let sdk = map.product(SDK_PRODUCT).unwrap().pages().next().unwrap().path();
+    let html = &pages.iter().find(|(p, _)| p == sdk.trim_matches('/')).unwrap().1;
+    assert!(html.contains("What the Sync SDK is"), "the data file has the block");
 }

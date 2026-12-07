@@ -81,16 +81,27 @@ pub fn sdk_features(snippets: &Snippets) -> Vec<Feature> {
         .collect()
 }
 
-/// The page of the Sync SDK.
+/// The page of the Sync SDK: the blocks that say what it is (`features`, from
+/// `doc/product_pages.toml`), then the use cases with their examples.
 pub fn sdk_page(
     product: &Product,
     snippets: &Snippets,
     installation: &Installation,
+    features: &[Feature],
 ) -> Result<String, String> {
     check_languages(installation)?;
     let langbar = super::render_language_picker_widget(installation, " sp-lang-bar", "");
+    let about = if features.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section class=\"pf-section\" aria-label=\"About\">\n<div class=\"container\">\n\
+             <ul class=\"pf-list\">\n{}</ul>\n</div>\n</section>\n",
+            product_page::feature_blocks_html(features)
+        )
+    };
     let main = format!(
-        "{hero}<section class=\"pf-section\" aria-label=\"Use cases\">\n<div class=\"container\">\n\
+        "{hero}{about}<section class=\"pf-section\" aria-label=\"Use cases\">\n<div class=\"container\">\n\
          {head}<ul class=\"pf-list\">\n{blocks}</ul>\n{tail}</div>\n</section>\n{picker}\
          <script src=\"/storage-pages.js\" defer></script>\n",
         hero = product_page::hero_html(&product.name, ""),
@@ -136,6 +147,11 @@ pub fn extend(
 ) -> Result<Vec<(String, String)>, String> {
     let snippets = sync_sdk::embedded()?;
     let content = server::Content::parse(server::CONTENT)?;
+    let about: Vec<Feature> = product_page::embedded()
+        .into_iter()
+        .find(|page| page.product == SDK_PRODUCT)
+        .map(|page| page.features)
+        .unwrap_or_default();
     let mut mine: Vec<(String, String)> = Vec::new();
     for (id, page) in [
         (SDK_PRODUCT, None),
@@ -149,7 +165,7 @@ pub fn extend(
             .next()
             .ok_or_else(|| format!("the product `{id}` has no page"))?;
         let html = match page {
-            None => sdk_page(product, &snippets, installation)?,
+            None => sdk_page(product, &snippets, installation, &about)?,
             Some(content) => server_page(product, content),
         };
         mine.push((home.path().trim_matches('/').to_string(), html));

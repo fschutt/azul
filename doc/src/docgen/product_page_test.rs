@@ -43,11 +43,16 @@ fn a_feature_is_a_name_one_sentence_and_a_label_of_its_own() {
         .into_iter()
         .find(|d| d.product == "ci")
         .unwrap();
-    assert_eq!(data.features.len(), 7);
+    assert!(data.features.len() >= 7, "the page has its blocks");
     for f in &data.features {
+        let flag = f
+            .flag
+            .as_ref()
+            .map(|x| format!(" <span class=\"pf-flag\">{}</span>", esc(x)))
+            .unwrap_or_default();
         assert!(
             html.contains(&format!(
-                "<h2>{}</h2>\n<p>{}</p>",
+                "<h2>{}{flag}</h2>\n<p>{}</p>",
                 esc(&f.name),
                 esc(&f.text)
             )),
@@ -58,7 +63,7 @@ fn a_feature_is_a_name_one_sentence_and_a_label_of_its_own() {
     assert_eq!(
         html.matches("<span class=\"pf-status\">Status: planned</span>")
             .count(),
-        7
+        data.features.len()
     );
 }
 
@@ -74,6 +79,12 @@ fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
 #[test]
 fn a_page_has_a_title_and_the_features_and_nothing_else() {
     let html = page("ci");
+    let blocks = embedded()
+        .into_iter()
+        .find(|d| d.product == "ci")
+        .unwrap()
+        .features
+        .len();
     assert_eq!(html.matches("<h1 ").count(), 1);
     assert!(html.contains("<h1 id=\"hero-heading\">WASM CI</h1>"));
     for extra in [
@@ -89,15 +100,15 @@ fn a_page_has_a_title_and_the_features_and_nothing_else() {
     }
     assert_eq!(
         html.matches("<h2>").count(),
-        7,
+        blocks,
         "each feature is a heading, nothing else is"
     );
 }
 
 #[test]
 fn a_page_without_features_shows_the_title_only() {
-    let html = page("sdk");
-    assert!(html.contains("<h1 id=\"hero-heading\">Sync SDK</h1>"));
+    let html = page("storage");
+    assert!(html.contains("<h1 id=\"hero-heading\">Storage Server</h1>"));
     assert!(!html.contains("pf-section"));
 }
 
