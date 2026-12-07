@@ -2007,11 +2007,13 @@ name = "azul-office-core"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "md-5 0.10.6",
  "office-crypto",
  "office_oxide",
  "pptx-model",
  "pptx-parser",
  "roxmltree 0.20.0",
+ "sha1 0.10.7",
  "zip 9.1.3",
 ]
 
