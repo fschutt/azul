@@ -5136,7 +5136,8 @@ impl CallbackInfo {
         None
     }
 
-    /// Check if a DOM has any selection (via `multi_cursor`)
+    /// Check if a DOM has any selection: a range of the editing session or a selection across
+    /// blocks (a caret is not a selection).
     ///
     /// # Arguments
     ///
@@ -5147,15 +5148,7 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_selection(&self, _dom_id: &DomId) -> bool {
-        self.get_layout_window()
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .is_some_and(|mc| {
-                mc.selections
-                    .iter()
-                    .any(|s| matches!(&s.selection, Selection::Range(_)))
-            })
+        self.get_layout_window().text_edit_manager.has_selected_text()
     }
 
     /// Get the primary cursor for a DOM (first in selection list)
@@ -6396,7 +6389,7 @@ impl CallbackInfo {
         &self.get_layout_window().text_input_manager
     }
 
-    /// Check if `multi_cursor` has any selection ranges.
+    /// Check if any text is selected: a range of the editing session or a selection across blocks.
     ///
     /// Replaces the removed `get_selection_manager()`.
     ///
@@ -6405,15 +6398,7 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_any_selection(&self) -> bool {
-        self.get_layout_window()
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .is_some_and(|mc| {
-                mc.selections
-                    .iter()
-                    .any(|s| matches!(&s.selection, Selection::Range(_)))
-            })
+        self.get_layout_window().text_edit_manager.has_selected_text()
     }
 
     /// Check if a specific node is currently focused

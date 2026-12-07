@@ -330,3 +330,58 @@ fn an_app_that_consumes_the_key_keeps_the_text_unselected_and_one_that_watches_i
         "the handler only watched the key: the engine selects the text"
     );
 }
+
+/// A document of two selectable paragraphs: the shortcut selects across both of them. A caret in
+/// one of them is not a selection, the text of both is: `has_selection` and `has_any_selection`
+/// answer for the selection across blocks, not only for the ranges of the editing session.
+#[test]
+fn the_select_all_shortcut_over_two_paragraphs_is_a_selection_the_queries_report() {
+    let mut steps = vec![
+        serde_json::json!({
+            "op": "mount",
+            "collapse_whitespace": true,
+            "html": [
+                "<div id=\"root\">",
+                "<p id=\"first\">First paragraph of text</p>",
+                "<p id=\"second\">Second paragraph of text</p>",
+                "</div>"
+            ],
+            "css": [
+                "html, body { margin: 0; padding: 0; }",
+                "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+            ],
+        }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "click", "selector": "#second" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "has_selection" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "equals": false }),
+        serde_json::json!({ "op": "has_any_selection" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "equals": false }),
+    ];
+    steps.extend(select_all_shortcut());
+    steps.extend([
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "has_selection" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "equals": true }),
+        serde_json::json!({ "op": "has_any_selection" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "equals": true }),
+        serde_json::json!({ "op": "get_node_selection_ranges", "target": "#first" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "len": 1 }),
+        serde_json::json!({ "op": "get_node_selection_ranges", "target": "#second" }),
+        serde_json::json!({ "op": "assert_response", "path": "result", "len": 1 }),
+    ]);
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "select_all_over_two_paragraphs_is_a_selection",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 400, "window_height": 300, "dpi": 96 },
+        "steps": steps,
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test(&test);
+    assert!(
+        result.status == "pass" && result.steps_failed == 0,
+        "the selection across two paragraphs is not reported:\n{}",
+        failures(&result)
+    );
+}
