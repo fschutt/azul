@@ -772,7 +772,8 @@ extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo)
 
 /// The keys of a list reach the popup on a desktop: the shell hands a popup that leaves the focus on its field the keys that move in a
 /// list (Up, Down, Home, End, Page Up, Page Down, Enter) and the field never hears them. This runs in the popup's window and moves the
-/// highlight. A key that asks for more than that (Enter runs a command) is left for the main window and the popup closes.
+/// highlight. A key that asks for more than that (Enter runs a command) is left for the main window and the popup is dismissed: the
+/// main window hears `Dismissed` and carries it out.
 extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(code) = info.get_current_keyboard_state().current_virtual_keycode.into_option() else {
         return Update::DoNothing;
@@ -799,8 +800,9 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
             PopupKey::Ignore => Update::DoNothing,
             PopupKey::Redraw => Update::RefreshDom,
             PopupKey::Dismiss => {
+                // the engine closes the window as the user's own close and the main window hears `Dismissed` (`on_dismissed`)
                 info.set_transient_window_open(popup, false);
-                Update::RefreshDom
+                Update::DoNothing
             }
         }
     })
