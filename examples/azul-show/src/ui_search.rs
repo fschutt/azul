@@ -1,45 +1,37 @@
-//! The band's search line: a line of text finds the next slide (or note) that holds it, a line that starts with `/` runs a command
-//! (`/new slide`, `/theme`). The kit's `command_line_rules` reads the line and finds the command; this file is what AzShow registers and
-//! what each command runs.
+//! The band's bar: a line of text finds the next slide (or note) that holds it, a line that starts with `/` runs a command
+//! (`/new slide`, `/theme`). The kit's `command_bar` is the field and the popup; this file is what AzShow registers and what each command
+//! runs.
 
-use azul::{
-    callbacks::{CallbackInfo, RefAny, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, Update},
-    dom::{Dom, VirtualKeyCode},
-    widgets::{OnTextInputReturn, TextInputState, TextInputValid},
-};
-use azul_appkit::{
-    command_line_rules::{parse, resolve, CommandSpec, Line},
-    edit_line::{clear_field, search_line},
-    l10n::{t_args, Arg},
-};
+use azul::callbacks::{CallbackInfo, RefAny};
+use azul_appkit::command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus};
 
 use crate::{
-    app::{AppState, Command, View, NEW_SLIDE_LAYOUT},
-    find_ui, ids,
+    app::{AppState, Command, View, NEW_SLIDE_LAYOUT, START_TAB},
+    find_ui,
 };
 
-/// The registered commands, in the order a prefix offers them. A command's tag is its position in [`command_of`].
-pub(crate) static COMMANDS: [CommandSpec; 20] = [
-    CommandSpec { name: "new slide", tag: 0 },
-    CommandSpec { name: "layout", tag: 1 },
-    CommandSpec { name: "theme", tag: 2 },
-    CommandSpec { name: "present", tag: 3 },
-    CommandSpec { name: "present here", tag: 4 },
-    CommandSpec { name: "undo", tag: 5 },
-    CommandSpec { name: "redo", tag: 6 },
-    CommandSpec { name: "notes", tag: 7 },
-    CommandSpec { name: "thumbnails", tag: 8 },
-    CommandSpec { name: "normal", tag: 9 },
-    CommandSpec { name: "sorter", tag: 10 },
-    CommandSpec { name: "outline", tag: 11 },
-    CommandSpec { name: "save", tag: 12 },
-    CommandSpec { name: "bold", tag: 13 },
-    CommandSpec { name: "italic", tag: 14 },
-    CommandSpec { name: "underline", tag: 15 },
-    CommandSpec { name: "bullets", tag: 16 },
-    CommandSpec { name: "duplicate slide", tag: 17 },
-    CommandSpec { name: "find", tag: 18 },
-    CommandSpec { name: "export pdf", tag: 19 },
+/// The registered commands, in the order a prefix offers them. A command's action is its position in [`command_of`].
+pub(crate) static COMMANDS: [BarCommand; 20] = [
+    BarCommand::new("new slide", 0),
+    BarCommand::new("layout", 1),
+    BarCommand::new("theme", 2),
+    BarCommand::new("present", 3),
+    BarCommand::new("present here", 4),
+    BarCommand::new("undo", 5),
+    BarCommand::new("redo", 6),
+    BarCommand::new("notes", 7),
+    BarCommand::new("thumbnails", 8),
+    BarCommand::new("normal", 9),
+    BarCommand::new("sorter", 10),
+    BarCommand::new("outline", 11),
+    BarCommand::new("save", 12),
+    BarCommand::new("bold", 13),
+    BarCommand::new("italic", 14),
+    BarCommand::new("underline", 15),
+    BarCommand::new("bullets", 16),
+    BarCommand::new("duplicate slide", 17),
+    BarCommand::new("find", 18),
+    BarCommand::new("export pdf", 19),
 ];
 
 /// What the command with this tag runs.
@@ -70,72 +62,66 @@ pub(crate) fn command_of(tag: usize) -> Option<Command> {
     })
 }
 
-/// The search line of the band.
-#[must_use]
-pub(crate) fn search(app: &RefAny, st: &AppState) -> Dom {
-    search_line(
-        ids::SEARCH.as_str(),
-        &st.search.text,
-        "azshow-search-placeholder",
-        "azshow-search-name",
-        (app.clone(), on_search_text as TextInputOnTextInputCallbackType),
-        (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
-    )
-}
-
-const fn done(update: Update) -> OnTextInputReturn {
-    OnTextInputReturn { update, valid: TextInputValid::Yes }
-}
-
-/// What is typed is kept; the window is not rebuilt for it (the line shows its own text).
-extern "C" fn on_search_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    if let Some(mut st) = data.downcast_mut::<AppState>() {
-        st.search.text = state.get_text().as_str().to_string();
-        st.search.last = None;
-    }
-    done(Update::DoNothing)
-}
-
-/// Enter runs a command or goes to the next slide that holds what was typed.
-extern "C" fn on_search_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
-    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    if key != Some(VirtualKeyCode::Return) {
-        return done(Update::DoNothing);
-    }
-    let typed = match data.downcast_ref::<AppState>() {
-        Some(st) => st.search.text.clone(),
-        None => return done(Update::DoNothing),
-    };
-    let update = match parse(&typed) {
-        Line::Empty => Update::DoNothing,
-        Line::Command { name, .. } => match resolve(name, &COMMANDS).and_then(|(spec, _)| command_of(spec.tag)) {
-            Some(command) => {
-                if let Some(mut st) = data.downcast_mut::<AppState>() {
-                    // the command is done: the line is empty again
-                    st.search.text.clear();
-                    st.search.last = None;
-                }
-                clear_field(&mut info, ids::SEARCH.as_str());
-                crate::commands::run(&mut data, command, &mut info)
-            }
-            None => {
-                if let Some(mut st) = data.downcast_mut::<AppState>() {
-                    st.message = t_args("azshow-unknown-command", &[("name", Arg::from(name))]);
-                }
-                Update::RefreshDom
-            }
-        },
-        Line::Search(_) => {
-            let Some(mut st) = data.downcast_mut::<AppState>() else {
-                return done(Update::DoNothing);
-            };
-            if let Some(said) = find_ui::go_from_line(&mut st) {
-                st.message = said;
-            }
-            Update::RefreshDom
+/// Goes to the next (or the previous) slide that holds the text of the bar. Nothing found says why under the bar.
+fn find(s: &mut AppState, backwards: bool) -> SearchStatus {
+    match find_ui::go_from_line(s, backwards) {
+        None => SearchStatus { total: 1, current: 1 },
+        Some(said) => {
+            s.bar.say(said);
+            SearchStatus::default()
         }
-    };
-    done(update)
+    }
+}
+
+impl BarHost for AppState {
+    fn bar(&self) -> &BarState {
+        &self.bar
+    }
+
+    fn bar_mut(&mut self) -> &mut BarState {
+        &mut self.bar
+    }
+
+    fn commands(&self) -> &'static [BarCommand] {
+        &COMMANDS
+    }
+
+    fn scope(&self) -> &'static str {
+        "azshow-search-name"
+    }
+
+    fn phone(&self) -> bool {
+        self.phone
+    }
+
+    fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        self.search.text = needle.to_string();
+        self.search.last = None;
+        if needle.trim().is_empty() {
+            return SearchStatus::default();
+        }
+        find(self, false)
+    }
+
+    fn step(&mut self, _info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
+        find(self, !forward)
+    }
+
+    fn run(&mut self, info: &mut CallbackInfo, app: &RefAny, command: &BarCommand, _args: &str) -> Reply {
+        match command_of(command.action) {
+            Some(cmd) => {
+                let _ = crate::commands::apply(app, self, cmd, info);
+                Reply::Done
+            }
+            None => Reply::BadArgument(command.name.to_string()),
+        }
+    }
+
+    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
+        let changed = self.ribbon_tab != START_TAB;
+        self.ribbon_tab = START_TAB;
+        changed
+    }
 }
 
 #[cfg(test)]

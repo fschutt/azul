@@ -145,8 +145,10 @@ pub struct AppState {
     pub fonts: Option<FontCacheSnapshot>,
     /// What is typed in the band's search line.
     pub find: String,
-    /// The block the next search starts at: the one after the last find.
-    pub find_from: usize,
+    /// The match of the last search that the text shows, counted from 0 among the blocks that hold it.
+    pub find_at: usize,
+    /// The state of the band's search and command bar.
+    pub bar: azul_appkit::command_bar::BarState,
     /// The block to scroll to the top of the text once the next layout stands.
     /// A switch between the flow and the page layout sets it (`place::reveal_later`), and the timer of the switch takes it.
     pub reveal_block: Option<usize>,
@@ -202,7 +204,8 @@ impl AppState {
             listed: false,
             fonts: None,
             find: String::new(),
-            find_from: 0,
+            find_at: 0,
+            bar: azul_appkit::command_bar::BarState::default(),
             reveal_block: None,
             quiet_ticks: 0,
             zoom_percent: 100.0,
@@ -344,8 +347,6 @@ pub enum Command {
     Quick(Quick),
     RibbonTab(usize),
     OpenBackstage(BackstagePage),
-    /// Mod+F: the keyboard goes to the search bar of the Home tab.
-    FocusSearch,
     CloseBackstage,
     NewDocument,
     /// Shows open document `index`.

@@ -42,10 +42,10 @@ fn go(s: &mut AppState, backwards: bool) {
 }
 
 /// The next match of what the band's search line holds: its slide, its element selected. The line keeps its own state, so the find pane is
-/// not opened by it. Returns the words that say what came of it when nothing was found.
-pub fn go_from_line(s: &mut AppState) -> Option<String> {
+/// not opened by it. `backwards` goes to the previous match. Returns the words that say what came of it when nothing was found.
+pub fn go_from_line(s: &mut AppState, backwards: bool) -> Option<String> {
     let ed = s.open.get_mut(s.active).map(|d| &mut d.editor)?;
-    go_in(&mut s.search, ed, false);
+    go_in(&mut s.search, ed, backwards);
     s.search.last.is_none().then(|| s.search.status.clone())
 }
 

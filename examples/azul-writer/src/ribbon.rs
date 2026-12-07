@@ -499,7 +499,7 @@ pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
     };
     let tabs = vec![
         file,
-        home.with_location(ui_location::band(app, st, strip.phone)),
+        home.with_location(ui_location::band(app, st, strip.phone, strip.width)),
         insert_tab(app),
         layout_tab(app),
         review_tab(app),

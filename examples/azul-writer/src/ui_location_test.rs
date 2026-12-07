@@ -39,7 +39,7 @@ fn the_band_says_where_the_person_is_names_the_document_and_has_a_search_line() 
     crate::l10n::in_english();
     let mut st = state();
     st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n\nSome words here.\n"));
-    let dom = band(&RefAny::new(()), &st, true);
+    let dom = band(&RefAny::new(()), &st, true, 400.0);
     let mut all = Vec::new();
     texts(&dom, &mut all);
     assert!(all.iter().any(|t| t == "Quarterly report"), "the title, big: {all:?}");

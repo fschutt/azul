@@ -1,36 +1,37 @@
-//! The commands of the band's search line: a line that starts with `/` runs one of these instead of searching. The kit's
-//! `command_line_rules` reads the line and finds the command; this file is what AzSheets registers and what each one runs.
+//! The commands of the band's bar: a line that starts with `/` runs one of these instead of searching. The kit's `command_bar` is the field
+//! and the popup; this file is what AzSheets registers and what each one runs.
 
-use azul_appkit::command_line_rules::CommandSpec;
+use azul::callbacks::{CallbackInfo, RefAny};
+use azul_appkit::command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus};
 
-use crate::Action;
+use crate::{ops, send, Action, AppState, Command, Pending, Post, START_TAB};
 
-/// The registered commands, in the order a prefix offers them. A command's tag is its position in [`ACTIONS`].
-pub(crate) static COMMANDS: [CommandSpec; 24] = [
-    CommandSpec { name: "bold", tag: 0 },
-    CommandSpec { name: "italic", tag: 1 },
-    CommandSpec { name: "underline", tag: 2 },
-    CommandSpec { name: "strike", tag: 3 },
-    CommandSpec { name: "bigger", tag: 4 },
-    CommandSpec { name: "smaller", tag: 5 },
-    CommandSpec { name: "fill", tag: 6 },
-    CommandSpec { name: "fill green", tag: 7 },
-    CommandSpec { name: "no fill", tag: 8 },
-    CommandSpec { name: "red", tag: 9 },
-    CommandSpec { name: "left", tag: 10 },
-    CommandSpec { name: "center", tag: 11 },
-    CommandSpec { name: "right", tag: 12 },
-    CommandSpec { name: "percent", tag: 13 },
-    CommandSpec { name: "currency", tag: 14 },
-    CommandSpec { name: "sum", tag: 15 },
-    CommandSpec { name: "undo", tag: 16 },
-    CommandSpec { name: "redo", tag: 17 },
-    CommandSpec { name: "function", tag: 18 },
-    CommandSpec { name: "chart", tag: 19 },
-    CommandSpec { name: "find", tag: 20 },
-    CommandSpec { name: "insert row", tag: 21 },
-    CommandSpec { name: "insert column", tag: 22 },
-    CommandSpec { name: "new sheet", tag: 23 },
+/// The registered commands, in the order a prefix offers them. A command's action is its position in [`ACTIONS`].
+pub(crate) static COMMANDS: [BarCommand; 24] = [
+    BarCommand::new("bold", 0),
+    BarCommand::new("italic", 1),
+    BarCommand::new("underline", 2),
+    BarCommand::new("strike", 3),
+    BarCommand::new("bigger", 4),
+    BarCommand::new("smaller", 5),
+    BarCommand::new("fill", 6),
+    BarCommand::new("fill green", 7),
+    BarCommand::new("no fill", 8),
+    BarCommand::new("red", 9),
+    BarCommand::new("left", 10),
+    BarCommand::new("center", 11),
+    BarCommand::new("right", 12),
+    BarCommand::new("percent", 13),
+    BarCommand::new("currency", 14),
+    BarCommand::new("sum", 15),
+    BarCommand::new("undo", 16),
+    BarCommand::new("redo", 17),
+    BarCommand::new("function", 18),
+    BarCommand::new("chart", 19),
+    BarCommand::new("find", 20),
+    BarCommand::new("insert row", 21),
+    BarCommand::new("insert column", 22),
+    BarCommand::new("new sheet", 23),
 ];
 
 /// What each command runs, by tag.
@@ -65,6 +66,69 @@ pub(crate) static ACTIONS: [Action; 24] = [
 #[must_use]
 pub(crate) fn action_of(tag: usize) -> Option<Action> {
     ACTIONS.get(tag).copied()
+}
+
+impl BarHost for AppState {
+    fn bar(&self) -> &BarState {
+        &self.bar
+    }
+
+    fn bar_mut(&mut self) -> &mut BarState {
+        &mut self.bar
+    }
+
+    fn commands(&self) -> &'static [BarCommand] {
+        &COMMANDS
+    }
+
+    fn scope(&self) -> &'static str {
+        "azsheets-search-name"
+    }
+
+    fn phone(&self) -> bool {
+        self.phone
+    }
+
+    /// The worker finds the next match from the active cell. Its answer sets the count of the bar.
+    fn search(&mut self, info: &mut CallbackInfo, app: &RefAny, needle: &str) -> SearchStatus {
+        self.find = needle.to_string();
+        if needle.trim().is_empty() {
+            return SearchStatus::default();
+        }
+        self.find_next(info, app);
+        self.bar.search_status()
+    }
+
+    fn step(&mut self, info: &mut CallbackInfo, app: &RefAny, _forward: bool) -> SearchStatus {
+        self.find_next(info, app);
+        self.bar.search_status()
+    }
+
+    fn run(&mut self, info: &mut CallbackInfo, app: &RefAny, command: &BarCommand, _args: &str) -> Reply {
+        match action_of(command.action) {
+            Some(action) => {
+                crate::act(info, app, self, action);
+                Reply::Done
+            }
+            None => Reply::BadArgument(command.name.to_string()),
+        }
+    }
+
+    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
+        let changed = self.ribbon_tab != START_TAB;
+        self.ribbon_tab = START_TAB;
+        changed
+    }
+}
+
+impl AppState {
+    /// Asks the worker for the next cell that holds the text of the bar.
+    fn find_next(&mut self, info: &mut CallbackInfo, app: &RefAny) {
+        let from = self.active();
+        let needle = self.find.clone();
+        let opts: ops::FindOptions = self.find_opts;
+        send(info, app, self, Command::Find { from, needle, opts }, Pending::Find, Post::None);
+    }
 }
 
 #[cfg(test)]

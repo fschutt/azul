@@ -584,7 +584,6 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         (VirtualKeyCode::O, true, false) => Command::OpenBackstage(BackstagePage::Open),
         (VirtualKeyCode::P, true, false) => Command::ExportPdf,
         (VirtualKeyCode::W, true, false) => Command::CloseDocument,
-        (VirtualKeyCode::F, true, false) => Command::FocusSearch,
         (VirtualKeyCode::Escape, false, _) if about_open => {
             if let Some(mut st) = data.downcast_mut::<AppState>() {
                 st.about_open = false;

@@ -323,6 +323,8 @@ pub struct AppState {
     pub panel: Panel,
     /// The Find / Replace dialog's fields, options and result line.
     pub find: String,
+    /// The state of the band's search and command bar.
+    pub bar: azul_appkit::command_bar::BarState,
     pub replace: String,
     pub find_opts: ops::FindOptions,
     pub find_status: String,
@@ -423,6 +425,7 @@ impl AppState {
             replace: String::new(),
             find_opts: ops::FindOptions::default(),
             find_status: String::new(),
+            bar: azul_appkit::command_bar::BarState::default(),
             show_replace: false,
             message: String::new(),
             opening: false,
@@ -985,8 +988,10 @@ fn apply_reply(
                 let cell = to_cell(at);
                 go_to(s, at.sheet, CellGridRange { first: cell, last: cell });
                 s.find_status = t_args("azsheets-found-in", &[("cell", Arg::from(a1(at)))]);
+                s.bar.set_search_status(azul_appkit::command_bar::SearchStatus { total: 1, current: 1 });
             }
             None => {
+                s.bar.set_search_status(azul_appkit::command_bar::SearchStatus::default());
                 s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]);
                 // the search line has no dialog to say it in
                 if s.panel != Panel::Find {
@@ -1620,8 +1625,6 @@ pub enum Action {
     CancelEdit,
     /// The dots of the File band: the File pages (the backstage).
     FilePages,
-    /// Mod+F: the keyboard goes to the search bar of the Home tab. `/find` still opens the find pane.
-    FocusSearch,
     /// The chart pane's Export as PDF: the chart of the selected range on a page.
     ExportChartPdf,
 }
@@ -1909,7 +1912,7 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
     let home = if strip.phone { tab("azsheets-tab-home", Vec::new()) } else { home };
     let tabs = vec![
         file,
-        home.with_icon("home").with_location(band(s, app, strip.phone)),
+        home.with_icon("home").with_location(band(s, app, strip.phone, strip.width)),
         insert.with_icon("add_circle"),
         formulas.with_icon("functions"),
         data.with_icon("table_chart"),
@@ -1934,8 +1937,6 @@ enum Field {
     NameBox,
     Formula,
     Rename,
-    /// The band's search line.
-    Search,
 }
 
 struct FieldRef {
@@ -1987,7 +1988,7 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
 /// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.
 ///
 /// The function catalogue is the rail's button, and the sum is the rail's too; both are here for a mouse as well.
-fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
+fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let at = s.active();
     let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
     let editing = s.view.edit_mode != CellGridEditMode::None;
@@ -2003,19 +2004,11 @@ fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
             .with_on_key(reporting(which), on_field_key as TextInputOnVirtualKeyDownCallbackType)
     };
     let idle = (!editing).then_some("azsheets-not-editing");
-    let search = azul_appkit::edit_line::search_line(
-        ids::SEARCH.as_str(),
-        &s.find,
-        "azsheets-search-placeholder",
-        "azsheets-search-name",
-        (reporting(Field::Search), on_field_text as TextInputOnTextInputCallbackType),
-        (reporting(Field::Search), on_field_key as TextInputOnVirtualKeyDownCallbackType),
-    );
     let band = HomeBand::create(
         ids::FORMULA_ROW.as_str(),
         Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
         Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
-        search,
+        azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width),
     )
     .with_buttons(vec![
         band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
@@ -3087,10 +3080,6 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
                 Post::None,
             );
         }
-        Action::FocusSearch => {
-            s.ribbon_tab = START_TAB;
-            azul_appkit::edit_line::focus_field_later(info, ids::SEARCH.as_str());
-        }
         Action::Find | Action::Replace => {
             s.panel = Panel::Find;
             s.show_replace = action == Action::Replace;
@@ -3288,8 +3277,6 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
                 s.renaming = Some((sheet, text));
             }
         }
-        // what is typed is kept, the window is not rebuilt for it (the line shows its own text)
-        Field::Search => s.find = text,
         Field::Formula => {
             // The formula bar edits the active cell: the grid shows the
             // same edit in the cell.
@@ -3395,29 +3382,6 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
             }
         }
         (Field::Rename, _) => s.renaming = None,
-        // Enter runs a command (`/bold`) or finds the next match of what was typed; the other keys are the line's own
-        (Field::Search, Some(VirtualKeyCode::Return)) => match azul_appkit::command_line_rules::parse(&s.find) {
-            azul_appkit::command_line_rules::Line::Empty => {}
-            azul_appkit::command_line_rules::Line::Command { name, .. } => {
-                let found = azul_appkit::command_line_rules::resolve(name, &ui_commands::COMMANDS);
-                match found.and_then(|(spec, _)| ui_commands::action_of(spec.tag)) {
-                    Some(action) => {
-                        // the command is done: the line is empty again
-                        s.find.clear();
-                        azul_appkit::edit_line::clear_field(info, ids::SEARCH.as_str());
-                        act(info, app, s, action);
-                    }
-                    None => s.message = t_args("azsheets-unknown-command", &[("name", Arg::from(name))]),
-                }
-            }
-            azul_appkit::command_line_rules::Line::Search(needle) => {
-                let needle = needle.to_string();
-                let from = s.active();
-                let opts = s.find_opts;
-                send(info, app, s, Command::Find { from, needle, opts }, Pending::Find, Post::None);
-            }
-        },
-        (Field::Search, _) => {}
     });
     text_return(update)
 }
@@ -3792,7 +3756,6 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Some(VirtualKeyCode::B) if command => Some(Action::Bold),
         Some(VirtualKeyCode::I) if command => Some(Action::Italic),
         Some(VirtualKeyCode::U) if command => Some(Action::Underline),
-        Some(VirtualKeyCode::F) if command => Some(Action::FocusSearch),
         Some(VirtualKeyCode::H) if command => Some(Action::Replace),
         Some(VirtualKeyCode::Key1) if command => Some(Action::FormatCells(0)),
         Some(VirtualKeyCode::F9) => Some(Action::CalculateNow),

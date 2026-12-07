@@ -186,7 +186,9 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
         None => empty_state(app),
     };
     // the notes pane is the frame's: beside the body, or under it on a phone
-    shell.frame(header, body, footer, ui_notes::pane(app, st), ui_sheet::sheet(st, app, phone), ids::FRAME)
+    let frame = shell.frame(header, body, footer, ui_notes::pane(app, st), ui_sheet::sheet(st, app, phone), ids::FRAME);
+    // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
+    azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
 }
 
 #[cfg(test)]

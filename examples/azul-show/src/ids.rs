@@ -4,8 +4,6 @@
 
 use azul::str::String as AzString;
 
-/// The band's search line.
-pub const SEARCH: AzString = AzString::from_const_str("__azshow_search");
 /// The band's deck title line.
 pub const TITLE: AzString = AzString::from_const_str("__azshow_title");
 /// The band of the File tab: where the person is, the title, the buttons, the search line.

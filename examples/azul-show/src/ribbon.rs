@@ -702,7 +702,7 @@ fn format_tab(app: &RefAny, ed: &Editor) -> RibbonTab {
 
 /// The tabs for the app's state: File (the location of the deck), Home (the three rows of the band, and on a desktop the groups after
 /// them), the three other bands, and the contextual Format tab while something is selected.
-fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool) -> Vec<RibbonTab> {
+fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool, width: f32) -> Vec<RibbonTab> {
     let ed = st.editor();
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
@@ -715,7 +715,7 @@ fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool) ->
     };
     let mut tabs = vec![
         file,
-        home.with_location(ui_location::band(app, st, phone)),
+        home.with_location(ui_location::band(app, st, phone, width)),
         insert_tab(app),
         design_tab(app, ed),
         present_tab(app, st, monitors),
@@ -729,7 +729,7 @@ fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool) ->
 /// The ribbon for the app's state, laid out in the strip the shell made room for.
 #[must_use]
 pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip, monitors: &[(u32, String)]) -> Dom {
-    let tabs = tabs(app, st, monitors, strip.phone);
+    let tabs = tabs(app, st, monitors, strip.phone, strip.width);
     let active = st.ribbon_tab.min(tabs.len() - 1);
     let ribbon = shell::dress_ribbon(
         Ribbon::create(tabs)

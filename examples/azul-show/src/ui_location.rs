@@ -26,6 +26,7 @@ use azul::{
 };
 use azul_appkit::{
     edit_line::band_button,
+    command_bar::command_bar,
     home_band::{Binding, HomeBand, Row, LEAD_PX},
     l10n::{t, t_args, Arg},
 };
@@ -33,7 +34,7 @@ use azul_appkit::{
 use crate::{
     app::{command, AppState, BackstagePage, Command, NEW_SLIDE_LAYOUT},
     commands::on_command,
-    ids, ui_search,
+    ids,
 };
 
 /// The tag of the "Presentations" crumb.
@@ -127,7 +128,7 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
 
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
-pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
+pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
     let open = st.editor().is_some();
     let title = Binding::create(ids::TITLE.as_str(), &place(st), "azshow-deck-title")
         .with_pencil(open)
@@ -135,7 +136,8 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         .with_on_key(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
         .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType);
     // The four buttons of the grid are what the rail has at hand for a slide.
-    let band = HomeBand::create(ids::BAND.as_str(), Row::Text(where_text(st)), Row::Edit(title), ui_search::search(app, st))
+    let band =
+        HomeBand::create(ids::BAND.as_str(), Row::Text(where_text(st)), Row::Edit(title), command_bar::<AppState>(app, st, window_width))
         .with_buttons(vec![
             band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), phone),
             band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, phone),

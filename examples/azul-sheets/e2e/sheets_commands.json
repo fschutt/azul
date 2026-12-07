@@ -96,7 +96,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azsheets_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -145,7 +145,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azsheets_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -295,7 +295,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azsheets_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -344,7 +344,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azsheets_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"

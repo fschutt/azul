@@ -538,7 +538,6 @@ fn editor_shortcut(
         K::X if primary && slide_keys => Command::Cut,
         K::V if primary && slide_keys => Command::Paste,
         K::A if primary && slide_keys => Command::SelectAll,
-        K::F if primary => Command::FocusSearch,
         K::H if primary => Command::Find(true),
         K::B if primary => Command::Bold,
         K::I if primary => Command::Italic,

@@ -1,50 +1,47 @@
-//! The band's search line: a line of text searches the document, a line that starts with `/` runs a command (`/bold`, `/heading 2`).
-//! The kit's `command_line_rules` reads the line and finds the command; this file is what AzWriter registers, what each command runs and
-//! how a search walks the document.
+//! The band's search and command bar: a line of text searches the document, a line that starts with `/` runs a command (`/bold`,
+//! `/heading 2`). The kit's `command_bar` is the field and the popup. This file is what AzWriter registers, what each command runs and
+//! how a search walks the blocks.
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, Update},
-    dom::{Dom, VirtualKeyCode},
-    widgets::{OnTextInputReturn, RichBlockKind, TextInputState, TextInputValid},
+    callbacks::{CallbackInfo, RefAny},
+    widgets::RichBlockKind,
 };
 use azul_appkit::{
-    command_line_rules::{parse, resolve, CommandSpec, Line},
-    edit_line::{clear_field, search_line},
+    command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus},
     flow::Quick,
-    l10n::{t_args, Arg},
 };
 
 use crate::{
-    app::{AppState, Command, View},
-    commands, ids, place,
+    app::{AppState, Command, View, START_TAB},
+    commands, place,
 };
 
-/// The registered commands, in the order a prefix offers them. A command's tag is its position in [`command_of`].
-pub(crate) static COMMANDS: [CommandSpec; 24] = [
-    CommandSpec { name: "bold", tag: 0 },
-    CommandSpec { name: "italic", tag: 1 },
-    CommandSpec { name: "underline", tag: 2 },
-    CommandSpec { name: "strike", tag: 3 },
-    CommandSpec { name: "code", tag: 4 },
-    CommandSpec { name: "heading 1", tag: 5 },
-    CommandSpec { name: "heading 2", tag: 6 },
-    CommandSpec { name: "heading 3", tag: 7 },
-    CommandSpec { name: "bullets", tag: 8 },
-    CommandSpec { name: "numbers", tag: 9 },
-    CommandSpec { name: "checklist", tag: 10 },
-    CommandSpec { name: "quote", tag: 11 },
-    CommandSpec { name: "indent", tag: 12 },
-    CommandSpec { name: "outdent", tag: 13 },
-    CommandSpec { name: "bigger", tag: 14 },
-    CommandSpec { name: "smaller", tag: 15 },
-    CommandSpec { name: "highlight", tag: 16 },
-    CommandSpec { name: "colour", tag: 17 },
-    CommandSpec { name: "undo", tag: 18 },
-    CommandSpec { name: "redo", tag: 19 },
-    CommandSpec { name: "pages", tag: 20 },
-    CommandSpec { name: "reflow", tag: 21 },
-    CommandSpec { name: "save", tag: 22 },
-    CommandSpec { name: "export pdf", tag: 23 },
+/// The registered commands, in the order a prefix offers them. A command's action is its position in [`command_of`].
+pub(crate) static COMMANDS: [BarCommand; 24] = [
+    BarCommand::new("bold", 0).keys("Mod+B"),
+    BarCommand::new("italic", 1).keys("Mod+I"),
+    BarCommand::new("underline", 2).keys("Mod+U"),
+    BarCommand::new("strike", 3).keys("Mod+Shift+X"),
+    BarCommand::new("code", 4).keys("Mod+E"),
+    BarCommand::new("heading 1", 5).keys("Mod+1"),
+    BarCommand::new("heading 2", 6).keys("Mod+2"),
+    BarCommand::new("heading 3", 7).keys("Mod+3"),
+    BarCommand::new("bullets", 8).keys("Mod+Shift+8"),
+    BarCommand::new("numbers", 9).keys("Mod+Shift+7"),
+    BarCommand::new("checklist", 10).keys("Mod+Shift+9"),
+    BarCommand::new("quote", 11),
+    BarCommand::new("indent", 12).keys("Tab"),
+    BarCommand::new("outdent", 13).keys("Shift+Tab"),
+    BarCommand::new("bigger", 14),
+    BarCommand::new("smaller", 15),
+    BarCommand::new("highlight", 16),
+    BarCommand::new("color", 17),
+    BarCommand::new("undo", 18).keys("Mod+Z"),
+    BarCommand::new("redo", 19).keys("Mod+Shift+Z"),
+    BarCommand::new("pages", 20),
+    BarCommand::new("reflow", 21),
+    BarCommand::new("save", 22).keys("Mod+S"),
+    BarCommand::new("export pdf", 23).keys("Mod+P"),
 ];
 
 /// What the command with this tag runs.
@@ -79,15 +76,14 @@ pub(crate) fn command_of(tag: usize) -> Option<Command> {
     })
 }
 
-/// The first block at or after `from` (and, wrapping round, before it) whose text holds `needle`, case aside. `None` when no block does.
+/// The blocks whose text holds `needle`, case aside, in the order of the document. Nothing when the needle is empty.
 #[must_use]
-pub(crate) fn next_block_with(blocks: &[String], needle: &str, from: usize) -> Option<usize> {
+pub(crate) fn matching_blocks(blocks: &[String], needle: &str) -> Vec<usize> {
     let needle = needle.trim().to_lowercase();
-    if needle.is_empty() || blocks.is_empty() {
-        return None;
+    if needle.is_empty() {
+        return Vec::new();
     }
-    let count = blocks.len();
-    (0..count).map(|step| (from + step) % count).find(|&block| blocks[block].to_lowercase().contains(needle.as_str()))
+    (0..blocks.len()).filter(|&block| blocks[block].to_lowercase().contains(needle.as_str())).collect()
 }
 
 /// The text of every block of the shown document.
@@ -97,79 +93,67 @@ fn block_texts(st: &AppState) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The search line of the band.
-#[must_use]
-pub(crate) fn search(app: &RefAny, st: &AppState) -> Dom {
-    search_line(
-        ids::SEARCH.as_str(),
-        &st.find,
-        "azwriter-search-placeholder",
-        "azwriter-search-name",
-        (app.clone(), on_search_text as TextInputOnTextInputCallbackType),
-        (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
-    )
-}
-
-const fn done(update: Update) -> OnTextInputReturn {
-    OnTextInputReturn { update, valid: TextInputValid::Yes }
-}
-
-/// What is typed is kept; the window is not rebuilt for it (the line shows its own text).
-extern "C" fn on_search_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    if let Some(mut st) = data.downcast_mut::<AppState>() {
-        st.find = state.get_text().as_str().to_string();
-        st.find_from = 0;
+/// Shows match `at` of `hits`: the text scrolls to its block. What the bar says is the number of matches and the one shown.
+fn show_match(st: &mut AppState, info: &mut CallbackInfo, hits: &[usize], at: usize) -> SearchStatus {
+    st.find_at = at;
+    if let Some(&block) = hits.get(at) {
+        place::scroll_to_block(info, block);
     }
-    done(Update::DoNothing)
+    SearchStatus { total: hits.len(), current: usize::from(!hits.is_empty()) * (at + 1) }
 }
 
-/// Enter runs a command or finds the next block that holds what was typed.
-extern "C" fn on_search_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
-    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    if key != Some(VirtualKeyCode::Return) {
-        return done(Update::DoNothing);
+impl BarHost for AppState {
+    fn bar(&self) -> &BarState {
+        &self.bar
     }
-    let typed = match data.downcast_ref::<AppState>() {
-        Some(st) => st.find.clone(),
-        None => return done(Update::DoNothing),
-    };
-    let update = match parse(&typed) {
-        Line::Empty => Update::DoNothing,
-        Line::Command { name, .. } => match resolve(name, &COMMANDS).and_then(|(spec, _)| command_of(spec.tag)) {
-            Some(command) => {
-                if let Some(mut st) = data.downcast_mut::<AppState>() {
-                    // the command is done: the line is empty again
-                    st.find.clear();
-                }
-                clear_field(&mut info, ids::SEARCH.as_str());
-                commands::run(&mut data, command, &mut info)
-            }
-            None => {
-                if let Some(mut st) = data.downcast_mut::<AppState>() {
-                    st.notice = t_args("azwriter-unknown-command", &[("name", Arg::from(name))]);
-                }
-                Update::RefreshDom
-            }
-        },
-        Line::Search(needle) => {
-            let Some(mut st) = data.downcast_mut::<AppState>() else {
-                return done(Update::DoNothing);
-            };
-            let blocks = block_texts(&st);
-            match next_block_with(&blocks, needle, st.find_from) {
-                Some(block) => {
-                    st.find_from = block + 1;
-                    place::scroll_to_block(&mut info, block);
-                    Update::DoNothing
-                }
-                None => {
-                    st.notice = t_args("azwriter-not-found", &[("text", Arg::from(needle))]);
-                    Update::RefreshDom
-                }
-            }
+
+    fn bar_mut(&mut self) -> &mut BarState {
+        &mut self.bar
+    }
+
+    fn commands(&self) -> &'static [BarCommand] {
+        &COMMANDS
+    }
+
+    fn scope(&self) -> &'static str {
+        "azwriter-search-name"
+    }
+
+    fn phone(&self) -> bool {
+        self.phone
+    }
+
+    fn search(&mut self, info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        self.find = needle.to_string();
+        let hits = matching_blocks(&block_texts(self), needle);
+        show_match(self, info, &hits, 0)
+    }
+
+    fn step(&mut self, info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
+        let hits = matching_blocks(&block_texts(self), &self.find);
+        if hits.is_empty() {
+            return SearchStatus::default();
         }
-    };
-    done(update)
+        let count = hits.len();
+        let at = if forward { (self.find_at + 1) % count } else { (self.find_at + count - 1) % count };
+        show_match(self, info, &hits, at)
+    }
+
+    fn run(&mut self, info: &mut CallbackInfo, app: &RefAny, command: &BarCommand, _args: &str) -> Reply {
+        match command_of(command.action) {
+            Some(cmd) => {
+                let _ = commands::run_on(self, app, cmd, info);
+                Reply::Done
+            }
+            None => Reply::BadArgument(command.name.to_string()),
+        }
+    }
+
+    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
+        let changed = self.ribbon_tab != START_TAB;
+        self.ribbon_tab = START_TAB;
+        changed
+    }
 }
 
 #[cfg(test)]

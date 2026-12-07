@@ -14,9 +14,10 @@
 #   .__azul-native-sidebar-toggle                      the sidebar, rail or drawer
 #   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the first button of the rail's quick group
 #   .__azul-native-sidebar-quick-button:last-child     the last quick button of the rail (AzSheets: the chart)
-#   #__azsheets_grid  #__azsheets_search  #__azsheets_pane      the grid, the band's search line, the pane that opens on demand
-#   #__azwriter_search  #__azwriter_canvas  #__azshow_search  #__azshow_slide  #__azshow_thumbs
-# The search lines take `/commands`: type a command and press Enter (for example `/chart` in AzSheets opens the chart pane).
+#   #__azsheets_grid  #__azsheets_pane      the grid, the pane that opens on demand
+#   #__azbar_input                          the field of the search and command bar, in all three apps
+#   #__azwriter_canvas  #__azshow_slide  #__azshow_thumbs
+# The bar takes `/commands`: type a command and press Enter (for example `/chart` in AzSheets opens the chart pane).
 
 [[app]]
 package = "AzWriter"

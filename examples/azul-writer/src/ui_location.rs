@@ -21,6 +21,7 @@ use azul::{
 use azul_appkit::{
     edit_line::band_button,
     flow::Quick,
+    command_bar::command_bar,
     home_band::{HomeBand, Row, LEAD_PX},
     l10n::{t, t_args, Arg},
 };
@@ -28,7 +29,7 @@ use azul_appkit::{
 use crate::{
     app::{command, AppState, BackstagePage, Command},
     commands::on_command,
-    ids, ui_search,
+    ids,
 };
 
 /// The tag of the "Documents" crumb.
@@ -85,7 +86,7 @@ fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: bool, 
 
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
-pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
+pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
     // The four buttons of the grid are the formatting a writer reaches for first, as the rail's.
     let editor = st.doc().map(|d| &d.editor);
     let lit = |quick: Quick| {
@@ -101,7 +102,7 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         ids::BAND.as_str(),
         Row::Text(where_text(st)),
         Row::Text(place(st)),
-        ui_search::search(app, st),
+        command_bar::<AppState>(app, st, window_width),
     )
     .with_buttons(vec![quick(Quick::Bold), quick(Quick::Italic), quick(Quick::Bullets), quick(Quick::Undo)])
     .with_phone(phone);

@@ -28,14 +28,14 @@ fn titles(tabs: &[RibbonTab]) -> Vec<String> {
 #[test]
 fn the_ribbon_has_file_home_insert_design_and_present() {
     let st = state();
-    let tabs = tabs(&RefAny::new(()), &st, &[], false);
+    let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert_eq!(titles(&tabs), vec!["FILE", "HOME", "INSERT", "DESIGN", "PRESENT"]);
 }
 
 #[test]
 fn file_is_the_location_home_leads_its_groups_with_the_band_and_the_others_are_bands() {
     let st = state();
-    let tabs = tabs(&RefAny::new(()), &st, &[], false);
+    let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert!(tabs[0].location.is_some(), "File shows the location of the deck");
     assert!(tabs[0].groups.as_slice().is_empty());
     assert!(tabs[1].location.is_some() && !tabs[1].groups.as_slice().is_empty(), "Home: the band, then the groups");
@@ -47,7 +47,7 @@ fn file_is_the_location_home_leads_its_groups_with_the_band_and_the_others_are_b
 #[test]
 fn on_a_phone_home_is_the_band_alone() {
     let st = state();
-    let tabs = tabs(&RefAny::new(()), &st, &[], true);
+    let tabs = tabs(&RefAny::new(()), &st, &[], true, 1280.0);
     assert!(tabs[1].location.is_some() && tabs[1].groups.as_slice().is_empty(), "Home: the band and nothing after it");
     assert!(tabs[0].location.is_some());
 }
@@ -56,7 +56,7 @@ fn on_a_phone_home_is_the_band_alone() {
 fn every_tab_names_an_icon_for_the_pills_of_a_phone() {
     let mut st = state();
     st.open[0].editor.select_indices(&[0]);
-    for tab in tabs(&RefAny::new(()), &st, &[], false) {
+    for tab in tabs(&RefAny::new(()), &st, &[], false, 1280.0) {
         assert!(!tab.icon.as_str().is_empty(), "{}", tab.label.as_str());
     }
 }
@@ -64,7 +64,7 @@ fn every_tab_names_an_icon_for_the_pills_of_a_phone() {
 #[test]
 fn home_holds_the_slides_the_clipboard_the_text_the_shapes_and_how_they_are_arranged() {
     let st = state();
-    let tabs = tabs(&RefAny::new(()), &st, &[], false);
+    let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert_eq!(
         labels(&tabs[1]),
         vec!["Slides", "Layout", "Clipboard", "Font", "Paragraph", "Shapes", "Arrange", "Editing"]
@@ -74,7 +74,7 @@ fn home_holds_the_slides_the_clipboard_the_text_the_shapes_and_how_they_are_arra
 #[test]
 fn design_holds_the_look_of_the_deck_its_transitions_and_its_animations() {
     let st = state();
-    let tabs = tabs(&RefAny::new(()), &st, &[], false);
+    let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     let groups = labels(&tabs[3]);
     for want in ["Themes", "Variants", "Fonts", "Customize", "Transition to This Slide", "Timing", "Animation"] {
         assert!(groups.iter().any(|g| g == want), "{want} is not in {groups:?}");
@@ -88,7 +88,7 @@ fn design_holds_the_look_of_the_deck_its_transitions_and_its_animations() {
 #[test]
 fn present_holds_the_show_the_presenter_view_the_views_the_notes_and_the_zoom() {
     let st = state();
-    let tabs = tabs(&RefAny::new(()), &st, &[], false);
+    let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert_eq!(
         labels(&tabs[4]),
         vec![
@@ -106,9 +106,9 @@ fn present_holds_the_show_the_presenter_view_the_views_the_notes_and_the_zoom() 
 #[test]
 fn the_format_tab_comes_after_the_five_while_something_is_selected_and_goes_with_it() {
     let mut st = state();
-    assert_eq!(tabs(&RefAny::new(()), &st, &[], false).len(), 5);
+    assert_eq!(tabs(&RefAny::new(()), &st, &[], false, 1280.0).len(), 5);
     st.open[0].editor.select_indices(&[0]);
-    let with = tabs(&RefAny::new(()), &st, &[], false);
+    let with = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert_eq!(with.len(), 6);
     assert_eq!(with[5].label.as_str(), "FORMAT");
     assert!(
@@ -117,14 +117,14 @@ fn the_format_tab_comes_after_the_five_while_something_is_selected_and_goes_with
         labels(&with[5])
     );
     st.open[0].editor.clear_selection();
-    assert_eq!(tabs(&RefAny::new(()), &st, &[], false).len(), 5);
+    assert_eq!(tabs(&RefAny::new(()), &st, &[], false, 1280.0).len(), 5);
 }
 
 #[test]
 fn with_no_deck_open_the_ribbon_is_still_built() {
     crate::l10n::in_english();
     let st = AppState::new(Args::default(), PathBuf::from("data"));
-    let tabs = tabs(&RefAny::new(()), &st, &[], false);
+    let tabs = tabs(&RefAny::new(()), &st, &[], false, 1280.0);
     assert_eq!(tabs.len(), 5);
     assert_eq!(tabs[0].label.as_str(), "FILE");
 }

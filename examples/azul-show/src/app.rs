@@ -400,6 +400,8 @@ pub struct AppState {
     pub renaming: bool,
     /// What the band's search line holds and where its last find was (the find pane has its own, `find`).
     pub search: crate::find::FindState,
+    /// The state of the band's search and command bar.
+    pub bar: azul_appkit::command_bar::BarState,
     /// What the field holds.
     pub rename_text: String,
     /// The snap guides of the drag in flight, handed back to the adorner.
@@ -467,6 +469,7 @@ impl AppState {
             sheet_deck: None,
             renaming: false,
             search: crate::find::FindState::default(),
+            bar: azul_appkit::command_bar::BarState::default(),
             rename_text: String::new(),
             guides: Vec::new(),
             marquee: None,
@@ -724,8 +727,6 @@ pub enum Command {
     SelectAll,
     /// The Find / Replace pane (`true`: with the replace field).
     Find(bool),
-    /// Mod+F: the keyboard goes to the search bar of the Home tab.
-    FocusSearch,
     /// Leaves the text being edited (Escape).
     StopEditing,
     // ---- slides ----

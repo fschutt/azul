@@ -48,12 +48,14 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
     } else {
         crate::message_bar(s)
     };
-    shell.frame(
+    let frame = shell.frame(
         header,
         body,
         footer,
         ui_pane::pane(s, app),
         ui_sheet::sheet(s, app, phone),
         ids::FRAME,
-    )
+    );
+    // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
+    azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
 }

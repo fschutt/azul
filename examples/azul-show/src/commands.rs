@@ -782,11 +782,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             println!("AZSHOW_PRESENTER_MONITOR {}", choice.to_setting());
             return Update::RefreshDom;
         }
-        C::FocusSearch => {
-            s.ribbon_tab = crate::app::START_TAB;
-            azul_appkit::edit_line::focus_field_later(info, crate::ids::SEARCH.as_str());
-            return Update::RefreshDom;
-        }
         C::Find(replace) => {
             // The pane keeps what was searched for; Mod+H adds the replace
             // field to an open Find.

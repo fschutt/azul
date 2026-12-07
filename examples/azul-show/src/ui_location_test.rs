@@ -48,7 +48,7 @@ fn the_band_says_where_the_person_is_names_the_deck_and_has_a_search_line() {
     let mut st = state();
     open(&mut st, "a", "Quarterly plan");
     assert_eq!(where_text(&st), "Slide 1 of 1");
-    let dom = band(&RefAny::new(()), &st, true);
+    let dom = band(&RefAny::new(()), &st, true, 400.0);
     let mut all = Vec::new();
     texts(&dom, &mut all);
     assert!(all.iter().any(|t| t == "Slide 1 of 1"), "where the person is: {all:?}");

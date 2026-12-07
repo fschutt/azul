@@ -37,7 +37,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azwriter_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -118,7 +118,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azwriter_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -199,7 +199,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azwriter_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -311,7 +311,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azwriter_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -398,7 +398,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azwriter_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"
@@ -479,7 +479,7 @@
    },
    {
     "op": "click",
-    "selector": "#__azwriter_search"
+    "selector": "#__azbar_input"
    },
    {
     "op": "wait_frame"

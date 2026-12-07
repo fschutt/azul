@@ -339,7 +339,5 @@ azshow-show-files = AzShow presentations
 azshow-export-deck-about = Save a copy of the deck as a .show file in show/exports/: a file another AzShow opens, with its pictures.
 azshow-save-copy = Save a Copy as .show
 azshow-where = Slide { $n } of { $count }
-azshow-search-placeholder = Search or type /command
 azshow-search-name = Search the slides
-azshow-unknown-command = There is no command "/{ $name }".
 azshow-deck-title = Presentation title

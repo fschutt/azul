@@ -342,7 +342,5 @@ azsheets-stats-count = Anzahl: { $count }
 azsheets-stats-sum = Summe: { $value }
 azsheets-book-title = Mappe{ $n }
 azsheets-not-editing = Es wird nichts bearbeitet
-azsheets-search-placeholder = Im Blatt suchen
 azsheets-search-name = Im Blatt suchen
 azsheets-quick-function = Funktion einfügen
-azsheets-unknown-command = Es gibt keinen Befehl „/{ $name }“.
