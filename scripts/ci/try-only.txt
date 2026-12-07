@@ -1,1 +1,1 @@
-azdrive/desktop-4,azmail/mobile-1,azmeet/mobile-1,azmeet/mobile-2,azcalendar/desktop-3,azcalendar/desktop-4,azcalendar/mobile-1,azcalendar/mobile-2
+aznotes,azcontacts,aztasks,azdrive/desktop-4,azmail/mobile-1,azmeet/mobile-1,azmeet/mobile-2,azcalendar/desktop-3,azcalendar/desktop-4,azcalendar/mobile-1,azcalendar/mobile-2
