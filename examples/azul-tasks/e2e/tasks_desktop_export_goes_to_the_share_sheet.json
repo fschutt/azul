@@ -73,8 +73,43 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": "#__azbar_input"
+        "op": "key_down",
+        "key": "f",
+        "modifiers": {
+          "shift": false,
+          "ctrl": true,
+          "alt": false,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "f",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "text_input",

@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_five_thousand_notes_are_listed_capped_and_searched",
-    "description": "A library of 5000 generated notes (the QA op aznotes_load_many): the sidebar lists the first 1000 pages of a section and says how many are left, the status line counts every page, and the search finds a title among them. A drive with 20000 notes or a note over 8 MiB is capped with a diagnostic by the storage job (its tests).",
+    "description": "A library of 5000 generated notes (and the 13 of the sample) (the QA op aznotes_load_many): the sidebar lists the first 1000 pages of a section and says how many are left (4013), the status line counts every page, and the search finds a title among them. A drive with 20000 notes or a note over 8 MiB is capped with a diagnostic by the storage job (its tests).",
     "only_on": [
       "linux",
       "windows",
@@ -66,11 +66,11 @@
       {
         "op": "assert_response",
         "path": "result.pages",
-        "equals": 5000
+        "equals": 5013
       },
       {
         "op": "find_node_by_text",
-        "text": "4000 more pages"
+        "text": "4013 more pages"
       },
       {
         "op": "assert_response",
