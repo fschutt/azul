@@ -602,7 +602,7 @@ fn open_checked(
 /// Takes `uids` out of the folder `folder` here - their files, their lines and their marks - once
 /// the server has them elsewhere (or no longer has them). Nothing is held: the copy on the server
 /// is the one that counts.
-fn drop_local(store: &MailStore, folder: &str, uids: &[u32]) -> Result<(), SyncError> {
+pub(crate) fn drop_local(store: &MailStore, folder: &str, uids: &[u32]) -> Result<(), SyncError> {
     let storage = |e: std::io::Error| SyncError::Storage(e.to_string());
     let gone: BTreeSet<u32> = uids.iter().copied().collect();
     let mut index = sync::read_index(store, folder)?;

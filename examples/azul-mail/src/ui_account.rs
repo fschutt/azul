@@ -40,7 +40,7 @@ use azul::{
 use azul_appkit::l10n::{self, t, t_args, Arg};
 
 use crate::{
-    account::{self, Account, AccountForm, Secret},
+    account::{self, Account, AccountForm, Incoming, Secret},
     azlin, dkim,
     send::SendSettings,
     sending::SendingForm,
@@ -64,7 +64,24 @@ pub(crate) const SETTINGS_CATEGORIES: [&str; 4] = [
     "azmail-acct-category-other",
 ];
 /// The account kinds of the wizard's first page.
-pub(crate) const KINDS: [&str; 2] = ["azmail-acct-kind-imap", "azmail-acct-kind-azlin"];
+pub(crate) const KINDS: [&str; 4] = [
+    "azmail-acct-kind-imap",
+    "azmail-acct-kind-pop3",
+    "azmail-acct-kind-jmap",
+    "azmail-acct-kind-azlin",
+];
+
+/// The segment of `KINDS` the form shows.
+fn kind_index(form: &AccountForm) -> usize {
+    if form.azlin {
+        return 3;
+    }
+    match form.incoming {
+        Incoming::Imap => 0,
+        Incoming::Pop3 => 1,
+        Incoming::Jmap => 2,
+    }
+}
 /// What an Azlin account is, on the wizard's pages.
 const AZLIN_NOTE: &str = "azmail-acct-azlin-note";
 /// How an Azlin account's mail leaves (Azlin itself never sends mail).
@@ -554,6 +571,7 @@ enum Field {
     Username,
     ImapHost,
     ImapPort,
+    JmapUrl,
     Folder,
     SendHost,
     SendPort,
@@ -568,6 +586,7 @@ enum Field {
 enum Flag {
     Plain,
     Xoauth2,
+    Pop3Delete,
     StartTls,
     Dkim,
 }
@@ -669,7 +688,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(label("azmail-acct-type"));
         page.add_child(
             Segmented::create(strings(&KINDS))
-                .with_selected_index(usize::from(f.azlin))
+                .with_selected_index(kind_index(f))
                 .with_on_change(app.clone(), on_kind as SegmentedOnChangeCallbackType)
                 .dom()
                 .with_id(ids::ACCT_KIND),
@@ -678,7 +697,11 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let intro = if f.azlin {
         AZLIN_NOTE
     } else {
-        "azmail-acct-imap-note"
+        match f.incoming {
+            Incoming::Imap => "azmail-acct-imap-note",
+            Incoming::Pop3 => "azmail-acct-pop3-note",
+            Incoming::Jmap => "azmail-acct-jmap-note",
+        }
     };
     let page = page
         .with_child(note(intro))
@@ -842,13 +865,34 @@ fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
     let default_folder = account::account_id(&f.email)
         .map(|id| account::account_dir(&s.root, &id).path().display().to_string())
         .unwrap_or_default();
-    Dom::create_div()
+    let server_label = match f.incoming {
+        Incoming::Imap => "azmail-acct-imap-server",
+        Incoming::Pop3 => "azmail-acct-pop3-server",
+        Incoming::Jmap => "azmail-acct-jmap-server",
+    };
+    let mut page = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
-        .with_child(label("azmail-acct-imap-server"))
+        .with_child(label(server_label))
         .with_child(pair(
             input(app, TextInput::create(), Field::ImapHost, &f.imap_host, &d.imap_host, ids::ACCT_IMAP_HOST),
             input(app, TextInput::create(), Field::ImapPort, &f.imap_port, &d.imap_port, ids::ACCT_IMAP_PORT),
-        ))
+        ));
+    if f.incoming == Incoming::Jmap {
+        page.add_child(label("azmail-acct-jmap-url"));
+        page.add_child(input(
+            app,
+            TextInput::create(),
+            Field::JmapUrl,
+            &f.jmap_url,
+            "azmail-acct-jmap-url-example",
+            ids::ACCT_JMAP_URL,
+        ));
+    }
+    if f.incoming == Incoming::Pop3 {
+        page.add_child(check(app, f.pop3_delete, Flag::Pop3Delete, "azmail-acct-pop3-delete"));
+        page.add_child(note("azmail-acct-pop3-delete-note"));
+    }
+    page
         .with_child(label("azmail-acct-user-name"))
         .with_child(input(
             app,
@@ -1253,6 +1297,7 @@ extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
                     Field::Username => f.username = text,
                     Field::ImapHost => f.imap_host = text,
                     Field::ImapPort => f.imap_port = text,
+                    Field::JmapUrl => f.jmap_url = text,
                     Field::Folder => f.folder = text,
                     Field::SendHost => editor.sending.host = text,
                     Field::SendPort => editor.sending.port = text,
@@ -1340,6 +1385,7 @@ fn set_flag(data: &mut RefAny, checked: Option<bool>) -> Update {
     let value = match flag {
         Flag::Plain => &mut editor.form.plain,
         Flag::Xoauth2 => &mut editor.form.xoauth2,
+        Flag::Pop3Delete => &mut editor.form.pop3_delete,
         Flag::StartTls => &mut editor.sending.starttls,
         Flag::Dkim => &mut editor.sending.dkim,
     };
@@ -1356,11 +1402,23 @@ extern "C" fn on_flag_label(mut data: RefAny, _info: CallbackInfo) -> Update {
     set_flag(&mut data, None)
 }
 
-/// The wizard's account type: an IMAP server (0) or an Azlin drive (1).
+/// The wizard's account type: an IMAP server (0), a POP3 server (1), a JMAP server (2) or an Azlin drive (3).
 extern "C" fn on_kind(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
     with_app(&mut data, |s, _| {
         if let Some(editor) = s.editor.as_mut() {
-            editor.form.azlin = state.selected_index == 1;
+            let before = editor.form.incoming;
+            editor.form.azlin = state.selected_index == 3;
+            editor.form.incoming = match state.selected_index {
+                1 => Incoming::Pop3,
+                2 => Incoming::Jmap,
+                _ => Incoming::Imap,
+            };
+            if editor.form.incoming != before {
+                // The server typed for one protocol is no server for another: the new one's defaults stand.
+                editor.form.imap_host.clear();
+                editor.form.imap_port.clear();
+                editor.drawn = editor.form.defaults();
+            }
             editor.error.clear();
         }
         Update::RefreshDom

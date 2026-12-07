@@ -82,8 +82,10 @@ pub mod imap_actions;
 pub mod imap_client;
 pub mod imap_watch;
 pub mod listing;
+pub mod local_actions;
 mod mail_commands;
 pub mod pop3_source;
+mod sources;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
@@ -1831,16 +1833,18 @@ fn run_sync(
     sender: &mut ThreadSender,
     receiver: &mut ThreadReceiver,
 ) -> Result<SyncReport, SyncError> {
-    let mut source =
-        imap_client::ImapSource::connect(
-            &job.account,
-            &job.secret,
-            Some(&azul_appkit::ui::trusted_roots_pem()),
-            job.extra_ca.as_deref(),
-        )?;
     let store = MailStore::new(job.mail_root.clone());
+    let now = now_unix();
+    let mut source = sources::open(
+        &job.account,
+        &job.secret,
+        Some(&azul_appkit::ui::trusted_roots_pem()),
+        job.extra_ca.as_deref(),
+        store.clone(),
+        now,
+    )?;
     let options = SyncOptions {
-        now: now_unix(),
+        now,
         window: job.window,
         ..SyncOptions::default()
     };
@@ -1855,24 +1859,30 @@ fn run_sync(
         }
         delivered && !stop
     };
-    // Mail sent from here goes to the server's Sent folder first (unless the provider files its own
-    // copy: Gmail, Outlook), so that the sync brings every program's Sent folder back as one.
-    // Drafts saved here go to the server's Drafts folder, and the ones they replaced leave it.
-    if let Err(e) = imap_actions::apply_draft_deletes(&mut source, &store) {
-        eprintln!("[azmail] the replaced drafts could not be deleted on the server: {e}");
-    }
-    if let Err(e) = imap_actions::upload_local_drafts(&mut source, &store) {
-        eprintln!("[azmail] the drafts could not be filed on the server: {e}");
-    }
-    if !account::saves_sent_copy(&job.account) {
-        if let Err(e) = imap_actions::upload_sent_copies(&mut source, &store) {
-            eprintln!("[azmail] the sent copies could not be filed on the server: {e}");
+    let server_folders = sources::has_server_folders(&job.account);
+    if server_folders {
+        // Mail sent from here goes to the server's Sent folder first (unless the provider files its own
+        // copy: Gmail, Outlook), so that the sync brings every program's Sent folder back as one.
+        // Drafts saved here go to the server's Drafts folder, and the ones they replaced leave it.
+        if let Err(e) = imap_actions::apply_draft_deletes(&mut *source, &store) {
+            eprintln!("[azmail] the replaced drafts could not be deleted on the server: {e}");
         }
+        if let Err(e) = imap_actions::upload_local_drafts(&mut *source, &store) {
+            eprintln!("[azmail] the drafts could not be filed on the server: {e}");
+        }
+        if !account::saves_sent_copy(&job.account) {
+            if let Err(e) = imap_actions::upload_sent_copies(&mut *source, &store) {
+                eprintln!("[azmail] the sent copies could not be filed on the server: {e}");
+            }
+        }
+    } else if let Err(e) = local_actions::ensure_folders(&store) {
+        // A POP3 account's Sent, Drafts, Archive, Spam and Trash are folders of this computer.
+        eprintln!("[azmail] the folders of this computer could not be made: {e}");
     }
-    let result = sync::sync_account(&mut source, &store, &options, &mut on_progress);
-    source.logout();
+    let result = sync::sync_account(&mut *source, &store, &options, &mut on_progress);
+    source.close();
     // The copy of a sent mail that the server has now as well is taken out of the folder here.
-    if result.is_ok() {
+    if result.is_ok() && server_folders {
         if let Err(e) = imap_actions::drop_twins(&store, "sent") {
             eprintln!("[azmail] the sent copies here could not be tidied: {e}");
         }
@@ -2368,23 +2378,38 @@ fn run_imap_action(context: &ImapContext, action: &ImapAction) -> Result<u64, St
 }
 
 fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
+    let store = MailStore::new(context.store_root.clone());
+    let now = now_unix();
+    // A POP3 account's folders are files here; its server is asked for the Inbox only.
+    if !sources::has_server_folders(&context.account) && !pop3_needs_the_server(action) {
+        return local_actions::run(&store, action, now).map_err(|e| e.to_string());
+    }
     let roots = azul_appkit::ui::trusted_roots_pem();
-    let mut source = imap_client::ImapSource::connect(
+    let mut source = sources::open(
         &context.account,
         &context.secret,
         Some(&roots),
         context.extra_ca.as_deref(),
+        store.clone(),
+        now,
     )
     .map_err(|e| e.to_string())?;
-    let store = MailStore::new(context.store_root.clone());
     let options = SyncOptions {
-        now: now_unix(),
+        now,
         window: context.window,
         ..SyncOptions::default()
     };
-    let result = imap_actions::run_with(&mut source, &store, action, &options);
-    source.logout();
+    let result = imap_actions::run_with(&mut *source, &store, action, &options);
+    source.close();
     result.map_err(|e| e.to_string())
+}
+
+/// Whether the command is one a POP3 account asks its server for: a look at the Inbox, or older mail of it.
+fn pop3_needs_the_server(action: &ImapAction) -> bool {
+    matches!(
+        action,
+        ImapAction::Refresh { folder } | ImapAction::LoadOlder { folder, .. } if folder == "inbox"
+    )
 }
 
 /// Runs `action` on the server of the IMAP account shown; `false` (and a line in the status bar)

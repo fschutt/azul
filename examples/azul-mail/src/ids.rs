@@ -80,6 +80,8 @@ pub const ACCT_SECRET: AzString = AzString::from_const_str("__azmail_acct_secret
 pub const ACCT_IMAP_HOST: AzString = AzString::from_const_str("__azmail_acct_imap_host");
 /// The IMAP port.
 pub const ACCT_IMAP_PORT: AzString = AzString::from_const_str("__azmail_acct_imap_port");
+/// A JMAP account's session URL.
+pub const ACCT_JMAP_URL: AzString = AzString::from_const_str("__azmail_acct_jmap_url");
 /// The user name at the IMAP server.
 pub const ACCT_USERNAME: AzString = AzString::from_const_str("__azmail_acct_username");
 /// The local mail folder.

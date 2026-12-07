@@ -148,7 +148,7 @@ pub(crate) fn follow(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny) -> 
         let folder = s.folder.as_deref()?;
         Some(Shown {
             account: account.id.as_str(),
-            imap: !account.is_azlin(),
+            imap: !account.is_azlin() && account.protocol == crate::account::Protocol::Imap,
             has_secret: s.secrets.contains_key(&account.id),
             folder,
             synced: folder != crate::listing::OUTBOX_KEY,
