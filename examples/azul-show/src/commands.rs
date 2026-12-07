@@ -30,7 +30,7 @@ use crate::{
         TransitionFrom, View,
     },
     limits,
-    model::{sample_deck, Deck, FontScheme, LayoutKind, ShowMove, ShowState},
+    model::{showcase_deck, Deck, FontScheme, LayoutKind, ShowMove, ShowState},
     quick,
     render::{self, RenderOptions},
     storage::Job,
@@ -756,7 +756,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::OpenSample => {
             save_if_dirty(s, info, app);
-            let deck = sample_deck(&new_deck_id(), themes::theme(1, 0, 0));
+            let deck = showcase_deck(&new_deck_id());
             if open_deck(s, deck, HashMap::new(), false) {
                 s.message = t("azshow-sample-opened");
             }
@@ -838,6 +838,11 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::ToggleNotes => {
             s.notes_open = !s.notes_open;
+            // A phone's pane opens at 40 % of the window height the first time. The default peek shows a line or two of the notes.
+            // A size the person dragged the pane to is kept.
+            if s.notes_open && s.phone && s.notes_size <= 0.0 {
+                s.notes_size = (info.get_current_window_state().size.dimensions.height * 0.4).round();
+            }
             return Update::RefreshDom;
         }
         C::ClosePane => {

@@ -70,18 +70,19 @@ fn the_normal_view_is_the_thumbnails_beside_the_slide_on_a_desktop() {
 }
 
 #[test]
-fn a_phone_shows_the_slide_alone_until_the_thumbnails_are_asked_for_and_then_under_it() {
+fn a_phone_shows_the_slide_and_under_it_its_thumbnails_unless_they_were_switched_off() {
     let mut st = state();
+    assert!(st.thumbs, "they are on at the start");
+    let d = st.deck().expect("a deck");
+    let with = main_view(&RefAny::new(()), &st, d, 0.2, ROOM, true);
+    assert_eq!(with.children.as_ref().len(), 2, "the slide, then its thumbnails");
+    assert!(has_id(&with.children.as_ref()[0], crate::ids::CANVAS.as_str()), "the slide stands first");
+    assert!(has_id(&with.children.as_ref()[1], ids::THUMBS.as_str()), "the thumbnails stand under it");
     st.thumbs = false;
     let d = st.deck().expect("a deck");
     let alone = main_view(&RefAny::new(()), &st, d, 0.2, ROOM, true);
     assert_eq!(alone.children.as_ref().len(), 1);
     assert!(!has_id(&alone, ids::THUMBS.as_str()));
-    st.thumbs = true;
-    let d = st.deck().expect("a deck");
-    let with = main_view(&RefAny::new(()), &st, d, 0.2, ROOM, true);
-    assert_eq!(with.children.as_ref().len(), 2, "the slide, then its thumbnails");
-    assert!(has_id(&with, ids::THUMBS.as_str()));
 }
 
 #[test]

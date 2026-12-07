@@ -35,7 +35,7 @@ fn nothing_is_open_in_a_fresh_state() {
     assert_eq!(st.sync_of(0), DocSync::Saved, "no deck: nothing to say");
     assert!(st.can_open_more());
     assert!(!st.pane_shown(), "the notes pane is closed by default");
-    assert!(st.thumbs, "a desktop shows the thumbnails; the first layout of a phone hides them");
+    assert!(st.thumbs, "the thumbnails show at the start: beside the slide on a desktop, under it on a phone");
     assert_eq!(st.ribbon_tab, START_TAB);
 }
 
@@ -276,7 +276,7 @@ fn the_ribbon_has_the_five_tabs_of_the_card_and_every_tab_names_an_icon() {
     );
     assert_eq!(TAB_ICONS.len(), TABS.len() + 1, "the contextual Format tab names one too");
     assert!(TAB_ICONS.iter().all(|i| !i.is_empty()));
-    assert_eq!(START_TAB, 0, "the window starts on File, the location of the deck");
+    assert_eq!(START_TAB, 1, "the window starts on Home, the three rows of the band");
     assert_eq!(FORMAT_TAB, "azshow-tab-format");
 }
 
