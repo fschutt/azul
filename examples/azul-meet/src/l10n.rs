@@ -30,10 +30,30 @@ pub(crate) fn register(config: &mut AppConfig) {
 /// `System`): before the window and its kit exist - the meeting server's first check is said
 /// at the start ([`register`] gives them to the engine with the window's config later).
 pub(crate) fn speak(language: LanguagePref) {
+    speak_in(language, &system_language());
+}
+
+/// [`speak`] with the system's language `system` (a BCP 47 tag, empty when it is not known).
+pub(crate) fn speak_in(language: LanguagePref, system: &str) {
     l10n::keep(&sources());
-    if language != LanguagePref::System {
+    if language == LanguagePref::System {
+        l10n::follow_system(system);
+    } else {
         l10n::set_locale(language.tag());
     }
+}
+
+/// The language of the system. Android asks the activity, which does not exist yet where the
+/// library's constructor runs: its words come with the first callback.
+#[cfg(not(target_os = "android"))]
+fn system_language() -> String {
+    azul::css::SystemStyle::detect().language.id.as_str().to_string()
+}
+
+/// The language of the system: unknown here (see the other build).
+#[cfg(target_os = "android")]
+fn system_language() -> String {
+    String::new()
 }
 
 /// AzMeet's word for a thing it names in English (a category of its settings, which is the
