@@ -10,7 +10,7 @@
 #   AzShow     "Harbor Lights Festival": a title slide, a bar chart drawn with shapes, a table, a closing slide
 #
 # Handles the scenes use, all stable:
-#   .__azul-native-ribbon-chevron                      folds and unfolds the band of the first tab
+#   .__azul-tab-content-toggle                         the chevron at the left end of the tab row: folds and unfolds the band
 #   .__azul-native-sidebar-toggle                      the sidebar, rail or drawer
 #   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the first button of the rail's quick group
 #   .__azul-native-sidebar-quick-button:last-child     the last quick button of the rail (AzSheets: the chart)
@@ -30,7 +30,7 @@ platform = "mobile"
 name = "Document"
 alt = "A trip plan on a phone: a title, an introduction, a table of the itinerary and lists."
 steps = [
-  { op = "click", selector = ".__azul-native-ribbon-chevron" },
+  { op = "click", selector = ".__azul-tab-content-toggle" },
 ]
 
 [[app.scene]]
@@ -43,7 +43,7 @@ platform = "mobile"
 name = "Pages"
 alt = "The same plan as a preview of pages, two sheets scaled to the width of the phone."
 steps = [
-  { op = "click", selector = ".__azul-native-ribbon-chevron" },
+  { op = "click", selector = ".__azul-tab-content-toggle" },
   { op = "click", selector = ".__azul-native-sidebar-quick-button:first-child" },
   { op = "wait", ms = 1500, real = true },
 ]
