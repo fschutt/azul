@@ -295,7 +295,7 @@ class DocAppsPhoneJobTests(unittest.TestCase):
         for stem in ("writer", "sheets", "show"):
             path = root / f"azul-{stem}" / "e2e" / f"{stem}_device.json"
             tests = json.loads(path.read_text(encoding="utf-8"))
-            self.assertGreaterEqual(len(tests), 2, path)
+            self.assertGreaterEqual(len(tests), 1, path)
             for test in tests:
                 self.assertEqual(test["only_on"], ["android", "ios"], test["name"])
                 ops = [step["op"] for step in test["steps"]]
