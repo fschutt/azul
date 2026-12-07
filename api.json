@@ -94783,7 +94783,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "The default layer: OpenFreeMap's public vector tiles with their attribution."
+                                    "The default layer: `OpenFreeMap`'s public vector tiles with their attribution."
                                 ],
                                 "fn_args": [],
                                 "fn_body": "azul_layout::widgets::map::MapTileLayer::new()"

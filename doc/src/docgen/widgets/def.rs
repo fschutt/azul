@@ -82,6 +82,9 @@ pub struct WidgetDef {
     /// `Some(reason)`: the widget draws nothing in the page (a window of its own opens, or it is
     /// not visual). The card has code and XML but no picture; the test checks the render is blank.
     pub blank: Option<String>,
+    /// `Some(reason)`: the picture is mostly ground by nature (a map has no tiles without a
+    /// network). The quality test does not ask for a share of drawn pixels.
+    pub sparse: Option<String>,
     /// What the picture shows: the widget, or the content of the window it opens.
     pub surface: Surface,
     /// A color behind the picture of a widget that overlays another (the dimmed parent of a
@@ -164,6 +167,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
     let mut omits = Vec::new();
     let mut gap = None;
     let mut blank = None;
+    let mut sparse = None;
     for child in root.children.as_ref() {
         let XmlNodeChild::Element(e) = child else {
             continue;
@@ -205,6 +209,12 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
                     .ok_or_else(|| format!("{source}: <blank> has no reason"))?;
                 blank = Some(reason.to_string());
             }
+            "sparse" => {
+                let reason = attr(e, "reason")
+                    .filter(|r| !r.trim().is_empty())
+                    .ok_or_else(|| format!("{source}: <sparse> has no reason"))?;
+                sparse = Some(reason.to_string());
+            }
             "omit" => {
                 let name = attr(e, "name")
                     .filter(|n| !n.is_empty())
@@ -227,6 +237,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         omits,
         gap,
         blank,
+        sparse,
         surface,
         backdrop,
         frame,

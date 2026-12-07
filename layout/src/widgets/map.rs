@@ -295,7 +295,7 @@ impl MapLook {
 }
 
 impl MapTileLayer {
-    /// The default layer: OpenFreeMap's public vector tiles with their attribution.
+    /// The default layer: `OpenFreeMap`'s public vector tiles with their attribution.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

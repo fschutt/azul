@@ -286,7 +286,7 @@ fn every_picture_is_big_enough_and_has_something_in_it() {
             "[picture] {:<26} {width:>4}x{height:<4} {share:>5.1}% drawn",
             w.class
         );
-        if width < MIN_WIDTH || height < MIN_HEIGHT || share < MIN_DRAWN {
+        if width < MIN_WIDTH || height < MIN_HEIGHT || (share < MIN_DRAWN && w.sparse.is_none()) {
             weak.push(format!("{} ({width}x{height}, {share:.1}% drawn)", w.class));
         }
     }

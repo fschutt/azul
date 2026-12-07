@@ -426,6 +426,8 @@ pub struct Widget {
     pub gap: Option<String>,
     /// `Some(reason)`: the widget draws nothing in the page, so the card has no picture.
     pub blank: Option<String>,
+    /// `Some(reason)`: the picture is mostly ground by nature.
+    pub sparse: Option<String>,
     /// What the picture shows: the widget, or the content of the window it opens.
     pub surface: Surface,
     /// A color behind the picture, for a widget that overlays another.
@@ -811,6 +813,7 @@ fn resolve_item(
         omits: Vec::new(),
         gap: None,
         blank: None,
+        sparse: None,
         surface: Surface::Widget,
         backdrop: None,
         frame: false,
@@ -852,6 +855,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             omits: Vec::new(),
             gap: Some(reason.clone()),
             blank: None,
+            sparse: None,
             surface: Surface::Widget,
             backdrop: None,
             frame: false,
@@ -1037,6 +1041,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         omits: def.omits.clone(),
         gap: None,
         blank: def.blank.clone(),
+        sparse: def.sparse.clone(),
         surface: def.surface,
         backdrop: def.backdrop.clone(),
         frame: def.frame,
