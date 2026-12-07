@@ -30,6 +30,7 @@ names! {
     // ---- the frame (azul's AppFrame and its parts) ----
     FRAME = "frame";
     RIBBON = "ribbon";
+    BAND = "band";
     SIDEBAR = "sidebar";
     PREVIEW = "preview";
     CONTACTS_STATUS = "contacts-status";

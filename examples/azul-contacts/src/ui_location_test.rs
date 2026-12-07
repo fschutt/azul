@@ -1,4 +1,4 @@
-//! What the main view is, said to the place: the plain mapping, no window.
+//! What the main view is, said to the place, and the two upper rows of the Home band: the plain mapping, no window.
 
 use super::*;
 use crate::ui::ui_test::empty_app;
@@ -22,4 +22,16 @@ fn the_words_of_the_place_are_the_windows_in_english() {
     assert_eq!(w.all, "All contacts");
     assert_eq!(w.duplicates, "Possible duplicates");
     assert_eq!(w.new_contact, "New contact");
+}
+
+#[test]
+fn over_the_list_a_selected_contact_is_the_big_row_under_the_shown_list_and_its_count() {
+    let place = nav::Place { parent: "Contacts".into(), name: "Favorites".into() };
+    assert_eq!(rows_of(&place, Some("Anna Berg"), 12), ("Favorites \u{b7} 12".to_string(), "Anna Berg".to_string()));
+}
+
+#[test]
+fn with_no_contact_or_over_a_screen_the_rows_are_the_places_parent_and_name() {
+    let place = nav::Place { parent: "Contacts".into(), name: "Edit contact".into() };
+    assert_eq!(rows_of(&place, None, 12), ("Contacts".to_string(), "Edit contact".to_string()));
 }

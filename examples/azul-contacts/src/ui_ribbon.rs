@@ -61,30 +61,35 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
     let file = RibbonTab::create(label("azcontacts-tab-file"))
         .with_icon("folder")
         .with_location(ui_location::location(s, app));
-    let home = RibbonTab::create(label("azcontacts-tab-home"))
+    let mut home = RibbonTab::create(label("azcontacts-tab-home"))
         .with_icon("home")
-        .with_group(
-            RibbonGroup::create(label("azcontacts-group-new")).with_item(big("person_add", "azcontacts-new-contact", Action::New)),
-        )
-        .with_group(
-            RibbonGroup::create(label("azcontacts-group-contact"))
-                .with_item(needing(Need::Contact, button("edit", "azcontacts-edit", Action::Edit)))
-                .with_item(needing(
-                    Need::Contact,
-                    button("star", "azcontacts-favorite", Action::ToggleFavorite).with_toggled(favorite),
-                ))
-                .with_item(needing(Need::Contact, button("delete", "azcontacts-delete", Action::Delete))),
-        )
-        .with_group(
-            RibbonGroup::create(label("azcontacts-group-reach"))
-                .with_item(needing(Need::Phone, button("call", "azcontacts-cmd-call", Action::Call(0))))
-                .with_item(needing(Need::Email, button("mail", "azcontacts-mail", Action::Mail(0)))),
-        )
-        .with_group(
-            RibbonGroup::create(label("azcontacts-group-manage"))
-                .with_item(big("file_upload", "azcontacts-import", Action::Import))
-                .with_item(big("merge", "azcontacts-cmd-merge", Action::Duplicates)),
-        );
+        .with_location(ui_location::band(s, app, facts, strip.phone, strip.width));
+    // A phone's Home is the band alone: Call and Mail are the long press sheet's and Import is File's.
+    if !strip.phone {
+        home = home
+            .with_group(
+                RibbonGroup::create(label("azcontacts-group-new")).with_item(big("person_add", "azcontacts-new-contact", Action::New)),
+            )
+            .with_group(
+                RibbonGroup::create(label("azcontacts-group-contact"))
+                    .with_item(needing(Need::Contact, button("edit", "azcontacts-edit", Action::Edit)))
+                    .with_item(needing(
+                        Need::Contact,
+                        button("star", "azcontacts-favorite", Action::ToggleFavorite).with_toggled(favorite),
+                    ))
+                    .with_item(needing(Need::Contact, button("delete", "azcontacts-delete", Action::Delete))),
+            )
+            .with_group(
+                RibbonGroup::create(label("azcontacts-group-reach"))
+                    .with_item(needing(Need::Phone, button("call", "azcontacts-cmd-call", Action::Call(0))))
+                    .with_item(needing(Need::Email, button("mail", "azcontacts-mail", Action::Mail(0)))),
+            )
+            .with_group(
+                RibbonGroup::create(label("azcontacts-group-manage"))
+                    .with_item(big("file_upload", "azcontacts-import", Action::Import))
+                    .with_item(big("merge", "azcontacts-cmd-merge", Action::Duplicates)),
+            );
+    }
     let mut share_group = RibbonGroup::create(label("azcontacts-group-share"));
     // the platform's share sheet is offered only where there is one
     if s.can_share {

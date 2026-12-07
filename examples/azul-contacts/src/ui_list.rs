@@ -20,7 +20,6 @@ use azul::{
     widgets::{AvatarSize, Segmented, SegmentedState},
 };
 use azul_appkit::{
-    command_bar::command_bar,
     follow::Follow,
     l10n::{label, t, t_args, Arg},
     list::rows_in_view,
@@ -144,23 +143,16 @@ fn rows_box(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
     )
 }
 
-/// The list pane: the search field and the order, what is shown and how many, the rows (or the
-/// empty state that says why there are none).
-pub(crate) fn list_pane(s: &ContactsApp, app: &RefAny, facts: &Facts, window_width: f32) -> Dom {
+/// The list pane: the order, what is shown and how many, the rows (or the empty state that says why there are none). The search
+/// over the contacts and the commands is the bar of the Home band (`ui_location::band`).
+pub(crate) fn list_pane(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
     let list = &facts.list;
-    // the bar: the search over the contacts and the commands (azul-appkit's `command_bar`)
-    let search = command_bar::<ContactsApp>(app, s, window_width);
     let sort = Segmented::create(strs(&["azcontacts-first-name", "azcontacts-last-name"]))
         .with_selected_index(usize::from(s.sort == SortBy::Last))
         .with_on_change(app.clone(), on_sort as SegmentedOnChangeCallbackType)
         .dom()
         .with_id(ids::CONTACTS_SORT);
-    // a phone has no room for both side by side
-    let top = if s.phone {
-        column("padding: 6px 8px; gap: 6px;", vec![search, sort])
-    } else {
-        flex_row("padding: 6px 8px;", vec![block("flex-grow: 1; margin-right: 6px;", search), sort])
-    };
+    let top = block("padding: 6px 8px;", sort);
     let heading = block(
         "padding: 0.375rem 0.5rem 0.125rem 0.5rem; font-size: 0.75rem; font-weight: 600;",
         text(format!("{} \u{b7} {}", shown_title(s), list.view.len() + list.more)),

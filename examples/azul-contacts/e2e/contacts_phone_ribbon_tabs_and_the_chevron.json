@@ -65,7 +65,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Home on a phone: icon buttons for New contact, Edit, Favorite, Delete, Call, Mail, Import and Merge"
+        "text": "SHOT Home on a phone: the band with the shown list and its count, the contact's name, four icon buttons (New contact, Edit, Favorite, Delete) and the bar"
       },
       {
         "op": "take_screenshot"

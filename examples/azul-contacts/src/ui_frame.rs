@@ -68,7 +68,7 @@ fn frame(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, &facts), info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip, &facts);
-    let body = ui::reading_body(s, app, &facts, info.get_window_width());
+    let body = ui::reading_body(s, app, &facts);
     let root = shell.frame(
         header,
         body,

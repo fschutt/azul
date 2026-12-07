@@ -4,7 +4,8 @@
 //! A text typed in the bar searches the contacts: the list narrows to the ones the words match (name,
 //! nickname, company, notes, emails, groups, phone digits) while they are typed, and the bar counts them
 //! (`3 / 12`); Enter selects the next one. A `/` switches to the commands: each one runs the [`Action`]
-//! the ribbon's button, the menu's row and the phone's sheet run. Ctrl or Cmd with F is the only shortcut.
+//! the ribbon's button, the menu's row and the phone's sheet run. Ctrl or Cmd with F is the only shortcut: it brings the Home tab
+//! forward, opens a folded band and puts the keyboard in the bar.
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn},
@@ -20,6 +21,9 @@ use crate::{
     ui::{self, ContactsApp, Reading},
     ui_list,
 };
+
+/// The ribbon's Home tab, where the band holds the bar.
+const HOME_TAB: usize = 1;
 
 /// What the bar says of the search: how many contacts the list shows and which of them is selected.
 fn status_of(s: &ContactsApp) -> SearchStatus {
@@ -108,14 +112,24 @@ impl BarHost for ContactsApp {
         }
     }
 
-    // The bar is the list's: a form or a screen over the list gives way to it, as Escape does.
-    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
+    // The bar is the third row of the Home band and searches the list: a form or a screen over the list gives way to it, as Escape
+    // does. The Home tab comes forward and a folded band opens.
+    fn reveal(&mut self, info: &mut CallbackInfo, _app: &RefAny) -> bool {
         let over_the_list = !matches!(self.reading, Reading::Card);
         let drawer = self.sidebar == azul::widgets::SidebarState::Expanded && self.phone;
         if drawer {
             self.close_drawer();
         }
-        (over_the_list && ui::leave_reading(self)) || drawer
+        let left = over_the_list && ui::leave_reading(self);
+        let mut window = info.get_current_window_state().clone();
+        let folded = window.flags.tab_content_hidden;
+        if folded {
+            window.flags.tab_content_hidden = false;
+            info.modify_window_state(window);
+        }
+        let on_home = self.ribbon_tab == HOME_TAB;
+        self.ribbon_tab = HOME_TAB;
+        left || drawer || folded || !on_home
     }
 
     fn has_shortcuts(&self) -> bool {

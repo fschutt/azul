@@ -1332,12 +1332,12 @@ fn settings_sections(s: &ContactsApp, app: &RefAny) -> Vec<AppSection> {
 
 /// What the main view shows: the list of the people, or the screen that replaces it (the edit form,
 /// the import preview, the merge screen).
-pub(crate) fn reading_body(s: &ContactsApp, app: &RefAny, facts: &Facts, window_width: f32) -> Dom {
+pub(crate) fn reading_body(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
     match &s.reading {
         Reading::Edit(form) => edit_view(s, app, form),
         Reading::Import(st) => import_view(s, app, st),
         Reading::Merge(st) => merge_view(s, app, st),
-        Reading::Card => crate::ui_list::list_pane(s, app, facts, window_width),
+        Reading::Card => crate::ui_list::list_pane(s, app, facts),
     }
 }
 
