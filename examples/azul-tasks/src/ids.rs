@@ -21,6 +21,7 @@ names! {
     FRAME = "frame";
     SIDEBAR = "sidebar";
     RIBBON = "ribbon";
+    BAND = "band";
     PREVIEW = "preview";
     FOOTER = "footer";
     TODO_BAR = "todo-bar";

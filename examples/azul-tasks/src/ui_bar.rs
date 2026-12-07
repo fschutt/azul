@@ -4,14 +4,17 @@
 //! A text typed in the bar searches the tasks: the list shows the "Search" view of what the words match
 //! (title, notes, tags, steps) while they are typed, and the bar counts the tasks (`3 / 12`); Enter selects
 //! the next one. A `/` switches to the commands: each one runs the [`Command`] the ribbon's button, the
-//! menu's row and the keys run. Ctrl or Cmd with F is the only shortcut: it opens the drawer on a phone and
-//! puts the keyboard in the bar.
+//! menu's row and the keys run. Ctrl or Cmd with F is the only shortcut: it brings the Home tab forward, opens a
+//! folded band and puts the keyboard in the bar.
 
 use azul::{
     callbacks::{CallbackInfo, RefAny},
     widgets::SidebarState,
 };
-use azul_appkit::command_bar::{BarHost, BarState, Command as Row, Reply, SearchStatus};
+use azul_appkit::{
+    command_bar::{BarHost, BarState, Command as Row, Reply, SearchStatus},
+    form::after_choice,
+};
 
 use crate::{
     bar_commands::{self, BAR},
@@ -19,6 +22,9 @@ use crate::{
     state::{self, Page, Tasks},
     views::{Smart, View},
 };
+
+/// The ribbon's Home tab, where the band holds the bar.
+const HOME_TAB: usize = 1;
 
 /// What the bar says of the search: how many tasks the list shows and which of them is selected.
 fn status_of(s: &Tasks) -> SearchStatus {
@@ -86,15 +92,23 @@ impl BarHost for Tasks {
         }
     }
 
-    // The bar stands in the sidebar's header until the Home band has a third row: the drawer opens to show it.
-    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
-        // a settings page, the shortcuts or About cover the window: the bar is in the main view
+    // The bar is the third row of the Home band: the Home tab comes forward and a folded band opens. A settings page, the shortcuts or
+    // About cover the window and give way, and a phone's drawer closes.
+    fn reveal(&mut self, info: &mut CallbackInfo, _app: &RefAny) -> bool {
         let page_was_open = self.page.take().is_some();
-        if self.sidebar == SidebarState::Expanded {
-            return page_was_open;
+        let drawer = self.sidebar == SidebarState::Expanded && self.phone;
+        if drawer {
+            self.sidebar = after_choice(self.sidebar, true);
         }
-        self.sidebar = SidebarState::Expanded;
-        true
+        let mut window = info.get_current_window_state().clone();
+        let folded = window.flags.tab_content_hidden;
+        if folded {
+            window.flags.tab_content_hidden = false;
+            info.modify_window_state(window);
+        }
+        let on_home = self.ribbon_tab == HOME_TAB;
+        self.ribbon_tab = HOME_TAB;
+        page_was_open || drawer || folded || !on_home
     }
 
     fn has_shortcuts(&self) -> bool {

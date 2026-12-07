@@ -457,7 +457,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             s.show(View::Smart(smart));
             s.sidebar = after_choice(s.sidebar, phone);
         }
-        // the bar is the search: it takes the keyboard (the sidebar's header holds it until the Home band has a third row)
+        // the bar is the search: it takes the keyboard (it is the third row of the Home band)
         Command::Search => {
             let _ = azul_appkit::command_bar::focus_bar(s, info, app);
         }

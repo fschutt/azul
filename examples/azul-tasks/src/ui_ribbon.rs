@@ -68,57 +68,62 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
 
     // ---- Home ----
     let repeat_button = |n: usize| small(Command::Repeat(n), repeat_now == Some(n), no_task);
-    let home = RibbonTab::create(label("aztasks-tab-home"))
+    let mut home = RibbonTab::create(label("aztasks-tab-home"))
         .with_icon("home")
-        .with_group(
-            RibbonGroup::create(label("aztasks-group-new"))
-                .with_item(large(Command::NewTask, None))
-                .with_item(kit::column(vec![
-                    small(Command::NewList, false, None),
-                    small(Command::ListSettings, false, (!in_list).then_some("aztasks-choose-list-first")),
+        .with_location(ui_location::band(s, app, now, strip.phone, strip.width));
+    // A phone's Home is the band alone: the rest of the commands are in the bar and in the sheets.
+    if !strip.phone {
+        home = home
+            .with_group(
+                RibbonGroup::create(label("aztasks-group-new"))
+                    .with_item(large(Command::NewTask, None))
+                    .with_item(kit::column(vec![
+                        small(Command::NewList, false, None),
+                        small(Command::ListSettings, false, (!in_list).then_some("aztasks-choose-list-first")),
+                    ])),
+            )
+            .with_group(
+                RibbonGroup::create(label("aztasks-group-manage"))
+                    .with_item(RibbonItem::LargeButton(button(Command::Complete, all_done, no_task)))
+                    .with_item(kit::column(vec![
+                        small(Command::Flag, all_flagged, no_task),
+                        small(Command::Delete, false, no_task),
+                        small(
+                            Command::ClearCompleted,
+                            false,
+                            (!in_completed).then_some("aztasks-choose-completed-first"),
+                        ),
+                    ])),
+            )
+            .with_group(
+                RibbonGroup::create(label("aztasks-group-due")).with_item(kit::column(vec![
+                    small(Command::DueToday, false, no_task),
+                    small(Command::DueTomorrow, false, no_task),
                 ])),
-        )
-        .with_group(
-            RibbonGroup::create(label("aztasks-group-manage"))
-                .with_item(RibbonItem::LargeButton(button(Command::Complete, all_done, no_task)))
-                .with_item(kit::column(vec![
-                    small(Command::Flag, all_flagged, no_task),
-                    small(Command::Delete, false, no_task),
-                    small(
-                        Command::ClearCompleted,
-                        false,
-                        (!in_completed).then_some("aztasks-choose-completed-first"),
-                    ),
-                ])),
-        )
-        .with_group(
-            RibbonGroup::create(label("aztasks-group-due")).with_item(kit::column(vec![
-                small(Command::DueToday, false, no_task),
-                small(Command::DueTomorrow, false, no_task),
-            ])),
-        )
-        .with_group(
-            RibbonGroup::create(label("aztasks-group-repeat"))
-                .with_item(kit::column(
-                    schedule::RIBBON_REPEATS[..3].iter().map(|&n| repeat_button(n)).collect(),
-                ))
-                .with_item(kit::column(
-                    schedule::RIBBON_REPEATS[3..].iter().map(|&n| repeat_button(n)).collect(),
-                )),
-        )
-        .with_group(
-            RibbonGroup::create(label("aztasks-group-arrange"))
-                .with_item(kit::column(vec![
-                    small(Command::MoveUp, false, no_task),
-                    small(Command::MoveDown, false, no_task),
-                ]))
-                .with_item(RibbonItem::Drop(chrome::move_to_dropdown(s, app))),
-        )
-        .with_group(
-            RibbonGroup::create(label("aztasks-group-share"))
-                .with_item(large(Command::Export, None))
-                .with_item(kit::column(vec![small(Command::Import, false, None)])),
-        );
+            )
+            .with_group(
+                RibbonGroup::create(label("aztasks-group-repeat"))
+                    .with_item(kit::column(
+                        schedule::RIBBON_REPEATS[..3].iter().map(|&n| repeat_button(n)).collect(),
+                    ))
+                    .with_item(kit::column(
+                        schedule::RIBBON_REPEATS[3..].iter().map(|&n| repeat_button(n)).collect(),
+                    )),
+            )
+            .with_group(
+                RibbonGroup::create(label("aztasks-group-arrange"))
+                    .with_item(kit::column(vec![
+                        small(Command::MoveUp, false, no_task),
+                        small(Command::MoveDown, false, no_task),
+                    ]))
+                    .with_item(RibbonItem::Drop(chrome::move_to_dropdown(s, app))),
+            )
+            .with_group(
+                RibbonGroup::create(label("aztasks-group-share"))
+                    .with_item(large(Command::Export, None))
+                    .with_item(kit::column(vec![small(Command::Import, false, None)])),
+            );
+    }
 
     // ---- View ----
     let layout_now = nav::layout_now(in_list, in_scheduled, s.board, s.planned_month);

@@ -384,7 +384,7 @@ pub fn lists_dropped(count: usize) -> usize {
 /// What a quick-access button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quick {
-    /// The sidebar opens with its search field in view (a phone's drawer).
+    /// The bar of the Home band takes the keyboard.
     Search,
     /// Flag or unflag the selected task.
     Flag,

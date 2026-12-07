@@ -1,4 +1,4 @@
-//! The main window's sidebar (azul's `Sidebar`): a search field and "New list" in its header, the
+//! The main window's sidebar (azul's `Sidebar`): "New list" in its header, the
 //! smart lists (Today, Upcoming, Scheduled, Flagged, All, Completed), the user's lists in their groups
 //! and the tags, each with its count. What the sidebar shows and what its tags mean is `nav.rs`; this
 //! file turns it into widgets and runs what the sidebar reports.
@@ -19,7 +19,6 @@ use azul::{
     },
 };
 use azul_appkit::{
-    command_bar::command_bar,
     form::after_choice,
     l10n::{label, t},
 };
@@ -110,10 +109,10 @@ pub fn sections_of(s: &Tasks, now: NaiveDateTime, dark: bool) -> Vec<nav::NavSec
 }
 
 /// The sidebar of the window now.
-pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool, window_width: f32) -> Sidebar {
+pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool) -> Sidebar {
     let sections: Vec<SidebarSection> = sections_of(s, now, dark).iter().map(section).collect();
     let mut sidebar = Sidebar::create()
-        .with_header(header(s, app, window_width))
+        .with_header(header(app))
         .with_sections(sections)
         .with_quick_access(quick_actions(s))
         .with_help(label("aztasks-help"))
@@ -160,20 +159,16 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
     built
 }
 
-// ---- the header: the bar and New list ----
+// ---- the header: New list ----
 
-/// The bar (the search over the tasks and the commands, azul-appkit's `command_bar`) and "New list", over the
-/// rows (the rail drops the header). The bar stands here until the Home band has a third row for it.
-fn header(s: &Tasks, app: &RefAny, window_width: f32) -> Dom {
+/// "New list" over the rows (the rail drops the header). The bar is the Home band's third row.
+fn header(app: &RefAny) -> Dom {
     let new_list = Button::create(label("aztasks-cmd-new-list"))
         .with_icon("playlist_add")
         .with_on_click(app.clone(), on_new_list as ButtonOnClickCallbackType)
         .dom()
         .with_id(ids::NEW_LIST);
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; padding: 8px; gap: 6px;")
-        .with_child(command_bar::<Tasks>(app, s, window_width))
-        .with_child(new_list)
+    Dom::create_div().with_css("display: flex; flex-direction: column; padding: 8px; gap: 6px;").with_child(new_list)
 }
 
 extern "C" fn on_new_list(mut data: RefAny, mut info: CallbackInfo) -> Update {
