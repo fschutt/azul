@@ -654,7 +654,10 @@ fn signing_in_dialog(pairs: &'static [(&'static str, &'static str)]) -> Option<A
     let mut dialog = AddDialog::new(3);
     dialog.choose_connect();
     if !dialog.open_service("gdrive") {
-        assert!(!cfg!(feature = "opendal"), "Google Drive is a source of this build");
+        // a build with the connector lists Google Drive; one without it has no such source, and the test has nothing to sign in to
+        #[cfg(feature = "opendal")]
+        panic!("Google Drive is a source of this build");
+        #[cfg(not(feature = "opendal"))]
         return None;
     }
     assert_eq!(dialog.sign_in_provider(), Some(&oauth::GOOGLE));
@@ -774,10 +777,9 @@ fn the_dialogs_debug_text_shows_no_verifier_and_no_refresh_token() {
 /// opens Azlin drives through the encryption and makes new ones encrypted.
 #[test]
 fn a_default_build_of_azdrive_encrypts_its_azlin_drives() {
-    assert!(
-        cfg!(feature = "encryption"),
-        "AzDrive's default features take `encryption`"
-    );
+    // the feature is a build setting, not a value: a build without it is the one that fails here
+    #[cfg(not(feature = "encryption"))]
+    panic!("AzDrive's default features take `encryption`");
 }
 
 /// A tier sold only by the year (12 or 24 months), with a direct debit and a card only.
