@@ -282,6 +282,85 @@ steps = [
 
 # ---------------------------------------------------------------------------------------------------
 [[app]]
+package = "AzNotes"
+slug = "aznotes"
+name = "AzNotes"
+platforms = ["desktop"]
+app_bytes = 400000
+
+[[app.scene]]
+platform = "desktop"
+name = "Editor"
+key = "editor"
+strip = false
+alt = "An open note with a heading, a list and a check list, and the formatting bar above it."
+steps = [
+  { op = "click", selector = ".__azul-native-navigation-pane-footer .__azul-native-button" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Folders"
+key = "folders"
+strip = false
+alt = "The notes window with folders and tags at the left, a list of notes and an open note."
+
+[[app.scene]]
+platform = "desktop"
+name = "History"
+key = "history"
+strip = false
+alt = "The version history of a note with a list of versions and the changes since the chosen one."
+data = "scripts/site_screens/samples/notes-history"
+steps = [
+  { op = "click", selector = "#__aznotes_note-history" },
+  { op = "click", selector = "#__aznotes_version-1" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Search"
+key = "search"
+strip = false
+alt = "The note list narrowed by a word in the search box."
+steps = [
+  { op = "click", selector = ".__azul-native-search-field" },
+  { op = "text_input", text = "ideas" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzContacts"
+slug = "azcontacts"
+name = "AzContacts"
+platforms = ["desktop"]
+app_bytes = 400000
+
+[[app.scene]]
+platform = "desktop"
+name = "Book"
+key = "book"
+strip = false
+alt = "The address book with groups at the left, a list with an A to Z bar and a contact card."
+
+[[app.scene]]
+platform = "desktop"
+name = "Import"
+key = "import"
+strip = false
+alt = "The import preview of a CSV file with the columns, and each card marked as new or as a possible duplicate."
+args = ["scripts/site_screens/samples/contacts.csv"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Merge"
+key = "merge"
+strip = false
+alt = "The merge screen with two contacts side by side and a choice of value for each field."
+args = ["--screen", "duplicates"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
 package = "AzMail"
 slug = "mail"
 name = "Azlin Mail"
@@ -329,4 +408,111 @@ alt = "A reply with its quote, in the dark theme."
 mode = "dark"
 steps = [
   { op = "click", text = "Re: Spring catalogue: proof and paper" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+# AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
+# The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
+# screen does not say that the service is silent. The rooms and the chat need a real service and other devices, so the
+# scenes show the screens that do not. AzMeet shows the desktop only until its phone layout has landed.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMeet"
+slug = "azmeet"
+name = "AzMeet"
+platforms = ["desktop"]
+app_bytes = 500000
+
+[[app.scene]]
+platform = "desktop"
+name = "Start"
+key = "start"
+strip = false
+alt = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Settings"
+key = "settings"
+strip = false
+alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
+
+# ---------------------------------------------------------------------------------------------------
+# AzCalendar shows the desktop until its phone layout has landed: on a phone the desktop layout is cut off.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCalendar"
+slug = "azcalendar"
+name = "AzCalendar"
+platforms = ["desktop"]
+app_bytes = 500000
+
+[[app.scene]]
+platform = "desktop"
+name = "Week"
+key = "week"
+strip = false
+alt = "The week view with the date navigator and the calendars at the left, and events in colors."
+
+[[app.scene]]
+platform = "desktop"
+name = "Month"
+key = "month"
+strip = false
+alt = "The month view with two calendars in two colors and their events on each day."
+args = ["--screen", "month"]
+
+# ---------------------------------------------------------------------------------------------------
+# AzTasks: the sample has a reminder that is due at once and a notice that it added the samples. A scene clears both.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzTasks"
+slug = "aztasks"
+name = "AzTasks"
+platforms = ["desktop"]
+app_bytes = 400000
+prelude_desktop = [
+  { op = "click", selector = "#__aztasks_dismiss-reminder" },
+  { op = "click", selector = "#__aztasks_notice .__azul-native-button" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Lists"
+key = "lists"
+strip = false
+alt = "The smart lists and the lists at the left, and the tasks of Today in sections."
+
+[[app.scene]]
+platform = "desktop"
+name = "Board"
+key = "board"
+strip = false
+alt = "A list as a board with three columns and cards in them."
+steps = [
+  { op = "click", text = "Work" },
+  { op = "click", text = "Board" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Task details"
+key = "details"
+strip = false
+alt = "A task selected, with its steps, due date, repeat and reminder in the pane at the right."
+steps = [
+  { op = "click", text = "Prepare offsite slides" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Quick add"
+key = "sentence"
+strip = false
+alt = "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
+steps = [
+  { op = "click", selector = "#__aztasks_quick-add" },
+  { op = "text_input", text = "Pay rent tomorrow 9am #home !high" },
 ]

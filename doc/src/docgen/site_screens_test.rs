@@ -143,14 +143,8 @@ fn the_scene_data_of_the_repository_reads() {
     slugs.dedup();
     assert_eq!(slugs.len(), d.apps.len(), "a slug is used twice");
     for app in &d.apps {
-        for platform in [Platform::Mobile, Platform::Desktop] {
-            assert!(
-                app.scenes.iter().any(|s| s.platform == platform),
-                "{} has no {} scene",
-                app.slug,
-                platform.word()
-            );
-        }
+        // An app may show the desktop only (`platforms = ["desktop"]` in the data), so it needs one scene, not one of each platform.
+        assert!(!app.scenes.is_empty(), "{} has no scene", app.slug);
         for scene in &app.scenes {
             assert!(!scene.name.trim().is_empty() && !scene.alt.trim().is_empty(), "{}: a scene has no name or no alt", app.slug);
             assert!(
@@ -369,7 +363,9 @@ fn publishing_copies_the_images_to_the_apps_folder() {
     let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
     assert_eq!(copied, total);
     for app in &d.apps {
-        assert!(site.path().join("apps").join(&app.slug).join("mobile-1.webp").is_file());
+        // the first scene of the app: its platform's first file (an app may show the desktop only)
+        let first = format!("{}-1.webp", app.scenes[0].platform.word());
+        assert!(site.path().join("apps").join(&app.slug).join(first).is_file());
         // The pages carry the texts. The manifest is not published.
         assert!(!site.path().join("apps").join(&app.slug).join("screens.json").exists());
     }

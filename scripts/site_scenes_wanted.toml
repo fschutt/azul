@@ -65,14 +65,6 @@ alt = "A mail with a picture that waits, and the bar above it with the button Do
 [[scene]]
 package = "AzMail"
 device = "desktop"
-key = "inbox"
-shows = "The whole window with sample mail: the folder tree at the left with unread counts, the message list grouped by date, and the reading pane with one message open."
-sample = "The same sample mailbox, with Inbox, Drafts, Sent and one more folder, and one mail that has a short text and an attachment."
-alt = "The mail window with the folder tree, the message list grouped by date and the reading pane."
-
-[[scene]]
-package = "AzMail"
-device = "desktop"
 key = "outbox"
 shows = "The Outbox folder selected with one waiting message. The list or the reading pane shows why it waits and when the next try is."
 sample = "One mail in the Outbox that could not be delivered (a sample reason and a next try in a few minutes)."
@@ -87,14 +79,6 @@ sample = "Three tasks of the shared task files (for example Book the train, Call
 alt = "The mail window with the To-Do bar at the right, holding three tasks."
 
 [[scene]]
-package = "AzMail"
-device = "mobile"
-key = "inbox"
-shows = "The message list of an inbox with about eight sample messages, unread ones in bold, grouped by date. No message open."
-sample = "A sample mailbox with eight mails from made-up senders, three unread, over three days."
-alt = "The message list of an inbox on a phone."
-
-[[scene]]
 package = "AzCalendar"
 device = "desktop"
 key = "meeting"
@@ -105,26 +89,10 @@ alt = "The small form for a new event over the week view, with a title and the b
 [[scene]]
 package = "AzCalendar"
 device = "desktop"
-key = "month"
-shows = "The Month view with two calendars in two colors, about a dozen events, and one busy day that shows plus N more."
-sample = "A sample month with about twelve events; one day has five."
-alt = "The month view with two calendars in two colors and a day marked with a plus N more."
-
-[[scene]]
-package = "AzCalendar"
-device = "desktop"
 key = "print"
 shows = "The File tab on its Print page with the style Weekly Agenda chosen and the preview of the first page."
 sample = "The sample week."
 alt = "The Print page of the File tab with a preview of a weekly agenda."
-
-[[scene]]
-package = "AzCalendar"
-device = "desktop"
-key = "week"
-shows = "The week view: the date navigator and My calendars at the left (two calendars with colors), a week with five to eight sample events."
-sample = "The same sample week, two calendars (Work, Home)."
-alt = "The week view with the date navigator and the calendars at the left, and events in colors."
 
 [[scene]]
 package = "AzCalendar"
@@ -141,22 +109,6 @@ key = "room"
 shows = "The view of one chat room: a chat of three sample messages, the members with their names at the side, and the button Join call."
 sample = "A room with three members and a chat of three short messages."
 alt = "A room with a chat of three messages, the members at the side and the button Join call."
-
-[[scene]]
-package = "AzMeet"
-device = "desktop"
-key = "settings"
-shows = "The settings window on the page Audio and Video: the camera, the switch Mirror my video and the video quality choice."
-sample = "None."
-alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
-
-[[scene]]
-package = "AzMeet"
-device = "desktop"
-key = "start"
-shows = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms with three sample rooms and unread counts."
-sample = "Three sample rooms with one or two unread messages."
-alt = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
 
 [[scene]]
 package = "AzMeet"
@@ -181,94 +133,6 @@ key = "waiting"
 shows = "The waiting room before a meeting: the camera preview area (a sample picture, or the empty state if there is no camera), the switches for the microphone and the camera, the name field and the button Start meeting."
 sample = "A name, for example Alex."
 alt = "The waiting room on a phone with the switches for the microphone and the camera."
-
-[[scene]]
-package = "AzNotes"
-device = "desktop"
-key = "editor"
-shows = "One note open in the editor with the formatting bar above it, showing a heading, a bulleted list and a check list with one item ticked."
-sample = "One note: a heading, three bullets and a check list of three items, one ticked."
-alt = "An open note with a heading, a list and a check list, and the formatting bar above it."
-
-[[scene]]
-package = "AzNotes"
-device = "desktop"
-key = "folders"
-shows = "The whole window with sample notes: All notes, Pinned, a tree of two nested folders and three tags at the left; the list with two pinned notes first; one note open."
-sample = "About ten notes in two nested folders, two pinned, with the tags idea, trip and home."
-alt = "The notes window with folders and tags at the left, a list of notes and an open note."
-
-[[scene]]
-package = "AzNotes"
-device = "desktop"
-key = "history"
-shows = "The version history of one note: the list of versions at the side and the changes between the chosen version and the note now."
-sample = "One note with four saved versions that differ by a few lines."
-alt = "The version history of a note with a list of versions and the changes since the chosen one."
-
-[[scene]]
-package = "AzNotes"
-device = "desktop"
-key = "search"
-shows = "The search box filled with one word, and the list narrowed to the notes that hold it, with one open."
-sample = "The sample notes; a word that is in three of them."
-alt = "The note list narrowed by a word in the search box."
-
-[[scene]]
-package = "AzContacts"
-device = "desktop"
-key = "book"
-shows = "The whole window with about twelve sample contacts: Groups and Favorites at the left with counts, the list with letter sections and the A to Z bar, and one contact card open with a photo or initials."
-sample = "Twelve made-up contacts in two groups, three of them favorites; the open one has two phones, an email, an address and a birthday."
-alt = "The address book with groups at the left, a list with an A to Z bar and a contact card."
-
-[[scene]]
-package = "AzContacts"
-device = "desktop"
-key = "import"
-shows = "The import preview of a sample CSV file: the table of columns with the guessed meaning of each, and the cards marked as new, update or possible duplicate."
-sample = "A CSV file of six made-up contacts, one of them already in the address book."
-alt = "The import preview of a CSV file with the columns, and each card marked as new or update."
-
-[[scene]]
-package = "AzContacts"
-device = "desktop"
-key = "merge"
-shows = "The merge screen for two sample contacts that share a name: both side by side with a choice of the value to keep for each field."
-sample = "Two made-up contacts with the same name and different phones."
-alt = "The merge screen with two contacts side by side and a choice of value for each field."
-
-[[scene]]
-package = "AzTasks"
-device = "desktop"
-key = "board"
-shows = "One list shown as a board with the columns To do, Doing and Done and two or three cards in each."
-sample = "A list of eight tasks spread over the three columns."
-alt = "A list as a board with three columns and cards in them."
-
-[[scene]]
-package = "AzTasks"
-device = "desktop"
-key = "details"
-shows = "One task selected and the pane at the right open with three steps, a due date and time, a repeat, a reminder and a note."
-sample = "One task with three steps (one done), a due date, a weekly repeat, a reminder and a short note."
-alt = "A task selected, with its steps, due date, repeat and reminder in the pane at the right."
-
-[[scene]]
-package = "AzTasks"
-device = "desktop"
-key = "lists"
-shows = "The whole window on Today: the smart lists with counts and two groups of lists at the left, and about six sample tasks in sections, one overdue (red date)."
-sample = "Six sample tasks over two lists, one overdue, one flagged."
-alt = "The smart lists and the lists at the left, and the tasks of Today in sections."
-
-[[scene]]
-package = "AzTasks"
-device = "desktop"
-key = "sentence"
-shows = "The Add a task line with the sentence Pay rent tomorrow 9am #home !high typed in and the chips for the day, the time, the tag and the priority shown under it. Sample tasks in the list below."
-sample = "Six sample tasks in the Today list."
-alt = "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
 
 [[scene]]
 package = "AzDrive"
