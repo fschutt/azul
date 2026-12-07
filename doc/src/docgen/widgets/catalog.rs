@@ -317,14 +317,18 @@ fn unit_variants(class: &ClassData) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The constructor of struct `class` the page uses: `create` if the evaluator and the page can
-/// call it, else the first one they can (`MoneyCurrency::from_code`).
-fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
+/// The constructors of struct `class` the evaluator and the page can call: `create` first if it
+/// is one of them, then the others in api.json order (`RichTextDoc::create_from_markdown`).
+fn item_constructors(class: &str, version: &VersionData) -> Vec<String> {
     if class == "Dom" {
-        return None;
+        return Vec::new();
     }
-    let (_, _, data) = version.find_class(class)?;
-    let ctors = data.constructors.as_ref()?;
+    let Some((_, _, data)) = version.find_class(class) else {
+        return Vec::new();
+    };
+    let Some(ctors) = data.constructors.as_ref() else {
+        return Vec::new();
+    };
     let usable = |name: &str, f: &FunctionData| {
         eval::SUPPORTED.contains(&(class, name))
             && f.fn_args
@@ -332,15 +336,22 @@ fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
                 .filter_map(|a| a.iter().next())
                 .all(|(_, ty)| FieldType::of(ty, version).is_some())
     };
-    if let Some(f) = ctors.get("create") {
-        if usable("create", f) {
-            return Some("create".to_string());
-        }
+    let mut out = Vec::new();
+    if ctors.get("create").is_some_and(|f| usable("create", f)) {
+        out.push("create".to_string());
     }
-    ctors
-        .iter()
-        .find(|(name, f)| usable(name, f))
-        .map(|(name, _)| name.clone())
+    out.extend(
+        ctors
+            .iter()
+            .filter(|(name, f)| name.as_str() != "create" && usable(name, f))
+            .map(|(name, _)| name.clone()),
+    );
+    out
+}
+
+/// The constructor of struct `class` the page uses for the tag of the class (`<widgets:money-currency>`).
+fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
+    item_constructors(class, version).into_iter().next()
 }
 
 /// `true` if the page can build struct `class`.
@@ -564,12 +575,20 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         if items.iter().any(|i| i.class == class) || classes.contains(&class) {
             continue;
         }
-        match resolve_item(version, &class) {
-            Ok(w) => {
-                queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
-                items.push(w);
+        // Every constructor the page can call has a tag: `<widgets:rich-text-doc>` is `create`,
+        // `<widgets:rich-text-doc-from-markdown>` is `create_from_markdown`.
+        let constructors = item_constructors(&class, version);
+        if constructors.is_empty() {
+            errors.push(format!("{class} has no constructor the page can call"));
+        }
+        for (i, ctor) in constructors.iter().enumerate() {
+            match resolve_item(version, &class, ctor, i == 0) {
+                Ok(w) => {
+                    queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
+                    items.push(w);
+                }
+                Err(mut e) => errors.append(&mut e),
             }
-            Err(mut e) => errors.append(&mut e),
         }
     }
     if !errors.is_empty() {
@@ -698,15 +717,16 @@ fn setter_arg(f: &FunctionData) -> Option<(&String, &String)> {
 /// The struct `class` as a widget that builds a value: its `create` constructor and every
 /// builder method the page can express. It has no definition file; its instances give the
 /// values.
-fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<String>> {
+fn resolve_item(
+    version: &VersionData,
+    class_name: &str,
+    ctor_name: &str,
+    primary: bool,
+) -> Result<Widget, Vec<String>> {
     let Some((_, _, class)) = version.find_class(class_name) else {
         return Err(vec![format!("no class {class_name}")]);
     };
-    let Some(ctor_name) = item_constructor(class_name, version) else {
-        return Err(vec![format!(
-            "{class_name} has no constructor the page can call"
-        )]);
-    };
+    let ctor_name = ctor_name.to_string();
     let Some(ctor) = class.constructors.as_ref().and_then(|c| c.get(&ctor_name)) else {
         return Err(vec![format!(
             "{class_name} has no constructor `{ctor_name}`"
@@ -770,7 +790,18 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
     }
     Ok(Widget {
         class: class_name.to_string(),
-        tag: kebab(class_name),
+        tag: if primary {
+            kebab(class_name)
+        } else {
+            format!(
+                "{}-{}",
+                kebab(class_name),
+                ctor_name
+                    .strip_prefix("create_")
+                    .unwrap_or(&ctor_name)
+                    .replace('_', "-")
+            )
+        },
         constructor: ctor_name,
         finish: String::new(),
         summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),

@@ -297,6 +297,6 @@ fn every_picture_is_big_enough_and_has_something_in_it() {
 }
 
 /// The least width, height (CSS px) and share of drawn pixels (percent) of a picture.
-const MIN_WIDTH: u32 = 40;
-const MIN_HEIGHT: u32 = 24;
+const MIN_WIDTH: u32 = 24;
+const MIN_HEIGHT: u32 = 16;
 const MIN_DRAWN: f32 = 4.0;

@@ -1,4 +1,4 @@
-<widget class="SplitPane" stage="480x200">
+<widget class="SplitPane" stage="420x150">
   <field name="first">
     <div style="padding:8px">
       <h3>Folders</h3>
@@ -11,6 +11,7 @@
     <div style="padding:8px">
       <h3>Weekly update</h3>
       <p>The release is on track for Friday.</p>
+      <p>Two items are open.</p>
     </div>
   </field>
   <field name="direction" value="Horizontal"/>
