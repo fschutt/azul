@@ -31,7 +31,8 @@ fn a_library_without_the_debug_server_is_said_in_plain_words_and_never_opens_the
     assert_eq!(outcome, Outcome::NoServer);
     let notice = outcome.notice().expect("a silent half-working window is the one thing this must not be");
     assert_eq!(notice.address, None);
-    assert!(notice.text.contains("without the server"), "{}", notice.text);
+    assert!(notice.text.contains("server for it is not running"), "{}", notice.text);
+    assert!(notice.text.contains("built without it, or it could not start"), "{}", notice.text);
     assert_eq!(outcome.line(), None);
 }
 

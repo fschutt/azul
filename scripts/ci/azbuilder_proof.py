@@ -15,6 +15,8 @@ What it proves (every line is a check of azbuilder-proof/proof.json, and the exi
   window   the native window: screenshot native.png (the X server's root window) and native-op.png (the engine's own capture);
   notice   with no opener on the PATH the app shows a window with the address and a Copy button (native-notice.png; its text
            is read back with OCR when tesseract is installed) and the same address still works;
+  none     with the server unable to start (AZ_DEBUG, a developer's override, names a port that is taken) the app prints no
+           address and shows a window that says the editor is not running (native-noserver.png);
   stop     the app ends when asked.
 
 Python 3, standard library only. Needs Xvfb, and optionally Chrome (google-chrome / chromium), xwd + ImageMagick (`convert`) and
@@ -372,6 +374,36 @@ def main(argv):
             check("notice: the address it shows works", status == 302, status)
         ended, took = app.stop()
         check("stop: the second run ends when asked", ended, f"{took:.1f} s")
+
+        # ---- C: no editor server (the port a developer named with AZ_DEBUG is taken, so the server does not start) ----
+        # The only variable here is the developer's override, on purpose: it is the one way to make a build that HAS the server not start it.
+        taken = socket.socket()
+        taken.bind(("127.0.0.1", 0))
+        taken.listen(1)
+        port = taken.getsockname()[1]
+        app = App(args.app, work, "C", [str(nothing)], display.name)
+        app.env["AZ_DEBUG"] = str(port)
+        app.start()
+        time.sleep(8.0)
+        text = app.text()
+        check("none: a server that did not start prints no editor address and says why", app.alive() and "AzBuilder editor:" not in text
+              and "failed to bind" in text, text[-300:])
+        got = native_shot(display.name, work / "native-noserver.png")
+        if got is None:
+            skip("none: the window that says there is no editor", "no xwd / ImageMagick")
+        else:
+            check("none: screenshot of the window that says there is no editor (native-noserver.png)", got)
+            if shutil.which("tesseract") and got:
+                said = subprocess.run(["tesseract", str(work / "native-noserver.png"), "-", "--psm", "11"],
+                                      capture_output=True, text=True, timeout=120).stdout
+                (work / "native-noserver.txt").write_text(said, encoding="utf-8")
+                check("none: the window says the editor is not running, in plain words",
+                      "editor" in said.lower() and ("could not start" in said.lower() or "not running" in said.lower()),
+                      said[:200].replace("\n", " "))
+            else:
+                skip("none: its text read back", "no tesseract")
+        app.stop()
+        taken.close()
     finally:
         display.stop()
     return finish(work, 0 if all(c["ok"] for c in CHECKS) else 1)

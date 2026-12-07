@@ -7,8 +7,9 @@
 //! * the browser was asked for the address: nothing to say, the editor appears in it;
 //! * the system has no browser to ask (a server without a desktop, a missing opener): a window shows
 //!   the address with a button that copies it;
-//! * the library this AzBuilder links has no debug server, or it did not start: a window says so. The
-//!   downloaded AzBuilder is linked with one, so this is a build that was put together by hand.
+//! * the library this AzBuilder links has no debug server, or it did not start (the port a developer named
+//!   is taken): a window says so. The downloaded AzBuilder is linked with one, so this is a build that was put
+//!   together by hand.
 
 /// What the start found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +56,9 @@ impl Outcome {
             }),
             Outcome::NoServer => Some(Notice {
                 title: "This AzBuilder has no editor",
-                text: "The editor is a page that AzBuilder serves to your browser, and this copy of AzBuilder was built \
-                       without the server for it. Download AzBuilder again from the releases page on azul.rs.",
+                text: "The editor is a page that AzBuilder serves to your browser, and the server for it is not running: \
+                       this copy of AzBuilder was built without it, or it could not start. Download AzBuilder again from \
+                       the releases page on azul.rs. A terminal shows the reason when it could not start.",
                 address: None,
             }),
         }
