@@ -1,7 +1,7 @@
 //! AzNotes: notes on the public azul API, a WRITING app on azul's app frame (the widget family
 //! every heavy Azlin app shares: `AppFrame`, `Sidebar`, `LocationBar`, `ActionSheet`).
 //!
-//! More like OneNote than like a mail client: the sidebar is the whole tree - a search field, the
+//! More like OneNote than like a mail client: the sidebar is the whole tree - the
 //! library (All notes, Pinned, Trash), the notebooks with their sections, the PAGES of the shown
 //! section, the tags - and the main view is ONLY the page, flowing like a mobile Markdown editor
 //! (azul-appkit's flow editor, the one AzWriter shares): no list, no Preview, so the text gets all
@@ -59,6 +59,7 @@ mod nav;
 mod ui;
 mod ui_bar;
 mod ui_frame;
+mod ui_history;
 mod ui_location;
 mod ui_more;
 mod ui_page;

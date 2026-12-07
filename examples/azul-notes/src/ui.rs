@@ -40,7 +40,7 @@ use crate::{
     look::{self, Look, TextSize},
     model::{self, Scope},
     store::Job,
-    ui_frame, ui_sidebar, with_state, AppState, HistoryView, Overlay, Screen,
+    ui_frame, ui_history, ui_sidebar, with_state, AppState, HistoryView, Overlay, Screen,
 };
 
 // ==== The window ====
@@ -73,7 +73,10 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     } else {
         match s.screen {
             Screen::Notes => ui_frame::frame(s, &app, &info, look),
-            Screen::History => azul_appkit::shell::clear_of_bars(history_screen(s, &app, look), &info),
+            Screen::History => {
+                let insets = azul_appkit::ui::title_insets(&info);
+                azul_appkit::shell::clear_of_bars(history_screen(s, &app, look, insets), &info)
+            }
         }
     };
     let area = Dom::create_div()
@@ -1232,7 +1235,8 @@ struct VersionRef {
     index: usize,
 }
 
-fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
+/// The window of a page's versions: `insets` are the room the window's controls take at the edges (`ui_history`).
+fn history_screen(s: &AppState, app: &RefAny, look: &Look, insets: azul_appkit::ui::TitleInsets) -> Dom {
     let (Some(view), Some(note)) = (s.history.as_ref(), s.open_note()) else {
         return ShellEmptyState::create(label("aznotes-no-note-open"))
             .with_icon("history")
@@ -1244,7 +1248,7 @@ fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
     // a phone's window is one column: the versions above the version, the header's buttons wrap
     let phone = ui_frame::phone_now(s);
     let header = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; flex-shrink: 0;")
+        .with_css(ui_history::header_css(insets))
         .with_child(
             Button::create(label("aznotes-back-note"))
                 .with_icon("arrow_back")
