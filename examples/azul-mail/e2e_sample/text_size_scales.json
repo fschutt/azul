@@ -57,35 +57,35 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 0.6
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
@@ -113,7 +113,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
@@ -195,35 +195,35 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 0.6
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
@@ -251,7 +251,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
@@ -333,35 +333,35 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 0.6
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
@@ -389,7 +389,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 342,
+        "expected": 331,
         "tolerance": 1
       },
       {
@@ -457,7 +457,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 1
       }
     ]
