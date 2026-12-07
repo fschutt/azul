@@ -6,4 +6,5 @@
     <widgets:frame-consumer id="1" width="320" height="180"/>
   </field>
   <field name="excluded_app" value="com.example.Mail"/>
+  <blank reason="It is an empty tile until its first screen frame arrives, and the page captures no screen."/>
 </widget>

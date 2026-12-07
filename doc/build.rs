@@ -401,6 +401,14 @@ fn arm(
         None if constructor => class.name,
         None => return None,
     };
+    // The `dom` of some widgets goes through the dll in api.json (`map_widget_dom` registers the
+    // tile fetch worker first, `video_widget_dom` the decoder). The page builds the layout
+    // widget's own `dom`, so it starts no worker and the picture is the widget at rest.
+    let body = if !constructor && method == "dom" && returns == "Dom" {
+        "object.dom()"
+    } else {
+        body
+    };
     if returns != class.name && returns != "Dom" {
         return None;
     }
