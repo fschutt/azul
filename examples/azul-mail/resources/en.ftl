@@ -657,6 +657,7 @@ azmail-notice-not-copied = Could not copy to { $folder }: { $why }
 azmail-option-threads = Group messages by conversation
 azmail-cmd-conversation = Open conversation
 azmail-list-conversation = { $who } ({ $count })
+azmail-home-place = { $folder } - { $at } of { $of }
 azmail-acct-signature = Signature
 azmail-acct-signature-hint = Under every new message, reply and forward (plain text)
 azmail-option-isp-database = Ask Mozilla's database of mail providers for a new address nothing else knows (it learns the domain)

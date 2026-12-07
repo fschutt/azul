@@ -61,3 +61,13 @@ fn a_sent_mail_is_named_in_the_windows_language() {
     assert_eq!(crate::ui_compose::sent_notice("Garden"), "Gesendet: Garden");
     set_locale("en-US");
 }
+
+/// Row 1 of the Home band names the place of the open message in the window's language.
+#[test]
+fn the_place_of_the_open_message_is_named_in_the_windows_language() {
+    crate::l10n::in_english();
+    assert_eq!(crate::ui_home::where_text(None, "Inbox", Some((3, 16))), "Inbox - 3 of 16");
+    set_locale("de-DE");
+    assert_eq!(crate::ui_home::where_text(None, "Posteingang", Some((3, 16))), "Posteingang - 3 von 16");
+    set_locale("en-US");
+}
