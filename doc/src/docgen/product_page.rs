@@ -21,13 +21,28 @@ static EMBEDDED: &str = include_str!("../../product_pages.toml");
 /// The statuses a feature may carry.
 pub static STATUSES: &[&str] = &["planned"];
 
+/// The most items a block may list, and the most words of one item.
+pub const ITEMS_MAX: usize = 8;
+pub const ITEM_WORDS_MAX: usize = 14;
+
+/// The most buttons under the title of a page.
+pub const BUTTONS_MAX: usize = 3;
+
 /// One feature of a product.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feature {
     pub name: String,
-    /// One plain sentence.
+    /// One or two short sentences.
     pub text: String,
+    /// A compact list under the text: one line for each item, at most [`ITEMS_MAX`] items of at
+    /// most [`ITEM_WORDS_MAX`] words.
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// One or two words in the style of the status label, beside the heading, for example
+    /// `Preliminary`.
+    #[serde(default)]
+    pub flag: Option<String>,
     /// `planned` shows the label "Status: planned". A feature that has shipped has none.
     #[serde(default)]
     pub status: Option<String>,
@@ -48,12 +63,24 @@ pub struct Image {
     pub height: u32,
 }
 
+/// A button under the title of a page. The first is the main one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Button {
+    pub label: String,
+    /// A site path that starts with `/`, or an `https://` address.
+    pub href: String,
+}
+
 /// The page of one product in the data file.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageData {
     /// The id of the product in the site map.
     pub product: String,
+    /// The buttons under the title: the first is the primary button, the others are secondary.
+    #[serde(default, rename = "button")]
+    pub buttons: Vec<Button>,
     #[serde(default, rename = "feature")]
     pub features: Vec<Feature>,
 }
@@ -99,6 +126,21 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
             problems.push(format!("{what} is listed twice"));
         }
         seen.push(page.product.clone());
+        if page.buttons.len() > BUTTONS_MAX {
+            problems.push(format!("{what}: at most {BUTTONS_MAX} buttons"));
+        }
+        for button in &page.buttons {
+            let label = &button.label;
+            if label.trim().is_empty() || label.split_whitespace().count() > 4 {
+                problems.push(format!("{what}: the label of a button is one to four words"));
+            }
+            let href = &button.href;
+            if !(href.starts_with('/') && !href.starts_with("//") || href.starts_with("https://")) {
+                problems.push(format!(
+                    "{what}: the button `{label}` must go to a path that starts with `/` or to an https:// address"
+                ));
+            }
+        }
         for feature in &page.features {
             let name = &feature.name;
             if name.trim().is_empty() || feature.text.trim().is_empty() {
@@ -109,6 +151,21 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
                 problems.push(format!(
                     "{what}: `{name}` must be one or two sentences of at most 40 words"
                 ));
+            }
+            if feature.items.len() > ITEMS_MAX {
+                problems.push(format!("{what}: `{name}` lists at most {ITEMS_MAX} items"));
+            }
+            for item in &feature.items {
+                if item.trim().is_empty() || item.split_whitespace().count() > ITEM_WORDS_MAX {
+                    problems.push(format!(
+                        "{what}: an item of `{name}` is one line of at most {ITEM_WORDS_MAX} words"
+                    ));
+                }
+            }
+            if let Some(flag) = &feature.flag {
+                if flag.trim().is_empty() || flag.split_whitespace().count() > 2 {
+                    problems.push(format!("{what}: the flag of `{name}` is one or two words"));
+                }
             }
             if let Some(status) = &feature.status {
                 if !STATUSES.contains(&status.as_str()) {
@@ -139,11 +196,23 @@ fn esc(s: &str) -> String {
 pub fn feature_blocks_html(features: &[Feature]) -> String {
     let mut out = String::new();
     for feature in features {
+        let flag = feature
+            .flag
+            .as_ref()
+            .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "<li class=\"pf\">\n<h2>{}</h2>\n<p>{}</p>\n",
+            "<li class=\"pf\">\n<h2>{}{flag}</h2>\n<p>{}</p>\n",
             esc(&feature.name),
             esc(&feature.text)
         ));
+        if !feature.items.is_empty() {
+            out.push_str("<ul class=\"pf-items\">\n");
+            for item in &feature.items {
+                out.push_str(&format!("<li>{}</li>\n", esc(item)));
+            }
+            out.push_str("</ul>\n");
+        }
         if let Some(image) = &feature.image {
             out.push_str(&format!(
                 "<img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
@@ -170,6 +239,29 @@ pub fn feature_blocks_html(features: &[Feature]) -> String {
 
 /// A whole page: the shell, the title and the blocks of `features`.
 pub fn page_html(product: &Product, features: &[Feature]) -> String {
+    page_html_with(product, features, &[])
+}
+
+/// The buttons under the title: the first is the primary one.
+fn buttons_html(buttons: &[Button]) -> String {
+    if buttons.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<p class=\"app-actions\">");
+    for (i, b) in buttons.iter().enumerate() {
+        let kind = if i == 0 { "btn-primary" } else { "btn-secondary" };
+        out.push_str(&format!(
+            "<a class=\"btn {kind}\" href=\"{}\">{}</a>",
+            esc(&b.href),
+            esc(&b.label)
+        ));
+    }
+    out.push_str("</p>\n");
+    out
+}
+
+/// A whole page with buttons under the title.
+pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button]) -> String {
     let blocks = if features.is_empty() {
         String::new()
     } else {
@@ -179,7 +271,7 @@ pub fn page_html(product: &Product, features: &[Feature]) -> String {
             feature_blocks_html(features)
         )
     };
-    let main = format!("{}{blocks}", hero_html(&product.name, ""));
+    let main = format!("{}{blocks}", hero_html(&product.name, &buttons_html(buttons)));
     shell(
         &format!("{} - Azlin", product.name),
         &product.accent,
@@ -226,7 +318,7 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
         };
         out.push((
             home.path().trim_matches('/').to_string(),
-            page_html(product, &data.features),
+            page_html_with(product, &data.features, &data.buttons),
         ));
     }
     out

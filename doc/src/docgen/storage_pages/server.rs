@@ -104,6 +104,7 @@ impl Content {
                     height: i.height,
                 }),
                 code: None,
+                ..Feature::default()
             })
             .collect()
     }

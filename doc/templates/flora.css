@@ -3925,6 +3925,25 @@ body.nav-open .fl-beta { visibility: hidden; }
     border: 1px solid var(--fl-gold-b);
     border-radius: var(--fl-r);
 }
+/* A flag beside the heading of a block: the style of the status label. */
+.pf-flag {
+    display: inline-block;
+    margin-left: 10px;
+    padding: 1px 10px;
+    vertical-align: middle;
+    font-family: var(--font-caps);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fl-ink);
+    background: var(--fl-strip);
+    border: 1px solid var(--fl-gold-b);
+    border-radius: var(--fl-r);
+}
+/* A compact list under the text of a block, one line for each item. */
+.pf-items { margin: 0 0 10px; padding-left: 1.2em; }
+.pf-items li { margin: 0 0 2px; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
 

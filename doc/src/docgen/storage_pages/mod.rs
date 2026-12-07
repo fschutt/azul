@@ -75,6 +75,7 @@ pub fn sdk_features(snippets: &Snippets) -> Vec<Feature> {
             status: Some("planned".to_string()),
             image: None,
             code: Some(b.code),
+            ..Feature::default()
         })
         .collect()
 }
