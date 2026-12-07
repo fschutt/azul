@@ -41,6 +41,7 @@ pub mod folders;
 pub mod jmap;
 pub mod jmap_submit;
 pub mod mail_drive;
+pub mod managesieve;
 pub mod message;
 pub mod mutf7;
 pub mod oauth;

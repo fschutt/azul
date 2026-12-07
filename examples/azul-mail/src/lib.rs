@@ -8,13 +8,17 @@
 //!   recipients' mail servers (SEND's direct route); its draft, the sent mail and what waits in
 //!   its Outbox are Local Folders (`<AzMail folder>/local/`, `account::LOCAL_ID`), a mailbox of
 //!   the navigation pane after the accounts. Send / Receive sends what waits there.
-//! - **Accounts**: File > Info > Add Account is a wizard (address and password, the IMAP
+//! - **Accounts**: File > Info > Add Account is a wizard (address and password, the incoming
 //!   server, how mail is sent); the password or OAuth token goes to the OS keyring, never to a
 //!   file. The account is `<AzMail folder>/<account id>/account.json`, its sending settings
-//!   `sending.json` (SEND's `SendSettings`) next to it.
-//! - **Send / Receive** syncs every folder on an azul `Thread` (`sync.rs`, `imap_client.rs`) to
-//!   files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`, `state.json`); the status bar
-//!   shows the progress.
+//!   `sending.json` (SEND's `SendSettings`) next to it. An account speaks IMAP, POP3 or JMAP
+//!   (`account::Protocol`); the wizard finds out which from the address (`autoconfig.rs`) unless
+//!   the person chooses.
+//! - **Send / Receive** syncs every folder on an azul `Thread` (`sync.rs`; `sources.rs` opens
+//!   the server code of the account's protocol: `imap_client.rs`, `pop3_source.rs`,
+//!   `jmap_source.rs`) to files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`,
+//!   `state.json`); the status bar shows the progress. A POP3 account has its Inbox from the
+//!   server and every other folder on this computer (`local_actions.rs`).
 //! - **The window** is the PIM shell (S4): the ribbon (File / Home / Send / Receive / Folder /
 //!   View), the navigation pane (Favorites and every account's folder tree with unread counts;
 //!   Mail / Calendar / Contacts / Tasks), the message list arranged by date, the reading pane
