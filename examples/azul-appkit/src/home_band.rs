@@ -109,11 +109,16 @@ pub enum Row {
     Edit(Binding),
 }
 
+/// What stands over the search bar: two rows the band builds, or one block the app built.
+enum Top {
+    Rows(Row, Row),
+    Block(Dom),
+}
+
 /// The band: two rows of what and where, the grid of four buttons at their side, and the search bar under them.
 pub struct HomeBand {
     id: String,
-    context: Row,
-    thing: Row,
+    top: Top,
     buttons: Vec<Dom>,
     search: Dom,
     phone: bool,
@@ -125,7 +130,14 @@ impl HomeBand {
     /// `search` is the bar of row 3.
     #[must_use]
     pub fn create(id: &str, context: Row, thing: Row, search: Dom) -> Self {
-        Self { id: id.to_string(), context, thing, buttons: Vec::new(), search, phone: false, width: None }
+        Self { id: id.to_string(), top: Top::Rows(context, thing), buttons: Vec::new(), search, phone: false, width: None }
+    }
+
+    /// A band whose two upper rows are one block the app built (a file manager's `LocationBar`: the parents of the place over the name of
+    /// the open folder). The band keeps the grid, the room and the search bar.
+    #[must_use]
+    pub fn around(id: &str, block: Dom, search: Dom) -> Self {
+        Self { id: id.to_string(), top: Top::Block(block), buttons: Vec::new(), search, phone: false, width: None }
     }
 
     /// The buttons of the grid, built with [`crate::edit_line::band_button`]. The grid holds four: more are left out.
@@ -154,17 +166,23 @@ impl HomeBand {
     #[must_use]
     pub fn dom(self) -> Dom {
         let phone = self.phone;
-        let context = match self.context {
-            Row::Text(text) => where_line(&text, phone),
-            Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600).dom(phone),
-        };
-        let thing = match self.thing {
-            Row::Text(text) => headline(&text, phone),
-            Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700).dom(phone),
+        let rows = match self.top {
+            Top::Rows(context, thing) => {
+                let context = match context {
+                    Row::Text(text) => where_line(&text, phone),
+                    Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600).dom(phone),
+                };
+                let thing = match thing {
+                    Row::Text(text) => headline(&text, phone),
+                    Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700).dom(phone),
+                };
+                vec![context, thing]
+            }
+            Top::Block(block) => vec![block],
         };
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
-        let band = home_band(&self.id, vec![context, thing], button_grid(cells, phone), self.search);
+        let band = home_band(&self.id, rows, button_grid(cells, phone), self.search);
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,
