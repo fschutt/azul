@@ -7585,6 +7585,8 @@
                     "- An Azlin drive account keeps your mail as files in your Azlin drive.",
                     "- Folder commands, conversations, search in all folders, signatures and drafts saved on the server.",
                     "- Status: planned. An address book.",
+                    "- Status: planned. Inbox categories (Primary, Promotions, Social, Updates and Forums), rules, and POP3 and JMAP accounts.",
+                    "- Status: planned. Migration from another mail service, with a pull mode.",
                     "- Status: planned. Mail signed and encrypted on your device with OpenPGP or S/MIME."
                 ],
                 "sections": [
@@ -7666,6 +7668,8 @@
                     "- The To-Do bar takes a new task. A task you type there is a task in AzTasks and AzCalendar.",
                     "- The status bar shows the item and unread counts, the Send / Receive state and a zoom.",
                     "- On a phone the message opens in a pane at the bottom.",
+                    "- Status: planned. Chips above the inbox: Primary, Promotions, Social, Updates and Forums.",
+                    "- Status: planned. Rules for incoming mail.",
                     "",
                     "## Files and formats",
                     "",
@@ -7678,6 +7682,8 @@
                     "- AzMail can sign mail with DKIM. It shows the DNS record to publish.",
                     "- A mail that cannot be sent stays in the Outbox with the reason and the time of the next try.",
                     "- Status: planned. Opening .eml files.",
+                    "- Status: planned. POP3 and JMAP accounts.",
+                    "- Status: planned. Migration from another mail service, with a pull mode.",
                     "",
                     "## Folders, conversations and search",
                     "",
@@ -9660,11 +9666,11 @@
                     "- Import from Chrome, Edge, Firefox, Safari, Bitwarden, 1Password, KeePassXC and LastPass.",
                     "- The vault locks after a time you set. Copied secrets leave the clipboard.",
                     "- Unlock with biometrics on this device, where the system has them.",
-                    "- English and German.",
                     "- It makes no network requests.",
                     "- Status: planned. Import of OpenPGP keys.",
                     "- Status: planned. Open the same vaults in a web browser.",
-                    "- AzDrive can sync the vault file across your devices through your AzDrive account."
+                    "- AzDrive can sync the vault file across your devices through your AzDrive account.",
+                    "- Status: planned. An encrypted SQLite vault unlocked with Touch ID, Face ID or the system unlock."
                 ],
                 "docs": [
                     "## Getting started",
@@ -9713,6 +9719,7 @@
                     "- The app makes no network requests. It has no breach check and no website icons.",
                     "- Status: planned. Open the same vaults in a web browser.",
                     "- AzDrive can sync the vault file across your devices through your AzDrive account.",
+                    "- Status: planned. An encrypted SQLite vault unlocked with Touch ID, Face ID or the system unlock.",
                     "",
                     "## Keyboard shortcuts",
                     "",
