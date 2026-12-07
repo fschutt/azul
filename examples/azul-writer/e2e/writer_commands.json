@@ -343,7 +343,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px. A picture after the text is typed and one after Enter, before the width is asserted. The bar keeps its text from one scenario to the next, so each entry selects what is there first.",
+  "description": "AzWriter on a desktop: Ctrl+F (Cmd+F on a Mac) gives the bar of the Home band the keyboard, a slash opens the popup of the commands, two Escapes close it and empty the bar, and a word searches the text. A picture after each. The popup is a window of its own, so it is counted, not seen.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -373,8 +373,24 @@
     "timeout_ms": 3000
    },
    {
-    "op": "click",
-    "selector": "#__azbar_input"
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
    },
    {
     "op": "wait_frame"
@@ -385,6 +401,13 @@
    {
     "op": "wait_settled",
     "timeout_ms": 3000
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "take_screenshot"
    },
    {
     "op": "key_down",
@@ -409,7 +432,7 @@
    },
    {
     "op": "text_input",
-    "text": "/pages"
+    "text": "/pa"
    },
    {
     "op": "wait_frame"
@@ -420,69 +443,24 @@
    {
     "op": "wait_settled",
     "timeout_ms": 3000
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
    },
    {
     "op": "take_screenshot"
    },
    {
     "op": "key_down",
-    "key": "Return"
+    "key": "Escape"
    },
    {
     "op": "key_up",
-    "key": "Return"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "wait",
-    "ms": 1500,
-    "real": true
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "assert_layout",
-    "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 794.0,
-    "tolerance": 3.0
-   },
-   {
-    "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "selector": "#__azbar_input"
+    "key": "Escape"
    },
    {
     "op": "wait_frame"
@@ -496,14 +474,11 @@
    },
    {
     "op": "key_down",
-    "key": "A",
-    "modifiers": {
-     "ctrl": true
-    }
+    "key": "Escape"
    },
    {
     "op": "key_up",
-    "key": "A"
+    "key": "Escape"
    },
    {
     "op": "wait_frame"
@@ -516,106 +491,14 @@
     "timeout_ms": 3000
    },
    {
-    "op": "text_input",
-    "text": "/reflow"
+    "op": "list_popups"
    },
    {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "key_down",
-    "key": "Return"
-   },
-   {
-    "op": "key_up",
-    "key": "Return"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "wait",
-    "ms": 1500,
-    "real": true
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "assert_layout",
-    "selector": ".__azwriter_sheet",
-    "property": "width",
-    "expected": 760.0,
-    "tolerance": 3.0
+    "op": "assert_response",
+    "contains": "\"popup_count\":0"
    },
    {
     "op": "take_screenshot"
-   },
-   {
-    "op": "click",
-    "selector": "#__azbar_input"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
-   },
-   {
-    "op": "key_down",
-    "key": "A",
-    "modifiers": {
-     "ctrl": true
-    }
-   },
-   {
-    "op": "key_up",
-    "key": "A"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
    },
    {
     "op": "text_input",
@@ -653,16 +536,6 @@
     "op": "wait",
     "ms": 600,
     "real": true
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled",
-    "timeout_ms": 3000
    },
    {
     "op": "wait_frame"
