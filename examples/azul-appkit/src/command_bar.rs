@@ -632,6 +632,7 @@ pub fn key_of(code: VirtualKeyCode, shift: bool) -> Option<Key> {
 fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Key) -> Update {
     let ctx = context_in(info, s);
     let effect = s.bar_mut().press(key, &ctx);
+    eprintln!("[bar-diag] pressed {key:?} -> {effect:?}");
     if effect == Effect::Pass {
         return Update::DoNothing;
     }
@@ -753,7 +754,9 @@ extern "C" fn on_step_button<S: BarHost>(mut data: RefAny, mut info: CallbackInf
 }
 
 extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    eprintln!("[bar-diag] on_dismissed called");
     with_state::<S>(&mut data, &mut info, |info, app, s| {
+        eprintln!("[bar-diag] on_dismissed: deferred present = {}", s.bar().has_deferred_diag());
         s.bar_mut().close_popup();
         // what the popup's window left for this window (a key that runs a command)
         let Some(effect) = s.bar_mut().take_deferred() else {
@@ -777,6 +780,7 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
     let Some(code) = info.get_current_keyboard_state().current_virtual_keycode.into_option() else {
         return Update::DoNothing;
     };
+    eprintln!("[bar-diag] on_list_key code={code:?}");
     let m = info.get_key_modifiers();
     if m.ctrl || m.alt || m.meta {
         return Update::DoNothing;
@@ -786,12 +790,16 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
     };
     // the list is in the main window's document too: only the popup window's copy answers
     let list = info.get_hit_node();
+    eprintln!("[bar-diag] on_list_key hit={list:?}");
     let Some(popup) = info.get_parent(list).into_option() else {
+        eprintln!("[bar-diag] on_list_key: the hit node has no parent");
         return Update::DoNothing;
     };
     if info.get_parent(popup).into_option().is_some() {
+        eprintln!("[bar-diag] on_list_key: the popup node has a parent (main window copy)");
         return Update::DoNothing;
     }
+    eprintln!("[bar-diag] on_list_key: popup window copy, popup={popup:?}");
     info.prevent_default();
     with_state::<S>(&mut data, &mut info, |info, _app, s| {
         let ctx = context_in(info, s);
@@ -799,6 +807,7 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
             Effect::Pass | Effect::Nothing => Update::DoNothing,
             Effect::Redraw => Update::RefreshDom,
             other => {
+                eprintln!("[bar-diag] on_list_key: deferring {other:?} and closing the popup");
                 s.bar_mut().defer(other);
                 s.bar_mut().close_popup();
                 info.set_transient_window_open(popup, false);

@@ -908,6 +908,12 @@ impl BarState {
         self.deferred = Some(effect);
     }
 
+    /// DIAGNOSTIC (removed before landing).
+    #[must_use]
+    pub fn has_deferred_diag(&self) -> bool {
+        self.deferred.is_some()
+    }
+
     /// The effect the popup left for the main window, once.
     pub fn take_deferred(&mut self) -> Option<Effect> {
         self.deferred.take()
