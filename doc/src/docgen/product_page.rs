@@ -15,6 +15,9 @@ use super::site_map::{Product, SiteMap};
 /// The page shell, with markers for the parts this module fills in.
 static TEMPLATE: &str = include_str!("../../templates/product.template.html");
 
+/// The stylesheet of /ui that holds the two-column grid of its example blocks.
+pub static LANDING_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/ui-landing.css\">";
+
 /// The features of the pages, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../product_pages.toml");
 
@@ -191,48 +194,83 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// A block that has a picture or code stands in two columns on a desktop, as the example blocks of
+/// /ui do: the words on one side, the picture or the code on the other. On a phone the parts stand
+/// one below the other.
+fn is_pair(feature: &Feature) -> bool {
+    feature.image.is_some() || feature.code.is_some()
+}
+
+/// The words of a block: the heading with its flag, the sentence and the list.
+fn words_html(feature: &Feature) -> String {
+    let flag = feature
+        .flag
+        .as_ref()
+        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
+        .unwrap_or_default();
+    let mut out = format!(
+        "<h2>{}{flag}</h2>\n<p>{}</p>\n",
+        esc(&feature.name),
+        esc(&feature.text)
+    );
+    if !feature.items.is_empty() {
+        out.push_str("<ul class=\"pf-items\">\n");
+        for item in &feature.items {
+            out.push_str(&format!("<li>{}</li>\n", esc(item)));
+        }
+        out.push_str("</ul>\n");
+    }
+    out
+}
+
+fn status_html(feature: &Feature) -> String {
+    feature
+        .status
+        .as_ref()
+        .map(|status| format!("<span class=\"pf-status\">Status: {}</span>\n", esc(status)))
+        .unwrap_or_default()
+}
+
+fn image_html(image: &Image) -> String {
+    format!(
+        "<img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
+        esc(&image.src),
+        esc(&image.alt),
+        image.width,
+        image.height
+    )
+}
+
 /// The blocks of a list of features, as `<li>`s of a list. A block holds the name, the sentence,
-/// the picture and the code when there are any, and the status label.
+/// the list, the picture and the code when there are any, and the status label. A block with a
+/// picture or code uses the classes of the example blocks of /ui (`ui-example-grid`,
+/// `feature-intro`, `feature-image`, `feature-code`), and its page links ui-landing.css.
 pub fn feature_blocks_html(features: &[Feature]) -> String {
     let mut out = String::new();
     for feature in features {
-        let flag = feature
-            .flag
-            .as_ref()
-            .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "<li class=\"pf\">\n<h2>{}{flag}</h2>\n<p>{}</p>\n",
-            esc(&feature.name),
-            esc(&feature.text)
-        ));
-        if !feature.items.is_empty() {
-            out.push_str("<ul class=\"pf-items\">\n");
-            for item in &feature.items {
-                out.push_str(&format!("<li>{}</li>\n", esc(item)));
-            }
-            out.push_str("</ul>\n");
-        }
-        if let Some(image) = &feature.image {
+        if !is_pair(feature) {
             out.push_str(&format!(
-                "<img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
-                esc(&image.src),
-                esc(&image.alt),
-                image.width,
-                image.height
+                "<li class=\"pf\">\n{}{}</li>\n",
+                words_html(feature),
+                status_html(feature)
             ));
+            continue;
+        }
+        // The picture of a block without code takes the second column. Beside code it stands
+        // under the words, as the screenshot does on /ui.
+        let grid = if feature.code.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };
+        out.push_str(&format!(
+            "<li class=\"pf pf-pair\">\n<div class=\"{grid}\">\n<div class=\"feature-intro\">\n{}{}</div>\n",
+            words_html(feature),
+            status_html(feature)
+        ));
+        if let Some(image) = &feature.image {
+            out.push_str(&format!("<div class=\"feature-image\">\n{}</div>\n", image_html(image)));
         }
         if let Some(code) = &feature.code {
-            out.push_str(code);
-            out.push('\n');
+            out.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
         }
-        if let Some(status) = &feature.status {
-            out.push_str(&format!(
-                "<span class=\"pf-status\">Status: {}</span>\n",
-                esc(status)
-            ));
-        }
-        out.push_str("</li>\n");
+        out.push_str("</div>\n</li>\n");
     }
     out
 }
@@ -296,9 +334,12 @@ pub fn hero_html(title: &str, after: &str) -> String {
 /// navigation, and `accent` the color set of the page.
 pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
     let template = crate::live_templates::get("product.template.html", TEMPLATE);
+    // The two-column blocks take their grid and their columns from the stylesheet of /ui.
+    let head = if main.contains("class=\"ui-example-grid") { LANDING_CSS_LINK } else { "" };
     template
         .replace("@TITLE@", &esc(title))
         .replace("@ACCENT@", accent)
+        .replace("<!-- HEAD -->", head)
         .replace("<!-- NAV -->", &super::azlin_nav(page_id))
         .replace("<!-- MAIN -->", main)
         .replace("<!-- FOOTER -->", &super::azlin_footer())
