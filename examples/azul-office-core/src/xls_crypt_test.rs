@@ -35,7 +35,7 @@ const RC4_VELVET: &str = concat!(
 );
 
 /// The FilePass record of `60284.xls` (Apache POI test data, Excel 5, the password of Office itself): the key and the check.
-const BIFF5_FILEPASS: [u8; 4] = [0x59, 0xB3, 0x0A, 0x9A];
+static BIFF5_FILEPASS: [u8; 4] = [0x59, 0xB3, 0x0A, 0x9A];
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()

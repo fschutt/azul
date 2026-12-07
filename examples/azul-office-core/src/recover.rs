@@ -8,13 +8,13 @@
 //! the same limits as any other file.
 
 /// The signature of the header in front of each part.
-const LOCAL: [u8; 4] = *b"PK\x03\x04";
+static LOCAL: [u8; 4] = *b"PK\x03\x04";
 /// The signature that may stand in front of the sizes behind a part whose header did not know them.
-const DESCRIPTOR: [u8; 4] = *b"PK\x07\x08";
+static DESCRIPTOR: [u8; 4] = *b"PK\x07\x08";
 /// The signature of an entry of the list of parts.
-const CENTRAL: [u8; 4] = *b"PK\x01\x02";
+static CENTRAL: [u8; 4] = *b"PK\x01\x02";
 /// The signature of the record that ends the list.
-const END: [u8; 4] = *b"PK\x05\x06";
+static END: [u8; 4] = *b"PK\x05\x06";
 /// The bytes of a part's header before its name.
 const LOCAL_FIXED: usize = 30;
 /// The size a header gives when the real one is in a record this reader does not take (zip64).

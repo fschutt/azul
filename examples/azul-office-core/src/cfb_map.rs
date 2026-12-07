@@ -6,7 +6,7 @@
 //! Everything here is checked against the length of the file, and every chain is followed at most as often as the table has entries, so a
 //! damaged or hostile file is an error and never a loop or an index out of range.
 
-const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+static SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
 const FREE: u32 = 0xFFFF_FFFF;
 /// The highest number a sector may have; the values above it mean "free", "end", or a sector of the tables themselves.

@@ -24,7 +24,7 @@ const MAX_COLUMNS: usize = 200;
 const KEPT_SPACE: char = '\u{E000}';
 
 /// The fonts that are monospace: a run in one is inline code.
-const MONOSPACE: [&str; 10] = [
+static MONOSPACE: [&str; 10] = [
     "courier", "courier new", "consolas", "menlo", "monaco", "lucida console", "source code pro", "dejavu sans mono", "liberation mono", "fira code",
 ];
 

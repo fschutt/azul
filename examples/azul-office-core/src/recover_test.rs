@@ -29,7 +29,7 @@ fn names(file: &[u8]) -> Vec<String> {
     opened.info.entries.iter().map(|e| e.name.clone()).collect()
 }
 
-const PARTS: [(&str, &[u8]); 3] = [
+static PARTS: [(&str, &[u8]); 3] = [
     ("[Content_Types].xml", b"<Types/>"),
     ("word/document.xml", b"<w:document>the first words of a document that was being downloaded</w:document>"),
     ("word/styles.xml", b"<w:styles>and the styles, which come last</w:styles>"),
