@@ -25,8 +25,19 @@ office_oxide = { version = "=0.1.17", optional = true }
 pptx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", default-features = false, optional = true }
 pptx-model = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", optional = true }
 
+# Files with a password (Agile and Standard encryption of Office 2007 and later, the RC4 of old .doc and .ppt): MIT, pure Rust. Off by default; the three apps turn it on.
+office-crypto = { version = "0.4", optional = true }
+
+# Old .xls, binary .xlsb and OpenDocument .ods spreadsheets: calamine reads them (MIT), the values and formulas are written as a small .xlsx. Off by
+# default; AzSheets turns it on.
+calamine = { version = "=0.38.0", default-features = false, optional = true }
+
 [features]
 docx = ["dep:office_oxide"]
+# Old binary files (.doc, .xls, .ppt) are read by office_oxide as well.
+legacy = ["docx"]
+crypto = ["docx", "dep:office-crypto"]
+calamine = ["dep:calamine"]
 pptx = ["dep:pptx-parser", "dep:pptx-model"]
 
 [lib]

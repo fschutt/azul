@@ -47,3 +47,19 @@ pub fn lost(report: &Report) -> Option<String> {
 pub fn cut(count: usize, max: usize) -> String {
     l10n::t_args("kit-office-cut", &[("count", Arg::from(count)), ("max", Arg::from(max))])
 }
+
+/// The sentence for a file in an old binary format (`.doc`, `.xls`, `.ppt`), which was read through a conversion.
+#[must_use]
+pub fn legacy_note() -> String {
+    l10n::t("kit-office-legacy-note")
+}
+
+/// The sentence for what a file has that the app does not show, when a save keeps it in the file: `None` when the file has nothing of that.
+#[must_use]
+pub fn lost_kept(report: &Report) -> Option<String> {
+    if report.is_empty() {
+        return None;
+    }
+    let list = report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ");
+    Some(l10n::t_args("kit-office-kept-intro", &[("list", Arg::from(list.as_str()))]))
+}

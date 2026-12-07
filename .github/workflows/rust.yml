@@ -1006,11 +1006,11 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-calendar-core-tests.txt
 
       # The Word, Excel and PowerPoint files of AzWriter, AzSheets and AzShow: package limits, the report of what is not kept, the Word and
-      # PowerPoint writers and readers (the readers are features, on here). No libazul.
+      # PowerPoint writers and readers, the old binary formats, the password readers and the Excel readers (all features, on here). No libazul.
       - name: Run azul-office-core tests
         run: |
           set -o pipefail
-          cargo test -p azul-office-core --features docx,pptx --no-fail-fast 2>&1 | tee azul-office-core-tests.txt
+          cargo test -p azul-office-core --features docx,pptx,legacy,crypto,calamine --no-fail-fast 2>&1 | tee azul-office-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-office-core-tests.txt
 
       - name: Run AzCalendar tests

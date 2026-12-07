@@ -1233,6 +1233,7 @@ static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
     max_total_bytes: 768 << 20,
     max_ratio: 250,
     ratio_from_bytes: 8 << 20,
+    max_legacy_sheet_bytes: 12 << 20,
 };
 
 /// A workbook file checked before the engine sees it: within the limits, no zip bomb, an Excel file; and what it has that the app does

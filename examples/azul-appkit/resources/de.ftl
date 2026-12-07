@@ -288,7 +288,10 @@ kit-update-no-manager = AzInstallManager wurde nicht gefunden. Schließen Sie di
 
 ## Office-Dateien (office.rs: was die Apps sagen, wenn eine Word-, Excel- oder PowerPoint-Datei hereinkommt)
 kit-office-refuse-empty = Die Datei ist leer.
-kit-office-refuse-ole = Diese Datei ist mit einem Passwort geschützt, oder sie ist eine alte Office-Datei (.doc, .xls oder .ppt). Speichern Sie eine Kopie als .docx, .xlsx oder .pptx ohne Passwort und öffnen Sie diese.
+kit-office-refuse-ole = Das ist eine Containerdatei, aber kein Word-, Excel- oder PowerPoint-Dokument.
+kit-office-refuse-encrypted = Diese Datei ist mit einem Passwort geschützt. Entferne das Passwort in Office und öffne die Datei dann.
+kit-office-refuse-password = Dieses Passwort öffnet die Datei nicht.
+kit-office-refuse-unsupported = Diese Datei ist { $what }. Diese App öffnet diese Art noch nicht.
 kit-office-refuse-not-zip = Das ist keine Office-Datei.
 kit-office-refuse-unreadable = Die Datei ist beschädigt und ließ sich nicht lesen: { $why }
 kit-office-refuse-file-large = Die Datei ist { $size } MiB groß. Mehr als { $max } MiB öffnet diese App nicht.
@@ -301,6 +304,8 @@ kit-office-refuse-sheet-missing = Ein Blatt dieser Arbeitsmappe verweist auf ein
 kit-office-refuse-cells = Die Arbeitsmappe hat { $count } Zellen. Mehr als { $max } öffnet diese App nicht.
 kit-office-refuse-formulas = Die Arbeitsmappe hat { $count } Formeln. Mehr als { $max } öffnet diese App nicht.
 kit-office-lost-intro = Aus dieser Datei nicht übernommen: { $list }.
+kit-office-kept-intro = Hier nicht angezeigt: { $list }. Sie bleiben in der Datei, solange du nur den Inhalt von Zellen änderst.
+kit-office-legacy-note = Diese Datei wurde über eine Umwandlung gelesen. Text, Tabellen, Werte und Formeln bleiben, die Formatierung nur zum Teil.
 kit-office-cut = Die Datei hat mehr Absätze, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
 kit-office-lost-notes = { $count ->
     [one] 1 Fuß- oder Endnote

@@ -38,6 +38,16 @@ pub const MAX_BLOCKS: usize = 100_000;
 /// The memory `office_oxide` may use for one file: enough for a book, below what a phone can spare.
 const MEMORY_BYTES: u64 = 512 << 20;
 
+/// What `office_oxide` is asked for: the text as it stands, no deleted or hidden text, and a memory limit.
+pub(crate) fn parse_options() -> ParseOptions {
+    let mut options = ParseOptions::default();
+    options.include_deleted_text = false;
+    options.include_hidden_text = false;
+    // the limit names are the library's own; a name it does not know is an error that costs nothing here
+    let _ = options.set_option("memory_bytes", MEMORY_BYTES);
+    options
+}
+
 /// The fonts that are monospace: a run in one is inline code.
 const MONOSPACE: [&str; 12] = [
     "courier", "courier new", "consolas", "menlo", "monaco", "lucida console", "source code pro", "dejavu sans mono", "liberation mono", "fira code", "cascadia code", "sf mono",
@@ -50,11 +60,7 @@ const MONOSPACE: [&str; 12] = [
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     let package = package::open(bytes, limits)?.expect(PackageKind::Docx)?;
     let report = report::docx(bytes, &package, &[]);
-    let mut options = ParseOptions::default();
-    options.include_deleted_text = false;
-    options.include_hidden_text = false;
-    // the limit names are the library's own; a name it does not know is an error that costs nothing here
-    let _ = options.set_option("memory_bytes", MEMORY_BYTES);
+    let options = parse_options();
     // A panic of the reader on a file it did not expect is a refusal where the build unwinds (tests, the e2e profile). The shipped
     // profile aborts on a panic: there the reader is only as safe as it is tested (`flipped_and_cut_files_never_panic`).
     let ir = std::panic::catch_unwind(|| {
@@ -259,10 +265,8 @@ impl Converter<'_> {
             Element::Image(image) => self.image(image),
             Element::ThematicBreak => self.block(Kind::Rule, Vec::new(), Align::Left, 0),
             Element::PageBreak => self.block(Kind::PageBreak, Vec::new(), Align::Left, 0),
-            Element::CodeBlock(c) => {
-                if !c.content.is_empty() {
-                    self.block(Kind::Code, vec![Run::plain(&c.content)], Align::Left, 0);
-                }
+            Element::CodeBlock(c) if !c.content.is_empty() => {
+                self.block(Kind::Code, vec![Run::plain(&c.content)], Align::Left, 0);
             }
             _ => {}
         }

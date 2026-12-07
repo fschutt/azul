@@ -297,7 +297,10 @@ kit-update-no-manager = AzInstallManager was not found. Close the app and open A
 
 ## Office files (office.rs: what the apps say when a Word, Excel or PowerPoint file comes in)
 kit-office-refuse-empty = The file is empty.
-kit-office-refuse-ole = This file is protected with a password, or it is an old Office file (.doc, .xls or .ppt). Save a copy as .docx, .xlsx or .pptx without a password, then open that.
+kit-office-refuse-ole = This is a container file, but not a Word, Excel or PowerPoint document.
+kit-office-refuse-encrypted = This file is protected with a password. Remove the password in Office, then open the file.
+kit-office-refuse-password = That password does not open the file.
+kit-office-refuse-unsupported = This file is { $what }. This app does not open that kind yet.
 kit-office-refuse-not-zip = This is not an Office file.
 kit-office-refuse-unreadable = The file is damaged and could not be read: { $why }
 kit-office-refuse-file-large = The file is { $size } MiB. The most this app opens is { $max } MiB.
@@ -310,6 +313,8 @@ kit-office-refuse-sheet-missing = A sheet of this workbook points to a part that
 kit-office-refuse-cells = The workbook has { $count } cells. The most this app opens is { $max }.
 kit-office-refuse-formulas = The workbook has { $count } formulas. The most this app opens is { $max }.
 kit-office-lost-intro = Not kept from this file: { $list }.
+kit-office-kept-intro = Not shown here: { $list }. They stay in the file while you change the contents of cells only.
+kit-office-legacy-note = This file was read through a conversion. Its text, tables, values and formulas are kept, its formatting only in part.
 kit-office-cut = The file has more paragraphs than fits: the first { $max } were opened and { $count } were left out.
 kit-office-lost-notes = { $count ->
     [one] 1 footnote or endnote

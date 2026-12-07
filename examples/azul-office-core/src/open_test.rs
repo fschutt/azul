@@ -1,0 +1,204 @@
+use std::io::{Cursor, Write};
+
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+use super::*;
+use crate::package::STANDARD;
+
+fn zip_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in parts {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn refusal(bytes: &[u8]) -> Refusal {
+    open(bytes, &STANDARD, None).expect_err("a refusal")
+}
+
+#[test]
+fn the_three_families_of_packages_open_as_they_are() {
+    for (part, family) in [("word/document.xml", Family::Word), ("xl/workbook.xml", Family::Excel), ("ppt/presentation.xml", Family::PowerPoint)] {
+        let file = zip_of(&[("[Content_Types].xml", b"<Types/>"), (part, b"<x/>")]);
+        let opened = open(&file, &STANDARD, None).unwrap();
+        assert_eq!((opened.family, opened.origin), (family, Origin::Package));
+        assert_eq!(opened.package, file, "the package is the file itself");
+    }
+    // Word Online numbers the main part
+    let numbered = zip_of(&[("word/document2.xml", b"<x/>")]);
+    assert_eq!(open(&numbered, &STANDARD, None).unwrap().family, Family::Word);
+}
+
+#[test]
+fn a_file_that_is_no_office_file_says_what_it_is_when_it_can() {
+    assert_eq!(refusal(b""), Refusal::Empty);
+    assert_eq!(refusal(b"just some words"), Refusal::NotAZip);
+    assert_eq!(refusal(b"{\\rtf1\\ansi hello}"), Refusal::Unsupported { what: "a Rich Text Format file (.rtf)".to_string() });
+    assert_eq!(refusal(b"%PDF-1.7 ..."), Refusal::Unsupported { what: "a PDF file".to_string() });
+    assert_eq!(refusal(b"<?xml version=\"1.0\"?><pkg:package xmlns:pkg=\"http://schemas.microsoft.com/office/2006/xmlPackage\"/>"), Refusal::Unsupported { what: "a flat XML Word document".to_string() });
+    let odt = zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("content.xml", b"<x/>")]);
+    assert_eq!(refusal(&odt), Refusal::Unsupported { what: "an OpenDocument text file (.odt)".to_string() });
+    let ods = zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet")]);
+    if cfg!(feature = "calamine") {
+        // the spreadsheet reader is tried and says plainly that it cannot read this one
+        assert!(matches!(refusal(&ods), Refusal::Unreadable(why) if why.contains("OpenDocument")));
+    } else {
+        assert_eq!(refusal(&ods), Refusal::Unsupported { what: "an OpenDocument spreadsheet (.ods)".to_string() });
+    }
+    let xlsb = zip_of(&[("xl/workbook.bin", b"x")]);
+    if cfg!(feature = "calamine") {
+        // the workbook reader is tried first and says that it cannot read this one
+        assert!(matches!(refusal(&xlsb), Refusal::Unreadable(_)), "{:?}", refusal(&xlsb));
+    } else {
+        assert_eq!(refusal(&xlsb), Refusal::Unsupported { what: "an Excel binary workbook (.xlsb)".to_string() });
+    }
+    let other = zip_of(&[("hello.txt", b"hi")]);
+    assert_eq!(refusal(&other), Refusal::Unsupported { what: "a zip archive".to_string() });
+}
+
+#[test]
+fn a_file_over_the_limit_is_refused_before_anything_reads_it() {
+    let limits = Limits { max_file_bytes: 100, ..STANDARD };
+    let file = zip_of(&[("word/document.xml", &[b'a'; 5000])]);
+    assert!(matches!(open(&file, &limits, None), Err(Refusal::FileTooLarge { .. })));
+}
+
+#[test]
+fn a_compound_file_that_is_cut_or_damaged_is_a_refusal_never_a_panic() {
+    let mut file = OLE_MAGIC.to_vec();
+    file.extend_from_slice(&[0u8; 512]);
+    assert!(matches!(open(&file, &STANDARD, None), Err(Refusal::Unreadable(_) | Refusal::OleContainer)), "{:?}", open(&file, &STANDARD, None));
+    // every prefix of a header, and a flip of each of its bytes
+    for len in 0..OLE_MAGIC.len() + 40 {
+        let mut part = OLE_MAGIC.to_vec();
+        part.resize(len.max(OLE_MAGIC.len()), 0);
+        assert!(open(&part[..len.min(part.len())], &STANDARD, None).is_err());
+    }
+    for at in 8..40 {
+        let mut flipped = file.clone();
+        flipped[at] ^= 0xFF;
+        let answer = open(&flipped, &STANDARD, None);
+        assert!(!matches!(answer, Err(Refusal::Unreadable(ref why)) if why.contains("stopped")), "the reader stopped at byte {at}");
+    }
+}
+
+#[test]
+fn a_package_is_still_checked_for_bombs() {
+    let limits = Limits { ratio_from_bytes: 1 << 10, max_ratio: 50, ..STANDARD };
+    let bomb = zip_of(&[("word/document.xml", &vec![0u8; 4 << 20])]);
+    assert!(matches!(open(&bomb, &limits, None), Err(Refusal::Bomb { .. })));
+}
+
+#[test]
+fn a_zip_that_is_cut_or_damaged_says_so_and_not_that_it_is_no_zip() {
+    let file = zip_of(&[("word/document.xml", &[b'a'; 4000])]);
+    // the end is missing: a copy stopped early
+    let cut = &file[..file.len() - 40];
+    assert!(matches!(refusal(cut), Refusal::Unreadable(why) if why.contains("end of the file")), "{:?}", refusal(cut));
+    // the end is there and the list of the parts is not right
+    let mut damaged = file.clone();
+    let at = damaged.windows(4).position(|w| w == [b'P', b'K', 1, 2]).unwrap();
+    damaged[at + 2] = 9;
+    assert!(matches!(refusal(&damaged), Refusal::Unreadable(why) if !why.contains("end of the file")), "{:?}", refusal(&damaged));
+}
+
+#[test]
+fn files_from_before_the_compound_files_are_named() {
+    // BIFF3 (Excel 3.0): a record stream, no compound file
+    let biff3 = [0x09, 0x02, 0x06, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(refusal(&biff3), Refusal::Unsupported { what: "an Excel sheet from before 1995 (Excel 2 to 4)".to_string() });
+    let word2 = [0xDB, 0xA5, 0x2D, 0x00, 0x31, 0x40, 0x09, 0x04];
+    assert_eq!(refusal(&word2), Refusal::Unsupported { what: "a Word 2.0 document (1991)".to_string() });
+}
+
+#[test]
+fn a_package_with_backslashes_in_its_names_opens_as_a_package_of_its_kind() {
+    let file = zip_of(&[("[content_types].xml", b"<Types/>"), ("xl\\workbook.xml", b"<x/>")]);
+    let opened = open(&file, &STANDARD, None).unwrap();
+    assert_eq!((opened.family, opened.origin), (Family::Excel, Origin::Renamed));
+    assert!(opened.info.has("xl/workbook.xml"));
+}
+
+#[cfg(feature = "calamine")]
+#[test]
+fn a_big_old_workbook_is_refused_before_it_is_read() {
+    let file = zip_of(&[("xl/workbook.bin", b"x")]);
+    let limits = Limits { max_legacy_sheet_bytes: 10, ..STANDARD };
+    assert!(matches!(open(&file, &limits, None), Err(Refusal::FileTooLarge { max: 10, .. })), "{:?}", open(&file, &limits, None));
+}
+
+/// One directory entry of a compound file: its name, kind (1 storage, 2 stream, 5 root), left and right sibling, child, first sector, size.
+#[cfg(feature = "crypto")]
+type Entry<'a> = (&'a str, u8, u32, u32, u32, u32, u32);
+
+/// A compound file of version 3 with one sector of allocation table, one of directory and `chains` of data sectors `(first, count)`.
+#[cfg(feature = "crypto")]
+fn compound(entries: &[Entry<'_>], chains: &[(u32, u32)]) -> Vec<u8> {
+    const END: u32 = 0xFFFF_FFFE;
+    const FREE: u32 = 0xFFFF_FFFF;
+    let mut file = vec![0u8; 512];
+    file[..8].copy_from_slice(&OLE_MAGIC);
+    file[24..26].copy_from_slice(&0x3Eu16.to_le_bytes());
+    file[26..28].copy_from_slice(&3u16.to_le_bytes());
+    file[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes());
+    file[30..32].copy_from_slice(&9u16.to_le_bytes());
+    file[32..34].copy_from_slice(&6u16.to_le_bytes());
+    file[44..48].copy_from_slice(&1u32.to_le_bytes());
+    file[48..52].copy_from_slice(&1u32.to_le_bytes());
+    file[56..60].copy_from_slice(&4096u32.to_le_bytes());
+    file[60..64].copy_from_slice(&END.to_le_bytes());
+    file[68..72].copy_from_slice(&END.to_le_bytes());
+    for i in 0..109usize {
+        let value = if i == 0 { 0 } else { FREE };
+        file[76 + i * 4..80 + i * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut table = vec![FREE; 128];
+    table[0] = 0xFFFF_FFFD;
+    table[1] = END;
+    for &(first, count) in chains {
+        for k in 0..count {
+            table[(first + k) as usize] = if k + 1 == count { END } else { first + k + 1 };
+        }
+    }
+    file.extend(table.iter().flat_map(|v| v.to_le_bytes()));
+    let mut directory = vec![0u8; 512];
+    for (i, &(name, kind, left, right, child, start, size)) in entries.iter().enumerate() {
+        let at = i * 128;
+        let units: Vec<u16> = name.encode_utf16().collect();
+        for (k, unit) in units.iter().enumerate() {
+            directory[at + k * 2..at + k * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        let name_len = if units.is_empty() { 0 } else { (units.len() as u16 + 1) * 2 };
+        directory[at + 64..at + 66].copy_from_slice(&name_len.to_le_bytes());
+        directory[at + 66] = kind;
+        directory[at + 67] = 1;
+        for (offset, value) in [(68, left), (72, right), (76, child), (116, start), (120, size)] {
+            directory[at + offset..at + offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    file.extend(directory);
+    let data_sectors = chains.iter().map(|&(_, count)| count).sum::<u32>();
+    file.resize(file.len() + data_sectors as usize * 512, 0);
+    file
+}
+
+#[cfg(feature = "crypto")]
+#[test]
+fn a_directory_entry_without_a_name_is_a_refusal_before_the_decryption_can_abort_on_it() {
+    const NONE: u32 = 0xFFFF_FFFF;
+    let chains = [(2, 8), (10, 8)];
+    let named = compound(
+        &[("Root Entry", 5, NONE, NONE, 1, 0xFFFF_FFFE, 0), ("EncryptionInfo", 2, NONE, 2, NONE, 2, 4096), ("EncryptedPackage", 2, NONE, NONE, NONE, 10, 4096)],
+        &chains,
+    );
+    // a file that is what it says, with a password that is nobody's: the plain "protected" refusal
+    assert_eq!(refusal(&named), Refusal::Encrypted, "{:?}", refusal(&named));
+    // the same with a third entry that has no name, reachable from the second: the decryption would take two from a length of nothing
+    let nameless = compound(
+        &[("Root Entry", 5, NONE, NONE, 1, 0xFFFF_FFFE, 0), ("EncryptionInfo", 2, NONE, 2, NONE, 2, 4096), ("EncryptedPackage", 2, NONE, 3, NONE, 10, 4096), ("", 2, NONE, NONE, NONE, 0, 0)],
+        &chains,
+    );
+    assert_eq!(refusal(&nameless), Refusal::Unreadable("the list of its parts is damaged".to_string()));
+}

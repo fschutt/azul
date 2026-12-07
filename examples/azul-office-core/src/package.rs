@@ -33,11 +33,14 @@ pub struct Limits {
     pub max_ratio: u64,
     /// The ratio is checked only for parts this large: a small part may repeat itself.
     pub ratio_from_bytes: u64,
+    /// The most bytes of an old `.xls` or `.xlsb` file that is read. The reader holds every cell of it in memory, about 70 times the size of
+    /// the file (measured on an 18 MiB file that took 1.3 GiB).
+    pub max_legacy_sheet_bytes: u64,
 }
 
 /// The limits of the apps.
 /// File: 64 MiB, the kit's own cap. Entries: 10 000. One part: 128 MiB. One XML part: 24 MiB, as a thousand pages of Word are about 20 MiB of XML.
-/// All parts together: 512 MiB. Unpack ratio: 250 to one.
+/// All parts together: 512 MiB. Unpack ratio: 250 to one. An old .xls or .xlsb file: 12 MiB.
 pub static STANDARD: Limits = Limits {
     max_file_bytes: 64 << 20,
     max_entries: 10_000,
@@ -46,6 +49,7 @@ pub static STANDARD: Limits = Limits {
     max_total_bytes: 512 << 20,
     max_ratio: 250,
     ratio_from_bytes: 8 << 20,
+    max_legacy_sheet_bytes: 12 << 20,
 };
 
 impl Default for Limits {
@@ -59,8 +63,14 @@ impl Default for Limits {
 pub enum Refusal {
     /// The file is empty.
     Empty,
-    /// The file is an OLE2 container: an encrypted file, or an old binary `.doc`, `.xls` or `.ppt`.
+    /// The file is an OLE2 container that is no Word, Excel or PowerPoint file.
     OleContainer,
+    /// The file is protected with a password and none was given.
+    Encrypted,
+    /// The password does not open the file.
+    WrongPassword,
+    /// The file is of another family (OpenDocument, RTF, an Excel binary workbook): its name.
+    Unsupported { what: String },
     /// The file is no zip archive.
     NotAZip,
     /// The zip is cut off or damaged beyond reading.
@@ -92,6 +102,9 @@ impl Refusal {
         match self {
             Self::Empty => "kit-office-refuse-empty",
             Self::OleContainer => "kit-office-refuse-ole",
+            Self::Encrypted => "kit-office-refuse-encrypted",
+            Self::WrongPassword => "kit-office-refuse-password",
+            Self::Unsupported { .. } => "kit-office-refuse-unsupported",
             Self::NotAZip => "kit-office-refuse-not-zip",
             Self::Unreadable(_) => "kit-office-refuse-unreadable",
             Self::FileTooLarge { .. } => "kit-office-refuse-file-large",
@@ -119,7 +132,8 @@ impl Refusal {
             Self::Bomb { name } => vec![("part", name.clone())],
             Self::WrongKind { found } => vec![("found", found.name().to_string())],
             Self::TooManyCells { count, max } | Self::TooManyFormulas { count, max } => vec![("count", count.to_string()), ("max", max.to_string())],
-            Self::Empty | Self::OleContainer | Self::NotAZip | Self::SheetMissing => Vec::new(),
+            Self::Unsupported { what } => vec![("what", what.clone())],
+            Self::Empty | Self::OleContainer | Self::Encrypted | Self::WrongPassword | Self::NotAZip | Self::SheetMissing => Vec::new(),
         }
     }
 }
