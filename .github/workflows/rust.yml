@@ -6379,21 +6379,11 @@ jobs:
             echo "::error::could not list the ${AZUL_VERSION} release assets - refusing to prune, because with an empty list EVERY release link would look dead and the page would be gutted"
             exit 1
           fi
-          # The status of the last demos run that published (demo-status.json, uploaded with the apps): it lets a dead
-          # demo link say why its build is not there. Best effort: without it the link says "not available" and no more.
-          status_args=()
-          if gh release download "${AZUL_VERSION}" --repo "$GITHUB_REPOSITORY" --pattern demo-status.json --dir /tmp --clobber 2>/dev/null \
-              && [ -s /tmp/demo-status.json ]; then
-            status_args=(--demo-status /tmp/demo-status.json)
-          else
-            echo "no demo-status.json on the ${AZUL_VERSION} release: dead demo links get the bare 'not available'"
-          fi
           python3 scripts/prune_dead_release_links.py \
             --version "${AZUL_VERSION}" \
             --repo "$GITHUB_REPOSITORY" \
             --release-dir "$REL" \
             --release-assets /tmp/release-asset-names.txt \
-            ${status_args[@]+"${status_args[@]}"} \
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 

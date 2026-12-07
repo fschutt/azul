@@ -38,18 +38,9 @@ An `<a>` whose target is absent becomes a non-clickable element carrying
 the same label plus "not available", styled with the `is-missing` class
 the page already uses for absent per-OS binaries.
 
-WHY IT WAS NOT PUBLISHED
-------------------------
-With `--demo-status demo-status.json` (the file `scripts/demo_apps.py status`
-writes: {"apps": [{"app": .., "cells": {"<column>": {"status", "reason",
-"first_error", "artifact"}}}]}) a dead link of a demo app whose build FAILED
-says so: "not available: build failed: <first error of the build>" instead of
-the bare "not available". A link belongs to a failed cell when its file name
-(or the name minus ".tar.gz") is the cell's `artifact` or the file the build
-stages for that app and column (`<App>-linux`, `<App>-android-arm64.apk`, ...:
-the same names as `staged_name` of scripts/demo_apps.py, which a test pins).
-A dead link of any other cell keeps the bare text, and a status file that
-cannot be read only costs the reasons, never the prune.
+The columns of the Demos section are the exception: a column holds only
+the binaries that exist. A demo link whose file is missing is dropped from
+its column, and a column left without a link is dropped as well.
 
 Usage:
     python3 scripts/prune_dead_release_links.py \
@@ -57,12 +48,10 @@ Usage:
         --release-dir website/ui/release/0.2.0 \
         --release-assets /tmp/release-asset-names.txt \
         --repo fschutt/azul \
-        [--demo-status demo-status.json] \
         website/ui/release/0.2.0.html website/ui/release/0.2.0/index.html
 """
 import argparse
 import html
-import json
 import os
 import re
 import sys
@@ -74,6 +63,10 @@ ANCHOR = re.compile(
 )
 CLASS_ATTR = re.compile(r"class=(['\"])(.*?)\1", re.IGNORECASE)
 TAGS = re.compile(r"<[^>]+>")
+# A column of the Demos section (deploy.rs / demo_apps.rs): a heading and a list of items that are one link each.
+# The web column has a second class and holds commands, not links, so it does not match.
+DEMO_COLUMN = re.compile(r"<li class='release-os'>(?P<head>.*?)<ul>(?P<items>.*?)</ul></li>\s*", re.DOTALL)
+DEMO_LINK = re.compile(r"<li>(?P<link><a\b.*?</a>)</li>\s*", re.DOTALL)
 
 
 def classify(url, version, repo, release_assets, release_dir, pages_prefix):
@@ -101,6 +94,30 @@ def is_present(kind, key, release_assets, release_dir):
     return os.path.exists(os.path.join(candidate, "index.html"))
 
 
+def drop_dead_demo_links(src, dead_of):
+    """The page without the dead links of the Demos columns -> (page, [(kind, key, label)] of the dropped).
+    `dead_of(url)` is (kind, key) for a link whose file is missing and None for any other link."""
+    dropped = []
+
+    def column(m):
+        def item(i):
+            a = ANCHOR.search(i.group("link"))
+            dead = dead_of(a.group("url")) if a else None
+            if dead is None:
+                return i.group(0)
+            dropped.append((dead[0], dead[1], label_of(a.group("inner"))))
+            return ""
+
+        items = DEMO_LINK.sub(item, m.group("items"))
+        if "<li" not in items:
+            return ""
+        return f"<li class='release-os'>{m.group('head')}<ul>{items}</ul></li>" + (
+            m.group(0)[len(m.group(0).rstrip()):]
+        )
+
+    return DEMO_COLUMN.sub(column, src), dropped
+
+
 def label_of(inner):
     """A readable label for a link whose body may be plain text or a card."""
     text = TAGS.sub(" ", inner)
@@ -108,89 +125,11 @@ def label_of(inner):
     return " ".join(text.split())
 
 
-# The file each demo build stages, per column of demo-status.json: the same names as `staged_name` of
-# scripts/demo_apps.py (test_prune_dead_release_links.py holds the two to each other). The prune runs on
-# the deploy runner's own python3, which has no tomllib, so it cannot import that script.
-DESKTOP_SUFFIX = {"linux": "linux", "macos-arm64": "macos", "macos-intel": "macos-intel", "windows": "windows.exe"}
-PHONE_SUFFIX = {
-    "android-arm64": "android-arm64.apk",
-    "android-x86_64": "android-x86_64.apk",
-    "ios-device": "ios-device.app.zip",
-    "ios-sim": "ios-sim.app.zip",
-}
-MAX_REASON = 200
-
-
-def staged_name(app, column):
-    """The file the build of `app` stages for `column`, or None for a column this script does not know."""
-    if column in DESKTOP_SUFFIX:
-        return f"{app}-{DESKTOP_SUFFIX[column]}"
-    if column in PHONE_SUFFIX:
-        return f"{app}-{PHONE_SUFFIX[column]}"
-    return None
-
-
-def reason_text(cell):
-    """The one line a failed cell gives as its reason: the first error of the build, else the reason."""
-    text = " ".join(str(cell.get("first_error") or cell.get("reason") or "no reason recorded").split())
-    if len(text) > MAX_REASON:
-        text = text[: MAX_REASON - 3].rstrip() + "..."
-    return text
-
-
-def failed_builds(status):
-    """{file name: reason} of every FAILED cell of a parsed demo-status.json: the cell's `artifact` and
-    the file its build stages. Anything that is not the shape `scripts/demo_apps.py status` writes is
-    skipped, not an error."""
-    failed = {}
-    apps = status.get("apps") if isinstance(status, dict) else None
-    for entry in apps if isinstance(apps, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        app = entry.get("app")
-        cells = entry.get("cells")
-        for column, cell in (cells.items() if isinstance(cells, dict) else []):
-            if not isinstance(cell, dict) or cell.get("status") != "failed":
-                continue
-            why = reason_text(cell)
-            for name in (cell.get("artifact"), staged_name(app, column) if isinstance(app, str) else None):
-                if name and isinstance(name, str):
-                    failed[name] = why
-    return failed
-
-
-def load_failed_builds(path):
-    """failed_builds() of the file at `path`; a file that is missing or not JSON only costs the
-    reasons, so it is a warning and the page is pruned all the same."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return failed_builds(json.load(fh))
-    except (OSError, ValueError) as e:
-        print(f"::warning::cannot read the demo status {path} ({e}): dead demo links say \"not available\" without a reason")
-        return {}
-
-
-def why_failed(key, failed):
-    """The reason the build of the file behind the release link `key` failed, or None."""
-    base = key.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
-    for name in (base, base[: -len(".tar.gz")] if base.endswith(".tar.gz") else None):
-        if name and name in failed:
-            return failed[name]
-    return None
-
-
-def replacement(attrs, rest, inner, why=None):
-    """The inert stand-in for a dead link; `why` is the reason its build failed, if one is known."""
+def replacement(attrs, rest, inner):
     classes = ""
     m = CLASS_ATTR.search(attrs) or CLASS_ATTR.search(rest)
     if m:
         classes = m.group(2)
-    text = "not available"
-    title = ""
-    if why:
-        text += ": build failed: " + html.escape(why, quote=True)
-        # the whole reason is the title too: a table cell shows the first lines of it (docs-release.css)
-        title = f" title='{text}'"
     if "docs-card" in classes:
         # Mirror deploy.rs::generate_asset_card's missing-asset tile exactly, so
         # a pruned card looks identical to one the generator knew was absent.
@@ -202,11 +141,11 @@ def replacement(attrs, rest, inner, why=None):
         )
         return (
             "<div class='docs-card is-missing'>"
-            f"{body}<p class='docs-card-file'>{text}</p></div>"
+            f"{body}<p class='docs-card-file'>not available</p></div>"
         )
     return (
-        f"<span class='release-link-missing is-missing'{title}>{inner} "
-        f"&mdash; {text}</span>"
+        f"<span class='release-link-missing is-missing'>{inner} "
+        "&mdash; not available</span>"
     )
 
 
@@ -221,10 +160,6 @@ def main():
         help="file with one published GitHub-Release asset name per line",
     )
     ap.add_argument(
-        "--demo-status",
-        help="demo-status.json of scripts/demo_apps.py status: a dead link of a build that failed says why",
-    )
-    ap.add_argument(
         "--fail-on-missing",
         action="store_true",
         help="exit 1 after pruning (for a run that must not ship holes at all)",
@@ -235,9 +170,6 @@ def main():
     with open(args.release_assets, encoding="utf-8") as fh:
         release_assets = {ln.strip() for ln in fh if ln.strip()}
     print(f"{len(release_assets)} published release assets for {args.version}")
-    failed = load_failed_builds(args.demo_status) if args.demo_status else {}
-    if args.demo_status:
-        print(f"{len(failed)} file names of failed demo builds in {args.demo_status}")
 
     pages_prefix = (
         f"https://azul.rs/ui/release/{args.version}/",
@@ -255,40 +187,51 @@ def main():
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
 
-        removed_here = []
-
-        def sub(m):
-            nonlocal kept
-            url = m.group("url")
+        def look(url):
+            """(kind, key, present) for a release artifact link, None for any other link."""
             what = classify(
                 url, args.version, args.repo, release_assets,
                 args.release_dir, pages_prefix,
             )
             if what is None:
-                return m.group(0)
+                return None
             kind, key = what
-            if is_present(kind, key, release_assets, args.release_dir):
+            return kind, key, is_present(kind, key, release_assets, args.release_dir)
+
+        def dead_of(url):
+            seen = look(url)
+            return None if seen is None or seen[2] else seen[:2]
+
+        src, dropped = drop_dead_demo_links(src, dead_of)
+        removed_here = list(dropped)
+
+        def sub(m):
+            nonlocal kept
+            seen = look(m.group("url"))
+            if seen is None:
+                return m.group(0)
+            kind, key, present = seen
+            if present:
                 kept += 1
                 return m.group(0)
-            why = why_failed(key, failed)
-            removed_here.append((kind, key, label_of(m.group("inner")), why))
-            return replacement(m.group("attrs"), m.group("rest"), m.group("inner"), why)
+            removed_here.append((kind, key, label_of(m.group("inner"))))
+            return replacement(m.group("attrs"), m.group("rest"), m.group("inner"))
 
         out, n = ANCHOR.subn(sub, src)
-        total_links += n
+        total_links += n + len(dropped)
         if removed_here:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(out)
-            for kind, key, label, why in removed_here:
-                pruned.setdefault((kind, key), (label, why))
+            for kind, key, label in removed_here:
+                pruned.setdefault((kind, key), label)
         print(f"  {path}: {n} anchors scanned, {len(removed_here)} pruned")
 
     print(f"\n=== dead-link prune: {args.version} ===")
     print(f"  anchors scanned:        {total_links}")
     print(f"  artifact links kept:    {kept}")
     print(f"  artifact links pruned:  {len(pruned)}")
-    for (kind, key), (label, why) in sorted(pruned.items()):
-        print(f"    [{kind}] {key}  ({label})" + (f"  build failed: {why}" if why else ""))
+    for (kind, key), label in sorted(pruned.items()):
+        print(f"    [{kind}] {key}  ({label})")
 
     if pruned:
         # A warning, not an error: the page is now HONEST, which is the point.
