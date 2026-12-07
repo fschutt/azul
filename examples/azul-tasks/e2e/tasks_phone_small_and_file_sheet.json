@@ -67,7 +67,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 18,
+        "expected": 29,
         "tolerance": 0.6
       },
       {

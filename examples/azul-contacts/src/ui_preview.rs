@@ -190,7 +190,7 @@ fn reach_row(label_text: &str, value: &str, icon: &str, name: &str, id: AzString
 }
 
 /// A field behind a (?): its label over or beside its value.
-fn fact(label_text: &str, value: Dom) -> Dom {
+fn detail_row(label_text: &str, value: Dom) -> Dom {
     flex_row(
         "align-items: flex-start; gap: 0.5rem; padding: 0.125rem 0px;",
         vec![
@@ -210,25 +210,25 @@ fn popover(rows: Vec<Dom>) -> Dom {
 fn details(s: &ContactsApp, c: &Contact) -> Vec<PreviewDetail> {
     let mut out = Vec::new();
     if !c.addresses.is_empty() {
-        let rows = c.addresses.iter().map(|a| fact(&a.label, ui::lines(a.lines()))).collect();
+        let rows = c.addresses.iter().map(|a| detail_row(&a.label, ui::lines(a.lines()))).collect();
         out.push(PreviewDetail::create(label("azcontacts-address"), popover(rows)).with_icon("place"));
     }
     let mut more = Vec::new();
     if let Some(b) = &c.birthday {
-        more.push(fact("birthday", text(ui::birthday_text(b))));
+        more.push(detail_row("birthday", text(ui::birthday_text(b))));
     }
     if !c.nickname.trim().is_empty() {
-        more.push(fact("nickname", text(c.nickname.as_str())));
+        more.push(detail_row("nickname", text(c.nickname.as_str())));
     }
     for u in &c.urls {
-        more.push(fact(&u.label, text(u.value.as_str())));
+        more.push(detail_row(&u.label, text(u.value.as_str())));
     }
     for f in &c.custom {
-        more.push(fact(&f.label, text(f.value.as_str())));
+        more.push(detail_row(&f.label, text(f.value.as_str())));
     }
     if !c.photo.trim().is_empty() {
         let photo = if c.photo.starts_with("data:") { t("azcontacts-picture-in-card") } else { c.photo.clone() };
-        more.push(fact("photo", text(photo)));
+        more.push(detail_row("photo", text(photo)));
     }
     if !more.is_empty() {
         out.push(PreviewDetail::create(label("azcontacts-more-fields"), popover(more)).with_icon("info"));
