@@ -6,6 +6,12 @@
 //! ([`choose_words`]); the engine's side of it (the words are set for every callback it
 //! dispatches) is `dll/tests/a_callback_says_its_windows_words.rs`, and the whole path through
 //! AzTasks is its scenario `examples/azul-tasks/e2e/tasks_first_start_says_no_raw_key.json`.
+//!
+//! The words said at the start of an app, before any window or callback, are the system's
+//! language ([`register`], [`follow_system`]); each app's own start sites are tested in its
+//! `l10n_tests.rs`.
+
+use azul::css::SystemLanguage;
 
 use super::*;
 
@@ -26,6 +32,7 @@ fn thread_with(localizer: Option<FluentLocalizerHandle>, locale: &str) -> Contex
         reported: BTreeSet::new(),
         strict: false,
         own: None,
+        chosen: false,
     }
 }
 
@@ -136,6 +143,92 @@ fn outside_a_callback_the_language_is_the_threads() {
         set_locale("de-DE");
         assert_eq!(locale(), "de-DE");
         assert_eq!(format!("{:?}", Voice::here()), "Voice { locale: \"de-DE\", .. }");
+    })
+    .join()
+    .expect("the thread ends");
+}
+
+/// An app config of a system whose language is `language` (a German desktop).
+fn config_of_a_system_in(language: &str) -> AppConfig {
+    let mut config = AppConfig::create();
+    config.system_style.language = SystemLanguage {
+        id: AzString::from(language),
+        is_rtl: false,
+    };
+    config
+}
+
+/// The resources of a one-word app.
+const HELLO: [(&str, &str); 2] = [("en", "app-hello = Hello\n"), ("de", "app-hello = Hallo\n")];
+
+/// `start()` runs before a window exists, so no layout pass and no callback has said a language:
+/// the words it says are in the language of the system, the one the app's config carries.
+#[test]
+fn the_words_said_at_the_start_are_in_the_language_of_the_system() {
+    std::thread::spawn(|| {
+        register(&mut config_of_a_system_in("de-DE"), &HELLO);
+        assert_eq!(locale(), "de-DE");
+        assert_eq!(t("app-hello"), "Hallo");
+        assert!(context_problems().is_empty(), "{:?}", context_problems());
+    })
+    .join()
+    .expect("the thread ends");
+}
+
+/// A language the app chose before it built its config (AzMeet says its first words in the
+/// Language setting's language) is not undone by `register`.
+#[test]
+fn a_language_the_app_chose_before_register_stays() {
+    std::thread::spawn(|| {
+        set_locale("en-US");
+        register(&mut config_of_a_system_in("de-DE"), &HELLO);
+        assert_eq!(locale(), "en-US");
+        assert_eq!(t("app-hello"), "Hello");
+    })
+    .join()
+    .expect("the thread ends");
+}
+
+/// The Language setting, applied after `register` (what every app's `start` does), wins.
+#[test]
+fn a_language_the_app_chooses_after_register_wins() {
+    std::thread::spawn(|| {
+        register(&mut config_of_a_system_in("de-DE"), &HELLO);
+        assert_eq!(t("app-hello"), "Hallo");
+        set_locale("en-US");
+        assert_eq!(t("app-hello"), "Hello");
+        // a second config (the kit builds one, the app another) does not undo the choice
+        register(&mut config_of_a_system_in("de-DE"), &HELLO);
+        assert_eq!(t("app-hello"), "Hello");
+    })
+    .join()
+    .expect("the thread ends");
+}
+
+/// A config that says no language leaves the thread's: nothing is known of the system.
+#[test]
+fn a_system_that_says_no_language_changes_nothing() {
+    std::thread::spawn(|| {
+        follow_system("");
+        assert_eq!(locale(), "en-US");
+        follow_system("fr-FR");
+        assert_eq!(locale(), "fr-FR");
+        follow_system("");
+        assert_eq!(locale(), "fr-FR");
+    })
+    .join()
+    .expect("the thread ends");
+}
+
+/// A layout pass names the window's language without choosing it: the system's language still
+/// reaches a thread whose pass said another.
+#[test]
+fn a_layout_pass_does_not_choose_the_language() {
+    std::thread::spawn(|| {
+        enter_layout("fr-FR", None);
+        assert_eq!(locale(), "fr-FR");
+        follow_system("de-DE");
+        assert_eq!(locale(), "de-DE");
     })
     .join()
     .expect("the thread ends");

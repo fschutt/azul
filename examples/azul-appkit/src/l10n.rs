@@ -34,7 +34,12 @@
 //!   is a bug in the app, not a missing translation: it logs `[l10n]` once per key and thread
 //!   ([`context_problems`] lists them), and says the key as the last resort.
 //! - **The language:** the engine's (the system's), or the Language setting / `--language`
-//!   (`ui` applies it with `CallbackInfo::set_locale`).
+//!   (`ui` applies it with `CallbackInfo::set_locale`). The words said in `start()`, before a
+//!   window exists, are in the system's language too: [`register`] hands the thread the language
+//!   of the app's config ([`follow_system`]), and a language the app chose first
+//!   ([`set_locale`]) stays. On Android the config of the library's constructor knows no
+//!   language yet, so words stored at the start are English there; the first callback says the
+//!   window's.
 
 use std::{
     cell::RefCell,
@@ -79,6 +84,9 @@ struct Context {
     strict: bool,
     /// appkit's own words alone, for a [`t`] that has no words (made once, on the first).
     own: Option<FluentLocalizerHandle>,
+    /// Whether the app picked the language itself ([`set_locale`]): [`register`] and
+    /// [`follow_system`] leave a chosen language alone.
+    chosen: bool,
 }
 
 thread_local! {
@@ -89,6 +97,7 @@ thread_local! {
         reported: BTreeSet::new(),
         strict: false,
         own: None,
+        chosen: false,
     });
 }
 
@@ -165,7 +174,9 @@ pub fn sources(resources: &[(&str, &str)]) -> Vec<(String, String)> {
 /// Gives the engine the app's resources ([`sources`]: appkit's, then `resources`, e.g.
 /// `[("en", include_str!("../resources/en.ftl")), ("de", ...)]`); the engine's window makes its
 /// localizer of them. Also made into a localizer for [`t`] on this thread, for the words said
-/// before a window's first layout pass has handed over its own ([`begin_layout`]). Called once
+/// before a window's first layout pass has handed over its own ([`begin_layout`]), in the
+/// system's language (`config.system_style`) unless the app chose one ([`follow_system`]): a
+/// blank document's title made in `start()` is in the language of the desktop. Called once
 /// where the app builds its `AppConfig`.
 pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) {
     let sources = sources(resources);
@@ -176,6 +187,21 @@ pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) {
             .collect(),
     );
     keep(&sources);
+    follow_system(config.system_style.language.id.as_str());
+}
+
+/// This thread says its words in `system`, the system's language (a BCP 47 tag, `de-DE`), unless
+/// the app chose its own with [`set_locale`] (the Language setting, `--language`). An empty tag
+/// says nothing about the system's language and changes nothing. [`register`] does this with the
+/// language of the app's config; code that runs before a config exists asks the system itself.
+pub fn follow_system(system: &str) {
+    CONTEXT.with(|c| {
+        let mut c = c.borrow_mut();
+        if !c.chosen && !system.is_empty() {
+            c.locale.clear();
+            c.locale.push_str(system);
+        }
+    });
 }
 
 /// Makes a localizer of `sources` for [`t`] on this thread (without a window: a test, the thread
@@ -278,12 +304,15 @@ pub fn enter_layout(locale: &str, window_localizer: Option<FluentLocalizerHandle
     });
 }
 
-/// The language [`t`] translates into (what [`begin_layout`] reads; a test sets it).
+/// The language [`t`] translates into, chosen by the app (the Language setting, `--language`, a
+/// test): [`register`] and [`follow_system`] leave it. A layout pass sets the window's language
+/// without choosing it ([`begin_layout`]).
 pub fn set_locale(locale: &str) {
     CONTEXT.with(|c| {
         let mut c = c.borrow_mut();
         c.locale.clear();
         c.locale.push_str(locale);
+        c.chosen = true;
     });
 }
 
