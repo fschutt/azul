@@ -4,7 +4,8 @@
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/mail_server_job.sh'
 #
 # Steps, in order:
-# 1. srcgate: the source rules of the repository.
+# 1. srcgate: the source rules of the repository. Then clippy of azul-mail-core (-D warnings) and a check of the crates
+#    that share the storage errors (azul-storage, azcloud-kit, azul-bridge).
 # 2. Dovecot (apt) and aiosmtpd (pip) start on 127.0.0.1 in a temporary folder. scripts/ci/mail_server_setup.py
 #    makes the certificate, the configuration and the fixture mailboxes of scripts/ci/mail_fixture.py.
 # 3. azul-mail-core: its unit tests, then the submission tests against aiosmtpd (STARTTLS, TLS, wrong password).
@@ -23,11 +24,19 @@ stop_servers() {
   [ -f "$work/smtp.pid" ] && kill "$(cat "$work/smtp.pid")" 2>/dev/null
 }
 trap stop_servers EXIT
-core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1
+core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1 lint_core=1 check_shared=1
 
 echo "##### srcgate (the source rules of the repository)"
-cargo test -p azul-srcgate --no-fail-fast 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head -20
-srcgate=${PIPESTATUS[0]}
+cargo test -p azul-srcgate --no-fail-fast > "$work/srcgate.log" 2>&1
+srcgate=$?
+grep -E "^test result: FAILED|FAILED|^error" "$work/srcgate.log" | head -10
+sed -n '/finding(s)/,+14p' "$work/srcgate.log" | cut -c1-240
+echo "##### clippy of azul-mail-core (-D warnings), and a check of the crates that share DriveError"
+cargo clippy -p azul-mail-core --all-targets --no-deps -- -D warnings 2>&1 | grep -E "^(error|warning)|-->|could not compile" | head -40
+lint_core=${PIPESTATUS[0]}
+cargo check -p azul-storage -p azcloud-kit -p azul-bridge -p azul-mail-core --all-targets 2>&1 | grep -E "^error|-->|could not compile" | head -40
+check_shared=${PIPESTATUS[0]}
+
 echo "##### servers"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dovecot-core dovecot-imapd >/dev/null
@@ -37,7 +46,7 @@ python3 scripts/ci/mail_server_setup.py --dir "$work"
 setup=$?
 if [ "$setup" -ne 0 ]; then
   echo "=== the servers did not start"; sudo tail -60 "$work/dovecot.log" 2>/dev/null; tail -20 "$work/smtp.log" 2>/dev/null
-  echo "=== steps: srcgate $srcgate, servers $setup, the rest skipped"
+  echo "=== steps: srcgate $srcgate, lint-core $lint_core, check-shared $check_shared, servers $setup, the rest skipped"
   exit 1
 fi
 # shellcheck disable=SC1091
@@ -72,11 +81,11 @@ unit=$(cat "$work/unit.exit" 2>/dev/null || echo 1)
 imap=$(cat "$work/imap.exit" 2>/dev/null || echo 1)
 
 echo "##### check and clippy of AzMail over the stub (-D warnings)"
-bash scripts/ci/api_stub_check.sh azul-appkit AzMail --no-clippy azul-appkit 2>&1 | grep -E "^STUB " | head -30
+bash scripts/ci/api_stub_check.sh azul-appkit AzMail AzDrive --no-clippy azul-appkit --no-clippy AzDrive 2>&1 | grep -E "^STUB " | head -40
 lint_app=${PIPESTATUS[0]}
 
 echo "##### server logs (the end)"
 sudo tail -30 "$work/dovecot.log" 2>/dev/null
 tail -10 "$work/smtp.log" 2>/dev/null
-echo "=== steps: srcgate $srcgate, servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, lint-azmail $lint_app"
-[ "$srcgate" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$lint_app" -eq 0 ]
+echo "=== steps: srcgate $srcgate, lint-core $lint_core, check-shared $check_shared, servers $setup, core-unit $core, smtp $smtp, azmail-unit $unit, imap $imap, lint-azmail $lint_app"
+[ "$srcgate" -eq 0 ] && [ "$lint_core" -eq 0 ] && [ "$check_shared" -eq 0 ] && [ "$setup" -eq 0 ] && [ "$core" -eq 0 ] && [ "$smtp" -eq 0 ] && [ "$unit" -eq 0 ] && [ "$imap" -eq 0 ] && [ "$lint_app" -eq 0 ]

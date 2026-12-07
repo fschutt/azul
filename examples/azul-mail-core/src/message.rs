@@ -70,7 +70,25 @@ pub fn index_entry(
         path: path.to_string(),
         remote: String::new(),
         on_drive_since: None,
+        references: message.map(answered_ids).unwrap_or_default(),
     }
+}
+
+/// The Message-IDs a message answers: its References, then its In-Reply-To when that is not among them.
+fn answered_ids(message: &Message<'_>) -> Vec<String> {
+    let mut ids: Vec<String> = message
+        .references()
+        .as_text_list()
+        .map(|ids| ids.iter().map(|id| id.trim().to_string()).collect())
+        .unwrap_or_default();
+    if let Some(parent) = message.in_reply_to().as_text().map(str::trim) {
+        if !parent.is_empty() && ids.last().map(String::as_str) != Some(parent) {
+            ids.retain(|id| id != parent);
+            ids.push(parent.to_string());
+        }
+    }
+    ids.retain(|id| !id.is_empty());
+    ids
 }
 
 /// The Date header, in seconds since 1970, when it is a date.

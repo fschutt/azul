@@ -3,18 +3,10 @@
 
 use super::*;
 
-/// The side panel's tabs (`ui::PanelView` order): people, chat, statistics. Opening the chat reads
-/// it; opening the statistics shows them as they are now.
-pub(crate) extern "C" fn on_panel(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
-    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
-        return Update::DoNothing;
-    };
-    let s = &mut *guard;
-    s.panel = match state.selected_index {
-        1 => SidePanel::Chat,
-        2 => SidePanel::Statistics,
-        _ => SidePanel::People,
-    };
+/// What the Preview shows in a call (the View tab's buttons): the chat, the people or the statistics.
+/// Opening the chat reads it; opening the statistics shows them as they are now.
+pub(crate) fn set_panel(s: &mut MeetState, panel: SidePanel) {
+    s.panel = panel;
     if s.panel == SidePanel::Chat {
         if let Some(id) = call_room_id(s) {
             if s.chats.get_mut(&id).is_some_and(chatroom::ChatRoom::mark_read) {
@@ -25,7 +17,6 @@ pub(crate) extern "C" fn on_panel(mut data: RefAny, _info: CallbackInfo, state: 
     if s.panel == SidePanel::Statistics {
         s.stats_shown = stats_lines(s);
     }
-    Update::RefreshDom
 }
 
 /// The chat field as typed.
@@ -284,11 +275,28 @@ pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Upd
     if let Some(update) = kit_ref.and_then(|k| kit::handle_key(&k, &mut info)) {
         return update;
     }
-    let key = match info
+    let pressed = info
         .get_current_keyboard_state()
         .current_virtual_keycode
-        .into_option()
-    {
+        .into_option();
+    // the system's BACK on a phone arrives as Escape: a step back, when there is one
+    if pressed == Some(VirtualKeyCode::Escape) {
+        if let Some(step) = crate::ui_frame::back_step(&mut data) {
+            info.prevent_default();
+            return match step {
+                crate::ui_frame::BackStep::Drawer => {
+                    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+                        s.sidebar = azul::widgets::SidebarState::Rail;
+                    }
+                    Update::RefreshDom
+                }
+                crate::ui_frame::BackStep::Room => on_room_back(data, info),
+                crate::ui_frame::BackStep::Waiting => on_waiting_back(data, info),
+                crate::ui_frame::BackStep::Direct => crate::direct_call::on_back(data, info),
+            };
+        }
+    }
+    let key = match pressed {
         Some(VirtualKeyCode::D) => keys::Key::D,
         Some(VirtualKeyCode::E) => keys::Key::E,
         _ => keys::Key::Other,

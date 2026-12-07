@@ -7,7 +7,7 @@
 //! op needs window coordinates that the page's scroll offset decides; what a drag, a swipe and a press are, is decided here.
 //!
 //! The pages: a 1000 x 600 desktop window with the rail at the left (18 px) and the Preview docked at the right (320 px), a 400 x
-//! 800 phone window with the Preview's bottom pane (130 px at its peek) and a 411 x 700 phone window with the drawer open.
+//! 800 phone window with the Preview's bottom pane (212 px at its peek) and a 411 x 700 phone window with the drawer open.
 
 use azul_core::{callbacks::Update, dom::Dom, refany::RefAny, styled_dom::StyledDom};
 use azul_css::AzString;
@@ -20,7 +20,8 @@ use crate::{
         location_bar::{LocationBar, LocationEvent, LocationEventKind, LocationOnEventCallbackType},
         preview::{Preview, PreviewEvent, PreviewEventKind, PreviewOnEventCallbackType},
         sidebar::{
-            Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarRow, SidebarSection,
+            Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEventCallbackType, SidebarQuickAction, SidebarRow,
+            SidebarSection,
         },
         sidebar_layout::{FormFactor, SidebarState},
         text_input::TextInput,
@@ -70,8 +71,20 @@ fn page_of(
     told: &RefAny,
     form: FormFactor,
     state: SidebarState,
-    (width, height): (f32, f32),
+    size: (f32, f32),
     extra_rows: usize,
+    header: Option<Dom>,
+) -> StyledDom {
+    page_full(told, form, state, size, (extra_rows, 0), header)
+}
+
+/// [`page_of`] with `tools` quick-access buttons in the sidebar (`rows` is the number of extra rows).
+fn page_full(
+    told: &RefAny,
+    form: FormFactor,
+    state: SidebarState,
+    (width, height): (f32, f32),
+    (extra_rows, tools): (usize, usize),
     header: Option<Dom>,
 ) -> StyledDom {
     let mut drives = SidebarSection::create(AzString::from("Drives"))
@@ -80,12 +93,17 @@ fn page_of(
     for i in 0..extra_rows {
         drives = drives.with_row(SidebarRow::create(AzString::from(format!("Row {i}"))).with_icon(AzString::from("folder")).with_tag(10 + i));
     }
-    let sidebar = Sidebar::create()
+    let mut sidebar = Sidebar::create()
         .with_section(drives)
         .with_label(AzString::from("Places"))
         .with_state(state)
         .with_form(form)
         .with_on_event(told.clone(), sidebar_record as SidebarOnEventCallbackType);
+    for i in 0..tools {
+        sidebar = sidebar.with_quick_action(
+            SidebarQuickAction::create(AzString::from(format!("Tool {i}")), AzString::from("star")).with_tag(100 + i),
+        );
+    }
     let sidebar = if form == FormFactor::Phone { sidebar.with_frame_width(width) } else { sidebar };
     let sidebar = match header {
         Some(header) => sidebar.with_header(header),
@@ -242,6 +260,26 @@ fn a_click_in_the_slop_beside_the_rail_is_the_buttons_and_one_past_it_is_not() {
     let first = told.sidebar.first().copied().expect("the click in the slop reported a row");
     assert_eq!((first.kind, first.index, first.tag), (SidebarEventKind::RowClicked, 0, 1), "{}", told_text(&told));
     assert_eq!(told.sidebar.len(), 1, "one report: {}", told_text(&told));
+}
+
+#[test]
+fn a_phones_rail_is_29_wide_and_its_slop_reaches_47_so_a_finger_hits_the_button() {
+    // The phone's rail is the wireframe's proportion, 29 pt; the slop reaches 18 pt past it: the finger's 47.
+    let (result, told) = run(
+        "phone_slop_click",
+        PHONE,
+        PHONE_WINDOW,
+        &[
+            frame(),
+            layout_is(".__azul-native-sidebar-rail", "width", 29.0),
+            layout_is(".__azul-native-sidebar-slop", "width", 47.0),
+            serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-slop" }),
+            frame(),
+        ],
+    );
+    assert_passes(&result, &told);
+    let first = told.sidebar.first().copied().expect("the click in the slop reported a row");
+    assert_eq!((first.kind, first.index, first.tag), (SidebarEventKind::RowClicked, 0, 1), "{}", told_text(&told));
 }
 
 #[test]
@@ -424,8 +462,8 @@ fn a_press_on_the_right_docks_body_is_not_the_borders() {
 
 #[test]
 fn the_bottom_panes_grip_pulled_up_by_a_finger_settles_where_it_was_left() {
-    // 400 x 800 window, header 40 px: the Preview fills the rest (760 px); the pane is 130 px at its peek, its top edge at y 800 - 130 =
-    // 670, the grip's row the first 28 px: a finger down at y 684 and 100 px up, lifted after a rest: 230 px (between the peek and the
+    // 400 x 800 window, header 40 px: the Preview fills the rest (760 px); the pane is 212 px at its peek, its top edge at y 800 - 212 =
+    // 588, the grip's row the first 48 px: a finger down at y 602 and 100 px up, lifted after a rest: 312 px (between the peek and the
     // half detent, it stays where it was left).
     let (result, told) = run(
         "pane_drag",
@@ -433,26 +471,26 @@ fn the_bottom_panes_grip_pulled_up_by_a_finger_settles_where_it_was_left() {
         PHONE_WINDOW,
         &[
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 130.0),
-            touch("touch_start", 200.0, 684.0),
+            layout_is(".__azul-native-preview-pane", "height", 212.0),
+            touch("touch_start", 200.0, 602.0),
             frame(),
-            touch("touch_move", 200.0, 664.0),
+            touch("touch_move", 200.0, 582.0),
             frame(),
-            touch("touch_move", 200.0, 624.0),
+            touch("touch_move", 200.0, 542.0),
             frame(),
-            touch("touch_move", 200.0, 584.0),
+            touch("touch_move", 200.0, 502.0),
             frame(),
             tick(200),
             touch_end(),
             frame(),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 230.0),
+            layout_is(".__azul-native-preview-pane", "height", 312.0),
         ],
     );
     assert_passes(&result, &told);
     let last = told.preview.last().copied().expect("the app was told");
     assert_eq!(last.kind, PreviewEventKind::Settled, "{}", told_text(&told));
-    assert!(near(last.size, 230.0), "{}", told_text(&told));
+    assert!(near(last.size, 312.0), "{}", told_text(&told));
 }
 
 #[test]
@@ -464,7 +502,7 @@ fn a_tap_on_the_bottom_panes_grip_goes_from_the_peek_to_the_half_and_back() {
         PHONE_WINDOW,
         &[
             frame(),
-            touch("touch_start", 200.0, 684.0),
+            touch("touch_start", 200.0, 602.0),
             frame(),
             touch_end(),
             frame(),
@@ -475,7 +513,7 @@ fn a_tap_on_the_bottom_panes_grip_goes_from_the_peek_to_the_half_and_back() {
             touch_end(),
             frame(),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 130.0),
+            layout_is(".__azul-native-preview-pane", "height", 212.0),
         ],
     );
     assert_passes(&result, &told);
@@ -485,7 +523,7 @@ fn a_tap_on_the_bottom_panes_grip_goes_from_the_peek_to_the_half_and_back() {
         .filter(|e| e.kind == PreviewEventKind::Settled)
         .map(|e| e.size)
         .collect();
-    assert!(sizes.len() == 2 && near(sizes[0], 380.0) && near(sizes[1], 130.0), "{}", told_text(&told));
+    assert!(sizes.len() == 2 && near(sizes[0], 380.0) && near(sizes[1], 212.0), "{}", told_text(&told));
 }
 
 #[test]
@@ -497,19 +535,19 @@ fn the_bottom_panes_grip_dragged_by_the_mouse_follows_it_past_the_pane() {
         PHONE_WINDOW,
         &[
             frame(),
-            mouse("mouse_move", 200.0, 684.0),
-            mouse("mouse_down", 200.0, 684.0),
+            mouse("mouse_move", 200.0, 602.0),
+            mouse("mouse_down", 200.0, 602.0),
             frame(),
-            mouse("mouse_move", 200.0, 640.0),
+            mouse("mouse_move", 200.0, 560.0),
             frame(),
-            mouse("mouse_move", 200.0, 584.0),
+            mouse("mouse_move", 200.0, 502.0),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 230.0),
+            layout_is(".__azul-native-preview-pane", "height", 312.0),
             tick(200),
-            mouse("mouse_up", 200.0, 584.0),
+            mouse("mouse_up", 200.0, 502.0),
             frame(),
             frame(),
-            layout_is(".__azul-native-preview-pane", "height", 230.0),
+            layout_is(".__azul-native-preview-pane", "height", 312.0),
         ],
     );
     assert_passes(&result, &told);
@@ -789,4 +827,25 @@ fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_
     assert!(toggle_y >= 140.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
     assert!(list_y + list_h <= toggle_y + 0.5, "the navigation group ends where the foot begins: {list_y} + {list_h} against {toggle_y}");
     assert!(list_h > 40.0, "the group keeps room for buttons: {list_h}");
+}
+
+#[test]
+fn a_rail_with_more_tools_than_the_window_holds_keeps_its_foot_in_view() {
+    // twelve tools of 40 pt in a phone turned on its side (411 pt of height): the strip takes what the foot leaves and scrolls
+    // inside itself, so the toggle at the foot stays in the window and the strip ends where the foot begins
+    let steps = [
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-quick" }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
+    ];
+    let (result, told) = run_page("crowded_tools", (915, 411), &steps, |t| {
+        page_full(t, FormFactor::Phone, SidebarState::Rail, (915.0, 411.0), (0, 12), None)
+    });
+    assert_passes(&result, &told);
+    let (_, quick_y, _, quick_h) = laid_out_rect(&result, 1);
+    let (_, toggle_y, _, toggle_h) = laid_out_rect(&result, 2);
+    assert!(toggle_y + toggle_h <= 411.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
+    assert!(toggle_y >= 411.0 - 80.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
+    assert!(quick_y + quick_h <= toggle_y + 0.5, "the strip ends where the foot begins: {quick_y} + {quick_h} against {toggle_y}");
+    assert!(quick_h > 40.0, "the strip keeps room for buttons: {quick_h}");
 }

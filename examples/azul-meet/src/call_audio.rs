@@ -44,7 +44,7 @@ unsafe impl Send for SharedEcho {}
 
 /// Starts the playout thread. It ends once the returned handle (kept in `MeetState`) is gone.
 pub(crate) fn start_playout(play: bool) -> Arc<Mutex<Playout>> {
-    let cancel = setting("AZMEET_ECHO_CANCEL").map_or(true, |v| v != "0");
+    let cancel = setting("AZMEET_ECHO_CANCEL").is_none_or(|v| v != "0");
     let echo = (play && cancel)
         .then(|| EchoCanceller::create(MIC_RATE, ECHO_TAIL_MS))
         .filter(EchoCanceller::is_open)
@@ -135,7 +135,7 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
             for (handle, rate, samples) in out {
                 let reopen = sinks
                     .get(&handle)
-                    .map_or(true, |(open_rate, _)| *open_rate != rate);
+                    .is_none_or(|(open_rate, _)| *open_rate != rate);
                 if reopen {
                     let sink = AudioSink::open(AudioConfig {
                         sample_rate: rate,
@@ -294,7 +294,7 @@ pub(crate) fn opus_encoder(s: &mut MeetState, sample_rate: u32) -> Option<&mut A
     let stale = s
         .opus_out
         .as_ref()
-        .map_or(true, |(rate, _)| *rate != sample_rate);
+        .is_none_or(|(rate, _)| *rate != sample_rate);
     if stale {
         let encoder = AudioEncoder::create(
             AudioConfig {

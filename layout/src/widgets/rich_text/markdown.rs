@@ -7,8 +7,10 @@
 //! (`scripts/DEDUP_EDITORS` A1). Underline is `<u>..</u>`, a check item
 //! `- [ ]` / `- [x]`, a quoted block `> ` per quote level, a table a GFM
 //! pipe table, a page break the comment `<!-- pagebreak -->`, a run in its
-//! own font a `<span style="font-family: ..; font-size: ..pt">`. Alignment
-//! has no Markdown form and is not written.
+//! own font a `<span style="font-family: ..; font-size: ..pt">`. The
+//! alignment of a paragraph or a heading is the comment `<!-- align: center -->`
+//! (or `right`, `justify`) on the line before it, as the page break is a
+//! comment: a Markdown editor that does not know it shows the text as it is.
 //!
 //! The reader (feature `rich_text_markdown`, pulldown-cmark with
 //! strikethrough, task lists and tables) reads `CommonMark` from any editor
@@ -23,12 +25,30 @@ use alloc::{
 
 use azul_css::AzString;
 
-use super::doc::{RichBlock, RichBlockKind, RichRun, RichTableRow, RichTextDoc};
+use super::doc::{RichAlign, RichBlock, RichBlockKind, RichRun, RichTableRow, RichTextDoc};
 #[cfg(feature = "rich_text_markdown")]
 use super::doc::{push_run, RichCheck, RichFont, RichFormats, RichTableRowVec};
 
 /// The comment a page break is written as.
 pub const PAGE_BREAK_COMMENT: &str = "<!-- pagebreak -->";
+
+/// The comment that gives the block after it an alignment (`<!-- align: center -->`); `None` for left, which is no comment.
+fn align_comment(align: RichAlign) -> Option<String> {
+    (align != RichAlign::Left).then(|| format!("<!-- align: {} -->", align.css()))
+}
+
+/// The alignment a comment names (`tag` is trimmed and lower case).
+#[cfg(feature = "rich_text_markdown")]
+fn align_of_comment(tag: &str) -> Option<RichAlign> {
+    let inner = tag.strip_prefix("<!--")?.strip_suffix("-->")?.trim();
+    match inner.strip_prefix("align:")?.trim() {
+        "left" => Some(RichAlign::Left),
+        "center" => Some(RichAlign::Center),
+        "right" => Some(RichAlign::Right),
+        "justify" => Some(RichAlign::Justify),
+        _ => None,
+    }
+}
 
 impl RichTextDoc {
     /// The document as Markdown (the canonical form, see the module docs).
@@ -84,6 +104,8 @@ struct Builder {
     table: Option<Vec<Vec<String>>>,
     /// The cell being read.
     cell: Option<String>,
+    /// The alignment a comment gave the next block.
+    align: RichAlign,
 }
 
 #[cfg(feature = "rich_text_markdown")]
@@ -105,13 +127,15 @@ impl Builder {
             image: None,
             table: None,
             cell: None,
+            align: RichAlign::Left,
         }
     }
 
     /// A new block of `kind` at the current quote depth.
     fn push_block(&mut self, kind: RichBlockKind, runs: Vec<RichRun>) -> usize {
+        let align = core::mem::replace(&mut self.align, RichAlign::Left);
         self.blocks
-            .push(RichBlock::new(kind, runs).with_quote_depth(self.quote));
+            .push(RichBlock::new(kind, runs).with_quote_depth(self.quote).with_align(align));
         self.blocks.len() - 1
     }
 
@@ -397,6 +421,11 @@ pub fn markdown_to_doc(markdown: &str) -> RichTextDoc {
                     t if t == PAGE_BREAK_COMMENT => {
                         b.push_block(RichBlockKind::PageBreak, Vec::new());
                         b.sink = None;
+                    }
+                    t if align_of_comment(t).is_some() => {
+                        if let Some(align) = align_of_comment(t) {
+                            b.align = align;
+                        }
                     }
                     _ => {
                         // Anything else stays as its text: nothing is lost,
@@ -836,6 +865,11 @@ pub fn doc_to_markdown(doc: &RichTextDoc) -> String {
                 table_markdown(table)
             }
         };
+        // The alignment of a paragraph or a heading is the comment on the line before it.
+        let text = match (&block.kind, align_comment(block.align)) {
+            (RichBlockKind::Paragraph | RichBlockKind::Heading(_), Some(comment)) => format!("{comment}\n{text}"),
+            _ => text,
+        };
         if !block.kind.is_list() {
             columns.clear();
         }
@@ -1064,6 +1098,20 @@ mod tests {
     fn a_soft_break_from_another_editor_is_a_line_break() {
         let doc = markdown_to_doc("first\nsecond\n");
         assert_eq!(doc.blocks()[0].flat(), "first\nsecond");
+    }
+
+    #[test]
+    fn the_alignment_of_a_paragraph_or_a_heading_is_the_comment_before_it() {
+        let md = "<!-- align: center -->\n# Title\n\n<!-- align: right -->\nSome text\n\nLeft again\n\n<!-- align: justify -->\nMore text\n";
+        round_trip(md);
+        let doc = markdown_to_doc(md);
+        let aligns: Vec<RichAlign> = doc.blocks().iter().map(|b| b.align).collect();
+        assert_eq!(aligns, vec![RichAlign::Center, RichAlign::Right, RichAlign::Left, RichAlign::Justify]);
+        // a quoted paragraph keeps its alignment, and a left comment is the default
+        round_trip("> <!-- align: center -->\n> quoted\n");
+        assert_eq!(markdown_to_doc("<!-- align: left -->\ntext\n").blocks()[0].align, RichAlign::Left);
+        // an unknown comment stays as text
+        assert_eq!(markdown_to_doc("<!-- align: sideways -->\n").blocks().len(), 1);
     }
 
     #[test]

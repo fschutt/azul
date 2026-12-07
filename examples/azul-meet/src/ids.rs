@@ -15,10 +15,19 @@ pub const VIEW: AzString = AzString::from_const_str("__azmeet_view");
 pub const DROP: AzString = AzString::from_const_str("__azmeet_drop");
 pub const LEAVE: AzString = AzString::from_const_str("__azmeet_leave");
 
+// ==== The frame (azul's AppFrame: sidebar, tab strip, Preview) ====
+
+/// The window's frame, its ribbon (the tab strip), its sidebar and its Preview.
+pub const FRAME: AzString = AzString::from_const_str("__azmeet_frame");
+pub const RIBBON: AzString = AzString::from_const_str("__azmeet_ribbon");
+pub const SIDEBAR: AzString = AzString::from_const_str("__azmeet_sidebar");
+/// The Preview: the room itself, or the call's chat (the waiting room's own camera preview is `PREVIEW`).
+pub const PREVIEW_PANE: AzString = AzString::from_const_str("__azmeet_preview_pane");
+/// The line over the screen: what the meeting server said, "Open settings" for a refused device.
+pub const NOTICE_BAR: AzString = AzString::from_const_str("__azmeet_notice");
+
 // ==== The top bar (every screen) ====
 
-/// The gear at the top right: the settings page azul-appkit shares.
-pub const SETTINGS: AzString = AzString::from_const_str("__azmeet_settings");
 /// "Open settings" beside the gear while the system refuses the camera or the microphone the screen shows.
 pub const PERMISSION_SETTINGS: AzString = AzString::from_const_str("__azmeet_permission_settings");
 
@@ -44,18 +53,14 @@ pub const JOIN: AzString = AzString::from_const_str("__azmeet_join");
 pub const SCHEDULE_START: AzString = AzString::from_const_str("__azmeet_schedule_start");
 pub const SCHEDULE_MINUTES: AzString = AzString::from_const_str("__azmeet_schedule_minutes");
 pub const SCHEDULE: AzString = AzString::from_const_str("__azmeet_schedule");
-/// "Your rooms": the list.
-pub const ROOMS: AzString = AzString::from_const_str("__azmeet_rooms");
-/// A room of the list is this, then its room id: `__azmeet_room_<room id>`.
-pub const ROOM_PREFIX: &str = "__azmeet_room_";
 
 // ==== The room view ====
 
 /// The room view's root.
 pub const ROOM_VIEW: AzString = AzString::from_const_str("__azmeet_room_view");
-pub const ROOM_BACK: AzString = AzString::from_const_str("__azmeet_room_back");
-pub const ROOM_LEAVE: AzString = AzString::from_const_str("__azmeet_room_leave");
+/// The room's facts: "Join call" and "Leave room" (in red), beside "Copy link".
 pub const ROOM_CALL: AzString = AzString::from_const_str("__azmeet_room_call");
+pub const ROOM_LEAVE: AzString = AzString::from_const_str("__azmeet_room_leave");
 pub const ROOM_COPY: AzString = AzString::from_const_str("__azmeet_room_copy");
 /// This device's safety code.
 pub const MY_CODE: AzString = AzString::from_const_str("__azmeet_my_code");

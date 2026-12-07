@@ -257,7 +257,8 @@ pub struct DirectState {
 }
 
 impl DirectState {
-    /// No call, the recent calls `recents`.
+    /// No call, the recent calls `recents` (what the tests build one with).
+    #[cfg(test)]
     #[must_use]
     pub fn new(recents: Vec<Recent>) -> Self {
         DirectState {

@@ -398,7 +398,7 @@ pub(crate) fn measure_tiles(s: &mut MeetState, info: &mut CallbackInfo) {
                 .into_option();
             // A tile not laid out yet counts as visible (its box's height asks).
             r.tile_visible[slot] = match &node {
-                Some(node) => info.is_node_visible(node.clone()),
+                Some(node) => info.is_node_visible(*node),
                 None => true,
             };
             let size = node.and_then(|node| info.get_node_size(node).into_option());
@@ -473,7 +473,9 @@ pub(crate) fn configure_network(s: &mut MeetState) {
         Some("chat") => SidePanel::Chat,
         Some("statistics") => SidePanel::Statistics,
         Some("closed") => SidePanel::Closed,
-        _ => SidePanel::People,
+        Some("people") => SidePanel::People,
+        // the call's chat is what the Preview shows unless asked otherwise
+        _ => SidePanel::Chat,
     };
     if let Some(endpoint) = s.endpoint.as_ref() {
         s.me = routes::peer_key(endpoint.endpoint_id().as_str());
@@ -729,7 +731,7 @@ pub(crate) fn pass_on_video(
                     .relay
                     .windows
                     .entry((handle, origin, header.track, header.height))
-                    .or_insert_with(video_wire::SendWindow::new);
+                    .or_default();
                 if window.offer(header.seq, header.keyframe) {
                     endpoint.send_message(handle, envelope.clone());
                     s.relay.packets += 1;

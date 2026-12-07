@@ -446,8 +446,8 @@ pub(crate) fn service_notice(answer: &Result<(u16, Option<Json>), String>) -> St
 }
 
 /// The header of a waiting room shown with no meetings service answering (`--screen waiting`).
-pub(crate) fn preview_notice(room: &RoomSession) -> String {
-    t(if room.worker.is_empty() {
+pub(crate) fn preview_notice(room: &RoomSession) -> Text {
+    Text::key(if room.worker.is_empty() {
         "azmeet-preview-no-server"
     } else {
         "azmeet-preview-silent-server"
@@ -455,8 +455,8 @@ pub(crate) fn preview_notice(room: &RoomSession) -> String {
 }
 
 /// What "Join now" says in a waiting room of a meeting made here: nobody can join it.
-pub(crate) fn cannot_join_notice(_room: &RoomSession) -> String {
-    t("azmeet-preview-cannot-join")
+pub(crate) fn cannot_join_notice(_room: &RoomSession) -> Text {
+    Text::key("azmeet-preview-cannot-join")
 }
 
 /// The room is gone from the server: back to the start screen, unless people are connected.
@@ -470,7 +470,7 @@ pub(crate) fn meeting_gone(s: &mut MeetState) {
             room.leave();
         }
     }
-    s.notice = t(if connected {
+    s.notice = Text::key(if connected {
         "azmeet-link-expired"
     } else {
         "azmeet-meeting-ended"
@@ -627,7 +627,7 @@ pub(crate) fn open_found(
     room.close_waiting();
     // Who is in the meeting already: asked now, then every poll while waiting.
     let job = room.waiting_job();
-    s.notice.clear();
+    s.notice = Text::default();
     apply_join_defaults(s);
     job
 }
@@ -668,13 +668,13 @@ pub(crate) extern "C" fn on_room_opened(data: RefAny, mut info: CallbackInfo, re
                     room.stage = Stage::Start;
                 }
                 eprintln!("[azmeet] {}: {why}", s.name);
-                s.notice = why;
+                s.notice = Text::from(why);
                 None
             }
             // A meeting the service did not make (it is down, or answered an error): made
             // here, so the waiting room and its camera still open.
             None if making_a_meeting && !matches!(&answer, Ok((200 | 201 | 404, _))) => {
-                let notice = service_notice(&answer);
+                let notice = Text::from(service_notice(&answer));
                 let _ = open_local_meeting(s, notice);
                 None
             }
@@ -683,9 +683,9 @@ pub(crate) extern "C" fn on_room_opened(data: RefAny, mut info: CallbackInfo, re
                     room.stage = Stage::Start;
                 }
                 s.notice = match &answer {
-                    Ok((404, _)) => t("azmeet-meeting-ended"),
-                    Ok((200 | 201, _)) => t("azmeet-answer-unreadable"),
-                    other => service_notice(other),
+                    Ok((404, _)) => Text::key("azmeet-meeting-ended"),
+                    Ok((200 | 201, _)) => Text::key("azmeet-answer-unreadable"),
+                    other => Text::from(service_notice(other)),
                 };
                 None
             }
@@ -734,7 +734,7 @@ pub(crate) extern "C" fn on_announced(data: RefAny, mut info: CallbackInfo, resu
                 }
                 let update = if room.trouble {
                     room.trouble = false;
-                    s.notice.clear();
+                    s.notice = Text::default();
                     Update::RefreshDom
                 } else {
                     Update::DoNothing
@@ -750,7 +750,7 @@ pub(crate) extern "C" fn on_announced(data: RefAny, mut info: CallbackInfo, resu
             other => {
                 room.announced_at = None;
                 room.trouble = true;
-                s.notice = service_notice(other);
+                s.notice = Text::from(service_notice(other));
                 (None, Update::RefreshDom)
             }
         }
@@ -831,7 +831,7 @@ pub(crate) extern "C" fn on_peers(data: RefAny, _info: CallbackInfo, result: Ref
             room.peers = listed;
             if room.trouble {
                 room.trouble = false;
-                s.notice.clear();
+                s.notice = Text::default();
                 changed = true;
             }
             chat_link::on_call_peers(s, &room_id, &chat_only);
@@ -848,7 +848,7 @@ pub(crate) extern "C" fn on_peers(data: RefAny, _info: CallbackInfo, result: Ref
         }
         other => {
             room.trouble = true;
-            s.notice = service_notice(&other);
+            s.notice = Text::from(service_notice(&other));
             Update::RefreshDom
         }
     }
@@ -896,7 +896,7 @@ pub(crate) extern "C" fn on_waiting_peers(data: RefAny, _info: CallbackInfo, res
             Update::RefreshDom
         }
         Ok((404, _)) => {
-            s.notice = t("azmeet-meeting-ended");
+            s.notice = Text::key("azmeet-meeting-ended");
             Update::RefreshDom
         }
         _ => Update::DoNothing,

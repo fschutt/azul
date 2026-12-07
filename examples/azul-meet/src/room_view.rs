@@ -26,7 +26,7 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
     chat.mark_read();
     s.open_room = Some(id.to_string());
     s.room_copied = false;
-    s.notice.clear();
+    s.notice = Text::default();
     println!("AZMEET_OPEN {id}");
     remember_room(s, id);
     // Between calls the room's chat travels over the members online: the endpoint is bound now, the first time a room's view is opened.
@@ -34,24 +34,17 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
     chat_link::open(s, id);
 }
 
-/// A room of the start screen's list: its view.
-pub(crate) extern "C" fn on_open_room(data: RefAny, _info: CallbackInfo) -> Update {
-    let Some((mut app, room)) = row_click(data) else {
-        return Update::DoNothing;
-    };
-    let Some(mut guard) = app.downcast_mut::<MeetState>() else {
-        return Update::DoNothing;
-    };
-    open_room_view(&mut guard, &room, false);
-    Update::RefreshDom
+/// The room view left: the start screen, the room's chat no longer kept up.
+pub(crate) fn close_room_view(s: &mut MeetState) {
+    s.open_room = None;
+    s.room_copied = false;
+    chat_link::close(s);
 }
 
 /// The room view's Back: to the start screen.
 pub(crate) extern "C" fn on_room_back(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.open_room = None;
-        s.room_copied = false;
-        chat_link::close(&mut s);
+        close_room_view(&mut s);
     }
     Update::RefreshDom
 }
@@ -71,7 +64,7 @@ pub(crate) extern "C" fn on_room_leave(mut data: RefAny, _info: CallbackInfo) ->
     if let Some(chat) = s.chats.get_mut(&id) {
         chat.leave();
         println!("AZMEET_LEAVING_ROOM {id}");
-        s.notice = t("azmeet-leaving-room");
+        s.notice = Text::key("azmeet-leaving-room");
     }
     Update::RefreshDom
 }
@@ -90,7 +83,7 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
             return Update::DoNothing;
         };
         if chat.state != chatroom::Membership::Member {
-            s.notice = t("azmeet-members-only-call");
+            s.notice = Text::key("azmeet-members-only-call");
             return Update::RefreshDom;
         }
         let found = RoomInfo {
@@ -115,7 +108,7 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
         room.close_waiting();
         let job = room.waiting_job();
         s.open_room = None;
-        s.notice.clear();
+        s.notice = Text::default();
         apply_join_defaults(s);
         job
     };
@@ -125,13 +118,14 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
     Update::RefreshDom
 }
 
-/// The room view's "Copy link": the room's link with its invite secret.
+/// The room view's "Copy link" ("Share link" on a phone): the room's link with its invite secret.
 pub(crate) extern "C" fn on_room_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let link = {
+    let (link, share) = {
         let Some(mut guard) = data.downcast_mut::<MeetState>() else {
             return Update::DoNothing;
         };
         let s = &mut *guard;
+        let share = ui_frame::phone_now(s.form, s.window_width);
         let Some(link) = s
             .open_room
             .as_ref()
@@ -140,10 +134,12 @@ pub(crate) extern "C" fn on_room_copy(mut data: RefAny, mut info: CallbackInfo) 
         else {
             return Update::DoNothing;
         };
-        s.room_copied = true;
-        link
+        (link, share)
     };
-    copy_text(&mut info, &link);
+    let out = crate::share::hand_out_link(&mut info, &link, share);
+    if let Some(mut guard) = data.downcast_mut::<MeetState>() {
+        guard.room_copied = out == crate::share::LinkOut::Copied;
+    }
     Update::RefreshDom
 }
 
@@ -199,7 +195,7 @@ pub(crate) extern "C" fn on_retry_server(mut data: RefAny, mut info: CallbackInf
             return Update::DoNothing;
         };
         if room.worker.is_empty() {
-            room.server_status = no_server_notice();
+            room.server_status = t_text(&no_server_notice());
             return Update::RefreshDom;
         }
         check_server(room, wall_ms())
@@ -215,6 +211,13 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
     // ends (`AzMeet --screen waiting --test-pattern --shot waiting.png`).
     if let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) {
         kit::on_window_created(&kit_ref, &mut info);
+    }
+    // the links the system asks the app to open (one that started the app is delivered now)
+    info.set_open_handler(data.clone(), crate::share::on_open);
+    // What this machine does with H.264, found now that the window is up: the codecs open from here,
+    // not from the library's constructor (`start_rooms`), where Android refuses them.
+    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        probe_now(&mut s);
     }
     let get_time = info.get_system_time_fn();
     info.add_timer(
@@ -320,7 +323,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
         chat_link::forget_room(s, &id);
     }
     s.link_status = String::from("not in a meeting");
-    s.notice = t("azmeet-left-meeting");
+    s.notice = Text::key("azmeet-left-meeting");
     let ts = call_signer_ts(s).unwrap_or_else(wall_ms);
     let room = s.room.as_mut()?;
     // An ended meeting is gone from the server already.

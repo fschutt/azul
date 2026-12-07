@@ -375,7 +375,7 @@
   },
   {
     "name": "azul_widgets_on_a_phone_the_drawer_pushes_the_main_view_and_a_tap_on_it_closes_the_drawer",
-    "description": "The Sidebar section with the phone layout (Window: Phone): the sidebar is the 18 px rail, its toggle opens the DRAWER, which pushes the whole main view aside (the tab row, the band and the list move with it; nothing lies over them under a dim), the toggle in the drawer's foot closes it, and the Preview is the bottom pane: it has no right dock on a phone. A tap on what is left of the pushed view closes the drawer too: that is proved with exact coordinates in layout/src/e2e/sidebar_family_ops_tests.rs (a_tap_on_what_is_left_of_the_pushed_view_closes_the_drawer), a click by text or selector aims at the middle of a node that lies outside the window here.",
+    "description": "The Sidebar section with the phone layout (Window: Phone): the sidebar is the rail (29 pt wide with 27 pt faces on a phone, the desktop's is 18 px), its toggle opens the DRAWER, which pushes the whole main view aside (the tab row, the band and the list move with it; nothing lies over them under a dim), the toggle in the drawer's foot closes it, and the Preview is the bottom pane: it has no right dock on a phone. A tap on what is left of the pushed view closes the drawer too: that is proved with exact coordinates in layout/src/e2e/sidebar_family_ops_tests.rs (a_tap_on_what_is_left_of_the_pushed_view_closes_the_drawer), a click by text or selector aims at the middle of a node that lies outside the window here.",
     "only_on": [
       "linux",
       "windows",
@@ -443,6 +443,27 @@
       {
         "op": "assert_exists",
         "selector": ".__azul-native-preview-bottom"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-rail",
+        "property": "width",
+        "expected": 29,
+        "tolerance": 0.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button",
+        "property": "width",
+        "expected": 27,
+        "tolerance": 0.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-slop",
+        "property": "width",
+        "expected": 47,
+        "tolerance": 0.5
       },
       {
         "op": "assert_not_exists",
@@ -854,7 +875,7 @@
   },
   {
     "name": "azul_widgets_the_phones_bottom_pane_resizes_by_its_grip_keys_and_a_key_toggles_the_peek",
-    "description": "The Preview as a phone's bottom pane: a split with a grip bar (not an overlay), resized by the keys on the focused grip: Up and Down by 16 px from the 130 px peek, Home to the collapsed bar (30 px), Return and Space toggle the peek and the half. Each is reported to the app (the line under the frame). A tap (a click) on the grip bar toggles them too: the half is 50 % of the container above the footer.",
+    "description": "The Preview as a phone's bottom pane: a split with a grip bar (not an overlay), resized by the keys on the focused grip: Up and Down by 16 px from the 212 px peek, Home to the collapsed bar (48 px), Return and Space toggle the peek and the half. Each is reported to the app (the line under the frame). A tap (a click) on the grip bar toggles them too: the half is 50 % of the container above the footer.",
     "only_on": [
       "linux",
       "windows",
@@ -937,7 +958,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Last report: preview Settled 146"
+        "text": "Last report: preview Settled 228"
       },
       {
         "op": "assert_response",
@@ -957,7 +978,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Last report: preview Settled 130"
+        "text": "Last report: preview Settled 212"
       },
       {
         "op": "assert_response",
@@ -977,7 +998,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Last report: preview Settled 30"
+        "text": "Last report: preview Settled 48"
       },
       {
         "op": "assert_response",
@@ -997,7 +1018,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Last report: preview Settled 130"
+        "text": "Last report: preview Settled 212"
       },
       {
         "op": "assert_response",
@@ -1007,7 +1028,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-pane",
         "property": "height",
-        "expected": 130,
+        "expected": 212,
         "tolerance": 1.5
       },
       {
@@ -1037,7 +1058,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-pane",
         "property": "height",
-        "expected": 130,
+        "expected": 212,
         "tolerance": 1.5
       }
     ]

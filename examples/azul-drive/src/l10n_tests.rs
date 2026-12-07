@@ -15,7 +15,7 @@ use azul_storage::{DriveError, ServiceError};
 use crate::l10n::{drive_error_text, sources, DE, EN};
 
 fn unpaid() -> DriveError {
-    DriveError::Service(ServiceError {
+    DriveError::service(ServiceError {
         status: 403,
         code: String::from("AccessDenied"),
         message: String::from("read-only"),

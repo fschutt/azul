@@ -412,7 +412,7 @@ impl ReceiveTrack {
             self.stats.dropped += 1;
             let due = stream
                 .requested_at
-                .map_or(true, |at| now_ms.saturating_sub(at) >= REQUEST_RETRY_MS);
+                .is_none_or(|at| now_ms.saturating_sub(at) >= REQUEST_RETRY_MS);
             if due {
                 stream.requested_at = Some(now_ms);
                 self.stats.requests += 1;
@@ -503,7 +503,7 @@ impl KeyframePolicy {
         let fresh = self.last_keyframe_ms.is_none();
         let spaced = self
             .last_forced_ms
-            .map_or(true, |at| now_ms.saturating_sub(at) >= MIN_FORCED_GAP_MS);
+            .is_none_or(|at| now_ms.saturating_sub(at) >= MIN_FORCED_GAP_MS);
         let asked = self.pending && spaced;
         let periodic = self
             .last_keyframe_ms

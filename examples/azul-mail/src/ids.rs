@@ -62,6 +62,9 @@ pub const OPTION_NAVIGATION_PANE: AzString =
     AzString::from_const_str("__azmail_option_navigation_pane");
 pub const OPTION_NEWEST_FIRST: AzString = AzString::from_const_str("__azmail_option_newest_first");
 pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_option_plain_text");
+pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
+pub const OPTION_THREADS: AzString = AzString::from_const_str("__azmail_option_threads");
+pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_option_isp_database");
 
 // ==== File > Info > Add Account / Account Settings ====
 
@@ -97,6 +100,7 @@ pub const SEND_HOST: AzString = AzString::from_const_str("__azmail_send_host");
 pub const SEND_PORT: AzString = AzString::from_const_str("__azmail_send_port");
 /// Client-side DKIM: the signing domain.
 pub const DKIM_DOMAIN: AzString = AzString::from_const_str("__azmail_dkim_domain");
+pub const SIGNATURE: AzString = AzString::from_const_str("__azmail_signature");
 /// Client-side DKIM: the selector.
 pub const DKIM_SELECTOR: AzString = AzString::from_const_str("__azmail_dkim_selector");
 /// The "Create a key" button.

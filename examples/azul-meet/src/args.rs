@@ -255,7 +255,7 @@ impl Takes {
             Takes::Nothing(_) => String::new(),
             Takes::Text(what) | Takes::Number(what) => (*what).to_string(),
             Takes::OneOf(words) => format!("<{}>", words.join("|")),
-            Takes::Url(what, words) if words.is_empty() => (*what).to_string(),
+            Takes::Url(what, []) => (*what).to_string(),
             Takes::Url(what, words) => format!(
                 "<{}|{}>",
                 words.join("|"),

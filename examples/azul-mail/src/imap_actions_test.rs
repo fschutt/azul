@@ -173,6 +173,63 @@ impl MailSource for Server {
         Ok(())
     }
 
+    fn search_text(&mut self, words: &[&str]) -> Result<Option<Vec<u32>>, SyncError> {
+        let folder = &self.folders[&self.open];
+        Ok(Some(
+            folder
+                .messages
+                .iter()
+                .filter(|(_, bytes)| {
+                    let text = String::from_utf8_lossy(bytes).to_lowercase();
+                    words.iter().all(|word| text.contains(&word.to_lowercase()))
+                })
+                .map(|(uid, _)| *uid)
+                .collect(),
+        ))
+    }
+
+    fn create_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.changeable(format!("create {server_name}"))?;
+        self.folders.insert(
+            server_name.to_string(),
+            Folder {
+                next: 1,
+                ..Folder::default()
+            },
+        );
+        Ok(())
+    }
+
+    fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), SyncError> {
+        self.changeable(format!("rename {from} {to}"))?;
+        let folder = self
+            .folders
+            .remove(from)
+            .ok_or_else(|| SyncError::Protocol(format!("no folder {from}")))?;
+        self.folders.insert(to.to_string(), folder);
+        Ok(())
+    }
+
+    fn delete_folder(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.changeable(format!("delete-folder {server_name}"))?;
+        self.folders.remove(server_name);
+        Ok(())
+    }
+
+    fn copy_messages(&mut self, uids: &[u32], to: &str) -> Result<(), SyncError> {
+        self.changeable(format!("copy {} {uids:?} {to}", self.open))?;
+        let copies: Vec<Vec<u8>> = uids
+            .iter()
+            .filter_map(|uid| self.folders[&self.open].messages.get(uid).cloned())
+            .collect();
+        let target = self.folders.get_mut(to).expect("the target folder");
+        for bytes in copies {
+            target.messages.insert(target.next, bytes);
+            target.next += 1;
+        }
+        Ok(())
+    }
+
     fn append(
         &mut self,
         server_name: &str,
@@ -451,4 +508,188 @@ fn a_local_copy_the_server_has_as_well_is_taken_out_of_the_folder() {
     let other = crate::send::file_message(&dir.folder(), "sent", &message(10), &[], SEP_30).unwrap();
     assert_eq!(drop_twins(&store, "sent").unwrap(), 0);
     assert!(uids_here(&store, "sent").contains(&other.uid));
+}
+
+/// A panic in the thread of a command is a plain answer, not silence: the window's clock would wait for
+/// the silence.
+#[test]
+fn a_panic_in_a_command_is_a_plain_answer() {
+    assert_eq!(guarded(|| Ok(3)), Ok(3));
+    assert_eq!(guarded(|| Err(String::from("no"))), Err(String::from("no")));
+    let stopped = guarded(|| -> Result<u64, String> { panic!("a bug in a test") });
+    let why = stopped.unwrap_err();
+    assert!(why.contains("stopped this command unexpectedly"), "{why}");
+    assert!(!why.contains("a bug in a test"), "the detail goes to the log, not to the window");
+}
+
+fn folder_exists_here(store: &MailStore, key: &str) -> bool {
+    store.size_of(&index_key(key)).is_some()
+}
+
+/// RED before: the Folder tab's New Folder, Rename and Delete Folder were greyed out; folders could be made
+/// only on the server by another program.
+#[test]
+fn a_new_folder_is_made_on_the_server_and_shows_here() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-new-folder", &mut server);
+    let made = ImapAction::CreateFolder {
+        name: String::from("Work/Büro"),
+    };
+    assert_eq!(run(&mut server, &store, &made, SEP_30).unwrap(), 1);
+    assert!(server.folders.contains_key("Work/B&APw-ro"), "{:?}", server.folders.keys());
+    assert!(folder_exists_here(&store, "Work.Büro"));
+}
+
+#[test]
+fn a_folder_name_the_server_could_not_take_is_refused_before_it_is_asked() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-bad-folder-name", &mut server);
+    let before = server.calls.len();
+    let long = "x".repeat(201);
+    for name in ["", " / ", "a*b", "50%", "line\nbreak", long.as_str()] {
+        let refused = run(&mut server, &store, &ImapAction::CreateFolder { name: name.to_string() }, SEP_30);
+        assert!(matches!(refused, Err(SyncError::Protocol(_))), "{name:?}: {refused:?}");
+    }
+    assert_eq!(server.calls.len(), before, "the server was not asked");
+    assert_eq!(server_folder_name("Büro/Akten", ".").unwrap(), "B&APw-ro.Akten");
+}
+
+#[test]
+fn a_renamed_folder_takes_its_messages_and_marks_to_the_new_name() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Work", &[], &[1, 2]);
+    let (_dir, store) = synced("imap-rename-folder", &mut server);
+    let mut marks = crate::listing::LocalFlags::create();
+    marks.flagged.insert(2, true);
+    store
+        .put(&crate::listing::flags_key("Work"), marks.to_json().as_bytes())
+        .unwrap();
+    let rename = ImapAction::RenameFolder {
+        folder: String::from("Work"),
+        name: String::from("Büro"),
+    };
+    assert_eq!(run(&mut server, &store, &rename, SEP_30).unwrap(), 1);
+    assert!(server.folders.contains_key("B&APw-ro") && !server.folders.contains_key("Work"));
+    assert_eq!(uids_here(&store, "Büro"), vec![1, 2]);
+    assert!(!folder_exists_here(&store, "Work"), "the old name is gone here");
+    assert!(store.get(&crate::listing::flags_key("Büro")).is_ok(), "the marks went along");
+    // The Inbox and the other folders that have a task keep their names.
+    let inbox = ImapAction::RenameFolder {
+        folder: String::from("inbox"),
+        name: String::from("Post"),
+    };
+    assert!(run(&mut server, &store, &inbox, SEP_30).is_err());
+}
+
+#[test]
+fn a_deleted_folder_is_held_here_and_a_folder_with_a_task_cannot_be_deleted() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Work", &[], &[1, 2])
+        .with("Trash", &["\\Trash"], &[]);
+    let (_dir, store) = synced("imap-delete-folder", &mut server);
+    let gone = ImapAction::DeleteFolder {
+        folder: String::from("Work"),
+    };
+    assert_eq!(run(&mut server, &store, &gone, SEP_30).unwrap(), 1);
+    assert!(!server.folders.contains_key("Work"));
+    assert!(!folder_exists_here(&store, "Work"));
+    let held = store.keys(store::REMOVED_PREFIX);
+    assert!(held.iter().any(|key| key.ends_with("/2.eml")), "held, not deleted: {held:?}");
+    for key in ["inbox", "trash"] {
+        let refused = run(&mut server, &store, &ImapAction::DeleteFolder { folder: key.to_string() }, SEP_30);
+        assert!(refused.is_err(), "{key}");
+    }
+    assert!(server.folders.contains_key("INBOX") && server.folders.contains_key("Trash"));
+    // A server that refuses the delete leaves the copy here where it is.
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Work", &[], &[1]);
+    let (_dir, store) = synced("imap-delete-folder-refused", &mut server);
+    server.refuse = true;
+    assert!(run(&mut server, &store, &gone, SEP_30).is_err());
+    assert!(folder_exists_here(&store, "Work") && store.keys(store::REMOVED_PREFIX).is_empty());
+}
+
+#[test]
+fn a_copy_stays_where_it_was_and_shows_in_the_target() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2]).with("Work", &[], &[]);
+    let (_dir, store) = synced("imap-copy-to", &mut server);
+    let copy = ImapAction::CopyTo {
+        from: String::from("inbox"),
+        uids: vec![2],
+        to: String::from("Work"),
+    };
+    assert_eq!(run(&mut server, &store, &copy, SEP_30).unwrap(), 1);
+    assert_eq!(server.uids("INBOX"), vec![1, 2]);
+    assert_eq!(server.uids("Work"), vec![1]);
+    assert_eq!(uids_here(&store, "inbox"), vec![1, 2]);
+    assert_eq!(uids_here(&store, "Work"), vec![1]);
+}
+
+/// The part of a search the files here cannot answer: the older mail the first Send/Receive left on the server.
+#[test]
+fn a_search_asks_the_server_for_the_mail_below_the_floor_only() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2, 3, 4]);
+    let (_dir, store) = synced("imap-search-server", &mut server);
+    // A whole folder is searched here, not on the server.
+    assert!(server_search(&mut server, &store, "inbox", "message").unwrap().is_empty());
+    // A folder with older mail on the server: UIDs 1 and 2 are not downloaded.
+    let mut state = FolderState::from_json(&String::from_utf8(store.get(&store::state_key("inbox")).unwrap()).unwrap()).unwrap();
+    state.floor_uid = 3;
+    state.not_downloaded = 2;
+    store.put(&store::state_key("inbox"), state.to_json().as_bytes()).unwrap();
+    assert_eq!(server_search(&mut server, &store, "inbox", "message").unwrap(), vec![1, 2]);
+    assert_eq!(server_search(&mut server, &store, "inbox", "message m2@example").unwrap(), vec![2], "every word, in the header or the text");
+    assert!(server_search(&mut server, &store, "inbox", "elephant").unwrap().is_empty());
+    assert!(server_search(&mut server, &store, "inbox", "   ").unwrap().is_empty());
+    assert!(server_search(&mut server, &store, "nothing", "message").unwrap().is_empty());
+}
+
+/// RED before: a draft saved in an IMAP account stayed on this computer; the server's Drafts folder (and a phone
+/// or a webmail of the same user) never had it.
+#[test]
+fn a_draft_saved_here_is_filed_on_the_server_with_its_flag_and_leaves_the_folder_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[]);
+    let (dir, store) = synced("imap-draft-upload", &mut server);
+    let flags = [String::from("\\Seen"), String::from("\\Draft")];
+    let draft = crate::send::file_message(&dir.folder(), "drafts", &message(9), &flags, SEP_30).unwrap();
+    assert!(draft.uid >= LOCAL_UID_FLOOR);
+    assert_eq!(upload_local_drafts(&mut server, &store).unwrap(), 1);
+    assert_eq!(server.uids("Drafts"), vec![1]);
+    assert!(server.calls.contains(&String::from("append Drafts [\"\\\\Draft\", \"\\\\Seen\"]")), "{:?}", server.calls);
+    assert!(uids_here(&store, "drafts").is_empty());
+    assert_eq!(upload_local_drafts(&mut server, &store).unwrap(), 0, "nothing is filed twice");
+}
+
+#[test]
+fn a_draft_the_server_has_that_was_replaced_is_deleted_there_once_and_the_note_clears() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[1, 2, 3]);
+    let (_dir, store) = synced("imap-draft-delete", &mut server);
+    note_server_delete(&store, 2).unwrap();
+    note_server_delete(&store, 2).unwrap();
+    note_server_delete(&store, 3).unwrap();
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 2, "one note per draft, however often it was made");
+    assert_eq!(server.uids("Drafts"), vec![1]);
+    let calls = server.calls.len();
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 0);
+    assert_eq!(server.calls.len(), calls, "the note is cleared: the server is not asked again");
+}
+
+#[test]
+fn a_renumbered_drafts_folder_or_a_server_without_one_deletes_nothing() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[1, 2]);
+    let (_dir, store) = synced("imap-draft-delete-renumbered", &mut server);
+    note_server_delete(&store, 2).unwrap();
+    server.uidvalidity = 7;
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 0);
+    assert_eq!(server.uids("Drafts"), vec![1, 2], "the UIDs name other messages now: nothing is deleted");
+    // A server with no Drafts folder: the note waits.
+    let mut bare = Server::new().with("INBOX", &[], &[1]);
+    let (_dir2, store2) = synced("imap-draft-delete-bare", &mut bare);
+    note_server_delete(&store2, 5).unwrap();
+    assert_eq!(apply_draft_deletes(&mut bare, &store2).unwrap(), 0);
+    bare = bare.with("Drafts", &["\\Drafts"], &[5]);
+    assert_eq!(apply_draft_deletes(&mut bare, &store2).unwrap(), 1);
 }

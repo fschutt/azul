@@ -90,11 +90,6 @@ impl RateControl {
         self.rate_kbps
     }
 
-    /// The rendition's ladder rate, the ceiling.
-    pub fn ladder_kbps(&self) -> u32 {
-        self.ladder_kbps
-    }
-
     /// The lowest rate the controller goes to.
     pub fn floor_kbps(&self) -> u32 {
         let share = u64::from(self.ladder_kbps) * FLOOR_PERCENT / 100;

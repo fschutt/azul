@@ -35,6 +35,9 @@ azmeet-send = Senden
 azmeet-nothing-yet = (noch nichts)
 azmeet-copied = Kopiert
 azmeet-copy-link = Link kopieren
+azmeet-share-link = Link teilen
+azmeet-share-link-title = Komm in meinen AzMeet-Raum
+azmeet-open-busy = Eine Besprechung läuft: Verlasse sie zuerst, um den Link eines anderen Raums zu öffnen.
 azmeet-your-safety-code = Dein Sicherheitscode
 azmeet-compare-codes = Vergleiche ihn mit dem Code, den jedes Mitglied für dich sieht, und ihren mit deinem, und markiere sie dann als verifiziert.
 azmeet-sealed-failed = { $before } vor deinem Beitritt versiegelt, { $failed } mit fehlgeschlagener Prüfung.
@@ -71,7 +74,6 @@ azmeet-join = Beitreten
 azmeet-schedule-label = Besprechung planen (deine Uhrzeit, Minuten)
 azmeet-meeting-server = Besprechungsdienst
 azmeet-loading-key = Der Schlüssel dieses Geräts wird geladen...
-azmeet-your-rooms = Deine Räume
 azmeet-none-yet = Noch keine.
 azmeet-unread = { $count } ungelesen
 azmeet-start-meeting = Besprechung starten
@@ -146,7 +148,6 @@ azmeet-room-key = { $count ->
    *[other] Raumschlüssel { $epoch }, jetzt bei { $count } Mitgliedern.
  }
 azmeet-room-key-later = Ein Raumschlüssel entsteht mit der ersten Nachricht.
-azmeet-title-meeting = AzMeet · Besprechung { $code } · { $name }
 azmeet-chat-encrypted = Ende-zu-Ende-verschlüsselt
 azmeet-chat-sealed-before = { $count ->
     [one] { $count } frühere Nachricht vor deinem Beitritt versiegelt
@@ -175,7 +176,7 @@ azmeet-not-server-address = Das ist keine Adresse eines Besprechungsdienstes: Si
 azmeet-asking-server = { $server } wird gefragt ...
 azmeet-asking-server-from = { $server } ({ $from }) wird gefragt ...
 azmeet-server-answers = Der Besprechungsserver antwortet.
-azmeet-no-server = Kein Besprechungsdienst festgelegt: Gib seine Adresse unter Einstellungen > Besprechungen ein und drücke die Eingabetaste, oder starte AzMeet mit --worker <url>.
+azmeet-no-server = Kein Besprechungsdienst festgelegt: Gib seine Adresse unter Einstellungen > Besprechungen ein und drücke die Eingabetaste.
 azmeet-left-room = Du hast den Raum verlassen.
 azmeet-key-not-loaded = Der Schlüssel dieses Geräts ist noch nicht geladen: einen Moment, bitte.
 azmeet-no-random = Die Zufallsquelle des Systems ist ausgefallen: Es kann kein Raum erstellt werden.
@@ -309,3 +310,46 @@ azmeet-direct-accept = Annehmen
 azmeet-direct-decline = Ablehnen
 azmeet-direct-in-call = Direktanruf · Sicherheitswörter: { $words }
 azmeet-direct-ended = Der Direktanruf ist beendet.
+
+## Der Rahmen: die Seitenleiste, der Ort, das Menüband, die Vorschau, die Blätter
+
+azmeet-sidebar-rooms = Räume
+azmeet-sidebar-people = Personen
+azmeet-sidebar-label = Räume und Personen
+azmeet-waiting-room = Wartezimmer
+azmeet-location-call = Anruf
+azmeet-tab-file = Datei
+azmeet-tab-home = Start
+azmeet-tab-call = Anruf
+azmeet-tab-view = Ansicht
+azmeet-group-new = Neu
+azmeet-group-room = Raum
+azmeet-group-connection = Verbindung
+azmeet-group-devices = Geräte
+azmeet-group-sound = Ton
+azmeet-group-call = Anruf
+azmeet-group-preview = Vorschau zeigt
+azmeet-group-layout = Ansicht
+azmeet-needs-room = Öffne zuerst einen Raum.
+azmeet-needs-call = Nur in einem Anruf.
+azmeet-share-unavailable = Der Bildschirm kann auf diesem Gerät nicht geteilt werden.
+azmeet-preview-pane = Vorschau
+azmeet-preview-title = Raum
+azmeet-preview-participants = Teilnehmer
+azmeet-preview-security = Sicherheit
+azmeet-preview-link = Einladungslink
+azmeet-preview-knocks = { $count ->
+    [one] Ein Gerät möchte beitreten
+   *[other] { $count } Geräte möchten beitreten
+ }
+azmeet-preview-empty = Kein Raum geöffnet
+azmeet-preview-empty-detail = Öffne einen Raum, um zu sehen, wer darin ist.
+azmeet-sheet-open = Öffnen
+azmeet-file-sheet-title = AzMeet
+azmeet-file-sheet-detail = Einstellungen, Direktanruf, Verbindung
+azmeet-incoming-title = Eingehender Anruf
+azmeet-status-link = Verbindung
+azmeet-status-link-detail = Verbindungsqualität { $percent } %
+azmeet-status-battery = Akku
+azmeet-status-battery-detail = Akku { $percent } %
+azmeet-status-battery-charging = Akku { $percent } %, wird geladen

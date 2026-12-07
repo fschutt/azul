@@ -463,9 +463,9 @@ class App(e2e.App):
     def id(self, short):
         """An AzMeet id by its short name (`chat-field`, `tile-ben-camera`): `__azmeet_chat_field`
         since the wave-6 prefix ruling (src/ids.rs), `azmeet-chat-field` on an older build. The
-        naming is found once, from the Settings button every screen has."""
+        naming is found once, from the window's frame every screen has."""
         if getattr(self, "prefixed", None) is None:
-            found = self.op("get_node_layout", selector="#__azmeet_settings")
+            found = self.op("get_node_layout", selector="#__azmeet_frame")
             self.prefixed = isinstance(found, dict) and found.get("status") != "error"
         if self.prefixed:
             return "__azmeet_" + short.replace("-", "_")
@@ -644,7 +644,8 @@ def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
     Every click goes through the shared `click`, which waits for the animations first: a
     rebuild (a tile coming in, the rejoin) slides the side panel's nodes, and a click at their
     layout rects missed the Chat tab (2026-10-06)."""
-    sender.click(text="Chat")
+    # the call's chat is the Preview: the panel is chosen by the op (the View tab's button has no id)
+    sender.op("azmeet_panel", panel="chat")
     sender.frame()
     sender.click(selector="#" + sender.id("chat-field"))
     sender.frame()
@@ -664,11 +665,14 @@ def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
     until("%s's message from the peers (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.tag),
           lambda: "%s: %s" % (sender_name, text) in receiver.printed("AZMEET_PEER_CHAT"),
           deadline, procs)
+    # the unread count is on the View tab's Chat button: that tab is shown to read it
+    receiver.op("azmeet_tab", index=3)
+    receiver.frame()
     if not any(t.startswith("Chat (") for t in receiver.texts()):
         # The receiver's chat may already be open (the answer goes to Ada, whose chat is open).
         if not any(text in t for t in receiver.texts()):
             raise Failure("%s's window neither counts the message unread nor shows it" % receiver.tag)
-    receiver.click(text="Chat")
+    receiver.op("azmeet_panel", panel="chat")
     receiver.frame()
     until("the message in %s's chat panel" % receiver.tag,
           lambda: any(t == text for t in receiver.texts()), deadline, procs)
@@ -777,11 +781,10 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
     chat(ada, ben, "Ada", MESSAGE, True, deadline, procs)
     chat(ben, ada, "Ben", ANSWER, False, deadline, procs)
 
-    # The side panel's link line: the link gives way, "Copy link" stays on one line (LOOK
-    # 2026-10-03: the button was squeezed into two lines beside the long link).
-    node, rect = ada.node_rect(ada.id("copy-link"))
-    if node is None or not 0 < float(rect.get("height", 0)) <= 34.0:
-        raise Failure("Ada's Copy link button is %s (one line is at most 34 px high)" % (rect or "not there"))
+    # The invite link is behind the Preview's (?) in a call since the app frame (it was a column
+    # beside the tiles): the link line - the link gives way, "Copy link" stays on one line (LOOK
+    # 2026-10-03) - is the room view's now, in the Preview's body, and the scenario files
+    # (examples/azul-meet/e2e) look at it there.
 
     # The meeting's files in each side's data tree.
     check_files(ada, data[0], "Ben", deadline, procs)
@@ -802,7 +805,7 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
         restored = until("AZMEET_CHAT_RESTORED", lambda: ada.printed("AZMEET_CHAT_RESTORED"), deadline, procs)
         if restored[-1].strip() != "2":
             raise Failure("Ada's first visit had 2 messages, %s came back" % restored[-1])
-        ada.click(text="Chat")
+        ada.op("azmeet_panel", panel="chat")
         ada.frame()
         until("the first visit's chat in Ada's panel",
               lambda: MESSAGE in ada.texts() and ANSWER in ada.texts(), deadline, procs)
@@ -1278,9 +1281,8 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     cleo = start("cleo-again", cleo_name, ports[2], [], files="cleo")
     if who["cleo"]["device"] != cleo_device:
         raise Failure("Cleo came back as another device (%s, was %s)" % (who["cleo"]["device"], cleo_device))
-    button = "#__azmeet_room_" + room
-    until("the room in Cleo's Your rooms", lambda: cleo.has(button), deadline, procs)
-    cleo.click(selector=button)
+    # the rooms are the sidebar's rows now (no id per row): the room is opened the way a click on its row does
+    until("the room in Cleo's rooms", lambda: room in str(cleo.op("azmeet_open_room", room=room, live=True)), deadline, procs)
     room_view(cleo)
     history = until("Cleo's AZMEET_HISTORY",
                     lambda: [v for v in cleo.printed("AZMEET_HISTORY") if v.startswith(room + " ")], deadline, procs)
@@ -1293,7 +1295,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     cleo.screenshot(os.path.join(out, "azmeet-crypto-cleo-room.png"))
 
     # 9. A meeting with times: Ada's "Schedule"; Cleo joins its link from the start screen.
-    ada.click(selector="#__azmeet_room_back")
+    ada.op("azmeet_open_room", room="none", live=True)
     until("Ada's start screen", lambda: ada.has("#__azmeet_schedule_start"), deadline, procs)
     # Two hours from now, this computer's time (the offset of that hour, summer time or not); the
     # minutes field starts at 60 (typing into it would add to that).
@@ -1308,7 +1310,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     until("Ada's AZMEET_TIMES %s" % times, lambda: times in ada.printed("AZMEET_TIMES"), deadline, procs)
     until("the times in Ada's waiting room",
           lambda: any("starts in" in t for t in ada.texts_within("#__azmeet_meeting_times")), deadline, procs)
-    cleo.click(selector="#__azmeet_room_back")
+    cleo.op("azmeet_open_room", room="none", live=True)
     until("Cleo's start screen", lambda: cleo.has("#__azmeet_join_field"), deadline, procs)
     cleo.text_input("#__azmeet_join_field", meeting)
     cleo.click(selector="#__azmeet_join")
@@ -1355,25 +1357,19 @@ def dial_phase(args, binary, logs, out, capped, procs):
         until("%s's debug server" % app.tag, lambda app=app: app.op("wait_frame") is not None, deadline, procs)
         app.must("resize", width=args.width, height=args.height)
         app.frame()
-    # Ada: the gear, Settings > Meetings, "Direct call...": nothing is bound at launch, the endpoint binds here and its address is
-    # what the screen shows. Then Back: the call comes in on the start screen.
-    ada.click(selector="#" + ada.id("settings"))
-    until("Ada's settings page", lambda: any("Meetings" in t for t in ada.texts(every_dom=True)), deadline, procs)
-    ada.click_exact("Meetings")
-    until("Ada's Direct call button", lambda: ada.node_rect(ada.id("direct-open"))[0] is not None, deadline, procs)
-    ada.click(selector="#" + ada.id("direct-open"))
+    # Ada: the Home tab, "Direct call": nothing is bound at launch, the endpoint binds here and its address is what the screen
+    # shows. Then Back: the call comes in on the start screen.
+    ada.click_exact("Home")
+    ada.click_exact("Direct call")
     until("Ada's direct call screen", lambda: ada.node_rect(ada.id("direct-field"))[0] is not None, deadline, procs)
     address = until("Ada's address (AZMEET_DIRECT_ADDRESS)",
                     lambda: (ada.printed("AZMEET_DIRECT_ADDRESS") or [None])[-1], deadline, procs)
     log("Ada's address: %s..." % address[:24])
     ada.click(selector="#" + ada.id("direct-back"))
 
-    # Ben: the gear, Settings > Meetings, "Direct call...", Ada's address, Call.
-    ben.click(selector="#" + ben.id("settings"))
-    until("Ben's settings page", lambda: any("Meetings" in t for t in ben.texts(every_dom=True)), deadline, procs)
-    ben.click_exact("Meetings")
-    until("the Direct call button", lambda: ben.node_rect(ben.id("direct-open"))[0] is not None, deadline, procs)
-    ben.click(selector="#" + ben.id("direct-open"))
+    # Ben: the Home tab, "Direct call", Ada's address, Call.
+    ben.click_exact("Home")
+    ben.click_exact("Direct call")
     until("Ben's direct call screen", lambda: ben.node_rect(ben.id("direct-field"))[0] is not None,
           deadline, procs)
     ben.text_input("#" + ben.id("direct-field"), address)
@@ -1395,7 +1391,9 @@ def dial_phase(args, binary, logs, out, capped, procs):
     ada.screenshot(os.path.join(out, "azmeet-dial-ada-prompt.png"))
     ben.screenshot(os.path.join(out, "azmeet-dial-ben-ringing.png"))
 
-    ada.click(selector="#" + ada.id("direct-accept"))
+    # the incoming call is a Modal (a window of its own on a desktop): its Accept button is in that window
+    dialog = until("Ada's incoming-call dialog", lambda: ada.popup(), deadline, procs)
+    ada.click_exact("Accept", window=dialog)
     for app, other in ((ada, "Ben"), (ben, "Ada")):
         got = until("%s in the direct call (AZMEET_DIRECT_CALL)" % app.tag,
                     lambda app=app: (app.printed("AZMEET_DIRECT_CALL") or [None])[-1], deadline, procs)

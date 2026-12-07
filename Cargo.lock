@@ -362,6 +362,7 @@ version = "0.1.0"
 dependencies = [
  "azul-appkit",
  "azul-dll",
+ "azul-office-core",
  "azul-storage",
  "csv",
  "ctor",
@@ -384,6 +385,7 @@ version = "0.1.0"
 dependencies = [
  "azul-appkit",
  "azul-dll",
+ "azul-office-core",
  "azul-storage",
  "base64 0.22.1",
  "ctor",
@@ -445,9 +447,9 @@ version = "0.1.0"
 dependencies = [
  "azul-appkit",
  "azul-dll",
+ "azul-office-core",
  "azul-storage",
  "ctor",
- "docx-parser",
  "serde",
  "serde_json",
 ]
@@ -1181,6 +1183,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoi_simd"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3cdb3708a128e559a30fb830e8a77a5022ee6902806925c216658652b452a44"
+dependencies = [
+ "debug_unsafe",
+ "rustversion",
+]
+
+[[package]]
 name = "atomic-polyfill"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1648,6 +1660,7 @@ dependencies = [
  "azul-css",
  "azul-dll",
  "azul-icons-haiku",
+ "azul-office-core",
  "azul-pim",
  "azul-storage",
  "chrono",
@@ -1871,7 +1884,7 @@ dependencies = [
  "ureq",
  "walkdir",
  "webpki-roots 1.0.10",
- "zip 9.0.5",
+ "zip 9.1.3",
 ]
 
 [[package]]
@@ -1990,6 +2003,17 @@ dependencies = [
  "serde",
  "serde_json",
  "webpki-roots 1.0.10",
+]
+
+[[package]]
+name = "azul-office-core"
+version = "0.1.0"
+dependencies = [
+ "office_oxide",
+ "pptx-model",
+ "pptx-parser",
+ "roxmltree 0.20.0",
+ "zip 9.1.3",
 ]
 
 [[package]]
@@ -3800,6 +3824,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c286de4e81ea2590afc24d754e0f83810c566f50a1388fa75ebd57928c0d9745"
 
 [[package]]
+name = "debug_unsafe"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
+
+[[package]]
 name = "default-boxed"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4043,21 +4073,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
-]
-
-[[package]]
-name = "docx-parser"
-version = "0.1.0"
-source = "git+https://github.com/yukiyokotani/office-open-xml-viewer?rev=c1983b7174ccefabd2ed80527813ea8c80782af3#c1983b7174ccefabd2ed80527813ea8c80782af3"
-dependencies = [
- "console_error_panic_hook",
- "ooxml-common",
- "quick-xml 0.41.0",
- "roxmltree 0.20.0",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "zip 2.4.2",
 ]
 
 [[package]]
@@ -4506,6 +4521,12 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
 ]
+
+[[package]]
+name = "fast-float2"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
 name = "fastbloom"
@@ -7430,7 +7451,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "zip 9.0.5",
+ "zip 9.1.3",
 ]
 
 [[package]]
@@ -9561,6 +9582,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "office_oxide"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1985d384db629099807a236b6aa07f7cc8f7d0b4e821e02b8aea7175de4e164"
+dependencies = [
+ "atoi_simd",
+ "encoding_rs",
+ "fast-float2",
+ "flate2",
+ "log",
+ "memchr",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "zip 9.1.3",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9585,7 +9625,7 @@ checksum = "269bca4c2591a28585d6bf10d9ed0332b7d76900a1b02bec41bdc3a2cdcda107"
 [[package]]
 name = "ooxml-common"
 version = "0.1.0"
-source = "git+https://github.com/yukiyokotani/office-open-xml-viewer?rev=c1983b7174ccefabd2ed80527813ea8c80782af3#c1983b7174ccefabd2ed80527813ea8c80782af3"
+source = "git+https://github.com/yukiyokotani/office-open-xml-viewer?rev=7b0be4e1641b87310a16769443c86844c87bcf6f#7b0be4e1641b87310a16769443c86844c87bcf6f"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -9593,7 +9633,7 @@ dependencies = [
  "roxmltree 0.20.0",
  "serde",
  "serde_json",
- "zip 2.4.2",
+ "zip 9.1.3",
 ]
 
 [[package]]
@@ -10826,6 +10866,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "efca4c95a19a79d1c98f791f10aebd5c1363b473244630bb7dbde1dc98455a24"
 
 [[package]]
+name = "pptx-model"
+version = "0.1.0"
+source = "git+https://github.com/yukiyokotani/office-open-xml-viewer?rev=7b0be4e1641b87310a16769443c86844c87bcf6f#7b0be4e1641b87310a16769443c86844c87bcf6f"
+dependencies = [
+ "ooxml-common",
+ "serde",
+]
+
+[[package]]
+name = "pptx-parser"
+version = "0.1.0"
+source = "git+https://github.com/yukiyokotani/office-open-xml-viewer?rev=7b0be4e1641b87310a16769443c86844c87bcf6f#7b0be4e1641b87310a16769443c86844c87bcf6f"
+dependencies = [
+ "console_error_panic_hook",
+ "ooxml-common",
+ "pptx-model",
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "zip 9.1.3",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11153,6 +11217,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -14414,6 +14479,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15951,7 +16022,7 @@ dependencies = [
  "ppmd-rust",
  "sha1 0.11.0",
  "time",
- "typed-path",
+ "typed-path 0.12.3",
  "zeroize",
  "zopfli",
  "zstd 0.13.3",
@@ -15959,17 +16030,19 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.0.5"
+version = "9.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e04976da629d3b04204ba8105b396a193af8ad2583b2c79bfb3ab8af580a11e"
+checksum = "1156b39d142a34b999c2310a50455e0cb3760bf7efad0122f796d813bee26ccb"
 dependencies = [
  "crc32fast",
  "flate2",
+ "getrandom 0.4.3",
  "indexmap",
  "memchr",
  "nix",
  "time",
- "typed-path",
+ "typed-path 0.13.0",
+ "windows-sys 0.61.2",
  "zopfli",
 ]
 
