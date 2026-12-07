@@ -536,7 +536,11 @@ fn with_state<S: BarHost>(
 
 extern "C" fn on_text<S: BarHost>(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let text = state.get_text().as_str().to_string();
-    let update = with_state::<S>(&mut data, &mut info, |info, app, s| text_changed(s, info, app, &text));
+    let update = with_state::<S>(&mut data, &mut info, |info, app, s| {
+        let u = text_changed(s, info, app, &text);
+        eprintln!("[bar-diag] on_text {text:?} mode={:?} popup_open={}", s.bar().mode(), s.bar().popup_open());
+        u
+    });
     OnTextInputReturn { update, valid: TextInputValid::Yes }
 }
 
@@ -597,6 +601,7 @@ extern "C" fn on_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo, _stat
     let code = info.get_current_keyboard_state().current_virtual_keycode.into_option();
     let m = info.get_key_modifiers();
     let key = code.and_then(|code| key_of(code, m.shift)).filter(|_| !m.ctrl && !m.alt && !m.meta);
+    eprintln!("[bar-diag] on_key code={code:?} shift={} ctrl={} alt={} meta={} key={key:?}", m.shift, m.ctrl, m.alt, m.meta);
     let update = match key {
         Some(key) => with_state::<S>(&mut data, &mut info, |info, app, s| pressed(s, info, app, key)),
         None => Update::DoNothing,
@@ -632,6 +637,7 @@ pub fn key_of(code: VirtualKeyCode, shift: bool) -> Option<Key> {
 fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Key) -> Update {
     let ctx = context_in(info, s);
     let effect = s.bar_mut().press(key, &ctx);
+    eprintln!("[bar-diag] pressed {key:?} -> {effect:?} popup_open={}", s.bar().popup_open());
     if effect == Effect::Pass {
         return Update::DoNothing;
     }
@@ -753,6 +759,7 @@ extern "C" fn on_step_button<S: BarHost>(mut data: RefAny, mut info: CallbackInf
 }
 
 extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    eprintln!("[bar-diag] on_dismissed");
     with_state::<S>(&mut data, &mut info, |info, app, s| {
         s.bar_mut().close_popup();
         // what the popup's window left for this window (a key that runs a command)
@@ -784,6 +791,7 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
     let Some(key) = key_of(code, m.shift).filter(|k| !matches!(k, Key::Tab | Key::Escape)) else {
         return Update::DoNothing;
     };
+    eprintln!("[bar-diag] on_list_key {key:?}");
     // the list is in the main window's document too: only the popup window's copy answers
     let list = info.get_hit_node();
     let Some(popup) = info.get_parent(list).into_option() else {
