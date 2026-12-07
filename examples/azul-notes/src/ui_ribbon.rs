@@ -1,8 +1,9 @@
 //! The tab ribbon (azul's `Ribbon`), the title bar of the window: File, Home, Insert and View.
 //!
 //! File, the first tab, is the LOCATION (`ui_location.rs`: the notebook over the page's title, the
-//! page's info, tags and links behind a (?)); File's old items are behind its `...`. Home holds
-//! what the writer does to the page - the page's own commands (new, pin, move, history, trash), undo,
+//! page's info, tags and links behind a (?)); File's old items are behind its `...`. Home starts
+//! with the band (`ui_location::band`: the place, the title, four buttons and the bar). On a desktop
+//! its groups follow the band and hold what the writer does to the page - the page's own commands (new, pin, move, history, trash), undo,
 //! the formats, the styles, the lists; Insert the things that go into the text; View the sort of
 //! the pages in the sidebar, the text size and the sidebar itself. There is no Draw tab (the card's
 //! assumption): AzNotes has no ink, and a tab that holds nothing would be a dead control.
@@ -83,45 +84,50 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     } else {
         page_group = page_group.with_item(page_small("delete", "aznotes-move-to-trash", Action::Trash));
     }
-    let home = RibbonTab::create(label("aznotes-tab-home"))
+    let mut home = RibbonTab::create(label("aznotes-tab-home"))
         .with_icon("home")
-        .with_group(page_group)
-        .with_group(
-            RibbonGroup::create(label("aznotes-group-undo"))
-                .with_item(page_small("undo", "aznotes-undo", Action::Command(RichTextCommand::Undo)))
-                .with_item(page_small("redo", "aznotes-redo", Action::Command(RichTextCommand::Redo))),
-        )
-        .with_group(
-            RibbonGroup::create(label("aznotes-group-format"))
-                .with_item(format_toggle("format_bold", "aznotes-tool-bold", RichFormat::Bold))
-                .with_item(format_toggle("format_italic", "aznotes-tool-italic", RichFormat::Italic))
-                .with_item(format_toggle("format_underlined", "aznotes-tool-underline", RichFormat::Underline))
-                .with_item(format_toggle("format_strikethrough", "aznotes-strikethrough", RichFormat::Strike))
-                .with_item(format_toggle("code", "aznotes-inline-code", RichFormat::Code)),
-        )
-        .with_group(
-            RibbonGroup::create(label("aznotes-group-styles"))
-                .with_item(kind_toggle("looks_one", "aznotes-tool-heading-1", actions::heading(1), RichBlockKind::Heading(1)))
-                .with_item(kind_toggle("looks_two", "aznotes-tool-heading-2", actions::heading(2), RichBlockKind::Heading(2)))
-                .with_item(kind_toggle("looks_3", "aznotes-tool-heading-3", actions::heading(3), RichBlockKind::Heading(3)))
-                .with_item(RibbonItem::SmallButton(page_only(
-                    button("format_quote", "aznotes-tool-quote", Action::Command(RichTextCommand::ToggleQuote))
-                        .with_toggled(has_page && s.editor.is_current_quoted()),
-                ))),
-        )
-        .with_group(
-            RibbonGroup::create(label("aznotes-group-lists"))
-                .with_item(kind_toggle("format_list_bulleted", "aznotes-tool-bullets", actions::bullets(), RichBlockKind::Bullet(0)))
-                .with_item(kind_toggle("format_list_numbered", "aznotes-tool-numbers", actions::numbers(), RichBlockKind::Numbered(0)))
-                .with_item(kind_toggle(
-                    "checklist",
-                    "aznotes-tool-checklist",
-                    actions::checklist(),
-                    RichBlockKind::Check(RichCheck { indent: 0, checked: false }),
-                ))
-                .with_item(page_small("format_indent_decrease", "aznotes-tool-outdent", Action::Command(RichTextCommand::Outdent)))
-                .with_item(page_small("format_indent_increase", "aznotes-tool-indent", Action::Command(RichTextCommand::Indent))),
-        );
+        .with_location(ui_location::band(s, app, strip.phone, strip.width));
+    // A phone's Home is the band alone: the page's commands are the long press sheet's and the formats the rail's.
+    if !strip.phone {
+        home = home
+            .with_group(page_group)
+            .with_group(
+                RibbonGroup::create(label("aznotes-group-undo"))
+                    .with_item(page_small("undo", "aznotes-undo", Action::Command(RichTextCommand::Undo)))
+                    .with_item(page_small("redo", "aznotes-redo", Action::Command(RichTextCommand::Redo))),
+            )
+            .with_group(
+                RibbonGroup::create(label("aznotes-group-format"))
+                    .with_item(format_toggle("format_bold", "aznotes-tool-bold", RichFormat::Bold))
+                    .with_item(format_toggle("format_italic", "aznotes-tool-italic", RichFormat::Italic))
+                    .with_item(format_toggle("format_underlined", "aznotes-tool-underline", RichFormat::Underline))
+                    .with_item(format_toggle("format_strikethrough", "aznotes-strikethrough", RichFormat::Strike))
+                    .with_item(format_toggle("code", "aznotes-inline-code", RichFormat::Code)),
+            )
+            .with_group(
+                RibbonGroup::create(label("aznotes-group-styles"))
+                    .with_item(kind_toggle("looks_one", "aznotes-tool-heading-1", actions::heading(1), RichBlockKind::Heading(1)))
+                    .with_item(kind_toggle("looks_two", "aznotes-tool-heading-2", actions::heading(2), RichBlockKind::Heading(2)))
+                    .with_item(kind_toggle("looks_3", "aznotes-tool-heading-3", actions::heading(3), RichBlockKind::Heading(3)))
+                    .with_item(RibbonItem::SmallButton(page_only(
+                        button("format_quote", "aznotes-tool-quote", Action::Command(RichTextCommand::ToggleQuote))
+                            .with_toggled(has_page && s.editor.is_current_quoted()),
+                    ))),
+            )
+            .with_group(
+                RibbonGroup::create(label("aznotes-group-lists"))
+                    .with_item(kind_toggle("format_list_bulleted", "aznotes-tool-bullets", actions::bullets(), RichBlockKind::Bullet(0)))
+                    .with_item(kind_toggle("format_list_numbered", "aznotes-tool-numbers", actions::numbers(), RichBlockKind::Numbered(0)))
+                    .with_item(kind_toggle(
+                        "checklist",
+                        "aznotes-tool-checklist",
+                        actions::checklist(),
+                        RichBlockKind::Check(RichCheck { indent: 0, checked: false }),
+                    ))
+                    .with_item(page_small("format_indent_decrease", "aznotes-tool-outdent", Action::Command(RichTextCommand::Outdent)))
+                    .with_item(page_small("format_indent_increase", "aznotes-tool-indent", Action::Command(RichTextCommand::Indent))),
+            );
+    }
 
     // ---- Insert ----
     let insert = RibbonTab::create(label("aznotes-tab-insert"))

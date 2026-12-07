@@ -1,4 +1,4 @@
-//! The main window's sidebar (azul's `Sidebar`): the bar, the library (All notes, Pinned,
+//! The main window's sidebar (azul's `Sidebar`): the library (All notes, Pinned,
 //! Trash), the notebooks as a tree, the PAGES of the shown section and the tags. What the sidebar
 //! shows and what its tags mean is `nav.rs`; this file turns it into widgets and runs what the
 //! sidebar reports.
@@ -19,7 +19,6 @@ use azul::{
     },
 };
 use azul_appkit::{
-    command_bar::command_bar,
     flow::{self, Quick},
     form::after_choice,
     l10n::{label, t, t_args, Arg},
@@ -151,10 +150,9 @@ pub(crate) fn sections_of(s: &AppState) -> Vec<nav::NavSection> {
 }
 
 /// The sidebar of the window now.
-pub(crate) fn sidebar(s: &AppState, app: &RefAny, window_width: f32) -> Sidebar {
+pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
     let sections: Vec<SidebarSection> = sections_of(s).iter().map(section).collect();
     let mut sidebar = Sidebar::create()
-        .with_header(bar_header(s, app, window_width))
         .with_sections(sections)
         .with_quick_access(quick_actions(s))
         .with_help(label("aznotes-help"))
@@ -198,17 +196,6 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
         built = built.with_disclosure(open);
     }
     built
-}
-
-// ---- the bar in the sidebar's header ----
-
-/// The bar over the rows (the search over the pages and the commands, azul-appkit's `command_bar`), so that
-/// a phone's drawer holds it with its results (the rail drops the header). It stands here until the Home band
-/// has a third row for it.
-fn bar_header(s: &AppState, app: &RefAny, window_width: f32) -> Dom {
-    Dom::create_div()
-        .with_css("margin: 4px 8px 8px 8px; display: flex; flex-direction: column;")
-        .with_child(command_bar::<AppState>(app, s, window_width))
 }
 
 // ---- the status slot ----
@@ -343,7 +330,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                     return Update::RefreshDom;
                 }
                 match nav::own_quick_of(event.tag) {
-                    Some(OwnQuick::Search) => return actions::run_on(s, info, app, Action::ShowSidebar),
+                    Some(OwnQuick::Search) => return actions::run_on(s, info, app, Action::Palette),
                     Some(OwnQuick::NewPage) => return actions::run_on(s, info, app, Action::NewPage),
                     None => return Update::DoNothing,
                 }

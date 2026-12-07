@@ -1,4 +1,4 @@
-//! The location block's place and the page's links.
+//! The location block's place, the first row of the Home band and the page's links.
 
 use super::*;
 use crate::model::Note;
@@ -37,6 +37,14 @@ fn a_page_in_the_notebook_root_has_no_trail() {
     let place = place_of(Some(("Todo", "")), &Scope::All, "All notes");
     assert!(place.trail.is_empty());
     assert_eq!(place.name, "Todo");
+}
+
+#[test]
+fn the_first_row_of_the_band_names_the_notebooks_above_the_page() {
+    let place = place_of(Some(("Release notes", "Work/Design")), &Scope::All, "All notes");
+    assert_eq!(where_of(&place.trail, 12), "Work \u{203a} Design");
+    let one = place_of(Some(("Release notes", "Work")), &Scope::All, "All notes");
+    assert_eq!(where_of(&one.trail, 12), "Work", "one notebook has no separator");
 }
 
 fn note_of(markdown: &str) -> Note {

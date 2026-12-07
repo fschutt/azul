@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_the_ribbon_starts_folded_and_the_chevron_unfolds_it",
-    "description": "A writing app on a phone (AZNOTES_FORM=phone, 411 x 760) starts with the ribbon's band folded away: the strip keeps its tab pills and the chevron, the page has the window. The chevron unfolds the band (the Home tab's tools) and folds it again; the choice is the window's, so it holds through the rebuilds that follow.",
+    "description": "A writing app on a phone (AZNOTES_FORM=phone, 411 x 760) starts with the ribbon's band folded away: the strip keeps its tab pills and the chevron, the page has the window. The chevron unfolds the band (the Home band: where the page is, its title, four buttons and the bar) and folds it again; the choice is the window's, so it holds through the rebuilds that follow.",
     "only_on": [
       "linux",
       "windows",
@@ -103,7 +103,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The chevron unfolds the band: the Home tab's tools (page, undo, format, styles, lists) over the page"
+        "text": "SHOT The chevron unfolds the band: the Home band (where the page is, its title, four buttons and the bar) over the page"
       },
       {
         "op": "take_screenshot"

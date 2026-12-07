@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_the_page_is_the_main_view_and_the_sidebar_holds_the_tree",
-    "description": "AzNotes on a desktop (1280 x 800, flora): a WRITING app on the widget family. The sidebar holds the whole tree (a search field, the library, the notebooks with their sections, the pages of the shown section, the tags); the main view is ONLY the page - no list, no Preview - flowing on the flow editor's canvas; the first tab, File, is the location, the ribbon runs over the page.",
+    "description": "AzNotes on a desktop (1280 x 800, flora): a WRITING app on the widget family. The sidebar holds the whole tree (the library, the notebooks with their sections, the pages of the shown section, the tags); the main view is ONLY the page - no list, no Preview - flowing on the flow editor's canvas; the first tab, File, is the location, the ribbon runs over the page. The Home tab starts with the band: where the page is, its title, four buttons and the bar.",
     "only_on": [
       "linux",
       "windows",

@@ -66,8 +66,6 @@ pub(crate) enum Action {
     CloseWindow,
     /// The sidebar open (expanded) or shut to its rail.
     ToggleSidebar,
-    /// The sidebar open, with its search field in view (the rail's search button).
-    ShowSidebar,
     /// The pages that carry this tag (the (?) of the location lists the tags of the open page).
     ShowTag(String),
     /// A link of the open page, opened with the system's handler.
@@ -222,7 +220,6 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
                 SidebarState::Expanded
             };
         }
-        Action::ShowSidebar => s.sidebar = SidebarState::Expanded,
         Action::ShowTag(tag) => {
             s.query.search.clear();
             ui::show_scope(info, app, s, Scope::Tag(tag));

@@ -4,16 +4,34 @@
 //! info, its tags, its links - one small popover each; `...` holds File's old items (`ui_more.rs`).
 //!
 //! With no page open the block names the section the sidebar shows (a notebook, a tag, All notes).
+//!
+//! The Home tab shows the band (azul-appkit's `HomeBand`), the same three rows as in the other document apps:
+//!
+//! - where the person is: the notebooks above the page, or how many pages the library holds;
+//! - the title of the page, or the name of the shown section, big;
+//! - the bar, which searches the pages and takes `/commands` (`ui_bar.rs`).
+//!
+//! At the side of the two rows stand four buttons of one size in a grid of two by two: a new page, undo, bold and a checklist.
+//! On a desktop the groups of the Home tab follow the band. On a phone the band is the whole tab.
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
     prelude::*,
-    widgets::{Button, ButtonType, LocationBar, LocationCrumb, LocationEvent, LocationEventKind, PreviewDetail},
+    widgets::{
+        Button, ButtonType, LocationBar, LocationCrumb, LocationEvent, LocationEventKind, PreviewDetail, RichBlockKind, RichCheck,
+        RichFormat, RichTextCommand,
+    },
 };
-use azul_appkit::l10n::{label, t, t_args, Arg};
+use azul_appkit::{
+    command_bar::command_bar,
+    edit_line::band_button,
+    home_band::{HomeBand, Row, LEAD_PX},
+    l10n::{label, t, t_args, Arg},
+};
 
 use crate::{
-    actions::{action_ref, on_action, Action},
+    actions::{self, action_ref, on_action, Action},
+    ids,
     model::{self, Note, Scope},
     nav::{self, NavTarget},
     ui, ui_frame, ui_more, ui_sidebar, with_state, AppState, Sheet,
@@ -103,6 +121,48 @@ pub(crate) fn location(s: &AppState, app: &RefAny) -> Dom {
             .with_detail(PreviewDetail::create(label("aznotes-page-links"), links_dom(note, app)).with_icon("link"));
     }
     bar.dom()
+}
+
+/// Where the person is, as row 1 of the band says it: the notebooks above the shown place, else how many pages the library holds.
+#[must_use]
+pub(crate) fn where_of(trail: &[(String, String)], pages: usize) -> String {
+    if trail.is_empty() {
+        return t_args("aznotes-status-pages", &[("count", Arg::from(pages))]);
+    }
+    trail.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" \u{203a} ")
+}
+
+/// One button of the band: it runs `action`. With no page open the ones that need a page say why they are idle.
+fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bool, needs_page: Option<&str>, phone: bool) -> Dom {
+    band_button(icon, name, action_ref(app, action), on_action as ButtonOnClickCallbackType, toggled, needs_page, phone)
+}
+
+/// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
+#[must_use]
+pub(crate) fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
+    let place = place(s);
+    let has_page = s.open_note().is_some();
+    let idle = (!has_page).then_some("aznotes-no-note-open");
+    let bold = has_page && s.editor.is_current_format(RichFormat::Bold);
+    let checklist = has_page && s.editor.is_current_kind(RichBlockKind::Check(RichCheck { indent: 0, checked: false }));
+    let band = HomeBand::create(
+        ids::BAND.as_str(),
+        Row::Text(where_of(&place.trail, s.library.counts().all)),
+        Row::Text(place.name),
+        command_bar::<AppState>(app, s, window_width),
+    )
+    .with_buttons(vec![
+        band_action(app, "note_add", "aznotes-new-page", Action::NewPage, false, None, phone),
+        band_action(app, "undo", "aznotes-undo", Action::Command(RichTextCommand::Undo), false, idle, phone),
+        band_action(app, "format_bold", "aznotes-tool-bold", actions::format(RichFormat::Bold), bold, idle, phone),
+        band_action(app, "checklist", "aznotes-tool-checklist", actions::checklist(), checklist, idle, phone),
+    ])
+    .with_phone(phone);
+    if phone {
+        band.dom()
+    } else {
+        band.with_width(LEAD_PX).dom()
+    }
 }
 
 /// A line of a popover: a name and what it says.

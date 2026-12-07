@@ -7,6 +7,8 @@ use azul::str::String as AzString;
 
 /// The editing host of the open note; its blocks are `__aznotes_note-body-<index>`.
 pub const FOOTER: AzString = AzString::from_const_str("__aznotes_footer");
+/// The band of the Home tab: the place, the page's title, the buttons and the bar.
+pub const BAND: AzString = AzString::from_const_str("__aznotes_band");
 pub const FRAME: AzString = AzString::from_const_str("__aznotes_frame");
 pub const NOTE_BODY: AzString = AzString::from_const_str("__aznotes_note-body");
 /// The read-only host of a printed note or a version.

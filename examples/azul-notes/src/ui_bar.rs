@@ -4,13 +4,12 @@
 //! A text typed in the bar searches the pages: the pages section of the sidebar lists the pages that hold
 //! the words, whatever the notebook, and the bar counts them (`3 / 12`); Enter opens the next one. A `/`
 //! switches to the commands: each one runs the [`Action`] the ribbon's button and the phone's sheet run.
-//! Ctrl or Cmd with F is the only shortcut: it opens the drawer on a phone and puts the keyboard in the bar.
+//! Ctrl or Cmd with F is the only shortcut: it brings the Home tab forward, opens a folded band and puts the keyboard in the bar.
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn},
     prelude::*,
     time::{Duration, SystemTimeDiff},
-    widgets::SidebarState,
 };
 use azul_appkit::{
     command_bar::{BarHost, BarState, Command, Reply, SearchStatus},
@@ -21,6 +20,9 @@ use crate::{
     actions::{self, Action},
     commands, jobs, ui_sidebar, AppState,
 };
+
+/// The ribbon's Home tab, where the band holds the bar.
+const HOME_TAB: usize = 1;
 
 /// What the bar says of the search: how many pages hold the words and which of them is open.
 fn status_of(s: &AppState) -> SearchStatus {
@@ -112,13 +114,17 @@ impl BarHost for AppState {
         }
     }
 
-    // The bar stands in the sidebar's header until the Home band has a third row: the drawer opens to show it.
-    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
-        if self.sidebar == SidebarState::Expanded {
-            return false;
+    // The bar is the third row of the Home band: the Home tab comes forward and a folded band opens.
+    fn reveal(&mut self, info: &mut CallbackInfo, _app: &RefAny) -> bool {
+        let mut window = info.get_current_window_state().clone();
+        let folded = window.flags.tab_content_hidden;
+        if folded {
+            window.flags.tab_content_hidden = false;
+            info.modify_window_state(window);
         }
-        self.sidebar = SidebarState::Expanded;
-        true
+        let on_home = self.ribbon_tab == HOME_TAB;
+        self.ribbon_tab = HOME_TAB;
+        folded || !on_home
     }
 
     fn has_shortcuts(&self) -> bool {
