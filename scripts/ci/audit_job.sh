@@ -8,6 +8,8 @@
 # The iPhone twin of an app's pictures is scripts/ci/text_size_job.sh ios <App> <scenario part> with AZ_QA_MATRIX_RECORD=1 (the matrix session and the Simulator's screen recording).
 set -uxo pipefail
 platform="${1:?android}"; app="${2:?an app name of the manifest, e.g. AzMaps}"
+# the QA library the app links: `mobile-e2e`, or `mobile-e2e-iroh` for an app whose manifest entry says `e2e_lib = "mobile-e2e-iroh"` (AzMeet)
+lib="${AZ_E2E_LIB:-mobile-e2e}"
 [ "$platform" = android ] || { echo "audit_job.sh: android only (the iPhone twin: text_size_job.sh ios)"; exit 2; }
 target=x86_64-linux-android; col=android-x86_64
 mkdir -p demo-out/libs demo-out/apps demo-out/results
@@ -24,10 +26,10 @@ az_sdk_install "$SDKM" "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;andro
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
 export JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
 rustup target add "$target"
-features="$(python3 scripts/demo_apps.py features "$col" mobile-e2e)"
-echo "FEATURES mobile-e2e: $features"
-bash scripts/demo_lib.sh android "$target" "$features" "demo-out/libs/demolib-$col-mobile-e2e" || { echo "LIB mobile-e2e FAILED"; exit 3; }
-python3 scripts/demo_build.py android --target "$target" --apps "$app" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant mobile-e2e || echo "demo_build.py returned non-zero"
+features="$(python3 scripts/demo_apps.py features "$col" "$lib")"
+echo "FEATURES $lib: $features"
+bash scripts/demo_lib.sh android "$target" "$features" "demo-out/libs/demolib-$col-$lib" || { echo "LIB $lib FAILED"; exit 3; }
+python3 scripts/demo_build.py android --target "$target" --apps "$app" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant "$lib" || echo "demo_build.py returned non-zero"
 ls -la demo-out/apps
 apk="$(ls demo-out/apps/$app-e2e-$col.apk 2>/dev/null | head -n 1)"
 [ -n "$apk" ] || { echo "no e2e APK of $app"; exit 3; }
