@@ -1410,7 +1410,9 @@ def e2e_session(args):
             if not page_scrolls:
                 s.note("the page has nothing to scroll (no scroller with more than 100 px of range): the swipe checks are informational")
                 short_sample = True
-            sx = w * 0.04
+            # AzCalendar: the left 4 % of the width is the sidebar rail (it does not scroll); its day grid starts right of it, so the finger goes down on the grid
+            on_calendar = str(getattr(args, "package", "") or "").endswith("AzCalendar")
+            sx = w * (0.6 if on_calendar else 0.04)
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
