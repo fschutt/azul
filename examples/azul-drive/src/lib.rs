@@ -12,8 +12,8 @@
 //! narrows the folder and takes a path -, Home, Share, View; Computer at This PC) whose tab strip
 //! is the window's title bar - its tabs are buttons on the leather, and its right end holds the
 //! location tabs' button -, the body under it, and the command line at the foot
-//! (`ui_command_bar`: how the folder stands at rest, a `?` search, a path, a `:` command or a
-//! shell command when typed in). The body is a Finder window in the app theme (`look`: flora's
+//! (`ui_command_bar`: how the folder stands, then the kit's bar: text searches the folder, a `/`
+//! lists the commands, `/go` takes a path and `/sh` a shell command). The body is a Finder window in the app theme (`look`: flora's
 //! linen, leaves and Calmet UI's capitals; Office 2010's silver in flat): the content is a leaf
 //! on the page (This PC's drive tiles, Quick access's pinned folders, or a folder in one of
 //! Explorer's eight layouts - Details by default, the icon layouts on azul's IconGrid - grouped
@@ -330,8 +330,8 @@ pub mod location_tabs;
 /// The body's looks in flat and flora, by day and at night.
 mod look;
 pub mod model;
-/// The command palette (Cmd+K): what it lists for what was typed.
-pub mod palette;
+/// The hot row of a list the arrows walk (the git switcher).
+pub mod hot_row;
 mod paper;
 mod pay_words;
 #[cfg(test)]
@@ -366,7 +366,7 @@ mod ui_quick;
 mod ui_ribbon;
 /// The location tabs in the window: the keys' commands, the tab overview.
 mod ui_tabs;
-/// Quick Look and the command palette, over the window on a scrim.
+/// Quick Look, over the window on a scrim.
 mod ui_overlays;
 /// The navigation pane: Finder's source list.
 mod sync_lookup;
@@ -384,20 +384,18 @@ mod sync_store;
 mod git_repo;
 #[cfg(test)]
 mod git_repo_tests;
-/// The command bar's model: what a typed line is, how the shell runs it, the history.
+/// The command bar's shell model: what `/sh` takes, how the shell runs it.
 mod command_line;
 #[cfg(test)]
 mod command_line_tests;
 #[cfg(test)]
-mod command_line_search_test;
-#[cfg(test)]
 mod model_sidebar_test;
 #[cfg(test)]
 mod args_form_test;
-/// The command bar's "/" actions: a registry later macros and agent actions join.
-mod micro_actions;
-#[cfg(test)]
-mod micro_actions_tests;
+/// The commands of the bar: the table the kit lists and what each one runs.
+mod bar_commands;
+/// The bar's host glue: what the kit's bar asks of AzDrive's window.
+mod ui_bar_host;
 /// The address row's branch chip and its quick switcher.
 mod ui_git;
 /// The command bar at the foot of the folder view.
@@ -1325,10 +1323,6 @@ pub(crate) struct DriveState {
     pub search_cleared_now: bool,
     /// Quick Look shows over the window (Space): the selected item's preview, large.
     pub quick_look: bool,
-    /// Quick Look opens once the open folder is listed (a file the palette found).
-    pub quick_look_when_listed: bool,
-    /// The command palette, while it is open (Cmd+K): what was typed, the hot row.
-    pub palette: Option<ui_overlays::PaletteState>,
     /// The location block's pen is open: its field takes the typed text (`location_text`), and
     /// the folder's rows narrow to the names holding it.
     pub editing_path: bool,
@@ -3240,16 +3234,12 @@ fn scanned(
     if let Some(y) = s.scroll_when_listed.take() {
         ui_view::scroll_view_to(info, s, y);
     }
-    // Open file location: the result the folder was opened for is selected, in view (and in
-    // Quick Look, for a file the palette found).
+    // Open file location: the result the folder was opened for is selected, in view.
     if let Some(key) = s.select_when_listed.take() {
         if s.entries.iter().any(|e| e.key == key) {
             s.selection.set(vec![key.clone()]);
             s.print_selection();
             ui_view::reveal_item(info, s, &key);
-            if std::mem::take(&mut s.quick_look_when_listed) {
-                ui_overlays::toggle_quick_look(info, app, s);
-            }
         }
     }
     if let Place::Folder { drive, prefix } = &s.place {
@@ -4076,16 +4066,12 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(strip) = picker::strip(s, &app) {
         body.add_child(strip);
     }
-    // The location tabs' overview, Quick Look and the command palette over the window, while
-    // they are open.
+    // The location tabs' overview and Quick Look over the window, while they are open.
     if let Some(overview) = ui_tabs::overview(s, &app) {
         body.add_child(overview);
     }
     if let Some(quick_look) = ui_overlays::quick_look(s, &app, dark) {
         body.add_child(quick_look);
-    }
-    if let Some(palette) = ui_overlays::palette(s, &app) {
-        body.add_child(palette);
     }
     // The notices at the window's foot, above where the status bar would be.
     if !s.toasts.is_empty() {
@@ -4564,8 +4550,6 @@ pub fn start() {
         search_open: false,
         search_cleared_now: false,
         quick_look: false,
-        quick_look_when_listed: false,
-        palette: None,
         editing_path: false,
         location_text: String::new(),
         form: match args.form.unwrap_or_default() {

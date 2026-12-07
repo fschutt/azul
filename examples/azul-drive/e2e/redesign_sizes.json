@@ -1198,7 +1198,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azdrive_command_bar_input"
+        "selector": "#__azbar_input"
       },
       {
         "op": "wait_frame"
@@ -1211,7 +1211,7 @@
       },
       {
         "op": "text_input",
-        "text": "?txt"
+        "text": "txt"
       },
       {
         "op": "wait_frame"
