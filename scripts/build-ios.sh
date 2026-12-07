@@ -282,7 +282,24 @@ fi
 # signature is gone (strip above removed the linker's). Ad-hoc signed, last, after the last change to the
 # bundle; the DEVICE bundle stays unsigned on purpose (AzReview signs it for the phone it is installed on).
 if (( IS_SIM == 1 )) && command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - --timestamp=none "$BUNDLE_DIR"
+    # The Simulator's keychain refuses an app that carries no application identifier: its keyring answers
+    # "unavailable" (errSecMissingEntitlement, -34018). The ad-hoc signature carries one, as a signed device app does.
+    SIM_ENTITLEMENTS="$(mktemp -t simentitlements).plist"
+    cat > "$SIM_ENTITLEMENTS" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>$BUNDLE_ID</string>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>$BUNDLE_ID</string>
+    </array>
+</dict>
+</plist>
+PLIST
+    codesign --force --sign - --timestamp=none --entitlements "$SIM_ENTITLEMENTS" "$BUNDLE_DIR"
 fi
 
 echo "==> bundled: $BUNDLE_DIR"
