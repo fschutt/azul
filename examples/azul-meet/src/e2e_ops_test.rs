@@ -120,5 +120,5 @@ fn a_reset_leaves_the_call_the_room_and_the_sheet_but_keeps_the_rooms() {
     assert!(matches!(view.screen, ui::UiScreen::Lobby), "the start screen again");
     assert!(s.sheet.is_none() && s.open_room.is_none() && s.remotes.is_empty());
     assert_eq!((s.ribbon_tab, s.panel, s.show_preview), (0, SidePanel::Chat, true));
-    assert_eq!(view.lobby.expect("the lobby").rooms.len(), 3, "the rooms stay");
+    assert_eq!(view.lobby.expect("the lobby").rooms.len(), 5, "the rooms stay");
 }

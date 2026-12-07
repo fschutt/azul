@@ -1357,25 +1357,19 @@ def dial_phase(args, binary, logs, out, capped, procs):
         until("%s's debug server" % app.tag, lambda app=app: app.op("wait_frame") is not None, deadline, procs)
         app.must("resize", width=args.width, height=args.height)
         app.frame()
-    # Ada: the gear, Settings > Meetings, "Direct call...": nothing is bound at launch, the endpoint binds here and its address is
-    # what the screen shows. Then Back: the call comes in on the start screen.
-    ada.click(selector="#" + ada.id("settings"))
-    until("Ada's settings page", lambda: any("Meetings" in t for t in ada.texts(every_dom=True)), deadline, procs)
-    ada.click_exact("Meetings")
-    until("Ada's Direct call button", lambda: ada.node_rect(ada.id("direct-open"))[0] is not None, deadline, procs)
-    ada.click(selector="#" + ada.id("direct-open"))
+    # Ada: the Home tab, "Direct call": nothing is bound at launch, the endpoint binds here and its address is what the screen
+    # shows. Then Back: the call comes in on the start screen.
+    ada.click_exact("Home")
+    ada.click_exact("Direct call")
     until("Ada's direct call screen", lambda: ada.node_rect(ada.id("direct-field"))[0] is not None, deadline, procs)
     address = until("Ada's address (AZMEET_DIRECT_ADDRESS)",
                     lambda: (ada.printed("AZMEET_DIRECT_ADDRESS") or [None])[-1], deadline, procs)
     log("Ada's address: %s..." % address[:24])
     ada.click(selector="#" + ada.id("direct-back"))
 
-    # Ben: the gear, Settings > Meetings, "Direct call...", Ada's address, Call.
-    ben.click(selector="#" + ben.id("settings"))
-    until("Ben's settings page", lambda: any("Meetings" in t for t in ben.texts(every_dom=True)), deadline, procs)
-    ben.click_exact("Meetings")
-    until("the Direct call button", lambda: ben.node_rect(ben.id("direct-open"))[0] is not None, deadline, procs)
-    ben.click(selector="#" + ben.id("direct-open"))
+    # Ben: the Home tab, "Direct call", Ada's address, Call.
+    ben.click_exact("Home")
+    ben.click_exact("Direct call")
     until("Ben's direct call screen", lambda: ben.node_rect(ben.id("direct-field"))[0] is not None,
           deadline, procs)
     ben.text_input("#" + ben.id("direct-field"), address)
