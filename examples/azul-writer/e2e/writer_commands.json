@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the band's search line takes /pages and /reflow, which switch the view, and finds a word (the text scrolls to the block that holds it). One picture after each.",
+  "description": "AzWriter on a Pixel 8: the band's search line takes /pages and /reflow, which switch the view, and finds a word (the text scrolls to the block that holds it). One picture after each. The bar keeps its text from one scenario to the next, so each entry selects what is there first.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -38,6 +38,27 @@
    {
     "op": "click",
     "selector": "#__azbar_input"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
    },
    {
     "op": "wait_frame"
@@ -131,6 +152,27 @@
     "timeout_ms": 3000
    },
    {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
     "op": "text_input",
     "text": "/reflow"
    },
@@ -212,6 +254,27 @@
     "timeout_ms": 3000
    },
    {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
     "op": "text_input",
     "text": "Costs"
    },
@@ -280,7 +343,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px. A picture after the text is typed and one after Enter, before the width is asserted.",
+  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px. A picture after the text is typed and one after Enter, before the width is asserted. The bar keeps its text from one scenario to the next, so each entry selects what is there first.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -312,6 +375,27 @@
    {
     "op": "click",
     "selector": "#__azbar_input"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
    },
    {
     "op": "wait_frame"
@@ -411,6 +495,27 @@
     "timeout_ms": 3000
    },
    {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
     "op": "text_input",
     "text": "/reflow"
    },
@@ -480,6 +585,27 @@
    {
     "op": "click",
     "selector": "#__azbar_input"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "key_down",
+    "key": "A",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "A"
    },
    {
     "op": "wait_frame"
