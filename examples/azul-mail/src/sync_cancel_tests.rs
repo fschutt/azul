@@ -16,6 +16,7 @@ fn running(id: usize) -> SyncState {
 
 #[test]
 fn cancel_frees_send_receive_at_once() {
+    crate::l10n::in_english();
     let mut state = running(7);
     let stopped = state.cancel();
     assert!(stopped.is_some_and(|t| t.id == 7), "the running thread is the one to stop");
@@ -28,6 +29,7 @@ fn cancel_frees_send_receive_at_once() {
 
 #[test]
 fn a_stopped_syncs_last_report_does_not_touch_the_next_one() {
+    crate::l10n::in_english();
     let mut state = running(7);
     state.cancel();
     assert!(!state.runs_on(ThreadId { id: 7 }), "the stopped sync is no longer the window's");

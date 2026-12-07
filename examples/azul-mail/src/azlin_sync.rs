@@ -4393,6 +4393,7 @@ mod tests {
     /// new mail under a new UID when it went.
     #[test]
     fn x_delta_apps4_4_a_message_marked_deleted_elsewhere_stays_hidden_and_is_not_held() {
+        crate::l10n::in_english();
         let f = fixture();
         let one = deliver(&f, "Inbox", &mail(1, "One"), SEP_30);
         deliver(&f, "Inbox", &mail(2, "Two"), SEP_30 + 60);
