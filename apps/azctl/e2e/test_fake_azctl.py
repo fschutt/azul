@@ -30,6 +30,21 @@ class FakeAzctl(unittest.TestCase):
             env=dict(os.environ, AZCTL_FAKE_LOG=self.log, **extra))
         return json.loads(out.stdout)
 
+    def test_fresh_moves_every_time_of_the_fixtures_to_now_and_keeps_their_order(self):
+        import time
+        plain = self.run_fake("logs")
+        fresh = self.run_fake("logs", AZCTL_FAKE_FRESH="1")
+        self.assertLess(plain["events"][0]["at"], 1_760_000_000, "without the switch the fixtures are as they are")
+        now = time.time()
+        for event in fresh["events"]:
+            self.assertGreater(event["at"], now - 3 * 86400, event)
+            self.assertLess(event["at"], now + 60, event)
+        # (a second read of the logs brings one more, newer event: the first ones are the fixture's)
+        self.assertEqual([e["at"] - fresh["events"][0]["at"] for e in fresh["events"][:3]],
+                         [e["at"] - plain["events"][0]["at"] for e in plain["events"][:3]],
+                         "the times keep their distances")
+        self.assertGreater(fresh["events"][3]["at"], fresh["events"][2]["at"], "the new event stays the newest")
+
     def test_a_kept_environment_after_a_restart_is_down_until_a_start(self):
         down = dict(AZCTL_FAKE_DEV="down")
         quick = self.run_fake("dev", "status", "--quick", **down)

@@ -49,6 +49,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   done documents after a few progress lines, and `dev disk evacuate` is an action (plan, then
   confirm).
 
+$AZCTL_FAKE_FRESH=1 moves every time of the fixtures (the keys in TIME_KEYS) so that the fixtures' own "now" is
+the real now: an alert is minutes old, not a year. The pictures of the website use it (site_pictures.py). Without
+it the fake answers the fixtures as they are, which is what the E2E's own checks rely on.
+
 No network, no real azctl, no secrets: it only reads the fixtures.
 """
 
@@ -59,6 +63,36 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.environ.get("AZCTL_FAKE_FIXTURES") or os.path.join(HERE, "..", "fixtures")
+
+# The "now" of the fixtures: their `at` is 1759900000 (2025-10-08). With AZCTL_FAKE_FRESH the times are moved so
+# that this moment is an hour ago.
+FIXTURE_NOW = 1759900000
+FRESH = bool(os.environ.get("AZCTL_FAKE_FRESH"))
+# The keys that hold a time of the fixtures (epoch seconds): `at` and every `*_at`, and the few other names.
+TIME_KEYS = {"at", "deadline", "until", "active_from", "not_before", "not_after", "as_of", "stale_since",
+             "ban_until", "in_use_until", "period_until", "next_until", "old_generation_until", "bucket_ban_until",
+             "lockdown_until", "valid_until", "oldest_at", "since"}
+
+
+def is_time_key(key):
+    return key in TIME_KEYS or (isinstance(key, str) and key.endswith("_at"))
+
+
+def shift_times(doc, by):
+    """`doc` with every time key's epoch value (between 2025 and 2027) moved by `by` seconds."""
+    if isinstance(doc, dict):
+        return {k: (v + by if is_time_key(k) and isinstance(v, int) and not isinstance(v, bool)
+                    and 1_735_000_000 <= v <= 1_800_000_000 else shift_times(v, by))
+                for k, v in doc.items()}
+    if isinstance(doc, list):
+        return [shift_times(v, by) for v in doc]
+    return doc
+
+
+def fresh_shift():
+    """How far the fixtures move: 0 unless AZCTL_FAKE_FRESH is set."""
+    return int(time.time()) - 3600 - FIXTURE_NOW if FRESH else 0
+
 
 # The actions AzCtl drives: the command's words and the fixtures' stem.
 ACTIONS = [
@@ -264,7 +298,8 @@ def logs_reads():
 
 def load(name):
     with open(os.path.join(FIXTURES, name), encoding="utf-8") as f:
-        return json.load(f)
+        doc = json.load(f)
+    return shift_times(doc, fresh_shift()) if FRESH else doc
 
 
 def emit(doc, code=0):
@@ -655,7 +690,7 @@ def main(argv):
             follow(env)
         doc = load("logs.json")
         if logs_reads() > 1:
-            doc["events"].append(dict(NEWER_EVENT))
+            doc["events"].append(shift_times(dict(NEWER_EVENT), fresh_shift()) if FRESH else dict(NEWER_EVENT))
         if isinstance(flags.get("--node"), str):
             node = flags["--node"]
             doc["node"] = node
