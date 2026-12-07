@@ -10030,10 +10030,12 @@ impl LayoutWindow {
     ) -> azul_core::display_features::DisplayFeatures {
         let preset = window_state.flags.display_preset;
         if preset.is_simulated() {
+            // The bars the window hides are not on screen, as on the phone it simulates.
             azul_core::display_features::DisplayFeatures::simulate(
                 preset,
                 window_state.size.dimensions,
             )
+            .as_requested(&window_state.flags.system_bars)
         } else {
             self.display_features.clone()
         }
