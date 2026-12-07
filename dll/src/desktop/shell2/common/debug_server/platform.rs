@@ -6,9 +6,15 @@
 //! - [`register_debug_timer`] accepts `&mut dyn PlatformWindow`, which is defined only in this crate.
 
 use alloc::{string::String, vec::Vec};
+#[cfg(feature = "debug-server")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use super::guard::{Access, Guard};
+
+/// The most connections the server serves at once; past it a client is told so (503).
+#[cfg(feature = "debug-server")]
+const MAX_CONNECTIONS: usize = 64;
 
 use azul_layout::e2e::{
     create_debug_timer, debug_server_port, handle_event_request, is_debug_enabled, log,
@@ -110,6 +116,8 @@ pub fn start_debug_server_checked(
     let request_tx_for_thread = request_tx.clone();
     let startup_for_thread = startup;
     let guard = Guard::new(port, key.clone());
+    // The connections being served (the server's own count, read and moved by its threads only).
+    let open_connections = Arc::new(AtomicUsize::new(0));
 
     // Set a short timeout for accept() so we can check for shutdown
     listener.set_nonblocking(false).ok();
@@ -159,12 +167,38 @@ pub fn start_debug_server_checked(
                         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
                         // Increase write timeout to 30s for large screenshot transfers
                         stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
-                        handle_http_connection(
-                            &mut stream,
-                            &request_tx_for_thread,
-                            &startup_for_thread,
-                            &guard,
+                        // Every connection is read on a thread of its own. A browser keeps a spare
+                        // connection open with no request in it, and read on this thread it held up
+                        // every other request for the whole read timeout (5 s).
+                        if open_connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                            // Capped, with the reason (a client that opens this many is not a browser).
+                            let why = "Too many open connections to the debug server: close some and ask again.";
+                            let _ = std::io::Write::write_all(
+                                &mut stream,
+                                format!(
+                                    "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{why}",
+                                    why.len()
+                                )
+                                .as_bytes(),
+                            );
+                            continue;
+                        }
+                        open_connections.fetch_add(1, Ordering::SeqCst);
+                        let (tx, startup, guard, open) = (
+                            request_tx_for_thread.clone(),
+                            startup_for_thread.clone(),
+                            guard.clone(),
+                            open_connections.clone(),
                         );
+                        let spawned = thread::Builder::new()
+                            .name("azul-debug-connection".to_string())
+                            .spawn(move || {
+                                handle_http_connection(&mut stream, &tx, &startup, &guard);
+                                open.fetch_sub(1, Ordering::SeqCst);
+                            });
+                        if spawned.is_err() {
+                            open_connections.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         // No connection pending, sleep a bit
