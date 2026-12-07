@@ -4884,6 +4884,16 @@ impl Runner {
                     (ProcessEventResult::DoNothing, false)
                 }
             }
+            // Ctrl/Cmd+A with no focus, over static text no callback claimed: the
+            // dll's arm, through the same `LayoutWindow` body as the shortcut of an
+            // editing focus.
+            DefaultAction::SelectAllText => {
+                if is_primary && self.layout_window.select_all_in_focus() {
+                    (ProcessEventResult::ShouldUpdateDisplayListCurrentWindow, false)
+                } else {
+                    (ProcessEventResult::DoNothing, false)
+                }
+            }
             _ => (ProcessEventResult::DoNothing, false),
         }
     }

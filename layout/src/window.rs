@@ -19029,6 +19029,10 @@ impl LayoutWindow {
     /// run on the LIVE geometry (scroll offsets, transforms, focus scope) -
     /// what the shells and the headless runner call after a key's callbacks
     /// did not `prevent_default`.
+    ///
+    /// Ctrl/Cmd+A with no focus is the engine's select-all when text can be
+    /// selected ([`Self::select_all_target`]): the key goes to the app's
+    /// handlers first, and an app that consumed it keeps it.
     #[must_use]
     pub fn keyboard_default_action(
         &self,
@@ -19037,7 +19041,7 @@ impl LayoutWindow {
         prevented: bool,
         editing: Option<&crate::default_actions::EditingQueryState>,
     ) -> azul_core::events::DefaultActionResult {
-        self.with_spatial_navigation_env(|env| {
+        let decided = self.with_spatial_navigation_env(|env| {
             crate::default_actions::determine_keyboard_default_action_with_env(
                 keyboard_state,
                 focused_node,
@@ -19045,7 +19049,23 @@ impl LayoutWindow {
                 prevented,
                 editing,
             )
-        })
+        });
+        let select_all_chord = keyboard_state.primary_down()
+            && !keyboard_state.shift_down()
+            && !keyboard_state.alt_down()
+            && keyboard_state.current_virtual_keycode.into_option()
+                == Some(azul_core::window::VirtualKeyCode::A);
+        if !prevented
+            && !decided.has_action()
+            && focused_node.is_none()
+            && select_all_chord
+            && self.select_all_target().is_some()
+        {
+            return azul_core::events::DefaultActionResult::new(
+                azul_core::events::DefaultAction::SelectAllText,
+            );
+        }
+        decided
     }
 
     /// [`crate::managers::focus_cursor::resolve_focus_target`] against this
@@ -20379,14 +20399,38 @@ impl LayoutWindow {
         true
     }
 
-    /// Ctrl+A for the window's focus (`SystemChange::SelectAllText`): [`Self::select_all_text`] on the
-    /// focused node. The one body the shells and the headless runner both apply for the shortcut.
-    /// `false` with no focus, or when no text can be selected.
+    /// Ctrl+A for the window (`SystemChange::SelectAllText`): [`Self::select_all_text`] on
+    /// [`Self::select_all_target`]. The one body the shells and the headless runner both apply for the shortcut.
+    /// `false` with no target, or when no text can be selected.
     pub fn select_all_in_focus(&mut self) -> bool {
-        let Some(focused) = self.focus_manager.get_focused_node().copied() else {
+        let Some(target) = self.select_all_target() else {
             return false;
         };
-        self.select_all_text(focused)
+        self.select_all_text(target)
+    }
+
+    /// The node Ctrl+A selects in: the focused node. With no focus it is the root of the DOM that an open text
+    /// session over static text is in (a click into selectable text opens one and takes no focus), as long as that
+    /// DOM holds text that can be selected (`user-select` is not `none`). `None` when nothing would be selected.
+    #[must_use]
+    pub fn select_all_target(&self) -> Option<DomNodeId> {
+        if let Some(focused) = self.focus_manager.get_focused_node().copied() {
+            return Some(focused);
+        }
+        let dom = self
+            .text_edit_manager
+            .get_editing_block()
+            .map(|block| block.dom())
+            .or_else(|| {
+                self.text_edit_manager
+                    .get_cross_block_selection()
+                    .map(|selection| selection.dom_id)
+            })?;
+        let root = DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::ZERO)),
+        };
+        self.select_all_extent(root).map(|_| root)
     }
 
     /// What [`Self::select_all_text`] would select for a focus on `focused`,

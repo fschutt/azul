@@ -11525,7 +11525,17 @@ pub trait PlatformWindow {
                                     }
                                 }
 
-                                DefaultAction::CloseModal { .. } | DefaultAction::SelectAllText => {
+                                DefaultAction::SelectAllText => {
+                                    // Ctrl/Cmd+A with no focus, over static text no callback claimed:
+                                    // the same body as the shortcut of an editing focus
+                                    // (`LayoutWindow::select_all_in_focus`).
+                                    if key_seat == azul_core::window::PRIMARY_POINTER_SEAT {
+                                        let change = SystemChange::SelectAllText;
+                                        result = result.max(self.apply_system_change(&change));
+                                    }
+                                }
+
+                                DefaultAction::CloseModal { .. } => {
                                     // Placeholder for future implementation
                                 }
                             }
