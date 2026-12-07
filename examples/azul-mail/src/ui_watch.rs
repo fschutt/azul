@@ -1,8 +1,11 @@
 //! The thread that waits for the server to say that the shown folder changed (`imap_watch.rs`), and
 //! what the window does with the news: the clock brings the folder up to date at its next tick
-//! (`ui_tick.rs`). The watch follows what the window shows: the shown folder of the shown IMAP
+//! (`ui_tick.rs`). The watch follows what the window shows: the shown folder of the shown IMAP or JMAP
 //! account, on a desktop, once the account has signed in. A phone has none (see `imap_watch.rs`).
-//! A server without IDLE, or a connection that breaks, leaves the five-minute Send / Receive.
+//! An IMAP server says it with IDLE for the folder. A JMAP server says it with its event stream for the
+//! whole account (`event_stream.rs`), so the Inbox is brought up to date too, where it is not the folder
+//! that shows. A server without IDLE or push, or a connection that breaks, leaves the five-minute
+//! Send / Receive.
 
 use std::{
     collections::BTreeSet,
@@ -12,11 +15,15 @@ use std::{
 use azul::{option::OptionThreadSendMsg, prelude::*};
 
 use crate::{
+    event_stream::JmapPush,
     imap_client::ImapSource,
     imap_watch::{self, Ended},
     store::{self, FolderState, MailStore},
     with_app, ImapContext, MailApp,
 };
+
+/// The local key of the Inbox: where new mail arrives.
+const INBOX: &str = "inbox";
 
 /// How long after a connection broke the watch is tried again.
 const RETRY: Wait = Wait::from_secs(60);
@@ -27,8 +34,8 @@ pub(crate) type Target = (String, String);
 /// What the window shows, for [`wanted`].
 pub(crate) struct Shown<'a> {
     pub(crate) account: &'a str,
-    /// An IMAP account (an Azlin drive has no IDLE).
-    pub(crate) imap: bool,
+    /// An IMAP or JMAP account (an Azlin drive has neither IDLE nor push).
+    pub(crate) pushes: bool,
     /// Its secret is in memory: the watch signs in with it.
     pub(crate) has_secret: bool,
     pub(crate) folder: &'a str,
@@ -37,10 +44,10 @@ pub(crate) struct Shown<'a> {
 }
 
 /// The folder to watch, or none: not on a phone, not in a run that is a test or a picture, and only for
-/// an IMAP account that has signed in.
+/// an IMAP or JMAP account that has signed in.
 pub(crate) fn wanted(phone: bool, auto: bool, shown: Option<&Shown<'_>>) -> Option<Target> {
     let shown = shown?;
-    (!phone && auto && shown.imap && shown.has_secret && shown.synced)
+    (!phone && auto && shown.pushes && shown.has_secret && shown.synced)
         .then(|| (shown.account.to_string(), shown.folder.to_string()))
 }
 
@@ -118,6 +125,12 @@ impl Watching {
     }
 }
 
+/// Whether the account's server says its news over one connection for the whole account (JMAP), not for a folder
+/// (IMAP).
+fn account_wide(account: &crate::account::Account) -> bool {
+    matches!(account.protocol, crate::account::Protocol::Jmap { .. })
+}
+
 /// What the watch thread starts with.
 #[derive(Clone)]
 struct Job {
@@ -132,6 +145,8 @@ struct Message {
     thread: ThreadId,
     account: String,
     folder: String,
+    /// The news is for the whole account.
+    wide: bool,
     event: Event,
 }
 
@@ -148,7 +163,8 @@ pub(crate) fn follow(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny) -> 
         let folder = s.folder.as_deref()?;
         Some(Shown {
             account: account.id.as_str(),
-            imap: !account.is_azlin() && account.protocol == crate::account::Protocol::Imap,
+            pushes: !account.is_azlin()
+                && matches!(account.protocol, crate::account::Protocol::Imap | crate::account::Protocol::Jmap { .. }),
             has_secret: s.secrets.contains_key(&account.id),
             folder,
             synced: folder != crate::listing::OUTBOX_KEY,
@@ -191,6 +207,7 @@ extern "C" fn watch_thread(mut init: RefAny, mut sender: ThreadSender, mut recei
                 thread: job.thread,
                 account: job.context.account.id.clone(),
                 folder: job.folder.clone(),
+                wide: account_wide(&job.context.account),
                 event,
             }),
             callback: WriteBackCallback {
@@ -200,39 +217,47 @@ extern "C" fn watch_thread(mut init: RefAny, mut sender: ThreadSender, mut recei
         }))
     };
     let result = crate::imap_actions::guarded(|| {
-        let store = MailStore::new(job.context.store_root.clone());
-        // The server's name of the folder is in the state its last sync wrote.
-        let name = store
-            .get(&store::state_key(&job.folder))
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| FolderState::from_json(&text))
-            .map(|state| state.server_name)
-            .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| String::from("the folder has not been synced yet"))?;
         let roots = azul_appkit::ui::trusted_roots_pem();
-        let mut source = ImapSource::connect(
-            &job.context.account,
-            &job.context.secret,
-            Some(&roots),
-            job.context.extra_ca.as_deref(),
-        )
-        .map_err(|e| e.to_string())?;
         let mut stopped = false;
-        let ended = imap_watch::watch(
-            &mut source,
-            &name,
-            imap_watch::SLICE,
-            &mut || {
-                while let OptionThreadSendMsg::Some(message) = receiver.recv() {
-                    if matches!(message, ThreadSendMsg::TerminateThread) {
-                        stopped = true;
-                    }
+        let mut stop = || {
+            while let OptionThreadSendMsg::Some(message) = receiver.recv() {
+                if matches!(message, ThreadSendMsg::TerminateThread) {
+                    stopped = true;
                 }
-                stopped
-            },
-            &mut || say(&mut sender, Event::Changed),
-        );
+            }
+            stopped
+        };
+        let mut changed = || say(&mut sender, Event::Changed);
+        let ended = if account_wide(&job.context.account) {
+            let mut push = JmapPush::connect(
+                &job.context.account,
+                &job.context.secret,
+                crate::sources::jmap_transport(),
+                Some(&roots),
+                job.context.extra_ca.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            imap_watch::watch(&mut push, &job.folder, imap_watch::SLICE, &mut stop, &mut changed)
+        } else {
+            let store = MailStore::new(job.context.store_root.clone());
+            // The server's name of the folder is in the state its last sync wrote.
+            let name = store
+                .get(&store::state_key(&job.folder))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|text| FolderState::from_json(&text))
+                .map(|state| state.server_name)
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| String::from("the folder has not been synced yet"))?;
+            let mut source = ImapSource::connect(
+                &job.context.account,
+                &job.context.secret,
+                Some(&roots),
+                job.context.extra_ca.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            imap_watch::watch(&mut source, &name, imap_watch::SLICE, &mut stop, &mut changed)
+        };
         match ended {
             Ok(Ended::Unsupported) => Ok(1),
             Ok(Ended::Stopped) => Ok(0),
@@ -252,9 +277,9 @@ extern "C" fn watch_thread(mut init: RefAny, mut sender: ThreadSender, mut recei
 }
 
 extern "C" fn on_watch_event(mut app: RefAny, mut payload: RefAny, _info: CallbackInfo) -> Update {
-    let Some((thread, account, folder, event)) = payload
+    let Some((thread, account, folder, wide, event)) = payload
         .downcast_ref::<Message>()
-        .map(|m| (m.thread, m.account.clone(), m.folder.clone(), m.event.clone()))
+        .map(|m| (m.thread, m.account.clone(), m.folder.clone(), m.wide, m.event.clone()))
     else {
         return Update::DoNothing;
     };
@@ -263,7 +288,13 @@ extern "C" fn on_watch_event(mut app: RefAny, mut payload: RefAny, _info: Callba
             return;
         }
         match event {
-            Event::Changed => s.clock.folder_changed(&account, &folder),
+            Event::Changed => {
+                s.clock.folder_changed(&account, &folder);
+                // New mail arrives in the Inbox, whichever folder shows.
+                if wide && folder != INBOX {
+                    s.clock.folder_changed(&account, INBOX);
+                }
+            }
             Event::Ended { unsupported, why } => {
                 if !why.is_empty() {
                     eprintln!("[azmail] the watch of {folder} ended: {why}");

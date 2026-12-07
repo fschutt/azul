@@ -14,7 +14,8 @@
 //! - Keywords are flags (`$seen` is `\Seen`); setting a flag, moving, copying and deleting are `Email/set`.
 //! - A message body is downloaded as a blob: the stored file is the message as the server has it.
 //!
-//! No push (EventSource) yet: a JMAP account is looked at when Send/Receive runs, and by the clock's tick.
+//! Push is not here: the window listens to the server's event stream on a connection of its own
+//! ([`crate::event_stream`]), so that this file's mirror has one writer.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

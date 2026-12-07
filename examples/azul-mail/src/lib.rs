@@ -82,6 +82,7 @@ pub use azmail_core::{
 pub mod azlin_sync;
 pub mod categorize;
 pub mod compose;
+pub mod event_stream;
 pub mod html;
 pub mod ids;
 pub mod imap_actions;

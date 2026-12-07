@@ -18,6 +18,7 @@ use crate::{
     folders,
     imap_actions::ImapAction,
     imap_client::ImapSource,
+    imap_watch::Waiter,
     jmap_source::JmapSource,
     listing::{flags_key, LocalFlags},
     message,
@@ -27,7 +28,7 @@ use crate::{
     send::{self, JmapLink, OutgoingMail, SendRoute, SendSettings, SendStatus, TlsPolicy},
     sources,
     store::{index_from_jsonl, index_key, DriveFolder, IndexEntry, MailStore},
-    sync::{MailSource, SyncOptions, SyncReport},
+    sync::{IdleEvent, MailSource, SyncOptions, SyncReport},
     testutil::{MailFolder, TempDir},
 };
 
@@ -743,6 +744,45 @@ fn the_rules_of_an_imap_account_are_put_on_the_server_over_managesieve_and_it_fi
 #[test]
 fn the_rules_of_a_jmap_account_are_put_on_the_server_and_it_files_the_mail() {
     rules_on_the_server(Kind::Jmap, 22, 23, 24);
+}
+
+/// A JMAP account that listens on the server's event stream hears of a new mail by itself: no Send / Receive runs
+/// until the stream says that mail changed, and then the mail is there.
+fn the_stream_says_that_mail_came(n: u32, sender_n: u32) {
+    let root_dir = TempDir::new("stalwart-push");
+    let root = root_dir.folder();
+    let (me, sender) = (account(Kind::Jmap, n), account(Kind::Imap, sender_n));
+    let (secret, ca) = (secret(), ca());
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    sync(&me, &store);
+    let mut push = crate::event_stream::JmapPush::connect(&me, &secret, Arc::new(LoopbackHttp), None, Some(ca.as_path()))
+        .unwrap_or_else(|e| panic!("the push cannot sign in: {e}"));
+    Waiter::open(&mut push, "").unwrap_or_else(|e| panic!("the stream cannot be opened: {e}"));
+    let subject = String::from("Push, the stream says so");
+    let sender_root = TempDir::new("stalwart-push-sender");
+    let status = send_from(&sender_root.folder(), &sender, &letter(&sender, &me, &subject));
+    assert!(matches!(status, SendStatus::Sent { .. }), "{status:?}");
+    // Only the stream's word makes the account look: no timer, no polling.
+    let started = std::time::Instant::now();
+    let mut found = false;
+    while !found && started.elapsed() < std::time::Duration::from_secs(60) {
+        match Waiter::wait(&mut push, std::time::Duration::from_secs(2)).unwrap_or_else(|e| panic!("the stream broke: {e}")) {
+            IdleEvent::Changed => {
+                sync(&me, &store);
+                found = index(&store, "inbox").iter().any(|e| e.subject == subject);
+            }
+            IdleEvent::Quiet => {}
+            IdleEvent::Unsupported => panic!("the server has no event stream"),
+        }
+    }
+    assert!(found, "the stream did not say that the mail came");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn a_jmap_account_hears_of_new_mail_over_the_event_stream() {
+    the_stream_says_that_mail_came(25, 26);
 }
 
 #[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
