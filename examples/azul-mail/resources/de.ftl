@@ -98,7 +98,6 @@ azmail-notice-read-only = Dieser Befehl ist in AzMail noch nicht enthalten.
 azmail-notice-quick-steps = Die QuickSteps von AzMail stehen fest: Verschieben nach, Team-E-Mail, Antworten und löschen, An Vorgesetzte(n), Erledigt.
 azmail-notice-whole-messages = AzMail lädt ganze Nachrichten herunter: Es gibt keine Kopfzeilen zum Markieren.
 azmail-notice-meetings = Besprechungen gehören zu AzCalendar: Plane dort eine.
-azmail-notice-categories = Kategorien kommen mit der Synchronisierung in beide Richtungen.
 azmail-notice-by-date = Die Nachrichten sind nach Datum angeordnet.
 azmail-nothing-running = Es wird nichts gesendet oder empfangen.
 
@@ -124,6 +123,29 @@ azmail-notice-select-first = Wähle zuerst eine Nachricht aus.
 azmail-error-download = Diese Nachricht konnte nicht heruntergeladen werden: { $why }
 azmail-notice-marks-wait = Die Lese- und Kennzeichnungsmarkierungen warten auf das nächste Senden/Empfangen: { $why }
 azmail-notice-keywords-not-set = Der Server hat die Markierung nicht angenommen: { $why }
+azmail-category-primary = Allgemein
+azmail-category-social = Soziale Netzwerke
+azmail-category-promotions = Werbung
+azmail-category-updates = Benachrichtigungen
+azmail-category-forums = Foren
+azmail-chip-unread = { $name } ({ $unread })
+azmail-option-chips = Die Kategorien über dem Posteingang zeigen (Beta)
+azmail-notice-category-select = Wähle zuerst die Nachrichten, die in eine Kategorie sollen.
+azmail-notice-category-done = { $count ->
+    [one] 1 Nachricht in „{ $category }“ gelegt.
+   *[other] { $count } Nachrichten in „{ $category }“ gelegt.
+ }
+azmail-notice-category-left-out = { $count ->
+    [one] 1 Nachricht blieb außen vor: Eine Korrektur ändert höchstens { $most } auf einmal.
+   *[other] { $count } Nachrichten blieben außen vor: Eine Korrektur ändert höchstens { $most } auf einmal.
+ }
+azmail-notice-category-failed = Die Kategorie ließ sich nicht ändern: { $why }
+azmail-notice-category-some-failed = { $count ->
+    [one] 1 Nachricht ließ sich nicht ändern: { $why }
+   *[other] { $count } Nachrichten ließen sich nicht ändern: { $why }
+ }
+azmail-notice-category-local = Die Kategorie ist auf diesem Computer gespeichert. Der Server erfährt sie, wenn du noch einmal korrigierst, während Senden/Empfangen nicht läuft.
+azmail-notice-category-full = Zu viele Korrekturen warten: Versuche es gleich noch einmal.
 azmail-notice-moved = { $count ->
     [one] 1 Nachricht nach „{ $folder }“ verschoben.
    *[other] { $count } Nachrichten nach „{ $folder }“ verschoben.

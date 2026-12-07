@@ -13,7 +13,7 @@ echo "=== AzMail clippy -D warnings: exit $clippy"
 grep -E "^error|^  *--> examples/azul-mail|could not compile" "$log" | head -60
 
 # The tests of ui_migrate say words: they run in the gate, over the real engine, and are skipped over the stub.
-cargo test -p AzMail --lib -- pop3_source local_actions jmap_source sources:: migrate rules_run spam_run writes::writes_test categorize --skip azlin_sync --skip ui_migrate >"$log" 2>&1
+cargo test -p AzMail --lib -- pop3_source local_actions jmap_source sources:: migrate rules_run spam_run writes::writes_test chips::chips_test categorize --skip azlin_sync --skip ui_migrate >"$log" 2>&1
 tests=$?
 echo "=== AzMail unit tests: exit $tests"
 grep -E "^test result|FAILED|panicked|^error|could not compile" "$log" | head -60

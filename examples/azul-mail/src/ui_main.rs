@@ -93,6 +93,8 @@ pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
 /// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
 pub(crate) const SET_THREADS: &str = "threads";
 pub(crate) const SET_ISP_DATABASE: &str = "isp_database";
+/// The category chips over the Inbox (beta, default off).
+pub(crate) const SET_CHIPS: &str = "show_categories";
 pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
 pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
 pub(crate) const SET_WINDOW_MAX: &str = "window_max";
@@ -143,6 +145,12 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.plain_text = view(SET_PLAIN_TEXT, false);
     s.threads = view(SET_THREADS, true);
     s.isp_database = view(SET_ISP_DATABASE, false);
+    let chips = view(SET_CHIPS, false);
+    if chips != s.show_chips {
+        s.show_chips = chips;
+        s.category = None;
+        s.reload_messages();
+    }
     s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
@@ -519,6 +527,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
                 check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
                 check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
+                check("azmail-option-chips", s.show_chips, Action::ToggleChips, ids::OPTION_CHIPS),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
                 azul_appkit::ui::note("azmail-option-note"),
@@ -640,6 +649,12 @@ pub(crate) enum Action {
     CopyMenu,
     /// Ask Mozilla's database of mail providers when nothing else knows a domain (the Mail options' switch).
     IspDatabase,
+    /// The category chips over the Inbox (the Mail options' switch, beta).
+    ToggleChips,
+    /// Home > Categorize: the menu of the categories to put the selected messages in.
+    CategorizeMenu,
+    /// Put the selected messages in this category.
+    SetCategory(crate::categories::Category),
     /// Group the messages of a folder by conversation (the Mail options' switch).
     ToggleThreads,
     /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
@@ -1320,6 +1335,32 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             s.isp_database = !s.isp_database;
             remember(s, info, SET_ISP_DATABASE, s.isp_database);
         }
+        Action::ToggleChips => {
+            s.show_chips = !s.show_chips;
+            s.category = None;
+            s.reload_messages();
+            remember(s, info, SET_CHIPS, s.show_chips);
+        }
+        Action::CategorizeMenu => {
+            let current = selected_uids(s)
+                .first()
+                .and_then(|uid| s.entries.iter().find(|e| e.uid == *uid))
+                .map(|e| crate::chips::category_of(e, &s.categories));
+            let items = crate::categories::Category::ALL
+                .into_iter()
+                .map(|category| {
+                    check_item(
+                        &app,
+                        &format!("azmail-category-{}", category.word()),
+                        Action::SetCategory(category),
+                        current == Some(category),
+                    )
+                })
+                .collect();
+            open_menu_below(info, items);
+            return Update::DoNothing;
+        }
+        Action::SetCategory(category) => crate::ui_chips::correct(s, info, app.clone(), category),
         Action::ToggleThreads => {
             s.threads = !s.threads;
             s.thread_open = None;
@@ -1664,11 +1705,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         .with_group(
             RibbonGroup::create(label("azmail-group-tags"))
                 .with_item(big("mark_email_unread", "azmail-cmd-unread-read", Action::ToggleRead))
-                .with_item(big_menu(
-                    "label",
-                    "azmail-cmd-categorize",
-                    Action::Notice("azmail-notice-categories"),
-                ))
+                .with_item(big_menu("label", "azmail-cmd-categorize", Action::CategorizeMenu))
                 .with_item(RibbonItem::LargeButton(follow_up)),
         )
         .with_group(

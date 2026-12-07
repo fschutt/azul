@@ -98,7 +98,6 @@ azmail-notice-read-only = This command is not in AzMail yet.
 azmail-notice-quick-steps = AzMail's Quick Steps are fixed: Move to, Team E-mail, Reply & Delete, To Manager, Done.
 azmail-notice-whole-messages = AzMail downloads whole messages: there are no headers to mark.
 azmail-notice-meetings = Meetings are AzCalendar's: plan one there.
-azmail-notice-categories = Categories come with two-way sync.
 azmail-notice-by-date = Messages are arranged by date.
 azmail-nothing-running = Nothing is being sent or received.
 
@@ -124,6 +123,29 @@ azmail-notice-select-first = Select a message first.
 azmail-error-download = Could not download this message: { $why }
 azmail-notice-marks-wait = The read and flag marks wait for the next Send/Receive: { $why }
 azmail-notice-keywords-not-set = The server did not take the mark: { $why }
+azmail-category-primary = Primary
+azmail-category-social = Social
+azmail-category-promotions = Promotions
+azmail-category-updates = Updates
+azmail-category-forums = Forums
+azmail-chip-unread = { $name } ({ $unread })
+azmail-option-chips = Show the categories over the Inbox (beta)
+azmail-notice-category-select = Select the messages to put in a category first.
+azmail-notice-category-done = { $count ->
+    [one] Put 1 message in { $category }.
+   *[other] Put { $count } messages in { $category }.
+ }
+azmail-notice-category-left-out = { $count ->
+    [one] 1 message was left out: a correction changes { $most } at a time.
+   *[other] { $count } messages were left out: a correction changes { $most } at a time.
+ }
+azmail-notice-category-failed = The category could not be changed: { $why }
+azmail-notice-category-some-failed = { $count ->
+    [one] 1 message could not be changed: { $why }
+   *[other] { $count } messages could not be changed: { $why }
+ }
+azmail-notice-category-local = The category is saved on this computer. The server is told when you correct one again while Send/Receive is not running.
+azmail-notice-category-full = Too many corrections wait: try again in a moment.
 azmail-notice-moved = { $count ->
     [one] Moved 1 message to { $folder }.
    *[other] Moved { $count } messages to { $folder }.

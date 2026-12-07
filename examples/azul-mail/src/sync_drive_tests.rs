@@ -127,6 +127,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             &locks.0,
         ),
         store_first: false,
+        categorize: false,
     };
     (job, AzlinSession::with_token(DRIVE, "dt_f.6.older"))
 }

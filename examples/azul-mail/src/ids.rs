@@ -76,6 +76,32 @@ pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_opt
 /// Options > Mail: the drop-down of the methods of moving mail.
 pub const OPTION_MIGRATION_METHOD: AzString = AzString::from_const_str("__azmail_option_migration_method");
 
+/// Options > Mail: the check box that shows the category chips over the Inbox.
+pub const OPTION_CHIPS: AzString = AzString::from_const_str("__azmail_option_chips");
+
+// ==== The category chips over the Inbox ====
+
+/// The row of chips.
+pub const CHIP_ROW: AzString = AzString::from_const_str("__azmail_chip_row");
+pub const CHIP_PRIMARY: AzString = AzString::from_const_str("__azmail_chip_primary");
+pub const CHIP_SOCIAL: AzString = AzString::from_const_str("__azmail_chip_social");
+pub const CHIP_PROMOTIONS: AzString = AzString::from_const_str("__azmail_chip_promotions");
+pub const CHIP_UPDATES: AzString = AzString::from_const_str("__azmail_chip_updates");
+pub const CHIP_FORUMS: AzString = AzString::from_const_str("__azmail_chip_forums");
+
+/// The id of the chip of `category`.
+#[must_use]
+pub fn chip(category: crate::categories::Category) -> AzString {
+    use crate::categories::Category;
+    match category {
+        Category::Primary => CHIP_PRIMARY,
+        Category::Social => CHIP_SOCIAL,
+        Category::Promotions => CHIP_PROMOTIONS,
+        Category::Updates => CHIP_UPDATES,
+        Category::Forums => CHIP_FORUMS,
+    }
+}
+
 // ==== File > Info > Move Mail ====
 
 /// The drop-down of the old account.

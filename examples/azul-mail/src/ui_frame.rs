@@ -126,15 +126,18 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let header = ui_main::ribbon(s, app, false, &shell.strip);
 
     // the body: the message list (the ban banner over it), and on a desktop the To-Do bar beside it
+    let mut messages = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
+        // the list's landmark: its name for a screen reader (the shell gave it before)
+        .with_accessibility_name(label("azmail-message-list"));
+    // the category chips stand over the Inbox's list (File > Options > Mail, beta)
+    if let Some(chips) = crate::ui_chips::row(s, app) {
+        messages.add_child(chips);
+    }
+    messages.add_child(ui_main::message_list(s, app));
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
-        .with_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
-                // the list's landmark: its name for a screen reader (the shell gave it before)
-                .with_accessibility_name(label("azmail-message-list"))
-                .with_child(ui_main::message_list(s, app)),
-        );
+        .with_child(messages);
     if shows_todo(s.show_todo, s.module, phone, info.get_window_width()) {
         list.add_child(
             Dom::create_div()

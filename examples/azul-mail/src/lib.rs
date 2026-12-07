@@ -93,6 +93,7 @@ pub mod migrate;
 pub mod local_actions;
 mod mail_commands;
 pub mod pop3_source;
+pub mod chips;
 pub mod rules_run;
 mod sources;
 pub mod spam_run;
@@ -137,6 +138,7 @@ mod ui_migrate;
 mod ui_open;
 mod ui_options;
 mod ui_preview;
+mod ui_chips;
 mod ui_rules;
 mod ui_spam;
 mod ui_sheet;
@@ -335,6 +337,14 @@ pub(crate) struct MailApp {
     /// File > Info > Spam check: the suggestions of the account being looked at, and the writes of its list of senders.
     pub(crate) spam_page: Option<ui_spam::Page>,
     pub(crate) spam_writes: writes::Writes,
+    /// The category chips over the Inbox are shown (File > Options > Mail, beta; the setting `show_categories`).
+    pub(crate) show_chips: bool,
+    /// The chip that is selected: only the messages of its category are listed.
+    pub(crate) category: Option<categories::Category>,
+    /// The category of each message of the shown folder (`categorize::Cache`), read with the folder.
+    pub(crate) categories: categorize::Cache,
+    /// The corrections of a category: one runs at a time.
+    pub(crate) corrections: ui_chips::Corrections,
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
@@ -611,6 +621,10 @@ impl MailApp {
             rules_writes: writes::Writes::default(),
             spam_page: None,
             spam_writes: writes::Writes::default(),
+            show_chips: false,
+            category: None,
+            categories: categorize::Cache::default(),
+            corrections: ui_chips::Corrections::default(),
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
@@ -809,6 +823,11 @@ impl MailApp {
         };
         self.entries = entries;
         self.flags = flags;
+        // The categories the chips count (a small file; nothing is read while the chips are off).
+        self.categories = match (self.store(), self.folder.as_ref()) {
+            (Some(store), Some(folder)) if self.show_chips && !outbox => categorize::Cache::read(&store, folder),
+            _ => categorize::Cache::default(),
+        };
         // What the folder's first Send/Receive left on the server (its state file says).
         self.not_downloaded = match (self.store(), self.folder.as_ref()) {
             (Some(store), Some(folder)) if !outbox => store
@@ -833,17 +852,20 @@ impl MailApp {
     /// Searches, scopes, sorts and groups the shown folder's messages into the list's rows.
     pub(crate) fn rebuild_view(&mut self) {
         let unread_only = self.scope == 1;
+        // A chip filters while it is shown; a chip left over from another folder lets everything through.
+        let category = self.category.filter(|_| ui_chips::shown(self));
         let mut view: Vec<IndexEntry> = self
             .entries
             .iter()
             .filter(|e| listing::matches_search(e, &self.search))
             .filter(|e| !unread_only || !self.flags.is_read(e))
+            .filter(|e| category.is_none_or(|c| chips::category_of(e, &self.categories) == c))
             .cloned()
             .collect();
         // Conversations: one row each, until the user opens one. A search, the unread filter and the Outbox
         // list messages, not conversations.
         self.thread_counts.clear();
-        if self.threads && self.search.is_empty() && !unread_only && self.folder.as_deref() != Some(listing::OUTBOX_KEY) {
+        if self.threads && self.search.is_empty() && !unread_only && category.is_none() && self.folder.as_deref() != Some(listing::OUTBOX_KEY) {
             view = self.collapse_conversations(view);
         }
         listing::sort_by_date(&mut view, self.newest_first);
@@ -912,6 +934,7 @@ impl MailApp {
         self.first_row = 0;
         self.selection = ListSelection::create();
         self.open = None;
+        self.category = None;
         self.reload_messages();
     }
 
@@ -1536,6 +1559,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         keyring: s.shared_keyring.clone(),
         store_first,
         window: s.window,
+        categorize: s.show_chips,
     };
     info.add_thread(thread, Thread::create(RefAny::new(init), app, sync_thread));
 }
@@ -1574,6 +1598,8 @@ struct SyncInit {
     store_first: bool,
     /// How much of a folder the first Send/Receive downloads.
     window: Option<sync::Window>,
+    /// The Inbox is given its categories after the sync (the chips are on).
+    categorize: bool,
 }
 
 /// What the thread reports.
@@ -1644,12 +1670,39 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         )
     });
     let outbox = outbox_counts(&results);
+    if job.categorize && outcome.is_ok() {
+        // The chips count what the pass writes. A panic in it must not keep the window waiting for the last word.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| categorize_inbox(&job))).is_err() {
+            eprintln!("[azmail] the pass over the categories of {} stopped unexpectedly", job.account.id);
+        }
+    }
     post(
         &mut sender,
         job.thread,
         &job.account.id,
         SyncEvent::Finished(outcome, outbox),
     );
+}
+
+/// After a Send / Receive: every message of the Inbox that has no category gets one ([`categorize::categorize_folder`]).
+/// What cannot be done is said on the console; the chips count what is there.
+fn categorize_inbox(job: &SyncInit) {
+    let learned = match categorize::read_learned(&job.azmail_root, &job.account.id) {
+        Ok(learned) => learned,
+        Err(why) => {
+            eprintln!("[azmail] the senders' categories of {} cannot be used: {why}", job.account.id);
+            return;
+        }
+    };
+    match categorize::categorize_folder(&MailStore::new(job.mail_root.clone()), chips::FOLDER, &learned) {
+        Ok(report) => println!(
+            "AZMAIL_CATEGORIZE_DONE written={} known={} failed={}",
+            report.written.len(),
+            report.known,
+            report.failed.len()
+        ),
+        Err(e) => eprintln!("[azmail] the categories of {} could not be written: {e}", job.account.id),
+    }
 }
 
 /// An OAuth account whose access token runs out (`oauth::Grant::needs_refresh`): a new one from
@@ -2625,6 +2678,14 @@ pub(crate) enum IoJob {
         account_id: String,
         json: String,
     },
+    /// Home > Categorize: the messages `uids` of `folder` put in `category`.
+    Categorize {
+        root: DriveFolder,
+        account: Account,
+        folder: String,
+        uids: Vec<u32>,
+        category: categories::Category,
+    },
 }
 
 /// What a write did.
@@ -2682,6 +2743,13 @@ pub(crate) enum IoDone {
     SpamSaved {
         account_id: String,
         result: Result<(), String>,
+    },
+    /// A correction of a category is done (or why not).
+    Categorized {
+        account_id: String,
+        folder: String,
+        category: categories::Category,
+        result: Result<categorize::Corrected, String>,
     },
 }
 
@@ -2846,6 +2914,21 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             let result = spam_run::write_learned(&root, &account_id, &json);
             IoDone::SpamSaved { account_id, result }
         }
+        IoJob::Categorize {
+            root,
+            account,
+            folder,
+            uids,
+            category,
+        } => {
+            let result = categorize::correct(&root, &account, &folder, &uids, category);
+            IoDone::Categorized {
+                account_id: account.id,
+                folder,
+                category,
+                result,
+            }
+        }
     };
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(done),
@@ -2981,6 +3064,15 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::SpamSaved { account_id, result } => {
             ui_spam::written(s, &mut info, app, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::Categorized {
+            account_id,
+            folder,
+            category,
+            result,
+        } => {
+            ui_chips::corrected(s, &mut info, app, &account_id, &folder, category, result);
             Update::RefreshDom
         }
     })
