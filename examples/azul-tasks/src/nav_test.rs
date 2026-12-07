@@ -568,7 +568,7 @@ fn the_start_row_says_what_a_tap_does_now_and_is_only_for_an_open_task_on_the_bo
     assert!(sheet_has(SheetAction::Start, true, false));
     assert!(!sheet_has(SheetAction::Start, false, false), "no board, no Doing to start into");
     assert!(!sheet_has(SheetAction::Start, true, true), "a completed task is opened again by the Complete row");
-    for action in [SheetAction::Complete, SheetAction::Flag, SheetAction::Today, SheetAction::Tomorrow, SheetAction::Delete] {
+    for action in [SheetAction::Complete, SheetAction::Flag, SheetAction::Today, SheetAction::Tomorrow, SheetAction::MoveTo, SheetAction::Delete] {
         assert!(sheet_has(action, false, false) && sheet_has(action, true, true), "{action:?}");
     }
 }
