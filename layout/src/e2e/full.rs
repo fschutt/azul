@@ -26651,8 +26651,11 @@ pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) ->
         lw.zombies.iter().filter(|z| !z.tracks.is_empty()).count(),
         "exiting node(s)",
     );
-    if lw.scroll_manager.has_active_animations() {
-        moving.push(String::from("a scroll easing"));
+    let easing = lw.scroll_manager.animating_keys();
+    if !easing.is_empty() {
+        // the nodes are named, so that a scenario that never settles says WHICH box is still moving
+        let nodes: Vec<String> = easing.iter().map(|(dom, node)| format!("{}:{}", dom.inner, node.index())).collect();
+        moving.push(format!("a scroll easing (dom:node {})", nodes.join(", ")));
     }
     // A bar is on its way out while the clock has not reached the end of its fade
     // (`scrollbar_fade_left`: counted down by the window's own clock, so it is right with no
