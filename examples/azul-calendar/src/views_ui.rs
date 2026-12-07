@@ -94,7 +94,11 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
     }
     if s.events.is_empty() {
         pane.add_child(
-            InfoBar::create(azul_appkit::l10n::label("azcalendar-empty-calendar"))
+            InfoBar::create(azul_appkit::l10n::label(if phone {
+                "azcalendar-empty-calendar-touch"
+            } else {
+                "azcalendar-empty-calendar"
+            }))
             .with_icon("event")
             .with_kind(AlertKind::Info)
             .with_action(azul_appkit::l10n::label("azcalendar-import-more"))
