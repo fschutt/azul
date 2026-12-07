@@ -9,6 +9,7 @@ pub mod notify;
 pub mod orb;
 pub mod donate;
 pub mod guide;
+pub mod img_dims;
 pub mod product_page;
 mod search;
 pub mod site_map;
