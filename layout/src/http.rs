@@ -1437,7 +1437,7 @@ pub const DNS_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// How long a client's cached DNS answer is still served once its name stops resolving
 /// (serve-stale, [`HttpClientConfig::dns_cache_secs`]): seven days.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-pub const DNS_STALE_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+pub const DNS_STALE_FOR: std::time::Duration = std::time::Duration::from_hours(168);
 
 /// After a lookup failed, how long a client with a DNS cache answers the name from what it has
 /// (the stale answer, else the failure) without asking again: while DNS is down every request
@@ -1741,7 +1741,7 @@ impl<R> CachingResolver<R> {
 
     /// Whether the lookup of `key` failed less than [`DNS_FAILURE_HOLD`] ago.
     fn failed_recently(&self, key: &str) -> bool {
-        self.failed.lock().ok().is_some_and(|failed| {
+        self.failed.lock().is_ok_and(|failed| {
             failed
                 .get(key)
                 .is_some_and(|at| at.elapsed() < DNS_FAILURE_HOLD)

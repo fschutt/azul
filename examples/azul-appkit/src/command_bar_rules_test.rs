@@ -106,6 +106,8 @@ fn a_name_ranks_before_a_prefix_a_keyword_and_a_title() {
     assert_eq!(listed("green"), ["fill green"], "a word of the name finds it");
     assert_eq!(listed("close"), ["exit"], "the title finds it");
     assert_eq!(listed("quit"), ["exit"], "an alias is a name");
+    assert_eq!(listed("colo"), ["fill"], "a word of the title starts with it");
+    assert_eq!(listed("olor"), Vec::<&str>::new(), "the middle of a word of the title is no match");
     assert_eq!(listed("zzz"), Vec::<&str>::new());
 }
 
@@ -457,4 +459,13 @@ fn the_popup_is_as_tall_as_its_rows_and_never_taller_than_the_room() {
     assert_eq!(popup_height(0, ROW_PX_DESKTOP, None), 36.0, "a message line is a row");
     assert_eq!(popup_height(3, ROW_PX_PHONE, Some(100.0)), 100.0, "the keyboard leaves 100");
     assert_eq!(popup_height(3, ROW_PX_PHONE, Some(10.0)), ROW_PX_PHONE, "one row at the least");
+}
+
+#[test]
+fn an_effect_the_popup_leaves_for_the_main_window_is_taken_once() {
+    let mut bar = BarState::default();
+    assert_eq!(bar.take_deferred(), None);
+    bar.defer(Effect::Run { index: 2, args: "x".to_string() });
+    assert_eq!(bar.take_deferred(), Some(Effect::Run { index: 2, args: "x".to_string() }));
+    assert_eq!(bar.take_deferred(), None, "once");
 }

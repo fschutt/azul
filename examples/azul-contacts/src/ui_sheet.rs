@@ -1,5 +1,5 @@
 //! The phone's quick-action sheets (azul's `ActionSheet`): a contact's actions from a long press on
-//! its row - Call, Mail, Share (where the platform has a share sheet), Favourite, Edit and, last and
+//! its row - Call, Mail, Share (where the platform has a share sheet), Favorite, Edit and, last and
 //! in red, Delete -, the question "Delete <name>?" (Delete in red, Keep) and File's old items from
 //! the `...` of the location. The sheet lies over the whole frame; a scrim tap or Escape closes
 //! it. A desktop has no sheet (it has the ribbon and the menus).
@@ -42,7 +42,7 @@ pub(crate) fn command(action: SheetAction) -> Action {
         SheetAction::Call => Action::Call(0),
         SheetAction::Mail => Action::Mail(0),
         SheetAction::Share => Action::Share,
-        SheetAction::Favourite => Action::ToggleFavourite,
+        SheetAction::Favorite => Action::ToggleFavorite,
         SheetAction::Edit => Action::Edit,
         SheetAction::Delete => Action::Delete,
     }
@@ -96,8 +96,8 @@ fn contact_sheet(s: &ContactsApp, sheet: ActionSheet, uid: &str) -> Option<Actio
         if row.action == SheetAction::Share && !s.can_share {
             continue;
         }
-        let (icon, words) = if row.action == SheetAction::Favourite {
-            nav::favourite_row(c.favorite)
+        let (icon, words) = if row.action == SheetAction::Favorite {
+            nav::favorite_row(c.favorite)
         } else {
             (row.icon, row.label)
         };

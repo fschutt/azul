@@ -7,7 +7,7 @@ fn full() -> Snapshot {
     Snapshot {
         phone: true,
         contacts: 300,
-        favourites: 12,
+        favorites: 12,
         duplicates: 3,
         listed: 12,
         shown: "group",
@@ -47,7 +47,7 @@ fn every_field_is_named_once_with_its_value() {
     for part in [
         "\"phone\":true",
         "\"contacts\":300",
-        "\"favourites\":12",
+        "\"favorites\":12",
         "\"duplicates\":3",
         "\"listed\":12",
         "\"shown\":\"group\"",

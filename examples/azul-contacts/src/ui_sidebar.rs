@@ -1,10 +1,10 @@
-//! The window's sidebar (azul's `Sidebar`): the address books - All contacts, Favourites, Possible
+//! The window's sidebar (azul's `Sidebar`): the address books - All contacts, Favorites, Possible
 //! duplicates and Recently added, each with its count - and the groups with their members. What the
 //! sidebar shows and what its tags mean is `nav.rs`; this file turns it into widgets and runs what
 //! the sidebar reports.
 //!
 //! Collapsed it is the 18 px rail: the smart lists as navigation icons at the top, the quick-access
-//! buttons (Favourite, Call, Edit and New contact last, nearest the thumb) at the bottom, the status
+//! buttons (Favorite, Call, Edit and New contact last, nearest the thumb) at the bottom, the status
 //! slot - a badge for the possible duplicates - and the toggle. On a phone the drawer pushes the
 //! window aside, and choosing a list closes it.
 
@@ -34,7 +34,7 @@ pub(crate) fn sidebar(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Sidebar {
         address_books: t("azcontacts-address-books"),
         groups: t("azcontacts-groups"),
         all: t("azcontacts-all-contacts"),
-        favourites: t("azcontacts-favourites"),
+        favorites: t("azcontacts-favorites"),
         duplicates: t("azcontacts-possible-duplicates"),
         recent: t("azcontacts-recently-added"),
     };
@@ -101,13 +101,13 @@ fn statuses(facts: &Facts) -> Vec<SidebarStatus> {
 
 // ---- the quick-access buttons ----
 
-/// The rail's quick-access buttons: Favourite, Call, Edit, then New contact nearest the thumb.
+/// The rail's quick-access buttons: Favorite, Call, Edit, then New contact nearest the thumb.
 fn quick_actions(s: &ContactsApp) -> Vec<SidebarQuickAction> {
     let contact = s.selected_index().map(|i| &s.book[i]);
     let (has_phone, _) = s.reachable();
     let input = nav::QuickInput {
         selected: contact.is_some(),
-        favourite: contact.is_some_and(|c| c.favorite),
+        favorite: contact.is_some_and(|c| c.favorite),
         has_phone,
     };
     nav::quick_plan(input)
@@ -129,7 +129,7 @@ fn quick_actions(s: &ContactsApp) -> Vec<SidebarQuickAction> {
 #[must_use]
 pub(crate) const fn quick_command(quick: Quick) -> Action {
     match quick {
-        Quick::Favourite => Action::ToggleFavourite,
+        Quick::Favorite => Action::ToggleFavorite,
         Quick::Call => Action::Call(0),
         Quick::Edit => Action::Edit,
         Quick::New => Action::New,

@@ -1,5 +1,5 @@
 //! The location block at the head of the ribbon's File tab (azul's `LocationBar`): "Contacts" as the
-//! crumb, the name of what the main view shows - the list (All contacts, Favourites, a group), or the
+//! crumb, the name of what the main view shows - the list (All contacts, Favorites, a group), or the
 //! screen that replaced it - big and bold under it. The old File menu is gone: its items are behind
 //! the `...` beside the name (`ui_more`). There is no pen: a group has no name of its own to edit
 //! (it is a category of each member's file), and renaming it would rewrite every one of them.
@@ -34,7 +34,7 @@ fn words() -> PlaceWords {
     PlaceWords {
         contacts: t("azcontacts-contacts"),
         all: t("azcontacts-all-contacts"),
-        favourites: t("azcontacts-favourites"),
+        favorites: t("azcontacts-favorites"),
         recent: t("azcontacts-recently-added"),
         duplicates: t("azcontacts-possible-duplicates"),
         new_contact: t("azcontacts-new-contact"),

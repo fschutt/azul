@@ -130,7 +130,7 @@ fn the_crumb_of_the_location_shows_all_and_all_is_the_fifth_smart_list() {
     assert_eq!(target_of(tag_of(NavTarget::Smart(SMART_ALL))), Some(NavTarget::Smart(4)));
 }
 
-// ---- badges and colours ----
+// ---- badges and colors ----
 
 #[test]
 fn a_count_is_a_badge_and_none_is_no_badge() {
@@ -139,7 +139,7 @@ fn a_count_is_a_badge_and_none_is_no_badge() {
 }
 
 #[test]
-fn a_colour_is_read_from_its_hex_and_nothing_else() {
+fn a_color_is_read_from_its_hex_and_nothing_else() {
     assert_eq!(hex_rgb("#2f6fd6"), Some((0x2f, 0x6f, 0xd6)));
     assert_eq!(hex_rgb(" #ffffff "), Some((255, 255, 255)));
     assert_eq!(hex_rgb("2f6fd6"), None, "no hash");
@@ -233,17 +233,17 @@ fn the_rail_has_the_smart_lists_the_lists_and_the_groups_but_no_list_in_a_group_
 }
 
 #[test]
-fn a_list_icon_wears_its_colour_and_the_other_rows_none() {
+fn a_list_icon_wears_its_color_and_the_other_rows_none() {
     let sections = planned(Shown::Smart(0), &BTreeSet::new());
     assert_eq!(sections[1].rows[0].tint, Some((0x2f, 0x6f, 0xd6)));
-    assert_eq!(sections[1].rows[1].tint, None, "a group has no colour");
+    assert_eq!(sections[1].rows[1].tint, None, "a group has no color");
     assert!(sections[0].rows.iter().all(|r| r.tint.is_none()));
     let odd = vec![ListEntry::List(ListInput {
         color: "blue".into(),
         ..list(0, "Odd", 1)
     })];
     let sections = plan(&input(&words(), &smart(), &odd, &[], &BTreeSet::new(), Shown::Smart(0)));
-    assert_eq!(sections[1].rows[0].tint, None, "a colour that is no hex is no tint");
+    assert_eq!(sections[1].rows[0].tint, None, "a color that is no hex is no tint");
 }
 
 #[test]

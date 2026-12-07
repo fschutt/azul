@@ -252,8 +252,8 @@ pub fn notes_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
     )
 }
 
-/// Behind the Organise button: the priority, the flag, the list, the tags and Delete.
-pub fn organise_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
+/// Behind the Organize button: the priority, the flag, the list, the tags and Delete.
+pub fn organize_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
     Dom::create_div()
         .with_css(POPOVER)
         .with_child(field(

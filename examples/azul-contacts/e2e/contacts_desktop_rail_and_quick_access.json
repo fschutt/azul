@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_desktop_the_rail_holds_the_quick_access_at_its_bottom_and_new_contact_is_the_last",
-    "description": "Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Favourite, Call, Edit and, LAST, nearest the thumb, New contact) at the bottom, the badge of the possible duplicates and the toggle under them. Favourite flips the selected contact's star; New contact opens the form.",
+    "description": "Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Favorite, Call, Edit and, LAST, nearest the thumb, New contact) at the bottom, the badge of the possible duplicates and the toggle under them. Favorite flips the selected contact's star; New contact opens the form.",
     "only_on": [
       "linux",
       "windows",
@@ -136,12 +136,12 @@
       },
       {
         "op": "assert_response",
-        "path": "result.favourites",
+        "path": "result.favorites",
         "not_equals": 12
       },
       {
         "op": "print",
-        "text": "SHOT Favourite: the selected contact's star flipped, the button shows it"
+        "text": "SHOT Favorite: the selected contact's star flipped, the button shows it"
       },
       {
         "op": "take_screenshot"
@@ -168,7 +168,7 @@
       },
       {
         "op": "assert_response",
-        "path": "result.favourites",
+        "path": "result.favorites",
         "equals": 12
       },
       {

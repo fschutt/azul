@@ -65,7 +65,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Home on a phone: icon buttons for New contact, Edit, Favourite, Delete, Call, Mail, Import and Merge"
+        "text": "SHOT Home on a phone: icon buttons for New contact, Edit, Favorite, Delete, Call, Mail, Import and Merge"
       },
       {
         "op": "take_screenshot"

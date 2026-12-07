@@ -1,8 +1,9 @@
-# Pinned, not floating. The version is chosen by what the dependency tree
-# actually builds with, so bumping it is a deliberate change with a test run
-# behind it, never a side effect of a newer toolchain landing on a runner.
+# Pinned, not floating. The version is chosen on purpose, so bumping it is a deliberate change
+# with a test run behind it, never a side effect of a newer toolchain landing on a runner.
 #
-# 1.91.0 is the floor set by iroh 1.x (turso 0.7, roaring 0.11.5 and aes 0.9.3 need 1.90).
+# The pin is the latest stable release, and every workflow names the same one. The floor of the
+# dependency tree is lower (iroh 1.x needs 1.91). Rust 1.100 builds libazul about 8.5 percent
+# faster than 1.91, and the dev tests about 7 percent faster.
 [toolchain]
-channel = "1.91.0"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]

@@ -192,7 +192,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Favourites"
+        "text": "Favorites"
       },
       {
         "op": "assert_response",
@@ -215,7 +215,7 @@
       },
       {
         "op": "click",
-        "text": "Favourites"
+        "text": "Favorites"
       },
       {
         "op": "wait_frame"
@@ -248,7 +248,7 @@
       {
         "op": "assert_response",
         "path": "result.shown",
-        "equals": "favourites"
+        "equals": "favorites"
       },
       {
         "op": "assert_response",
@@ -262,7 +262,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Favourites chosen: the drawer closed, the list shows the twelve"
+        "text": "SHOT Favorites chosen: the drawer closed, the list shows the twelve"
       },
       {
         "op": "take_screenshot"

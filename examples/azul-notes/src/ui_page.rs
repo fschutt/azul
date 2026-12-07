@@ -1,7 +1,7 @@
 //! The page: the main view of the window and ALL of it. AzNotes is a writing app, so the body holds no
 //! list and no Preview - the notes' list is the sidebar's pages section - and the text flows like a
 //! mobile Markdown editor on `azul_appkit::flow`'s canvas (the one AzWriter shares): the page's first
-//! line is its title, the column of text is at most as wide as the flow's measure, centred on a wide
+//! line is its title, the column of text is at most as wide as the flow's measure, centered on a wide
 //! window and the whole width of a phone, with the margins of the form factor.
 //!
 //! A page in the Trash has a banner over it (Restore, Delete forever). With no page open the body says

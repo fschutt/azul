@@ -1,5 +1,5 @@
 //! The main view: the reminder banner and the notices, the quick-add line with the chips of what it
-//! recognised, and the tasks of the shown list as sections of rows - each row (the plan's `TaskRow`)
+//! recognized, and the tasks of the shown list as sections of rows - each row (the plan's `TaskRow`)
 //! the check box, the title with its priority mark and flag, and a line of the due chip (red when
 //! overdue), the repeat, the list (in a smart list), the steps "2/4", the tags, a clip for
 //! attachments and the first line of the notes.
@@ -43,7 +43,7 @@ use crate::{
 /// The drag's data type.
 const DRAG_MIME: &str = "application/x-aztasks-task";
 
-// ==== Styles (system colours: they follow the mode; the accent from the theme scope) ====
+// ==== Styles (system colors: they follow the mode; the accent from the theme scope) ====
 
 const PANE: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
                     min-width: 0px;";
@@ -254,7 +254,7 @@ fn quick_add(s: &Tasks, app: &RefAny) -> Dom {
         )
 }
 
-/// What the quick-add line recognised, as chips (a click takes a part literally).
+/// What the quick-add line recognized, as chips (a click takes a part literally).
 fn quick_chips(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
     if s.quick.text.trim().is_empty() {
         return None;
@@ -639,7 +639,7 @@ extern "C" fn on_quick_text(mut data: RefAny, _info: CallbackInfo, state: TextIn
         s.quick.ignore.clear();
     }
     s.quick.text = text;
-    // The chips change only when a part is recognised or lost: rebuild only then.
+    // The chips change only when a part is recognized or lost: rebuild only then.
     let labels: Vec<String> = s
         .parse_quick(&s.quick.text.clone(), state::now())
         .parts

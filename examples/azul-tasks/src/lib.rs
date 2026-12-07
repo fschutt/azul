@@ -5,7 +5,7 @@
 //!   Scheduled, Flagged, All, Completed), the lists in their groups, the tags; a search line; collapsed
 //!   it is the 18 px rail with quick-access buttons (New task last, nearest the thumb);
 //! - the MAIN VIEW (`list.rs`, `layouts.rs`): a quick-add line that reads "Pay rent tomorrow 9am #home
-//!   !high" (`parse.rs`, English and German) with chips of what it recognised, the tasks in sections,
+//!   !high" (`parse.rs`, English and German) with chips of what it recognized, the tasks in sections,
 //!   each row with its check box, priority, flag, due chip (red when overdue), repeat, list, steps,
 //!   tags, files and notes; multi-select, drag to reorder; or a list's board, or the planned month;
 //! - the PREVIEW (`ui_preview.rs`, `detail.rs`, `listedit.rs`): the task itself, its schedule, steps,

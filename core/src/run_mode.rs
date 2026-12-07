@@ -391,7 +391,7 @@ mod tests {
     #[cfg(not(feature = "test-hooks"))]
     #[test]
     fn a_build_without_the_feature_has_no_hook() {
-        assert!(!AVAILABLE);
+        const { assert!(!AVAILABLE) };
         assert_eq!(test_hooks(), &TestHooks::NONE);
     }
 

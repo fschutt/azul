@@ -1674,8 +1674,7 @@ impl DomLayoutResult {
         );
         let writing_mode = tree
             .warm(ifc)
-            .map(|warm| warm.computed_style.writing_mode)
-            .unwrap_or_default();
+            .map_or_default(|warm| warm.computed_style.writing_mode);
         for (&child, &position) in positions {
             solver3::cache::place_inflow_child(
                 tree,
@@ -4574,7 +4573,7 @@ impl LayoutWindow {
     #[must_use]
     pub fn cpu_frame_counters(&self) -> crate::cpu_counters::CpuCounterState {
         let generation = self.frame_report_reset_request.load(Ordering::SeqCst);
-        let state = self.cpu_counters.lock().map(|s| *s).unwrap_or_default();
+        let state = self.cpu_counters.lock().map_or_default(|s| *s);
         if state.generation == generation {
             state
         } else {
@@ -5850,7 +5849,7 @@ impl LayoutWindow {
         self.text_edit_manager
             .multi_cursor
             .as_ref()
-            .map(|mc| {
+            .map_or_default(|mc| {
                 mc.selections
                     .iter()
                     .filter_map(|s| match &s.selection {
@@ -5859,7 +5858,6 @@ impl LayoutWindow {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// The primary caret as an app-facing position, if an editing session
@@ -5892,13 +5890,9 @@ impl LayoutWindow {
         let mut path_rev: Vec<u32> = Vec::new();
         while cur != anc {
             path_rev.push(sibling_index(&hierarchy, cur));
-            match hierarchy
+            cur = hierarchy
                 .get(cur)
-                .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id)
-            {
-                Some(p) => cur = p,
-                None => return None,
-            }
+                .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id)?;
         }
         path_rev.reverse();
         Some(path_rev)
@@ -10801,8 +10795,7 @@ impl LayoutWindow {
                     self.font_resolutions
                         .covered
                         .get(&dom_id)
-                        .map(CharSet::to_set)
-                        .unwrap_or_default()
+                        .map_or_default(CharSet::to_set)
                 } else {
                     BTreeSet::new()
                 };
@@ -11125,8 +11118,7 @@ impl LayoutWindow {
                 Some((d, _)) if *d == dom_id => self
                     .pending_css_dirty
                     .take()
-                    .map(|(_, v)| v)
-                    .unwrap_or_default(),
+                    .map_or_default(|(_, v)| v),
                 _ => Vec::new(),
             };
         // And what waited for this DOM's pass while the slot was another DOM's.
@@ -11587,14 +11579,12 @@ impl LayoutWindow {
                 // shaped text in the process is this PLUS that — quoting this
                 // line alone understates it roughly twofold. Both are printed;
                 // the combined figure is the one to compare externally.
-                let warm_per_cluster = if tc.cluster_count > 0 {
-                    sc.tree_report
-                        .as_ref()
-                        .map_or(0, |t| t.warm_inline_layout_bytes)
-                        / tc.cluster_count
-                } else {
-                    0
-                };
+                let warm_per_cluster = sc
+                    .tree_report
+                    .as_ref()
+                    .map_or(0, |t| t.warm_inline_layout_bytes)
+                    .checked_div(tc.cluster_count)
+                    .unwrap_or(0);
                 eprintln!(
                     "[MEM]   -> {} clusters; {} B/cluster in THIS cache, {} B/cluster in",
                     tc.cluster_count, bpc, warm_per_cluster
@@ -11914,15 +11904,14 @@ impl LayoutWindow {
                                         gpu_cache.note_value_write();
                                     }
                                 }
-                                ScrollbarHitId::HorizontalThumb(_, nid) => {
-                                    if !gpu_cache.h_transform_keys.contains_key(nid) {
+                                ScrollbarHitId::HorizontalThumb(_, nid)
+                                    if !gpu_cache.h_transform_keys.contains_key(nid) => {
                                         gpu_cache.h_transform_keys.insert(*nid, transform_key);
                                         gpu_cache
                                             .h_current_transform_values
                                             .insert(*nid, info.thumb_initial_transform);
                                         gpu_cache.note_value_write();
                                     }
-                                }
                                 _ => {}
                             }
                         }
@@ -12147,8 +12136,7 @@ impl LayoutWindow {
             let mut display_list = self
                 .layout_results
                 .get_mut(&dom_id)
-                .map(|lr| core::mem::take(&mut lr.display_list))
-                .unwrap_or_default();
+                .map_or_default(|lr| core::mem::take(&mut lr.display_list));
             self.apply_text_tweens(dom_id, &mut display_list, now);
             if let Some(lr) = self.layout_results.get_mut(&dom_id) {
                 lr.display_list = display_list;
@@ -12877,14 +12865,13 @@ impl LayoutWindow {
             .get_css_property_cache()
             .user_overridden_properties
             .get(node_id.index())
-            .map(|overrides| {
+            .map_or_default(|overrides| {
                 overrides
                     .iter()
                     .filter(|(ty, _)| changed.contains(&Some(*ty)))
                     .map(|(ty, _)| CssProperty::initial(*ty))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if !pinned.is_empty() {
             drop(
                 layout_result
@@ -14016,11 +14003,11 @@ impl LayoutWindow {
                             cache.refresh_transform_value_of(&result.styled_dom, node_id, size);
                     }
                 }
-                CssProperty::Opacity(value) => {
+                CssProperty::Opacity(value)
                     if cache
                         .refresh_opacity_value_of(&result.styled_dom, node_id)
                         .is_some()
-                    {
+                    => {
                         // The compact cache is where the builder's `get_opacity`
                         // and `GpuValueCache::synchronize` read opacity: it
                         // follows the shown value, so a list built after this
@@ -14029,7 +14016,6 @@ impl LayoutWindow {
                             patch_compact_opacity(&mut result.styled_dom, node_id, o.inner.normalized());
                         }
                     }
-                }
                 _ => {}
             }
         }
@@ -15075,8 +15061,7 @@ impl LayoutWindow {
                         .styled_nodes
                         .as_container()
                         .get(n)
-                        .map(|s| s.styled_node_state)
-                        .unwrap_or_default();
+                        .map_or_default(|s| s.styled_node_state);
                     solver3::getters::get_clip_path(&lr.styled_dom, n, &state)
                 });
                 if let Some(clip) = &clip_path {
@@ -18633,15 +18618,10 @@ impl LayoutWindow {
     /// `true`: that is the pause marker [`Self::resume_cursor_blink_after_window_focus`]
     /// keys on.
     pub fn pause_cursor_blink_for_window_blur(&mut self) -> bool {
-        if self.text_edit_manager.blink.is_blink_timer_active()
-            && self
+        self.text_edit_manager.blink.is_blink_timer_active() && self
                 .timers
                 .remove(&azul_core::task::CURSOR_BLINK_TIMER_ID)
                 .is_some()
-        {
-            return true;
-        }
-        false
     }
 
     /// WINDOW-focus half of the caret-blink pause: if the logical blink is
@@ -20494,8 +20474,7 @@ impl LayoutWindow {
         // edit - for a caret in an anonymous block.
         let edit_node = self.edit_element(target, Some(block));
         let content = edit_node
-            .map(|element| self.element_content(dom_id, element))
-            .unwrap_or_default();
+            .map_or_default(|element| self.element_content(dom_id, element));
         // A seat with no caret here starts at the end of the text - in the
         // SHAPED layout's own terms (a trailing cursor on the last cluster),
         // which is what the step resolver can walk from; the byte-past-the-end
@@ -24218,8 +24197,7 @@ impl LayoutWindow {
                 .styled_nodes
                 .as_container()
                 .get(dom_node_id)
-                .map(|n| n.styled_node_state)
-                .unwrap_or_default();
+                .map_or_default(|n| n.styled_node_state);
 
             // Register every SCROLL CONTAINER (css-overflow-3 §3.1:
             // hidden | scroll | auto). `hidden` boxes carry scroll state for
@@ -26768,8 +26746,7 @@ impl LayoutWindow {
 
         callback_changes
             .lock()
-            .map(|mut g| core::mem::take(&mut *g))
-            .unwrap_or_default()
+            .map_or_default(|mut g| core::mem::take(&mut *g))
     }
 
     /// Publishes `smp`, a sample of the live (`-azul-animation-in`) track of
@@ -26857,13 +26834,10 @@ impl LayoutWindow {
             .and_then(|t| t.node_id.into_option());
 
         if timer_exists {
-            let hit_dom_node = timer_node_id.map_or_else(
-                || DomNodeId {
+            let hit_dom_node = timer_node_id.unwrap_or_else(|| DomNodeId {
                     dom: DomId::ROOT_ID,
                     node: NodeHierarchyItemId::from_crate_internal(None),
-                },
-                |s| s,
-            );
+                });
             // A timer hit no node, but the pointer is somewhere: what it
             // shows at the pointer (a hover tooltip after its delay) needs
             // that spot, or it lands in the window's top-left corner.
@@ -26913,8 +26887,7 @@ impl LayoutWindow {
 
             all_changes = callback_changes
                 .lock()
-                .map(|mut guard| core::mem::take(&mut *guard))
-                .unwrap_or_default();
+                .map_or_default(|mut guard| core::mem::take(&mut *guard));
         }
 
         if should_terminate == TerminateTimer::Terminate {
@@ -27130,7 +27103,7 @@ impl LayoutWindow {
                 let cb_span = crate::probe::Probe::span_for_fn(callback.cb as usize);
                 let callback_update = callback.invoke(
                     unsafe { (*writeback_data_ptr).clone() },
-                    data_inner.clone(),
+                    data_inner,
                     callback_info,
                 );
                 drop(cb_span);
@@ -27141,8 +27114,7 @@ impl LayoutWindow {
 
                 let collected_changes = callback_changes
                     .lock()
-                    .map(|mut guard| core::mem::take(&mut *guard))
-                    .unwrap_or_default();
+                    .map_or_default(|mut guard| core::mem::take(&mut *guard));
 
                 all_changes.extend(collected_changes);
             }
@@ -27231,8 +27203,7 @@ impl LayoutWindow {
 
             let collected_changes = callback_changes
                 .lock()
-                .map(|mut guard| core::mem::take(&mut *guard))
-                .unwrap_or_default();
+                .map_or_default(|mut guard| core::mem::take(&mut *guard));
             all_changes.extend(collected_changes);
         }
 
@@ -27419,8 +27390,7 @@ impl LayoutWindow {
         // Extract changes from the Arc<Mutex>
         let collected_changes = callback_changes
             .lock()
-            .map(|mut guard| core::mem::take(&mut *guard))
-            .unwrap_or_default();
+            .map_or_default(|mut guard| core::mem::take(&mut *guard));
 
         (collected_changes, update)
     }
@@ -27525,8 +27495,7 @@ impl LayoutWindow {
         }
         self.system_style
             .as_ref()
-            .map(|style| style.language.clone())
-            .unwrap_or_default()
+            .map_or_default(|style| style.language.clone())
     }
 
     /// Make `locale` this window's language (`CallbackInfo::set_locale`),
@@ -29949,8 +29918,7 @@ impl LayoutWindow {
             self.text_edit_manager
                 .multi_cursor
                 .as_ref()
-                .map(azul_core::selection::MultiCursorState::to_selections)
-                .unwrap_or_default()
+                .map_or_default(azul_core::selection::MultiCursorState::to_selections)
         } else {
             Vec::new()
         };
@@ -30752,7 +30720,7 @@ impl LayoutWindow {
         let collected_of_node: HashMap<NodeId, (&InlineContent, Option<usize>)> = tree
             .warm(LayoutNodeId::new(ifc_layout_index))
             .and_then(|warm| warm.inline_content_cache.as_deref())
-            .map(|collected| {
+            .map_or_default(|collected| {
                 collected
                     .content
                     .iter()
@@ -30764,8 +30732,7 @@ impl LayoutWindow {
                         Some((atomic_item_node(item)?, (item, child)))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let mut child_map = HashMap::new();
         for (index, item) in content.iter_mut().enumerate() {
             let Some(&(collected_item, child)) =
@@ -31730,8 +31697,7 @@ impl LayoutWindow {
                             .styled_nodes
                             .as_container()
                             .get(pdom)
-                            .map(|n| n.styled_node_state)
-                            .unwrap_or_default();
+                            .map_or_default(|n| n.styled_node_state);
                         let ox =
                             solver3::getters::get_overflow_x(&layout_result.styled_dom, pdom, &st);
                         let oy =
@@ -31796,8 +31762,7 @@ impl LayoutWindow {
                         .styled_nodes
                         .as_container()
                         .get(host_dom)
-                        .map(|n| n.styled_node_state)
-                        .unwrap_or_default();
+                        .map_or_default(|n| n.styled_node_state);
                     let style = solver3::getters::get_scrollbar_style(
                         &layout_result.styled_dom,
                         host_dom,
@@ -32042,7 +32007,7 @@ impl LayoutWindow {
             inserts.push((run, byte.0, *seat, p.text.clone()));
         }
         let (mut content, generated) = block_content.into_parts();
-        inserts.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+        inserts.sort_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
         for (run_idx, byte_pos, _, preedit) in inserts {
             if let Some(InlineContent::Text(run)) = content.get_mut(run_idx) {
                 let mut clamped_pos = byte_pos.min(run.text.len());
@@ -32160,9 +32125,7 @@ impl LayoutWindow {
         }
         if self
             .text_edit_manager
-            .seat_caret(seat_id)
-            .filter(|c| c.node.dom == dom_id && c.node.node.into_crate_internal() == Some(node_id))
-            .is_none()
+            .seat_caret(seat_id).as_ref().is_none_or(|c| !(c.node.dom == dom_id && c.node.node.into_crate_internal() == Some(node_id)))
         {
             return;
         }
@@ -32951,8 +32914,7 @@ impl LayoutWindow {
                 window
                     .layout_results
                     .get(&dom_id)
-                    .map(|result| result.display_list.items.iter().map(|item| format!("{item:?}")).collect())
-                    .unwrap_or_default()
+                    .map_or_default(|result| result.display_list.items.iter().map(|item| format!("{item:?}")).collect())
             };
             let patched_items = items_of(self);
             // The whole list stays installed: it is the reference. The check does not count as a build.
@@ -35184,13 +35146,12 @@ impl LayoutWindow {
                 let affected: Vec<DomNodeId> = self
                     .text_edit_manager
                     .get_cross_block_selection()
-                    .map(|sel| {
+                    .map_or_default(|sel| {
                         sel.affected_blocks
                             .keys()
                             .map(TextBlock::container_dom_node)
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 return self.delete_cross_block_selection().map(|_| affected);
             }
             self.text_edit_manager.clear_cross_block_selection();
@@ -35209,10 +35170,9 @@ impl LayoutWindow {
         // Multi-cursor path: use edit_text with DeleteBackward/DeleteForward
         let current_selections = if let Some(ref mc) = self.text_edit_manager.multi_cursor {
             mc.to_selections()
-        } else if let Some(cursor) = self.text_edit_manager.get_primary_cursor() {
-            vec![Selection::Cursor(cursor)]
         } else {
-            return None;
+            let cursor = self.text_edit_manager.get_primary_cursor()?;
+            vec![Selection::Cursor(cursor)]
         };
         let current_selections = crate::block_content::BlockContent::selections_past_generated(
             current_selections,
@@ -36864,8 +36824,7 @@ fn node_custom_properties(
         .styled_nodes
         .as_container()
         .get(node)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
     let map = styled_dom
         .get_css_property_cache()
         .custom_property_envs

@@ -1,7 +1,7 @@
 //! Quick add: one line becomes a task.
 //!
 //! "Pay rent tomorrow 9am #home !high" is the task "Pay rent", due tomorrow at 09:00, tagged
-//! `home`, high priority. What the parser recognised is returned as [`Part`]s, which the
+//! `home`, high priority. What the parser recognized is returned as [`Part`]s, which the
 //! quick-add line shows as chips before the task is made; a click on a chip parses the line
 //! again with that part taken literally ([`parse_with`]'s `ignore`), so a wrong guess
 //! ("Fix the sun icon" is not due on Sunday) is one click away from right.
@@ -48,7 +48,7 @@ pub struct Context<'a> {
     pub lists: &'a [(String, String)],
 }
 
-/// The kind of a recognised part.
+/// The kind of a recognized part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartKind {
     Date,
@@ -60,7 +60,7 @@ pub enum PartKind {
     Flag,
 }
 
-/// A recognised part of the line, for its chip.
+/// A recognized part of the line, for its chip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     pub kind: PartKind,

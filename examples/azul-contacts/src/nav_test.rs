@@ -8,14 +8,14 @@ fn words() -> Words {
         address_books: "Address books".into(),
         groups: "Groups".into(),
         all: "All contacts".into(),
-        favourites: "Favourites".into(),
+        favorites: "Favorites".into(),
         duplicates: "Possible duplicates".into(),
         recent: "Recently added".into(),
     }
 }
 
 fn counts() -> Counts {
-    Counts { all: 412, favourites: 12, duplicates: 3, recent: 0 }
+    Counts { all: 412, favorites: 12, duplicates: 3, recent: 0 }
 }
 
 fn groups() -> Vec<(String, usize)> {
@@ -53,7 +53,7 @@ fn the_first_section_is_the_address_books_with_their_counts_and_the_second_the_g
     let sections = plan_for(&Shown::All, false, &g);
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0].title, "Address books");
-    assert_eq!(labels(&sections[0]), vec!["All contacts", "Favourites", "Possible duplicates", "Recently added"]);
+    assert_eq!(labels(&sections[0]), vec!["All contacts", "Favorites", "Possible duplicates", "Recently added"]);
     let badges: Vec<&str> = sections[0].rows.iter().map(|r| r.badge.as_str()).collect();
     assert_eq!(badges, vec!["412", "12", "3", ""], "a list with none carries no 0");
     assert_eq!(sections[1].title, "Groups");
@@ -81,7 +81,7 @@ fn the_section_of_groups_is_left_out_while_no_contact_has_a_group() {
 fn the_row_of_what_the_main_view_shows_is_the_lit_one() {
     let g = groups();
     assert_eq!(selected(&plan_for(&Shown::All, false, &g)), vec!["All contacts"]);
-    assert_eq!(selected(&plan_for(&Shown::Favourites, false, &g)), vec!["Favourites"]);
+    assert_eq!(selected(&plan_for(&Shown::Favorites, false, &g)), vec!["Favorites"]);
     assert_eq!(selected(&plan_for(&Shown::Recent, false, &g)), vec!["Recently added"]);
     assert_eq!(selected(&plan_for(&Shown::Group("Work".into()), false, &g)), vec!["Work"]);
     // a group nobody has any more lights nothing
@@ -91,7 +91,7 @@ fn the_row_of_what_the_main_view_shows_is_the_lit_one() {
 #[test]
 fn the_merge_screen_lights_possible_duplicates_and_nothing_else() {
     let g = groups();
-    for shown in [Shown::All, Shown::Favourites, Shown::Group("Work".into())] {
+    for shown in [Shown::All, Shown::Favorites, Shown::Group("Work".into())] {
         assert_eq!(selected(&plan_for(&shown, true, &g)), vec!["Possible duplicates"]);
     }
 }
@@ -146,7 +146,7 @@ fn the_groups_are_capped_and_the_cap_says_how_many_it_left_out() {
 #[test]
 fn a_smart_list_says_what_the_main_view_shows_and_the_merge_screen_replaces_it() {
     assert_eq!(Smart::All.shown(), Some(Shown::All));
-    assert_eq!(Smart::Favourites.shown(), Some(Shown::Favourites));
+    assert_eq!(Smart::Favorites.shown(), Some(Shown::Favorites));
     assert_eq!(Smart::Recent.shown(), Some(Shown::Recent));
     assert_eq!(Smart::Duplicates.shown(), None);
 }
@@ -166,7 +166,7 @@ fn quick_states(input: QuickInput) -> Vec<(Quick, QuickState)> {
 
 #[test]
 fn the_rail_has_four_buttons_and_the_most_used_one_is_the_last() {
-    let plan = quick_plan(QuickInput { selected: true, favourite: false, has_phone: true });
+    let plan = quick_plan(QuickInput { selected: true, favorite: false, has_phone: true });
     assert_eq!(plan.len(), 4);
     assert_eq!(plan.last().map(|p| p.quick), Some(Quick::New), "nearest the thumb");
     assert!(plan.iter().all(|p| !p.icon.is_empty() && p.label.starts_with("azcontacts-")));
@@ -174,11 +174,11 @@ fn the_rail_has_four_buttons_and_the_most_used_one_is_the_last() {
 
 #[test]
 fn without_a_contact_only_new_works() {
-    let states = quick_states(QuickInput { selected: false, favourite: false, has_phone: false });
+    let states = quick_states(QuickInput { selected: false, favorite: false, has_phone: false });
     assert_eq!(
         states,
         vec![
-            (Quick::Favourite, QuickState::Disabled),
+            (Quick::Favorite, QuickState::Disabled),
             (Quick::Call, QuickState::Disabled),
             (Quick::Edit, QuickState::Disabled),
             (Quick::New, QuickState::Plain),
@@ -187,13 +187,13 @@ fn without_a_contact_only_new_works() {
 }
 
 #[test]
-fn the_favourite_button_is_a_toggle_and_call_needs_a_number() {
-    let off = quick_states(QuickInput { selected: true, favourite: false, has_phone: false });
-    assert_eq!(off[0], (Quick::Favourite, QuickState::Off));
+fn the_favorite_button_is_a_toggle_and_call_needs_a_number() {
+    let off = quick_states(QuickInput { selected: true, favorite: false, has_phone: false });
+    assert_eq!(off[0], (Quick::Favorite, QuickState::Off));
     assert_eq!(off[1], (Quick::Call, QuickState::Disabled));
     assert_eq!(off[2], (Quick::Edit, QuickState::Plain));
-    let on = quick_states(QuickInput { selected: true, favourite: true, has_phone: true });
-    assert_eq!(on[0], (Quick::Favourite, QuickState::On));
+    let on = quick_states(QuickInput { selected: true, favorite: true, has_phone: true });
+    assert_eq!(on[0], (Quick::Favorite, QuickState::On));
     assert_eq!(on[1], (Quick::Call, QuickState::Plain));
 }
 
@@ -209,7 +209,7 @@ fn a_quick_tag_leads_back_to_its_button() {
 // ---- the sheet ----
 
 #[test]
-fn the_sheet_lists_call_mail_share_favourite_edit_and_delete_last_and_in_red() {
+fn the_sheet_lists_call_mail_share_favorite_edit_and_delete_last_and_in_red() {
     let actions: Vec<SheetAction> = SHEET.iter().map(|r| r.action).collect();
     assert_eq!(
         actions,
@@ -217,7 +217,7 @@ fn the_sheet_lists_call_mail_share_favourite_edit_and_delete_last_and_in_red() {
             SheetAction::Call,
             SheetAction::Mail,
             SheetAction::Share,
-            SheetAction::Favourite,
+            SheetAction::Favorite,
             SheetAction::Edit,
             SheetAction::Delete
         ]
@@ -236,9 +236,9 @@ fn a_sheet_tag_leads_back_to_its_row() {
 }
 
 #[test]
-fn the_favourite_row_says_what_a_tap_does_now() {
-    assert_eq!(favourite_row(false), ("star_border", "azcontacts-favourite-add"));
-    assert_eq!(favourite_row(true), ("star", "azcontacts-favourite-remove"));
+fn the_favorite_row_says_what_a_tap_does_now() {
+    assert_eq!(favorite_row(false), ("star_border", "azcontacts-favorite-add"));
+    assert_eq!(favorite_row(true), ("star", "azcontacts-favorite-remove"));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn a_command_says_why_it_cannot_run() {
 fn the_sheet_rows_need_what_they_use() {
     assert_eq!(need_of(SheetAction::Call), Need::Phone);
     assert_eq!(need_of(SheetAction::Mail), Need::Email);
-    for action in [SheetAction::Share, SheetAction::Favourite, SheetAction::Edit, SheetAction::Delete] {
+    for action in [SheetAction::Share, SheetAction::Favorite, SheetAction::Edit, SheetAction::Delete] {
         assert_eq!(need_of(action), Need::Contact);
     }
 }
@@ -298,7 +298,7 @@ fn place_words() -> PlaceWords {
     PlaceWords {
         contacts: "Contacts".into(),
         all: "All contacts".into(),
-        favourites: "Favourites".into(),
+        favorites: "Favorites".into(),
         recent: "Recently added".into(),
         duplicates: "Possible duplicates".into(),
         new_contact: "New contact".into(),
@@ -313,7 +313,7 @@ fn file_says_contacts_over_the_name_of_what_is_shown() {
     let place = place_of(&Shown::Group("Work".into()), Screen::Card, &words);
     assert_eq!(place, Place { parent: "Contacts".into(), name: "Work".into() });
     assert_eq!(place_of(&Shown::All, Screen::Card, &words).name, "All contacts");
-    assert_eq!(place_of(&Shown::Favourites, Screen::Card, &words).name, "Favourites");
+    assert_eq!(place_of(&Shown::Favorites, Screen::Card, &words).name, "Favorites");
     assert_eq!(place_of(&Shown::Recent, Screen::Card, &words).name, "Recently added");
 }
 

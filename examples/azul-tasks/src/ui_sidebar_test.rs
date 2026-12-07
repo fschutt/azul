@@ -103,7 +103,7 @@ fn a_folded_group_hides_its_lists() {
 }
 
 #[test]
-fn the_dark_modes_list_colours_are_lighter_twins() {
+fn the_dark_modes_list_colors_are_lighter_twins() {
     let (mut s, _dir) = app();
     let now = state::now();
     s.lists = vec![list("a", "Work", 1, "")];

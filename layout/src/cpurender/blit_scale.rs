@@ -75,7 +75,7 @@ const fn lerp(a: u32, b: u32, t: u32) -> u32 {
 
 /// The texel `x` of a row of 4-byte pixels; transparent outside the row.
 #[inline]
-fn texel(row: &[u8], x: i32, width: i32) -> u32 {
+const fn texel(row: &[u8], x: i32, width: i32) -> u32 {
     if x < 0 || x >= width {
         return 0;
     }

@@ -4,7 +4,7 @@
 //! are icon squares (the widget's rules, `Ribbon::with_tab_style` and `with_button_face` are the
 //! one phone rule asked of the app).
 //!
-//! - Home: New contact; Edit, Favourite, Delete of the selected contact; Call and Mail; Import and
+//! - Home: New contact; Edit, Favorite, Delete of the selected contact; Call and Mail; Import and
 //!   Merge duplicates.
 //! - Share: Share (where the platform has a share sheet), Copy vCard; Export contact, Export list;
 //!   Print contact, Print list.
@@ -40,7 +40,7 @@ pub(crate) const TAB_COUNT: usize = 4;
 pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts) -> Dom {
     let has_contact = s.selected_index().is_some();
     let (has_phone, has_email) = s.reachable();
-    let favourite = s.selected_index().is_some_and(|i| s.book[i].favorite);
+    let favorite = s.selected_index().is_some_and(|i| s.book[i].favorite);
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, words: &str, action: Action| {
         RibbonButton::create(icon, label(words))
@@ -71,7 +71,7 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
                 .with_item(needing(Need::Contact, button("edit", "azcontacts-edit", Action::Edit)))
                 .with_item(needing(
                     Need::Contact,
-                    button("star", "azcontacts-favourite", Action::ToggleFavourite).with_toggled(favourite),
+                    button("star", "azcontacts-favorite", Action::ToggleFavorite).with_toggled(favorite),
                 ))
                 .with_item(needing(Need::Contact, button("delete", "azcontacts-delete", Action::Delete))),
         )

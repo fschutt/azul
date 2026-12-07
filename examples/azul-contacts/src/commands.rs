@@ -38,7 +38,7 @@ pub(crate) mod id {
 pub(crate) static BAR: [Row; 21] = [
     Row::new("new contact", id::NEW).icon("person_add").title("azcontacts-new-contact").keys("Mod+N"),
     Row::new("edit", id::EDIT).icon("edit").title("azcontacts-edit").keys("Mod+E"),
-    Row::new("favorite", id::FAVORITE).icon("star").title("azcontacts-favourite").keywords(&["star", "favourite"]),
+    Row::new("favorite", id::FAVORITE).icon("star").title("azcontacts-favorite").keywords(&["star", "favorite"]),
     Row::new("call", id::CALL).icon("call").title("azcontacts-bar-call").args(Args::Optional("<number>")),
     Row::new("mail", id::MAIL).icon("mail").title("azcontacts-mail").keywords(&["email"]).args(Args::Optional("<address>")),
     Row::new("share", id::SHARE).icon("share").title("azcontacts-bar-share"),
@@ -97,7 +97,7 @@ pub(crate) fn action_of(command: usize, words: &str) -> Result<Action, &'static 
     Ok(match command {
         id::NEW => Action::New,
         id::EDIT => Action::Edit,
-        id::FAVORITE => Action::ToggleFavourite,
+        id::FAVORITE => Action::ToggleFavorite,
         id::CALL => Action::Call(place(&words)?),
         id::MAIL => Action::Mail(place(&words)?),
         id::SHARE => Action::Share,

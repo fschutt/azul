@@ -1,6 +1,6 @@
 //! The list of the people: the main view at rest. A search field and the order (first or last
 //! name), the name and the count of what is shown, the contacts in letter sections - an avatar of
-//! initials or the photo, the name, the line under it, a star for a favourite - and the A-Z index
+//! initials or the photo, the name, the line under it, a star for a favorite - and the A-Z index
 //! beside them.
 //!
 //! The rows and the letters are the DIRECT children of ONE scroll box, in the order of the model
@@ -48,7 +48,7 @@ struct RowRef {
 fn shown_title(s: &ContactsApp) -> String {
     match &s.shown {
         Shown::All => t("azcontacts-all-contacts"),
-        Shown::Favourites => t("azcontacts-favourites"),
+        Shown::Favorites => t("azcontacts-favorites"),
         Shown::Recent => t("azcontacts-recently-added"),
         Shown::Group(name) => name.clone(),
     }
@@ -59,7 +59,7 @@ fn shown_title(s: &ContactsApp) -> String {
 const SELECTED_ROW: &str = "background-color: rgba(64, 128, 255, 0.18); @theme(flora) { background-color: \
                             system:selection-background; }";
 
-/// One contact: its avatar, its name, the line under the name, a star for a favourite.
+/// One contact: its avatar, its name, the line under the name, a star for a favorite.
 fn contact_row(s: &ContactsApp, app: &RefAny, c: &Contact) -> Dom {
     let selected = s.selected.as_deref() == Some(c.uid.as_str());
     let name = ui::shown_name(c);

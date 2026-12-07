@@ -98,7 +98,7 @@ static OPS: [Op; 6] = [
     Op {
         name: STATE,
         summary: "what the window holds: the book, the list, the selection, the screen, the sidebar, the sheet",
-        description: "Answers one JSON object: contacts, favourites, duplicates, listed, shown, group, query, sort, \
+        description: "Answers one JSON object: contacts, favorites, duplicates, listed, shown, group, query, sort, \
                       selected (the shown name), selected_row (the place among the list's rows, letters included), \
                       reading (card, edit, import or merge), preview, preview_open, sidebar, sheet, tab, notice, \
                       confirm_delete, import_rows, import_problems, merge_pairs, settings, writes_in_flight (the batches \
@@ -166,7 +166,7 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
     let selected = s.selected_index();
     let (shown, group) = match &s.shown {
         Shown::All => ("all", String::new()),
-        Shown::Favourites => ("favourites", String::new()),
+        Shown::Favorites => ("favorites", String::new()),
         Shown::Recent => ("recent", String::new()),
         Shown::Group(name) => ("group", name.clone()),
     };
@@ -177,7 +177,7 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
     Snapshot {
         phone: s.phone,
         contacts: s.book.len(),
-        favourites: s.book.iter().filter(|c| c.favorite).count(),
+        favorites: s.book.iter().filter(|c| c.favorite).count(),
         duplicates: s.duplicates().len(),
         listed: list.view.len(),
         shown,

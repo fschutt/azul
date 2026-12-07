@@ -61,7 +61,7 @@ fn rgba_pixels(image: &ImageRef) -> Vec<[u8; 4]> {
     };
     bytes
         .as_ref()
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|p| match raw.data_format {
             RawImageFormat::BGRA8 => [p[2], p[1], p[0], p[3]],
             _ => [p[0], p[1], p[2], p[3]],

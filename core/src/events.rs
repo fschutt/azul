@@ -1504,8 +1504,7 @@ pub fn hover_callbacks_along_paths<'a>(
     };
     let own = get_event_path(event.target, &parent_of, host_of);
     let pointer_path = pointer
-        .map(|p| get_event_path(p, &parent_of, host_of))
-        .unwrap_or_default();
+        .map_or_default(|p| get_event_path(p, &parent_of, host_of));
     let path = merged_event_path(&own, &pointer_path);
     hover_callbacks_on(event, filter, &path, &node_data_of)
 }
@@ -2540,8 +2539,7 @@ pub fn detect_lifecycle_events(
 
 fn collect_node_ids(hierarchy: Option<&crate::id::NodeHierarchy>) -> BTreeSet<NodeId> {
     hierarchy
-        .map(|h| h.as_ref().linear_iter().collect())
-        .unwrap_or_default()
+        .map_or_default(|h| h.as_ref().linear_iter().collect())
 }
 
 fn create_lifecycle_event(

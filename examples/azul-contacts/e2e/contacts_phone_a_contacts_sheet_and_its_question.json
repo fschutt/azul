@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_phone_the_sheet_of_a_contact_runs_its_rows_and_delete_asks_first",
-    "description": "A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Share (where the platform has a share sheet), Favourite, Edit and, last and in red, Delete. Delete asks in a sheet of its own (Delete in red, Keep); Keep leaves the contact; Edit opens the form; Delete deletes.",
+    "description": "A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Share (where the platform has a share sheet), Favorite, Edit and, last and in red, Delete. Delete asks in a sheet of its own (Delete in red, Keep); Keep leaves the contact; Edit opens the form; Delete deletes.",
     "only_on": [
       "linux",
       "windows",
@@ -111,7 +111,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A contact's quick-action sheet: Call, Mail, Share (where the platform has a share sheet, as a scripted run does), Favourite, Edit and, last and in red, Delete"
+        "text": "SHOT A contact's quick-action sheet: Call, Mail, Share (where the platform has a share sheet, as a scripted run does), Favorite, Edit and, last and in red, Delete"
       },
       {
         "op": "take_screenshot"

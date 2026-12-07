@@ -11,7 +11,7 @@ fn every_row_of_a_contacts_sheet_runs_its_own_command() {
     assert_eq!(ran[1], Some(Action::Call(0)));
     assert_eq!(ran[2], Some(Action::Mail(0)));
     assert_eq!(ran[3], Some(Action::Share));
-    assert_eq!(ran[4], Some(Action::ToggleFavourite));
+    assert_eq!(ran[4], Some(Action::ToggleFavorite));
     assert_eq!(ran[5], Some(Action::Edit));
     assert_eq!(ran[6], Some(Action::Delete));
     assert_eq!(ran[7], None, "no row past the last");

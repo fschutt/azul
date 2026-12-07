@@ -29,8 +29,8 @@ pub(crate) enum Action {
     New,
     /// The edit form for the selected contact.
     Edit,
-    /// The selected contact's favourite flag, the other way.
-    ToggleFavourite,
+    /// The selected contact's favorite flag, the other way.
+    ToggleFavorite,
     /// The selected contact's phone number number `n` (0 is the first), in the platform's dialer.
     Call(usize),
     /// A mail to the selected contact's address number `n`, in the platform's mail program.
@@ -122,7 +122,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
                 s.close_drawer();
             }
         }
-        Action::ToggleFavourite => {
+        Action::ToggleFavorite => {
             if let Some(i) = s.selected_index() {
                 let mut c = s.book[i].clone();
                 c.favorite = !c.favorite;

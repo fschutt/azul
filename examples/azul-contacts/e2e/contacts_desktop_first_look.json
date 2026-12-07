@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_desktop_the_list_is_the_main_view_the_sidebar_holds_the_address_books_and_the_preview_the_card",
-    "description": "AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favourites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; the status line at the foot counts the contacts and the possible duplicates.",
+    "description": "AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favorites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; the status line at the foot counts the contacts and the possible duplicates.",
     "only_on": [
       "linux",
       "windows",
@@ -133,7 +133,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Favourites"
+        "text": "Favorites"
       },
       {
         "op": "assert_response",
@@ -234,7 +234,7 @@
       },
       {
         "op": "assert_response",
-        "path": "result.favourites",
+        "path": "result.favorites",
         "equals": 12
       },
       {

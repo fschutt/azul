@@ -222,7 +222,7 @@ fn get_all_hovered_nodes(
     // inside VirtualView / iframe child DOMs.
     hover_manager
         .get_frame(&InputPointId::Mouse, frame_index)
-        .map(|ht| {
+        .map_or_default(|ht| {
             ht.hovered_nodes
                 .iter()
                 .flat_map(|(dom_id, hit)| {
@@ -232,7 +232,6 @@ fn get_all_hovered_nodes(
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Comprehensive event determination including mouse, keyboard, and gesture events.

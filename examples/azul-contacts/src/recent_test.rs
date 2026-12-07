@@ -65,7 +65,7 @@ fn a_contact_without_a_date_is_not_recent() {
 }
 
 #[test]
-fn the_property_has_the_azlin_prefix_of_the_favourite_flag() {
+fn the_property_has_the_azlin_prefix_of_the_favorite_flag() {
     assert!(PROPERTY.starts_with("X-AZLIN-"));
     assert_eq!(PROPERTY, PROPERTY.to_uppercase(), "vCard names are read upper case");
 }

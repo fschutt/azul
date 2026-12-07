@@ -4410,8 +4410,7 @@ impl CallbackInfo {
         lw.text_edit_manager
             .multi_cursor
             .as_ref()
-            .map(|mc| mc.selections.clone())
-            .unwrap_or_default()
+            .map_or_default(|mc| mc.selections.clone())
             .into()
     }
 
@@ -5187,7 +5186,7 @@ impl CallbackInfo {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .map(|mc| {
+            .map_or_default(|mc| {
                 mc.selections
                     .iter()
                     .filter_map(|s| match &s.selection {
@@ -5195,8 +5194,7 @@ impl CallbackInfo {
                         Selection::Cursor(_) => None,
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         ranges.into()
     }
 
@@ -5972,8 +5970,7 @@ impl CallbackInfo {
                 let family_name = parsed
                     .font_name
                     .as_ref()
-                    .map(|s| AzString::from(s.clone()))
-                    .unwrap_or_default();
+                    .map_or_default(|s| AzString::from(s.clone()));
                 LoadedFont {
                     font_hash: parsed.hash,
                     family_name,
@@ -5982,7 +5979,7 @@ impl CallbackInfo {
                 }
             })
             .collect();
-        out.sort_by(|a, b| a.font_hash.cmp(&b.font_hash));
+        out.sort_by_key(|a| a.font_hash);
         out.into()
     }
 
@@ -7375,8 +7372,7 @@ impl CallbackInfo {
         let audio = layout_window
             .system_style
             .as_deref()
-            .map(|style| style.audio)
-            .unwrap_or_default();
+            .map_or_default(|style| style.audio);
         azul_core::sound::route(
             sound,
             azul_core::sound::SoundPlatform::current(),
@@ -8021,8 +8017,7 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_hovered_nodes(&self) -> azul_core::dom::DomNodeIdVec {
         self.get_current_hit_test()
-            .map(FullHitTest::hovered_node_ids)
-            .unwrap_or_default()
+            .map_or_default(FullHitTest::hovered_node_ids)
             .into()
     }
 
@@ -8038,8 +8033,7 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_hovered_nodes_frames_ago(&self, frames_ago: usize) -> azul_core::dom::DomNodeIdVec {
         self.get_hit_test_frame(frames_ago)
-            .map(FullHitTest::hovered_node_ids)
-            .unwrap_or_default()
+            .map_or_default(FullHitTest::hovered_node_ids)
             .into()
     }
 

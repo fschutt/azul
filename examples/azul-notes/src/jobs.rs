@@ -190,7 +190,7 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
         // same is clean now): the close goes ahead.
         return Update::DoNothing;
     }
-    // The veto of the close (every backend honours it); the last save's
+    // The veto of the close (every backend honors it); the last save's
     // answer closes the window.
     state.closing = true;
     info.prevent_window_close();

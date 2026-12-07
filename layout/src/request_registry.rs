@@ -26,7 +26,7 @@ use std::{
 pub const MAX_PENDING: usize = 16;
 
 /// How long a request may wait before the shell may take it for lost (an activity that was destroyed never answers).
-pub const LOST_AFTER: Duration = Duration::from_secs(60 * 60);
+pub const LOST_AFTER: Duration = Duration::from_hours(1);
 
 /// The largest id.
 ///

@@ -395,7 +395,7 @@ impl Facts {
             list: s.list(),
             counts: Counts {
                 all: s.book.len(),
-                favourites: s.book.iter().filter(|c| c.favorite).count(),
+                favorites: s.book.iter().filter(|c| c.favorite).count(),
                 duplicates: s.duplicates().len(),
                 recent: s.book.iter().filter(|c| recent::is_recent(added_of(c), now)).count(),
             },
@@ -459,7 +459,7 @@ impl ContactsApp {
     /// The list: indices into `book` in display order.
     pub(crate) fn view(&self) -> Vec<usize> {
         let filter = match &self.shown {
-            Shown::Favourites => book::Filter::Favorites,
+            Shown::Favorites => book::Filter::Favorites,
             Shown::Group(name) => book::Filter::Group(name.clone()),
             Shown::All | Shown::Recent => book::Filter::All,
         };
@@ -964,11 +964,11 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         "padding: 8px 0px;",
         vec![
             Switch::create(d.favorite)
-                .with_accessibility_name(label("azcontacts-favourite"))
+                .with_accessibility_name(label("azcontacts-favorite"))
                 .with_on_toggle(app.clone(), on_form_favorite as SwitchOnToggleCallbackType)
                 .dom()
                 .with_id(ids::EDIT_FAVORITE),
-            block("padding-left: 8px;", text(label("azcontacts-favourite"))),
+            block("padding-left: 8px;", text(label("azcontacts-favorite"))),
         ],
     ));
     column("padding: 0px 16px 16px 16px; overflow-y: auto; flex-grow: 1; min-height: 0px;", children).with_id(ids::CONTACT_EDIT)

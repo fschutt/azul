@@ -42,7 +42,7 @@ use crate::{
     views::{self, Column, Smart, View},
 };
 
-// ==== Styles (system colours: they follow the mode) ====
+// ==== Styles (system colors: they follow the mode) ====
 
 const MONTH: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
                      padding: 0px 8px 8px 8px;";

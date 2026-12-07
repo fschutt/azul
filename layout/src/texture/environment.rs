@@ -70,7 +70,7 @@ impl Wallpaper {
             (rgba[..width * height * 4].to_vec(), [width, height])
         };
         let base: Vec<[f32; 3]> = base_rgba
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|p| [p[0], p[1], p[2]].map(|c| srgb_to_linear(f32::from(c) / 255.0)))
             .collect();
         let mut mips = vec![Mip {

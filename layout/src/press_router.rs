@@ -125,8 +125,7 @@ impl LayoutWindow {
                 let track_click = self
                     .system_style
                     .as_ref()
-                    .map(|s| s.scrollbar_preferences.track_click)
-                    .unwrap_or_default();
+                    .map_or_default(|s| s.scrollbar_preferences.track_click);
                 if let Some(delta) = track_click_delta(&self.scroll_manager, &hit, track_click) {
                     self.scroll_axis_by(hit.dom_id, hit.node_id, hit.orientation, delta, now);
                 }

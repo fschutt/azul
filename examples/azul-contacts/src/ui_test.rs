@@ -158,7 +158,7 @@ fn recently_added_is_the_samples_dated_contacts_and_nothing_else() {
     mark_sample_added(&mut app.book, now_secs());
     app.shown = Shown::Recent;
     assert_eq!(app.view().len(), SAMPLE_RECENT);
-    app.shown = Shown::Favourites;
+    app.shown = Shown::Favorites;
     assert!(app.view().iter().all(|&i| app.book[i].favorite));
     assert_eq!(Facts::of(&app).counts.recent, SAMPLE_RECENT);
 }
@@ -168,7 +168,7 @@ fn what_one_layout_reads_of_the_book_is_counted_once() {
     let app = sample_app();
     let facts = Facts::of(&app);
     assert_eq!(facts.counts.all, 300);
-    assert_eq!(facts.counts.favourites, app.book.iter().filter(|c| c.favorite).count());
+    assert_eq!(facts.counts.favorites, app.book.iter().filter(|c| c.favorite).count());
     assert_eq!(facts.counts.duplicates, app.duplicates().len());
     assert!(facts.counts.duplicates >= 3, "the sample has three duplicate pairs");
     assert_eq!(facts.groups, book::group_counts(&app.book));

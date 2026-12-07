@@ -1,6 +1,6 @@
 //! "Recently added": when AzContacts added a contact, kept in the contact's own vCard file as ONE
 //! property, `X-AZLIN-ADDED:<UTC stamp>` (`20261202T101500Z`), the way `X-AZLIN-FAVORITE` keeps the
-//! favourite flag. The data model does not change: the property is one of those a `Contact` keeps
+//! favorite flag. The data model does not change: the property is one of those a `Contact` keeps
 //! and writes back unread (`Contact::extra`), so a program that does not know it (the Azlin Bridge's
 //! CardDAV, another address book) round-trips it, and a merge keeps it.
 //!

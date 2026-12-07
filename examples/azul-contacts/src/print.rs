@@ -124,7 +124,7 @@ fn document(s: &ContactsApp, list_wanted: bool) -> Option<(String, Dom)> {
         }
         let title = match &s.shown {
             nav::Shown::All => t("azcontacts-all-contacts"),
-            nav::Shown::Favourites => t("azcontacts-favourites"),
+            nav::Shown::Favorites => t("azcontacts-favorites"),
             nav::Shown::Recent => t("azcontacts-recently-added"),
             nav::Shown::Group(name) => name.clone(),
         };

@@ -622,7 +622,7 @@ fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &s
 
 // ==== Sheets over the window ====
 
-/// A sheet: a panel centred over a backdrop, `id` on the panel.
+/// A sheet: a panel centered over a backdrop, `id` on the panel.
 fn sheet(look: &Look, id: AzString, title: &str, body: Dom, buttons: Dom) -> Dom {
     Dom::create_div()
         .with_id(ids::SHEET_BACKDROP)
@@ -1354,14 +1354,14 @@ fn history_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                     changes.add_child(text_line("aznotes-no-changes", ""));
                 }
                 for (change, line) in diff {
-                    let (mark, colour) = match change {
+                    let (mark, color) = match change {
                         model::Change::Kept => continue,
                         model::Change::Removed => ("- ", look.error),
                         model::Change::Added => ("+ ", look.accent),
                     };
                     changes.add_child(
                         Dom::create_p_with_text(format!("{mark}{line}"))
-                            .with_css(format!("margin: 0px; white-space: pre-wrap; color: {colour};")),
+                            .with_css(format!("margin: 0px; white-space: pre-wrap; color: {color};")),
                     );
                 }
                 detail.add_child(changes);

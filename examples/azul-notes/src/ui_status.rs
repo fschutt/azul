@@ -21,7 +21,7 @@ pub(crate) fn status_text(s: &AppState) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// Whether the status says something is wrong: the line is drawn in the danger colour.
+/// Whether the status says something is wrong: the line is drawn in the danger color.
 #[must_use]
 pub(crate) fn is_error(status: &Status) -> bool {
     matches!(status, Status::Error(_))

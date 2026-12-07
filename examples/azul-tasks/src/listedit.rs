@@ -1,4 +1,4 @@
-//! Two more faces of the reading pane: a list's settings (name, group, colour, "default
+//! Two more faces of the reading pane: a list's settings (name, group, color, "default
 //! list", delete) and the commands for several selected tasks (complete, flag, move,
 //! delete). Element ids for scripts: `#list-name`, `#list-group`, `#list-default`,
 //! `#list-delete`, `#list-done`, `#bulk`, `#bulk-complete`, `#bulk-flag`, `#bulk-move`,
@@ -42,7 +42,7 @@ const KEEP: OnTextInputReturn = OnTextInputReturn {
     valid: TextInputValid::Yes,
 };
 
-/// What a colour button carries.
+/// What a color button carries.
 struct ColorRef {
     app: RefAny,
     color: ListColor,
@@ -59,7 +59,7 @@ pub fn pane(s: &Tasks, app: &RefAny, list: &str) -> Dom {
     } else {
         (l.name.as_str(), l.group.as_str())
     };
-    let mut colors = Dom::create_div().with_css(FIELD).with_child(label("aztasks-colour"));
+    let mut colors = Dom::create_div().with_css(FIELD).with_child(label("aztasks-color"));
     for color in ListColor::ALL {
         let on = color == l.color;
         colors.add_child(

@@ -7,7 +7,7 @@ run on a phone itself (Android, iOS).
 
 ## contacts_desktop_first_look
 
-AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favourites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; the status line at the foot counts the contacts and the possible duplicates.
+AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favorites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; the status line at the foot counts the contacts and the possible duplicates.
 
 1. Desktop, light, flora: the sidebar with the address books and the groups, the ribbon on Home, the list of 300 contacts, the Preview with the first contact's card, the status line at the foot
 2. The same window in dark
@@ -17,7 +17,7 @@ AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the si
 
 The ribbon's four tabs, each a band as tall as the others: File is the LOCATION (Contacts over the name of what the list shows, with the ... for File's old items and no pen), Home holds the contact's commands, Share the copy, export and print commands, View the order and the layout toggles.
 
-1. Home, the tab the window starts on: New contact, the contact's Edit / Favourite / Delete, Call and Mail, Import and Merge duplicates
+1. Home, the tab the window starts on: New contact, the contact's Edit / Favorite / Delete, Call and Mail, Import and Merge duplicates
 2. File, the first tab, is the location: Contacts as the crumb, the name of what the list shows big and bold, the ... for File's old items
 3. Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export contact and Export list, Print contact and Print list
 4. View: the order (first name, last name) and the Preview and Sidebar toggles
@@ -25,19 +25,19 @@ The ribbon's four tabs, each a band as tall as the others: File is the LOCATION 
 
 ## contacts_desktop_sidebar_lists_and_groups
 
-Choosing a row of the sidebar changes what the list shows: Favourites (12 in the sample), a group, Recently added (the six the sample dates in the last days) and All contacts again; the heading over the list names it and counts it.
+Choosing a row of the sidebar changes what the list shows: Favorites (12 in the sample), a group, Recently added (the six the sample dates in the last days) and All contacts again; the heading over the list names it and counts it.
 
-1. Favourites: the twelve favourite contacts, the heading says so, the row of the sidebar is selected
+1. Favorites: the twelve favorite contacts, the heading says so, the row of the sidebar is selected
 2. The group Book club: its members, in letter sections
 3. Recently added: the contacts added in the last 30 days
 4. Possible duplicates: the merge screen replaces the list, the Preview gives way
 
 ## contacts_desktop_rail_and_quick_access
 
-Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Favourite, Call, Edit and, LAST, nearest the thumb, New contact) at the bottom, the badge of the possible duplicates and the toggle under them.
+Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Favorite, Call, Edit and, LAST, nearest the thumb, New contact) at the bottom, the badge of the possible duplicates and the toggle under them.
 
 1. The rail: navigation icons at the top, four quick-access buttons anchored at the bottom (New contact last), the duplicates badge and the toggle
-2. Favourite: the selected contact's star flipped, the button shows it
+2. Favorite: the selected contact's star flipped, the button shows it
 3. Edit: the form of the selected contact
 4. New contact, the last quick-access button: the empty form
 5. The toggle again: the sidebar is expanded
@@ -162,14 +162,14 @@ AzContacts with the phone's layout (AZCONTACTS_FORM=phone, 411 x 760): the tab r
 
 1. Built for a phone: the list with all the room, the 18 px rail under the tab row, the tabs are icons, the Preview is the bottom pane
 2. The drawer is open: the address books and the groups, the view pushed aside (not covered)
-3. Favourites chosen: the drawer closed, the list shows the twelve
+3. Favorites chosen: the drawer closed, the list shows the twelve
 4. Dark
 
 ## contacts_phone_ribbon_tabs_and_the_chevron
 
 On a phone the tab headers are icon squares and a band's buttons are icons (the words are their names for a screen reader and their tooltips).
 
-1. Home on a phone: icon buttons for New contact, Edit, Favourite, Delete, Call, Mail, Import and Merge
+1. Home on a phone: icon buttons for New contact, Edit, Favorite, Delete, Call, Mail, Import and Merge
 2. Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export, Print
 3. View: the order, the Preview and the Sidebar
 4. File: the location block with the ... on a phone
@@ -197,9 +197,9 @@ On a phone the Preview is the bottom pane (a grip, four detents): scrolling the 
 
 ## contacts_phone_a_contacts_sheet_and_its_question
 
-A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Share (where the platform has a share sheet), Favourite, Edit and, last and in red, Delete.
+A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Share (where the platform has a share sheet), Favorite, Edit and, last and in red, Delete.
 
-1. A contact's quick-action sheet: Call, Mail, Share (where the platform has a share sheet, as a scripted run does), Favourite, Edit and, last and in red, Delete
+1. A contact's quick-action sheet: Call, Mail, Share (where the platform has a share sheet, as a scripted run does), Favorite, Edit and, last and in red, Delete
 2. Delete asks: the question in a sheet of its own, Delete in red and Keep
 3. Edit from the sheet: the form of that contact, in one column
 4. Deleted from the sheet: one contact fewer, the status line says who
@@ -261,7 +261,7 @@ On a phone itself (the window is the phone's): the first start is an empty addre
 1. First start, no data: the empty state with its New contact button, the rail
 2. The sample address book read: the list, the first contact's card in the bottom pane
 3. The drawer
-4. Favourites chosen: the drawer closed, the twelve favourites
+4. Favorites chosen: the drawer closed, the twelve favorites
 
 ## contacts_device_text_size
 
@@ -287,5 +287,5 @@ The system plays "Open with" (the engine's simulate_open of friends.vcf and note
 
 A contact's sheet has a Share row where the platform has a share sheet (a scripted run has one that records what it is given): the row writes the card as "Amelie Becker.vcf" into the exports folder and hands that one file to the system's sheet, titled with the contact's name; the sheet closes.
 
-1. The sheet of a contact: Call, Mail, Share, Favourite, Edit and, last and in red, Delete - Share is there because the platform has a share sheet
+1. The sheet of a contact: Call, Mail, Share, Favorite, Edit and, last and in red, Delete - Share is there because the platform has a share sheet
 2. Share: the card went to the system's sheet as one .vcf file titled with the contact's name, the sheet is closed

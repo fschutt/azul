@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_desktop_a_row_of_the_sidebar_shows_its_list_and_the_heading_counts_it",
-    "description": "Choosing a row of the sidebar changes what the list shows: Favourites (12 in the sample), a group, Recently added (the six the sample dates in the last days) and All contacts again; the heading over the list names it and counts it. Possible duplicates opens the merge screen.",
+    "description": "Choosing a row of the sidebar changes what the list shows: Favorites (12 in the sample), a group, Recently added (the six the sample dates in the last days) and All contacts again; the heading over the list names it and counts it. Possible duplicates opens the merge screen.",
     "only_on": [
       "linux",
       "windows",
@@ -57,7 +57,7 @@
       },
       {
         "op": "click",
-        "text": "Favourites"
+        "text": "Favorites"
       },
       {
         "op": "wait_frame"
@@ -78,7 +78,7 @@
       {
         "op": "assert_response",
         "path": "result.shown",
-        "equals": "favourites"
+        "equals": "favorites"
       },
       {
         "op": "assert_response",
@@ -87,7 +87,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Favourites · 12"
+        "text": "Favorites · 12"
       },
       {
         "op": "assert_response",
@@ -99,7 +99,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Favourites: the twelve favourite contacts, the heading says so, the row of the sidebar is selected"
+        "text": "SHOT Favorites: the twelve favorite contacts, the heading says so, the row of the sidebar is selected"
       },
       {
         "op": "take_screenshot"

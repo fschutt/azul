@@ -66,7 +66,7 @@ pub fn preview(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Preview> {
                     DetailKind::Schedule => detail::schedule_dom(s, app, task, today),
                     DetailKind::Steps => detail::steps_dom(app, task),
                     DetailKind::Notes => detail::notes_dom(s, app, task),
-                    DetailKind::Organise => detail::organise_dom(s, app, task),
+                    DetailKind::Organize => detail::organize_dom(s, app, task),
                     DetailKind::Files => detail::files_dom(app, task, today),
                 };
                 preview = preview.with_detail(PreviewDetail::create(label(row.label), content).with_icon(row.icon));

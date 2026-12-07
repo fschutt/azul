@@ -583,8 +583,8 @@ fn present(lw: &LayoutWindow, last: &mut Presented) -> Frame {
 fn first_difference(a: &AzulPixmap, b: &AzulPixmap) -> Option<(u32, u32, [u8; 4], [u8; 4])> {
     let w = a.width();
     a.data()
-        .chunks_exact(4)
-        .zip(b.data().chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(b.data().as_chunks::<4>().0.iter())
         .enumerate()
         .find(|(_, (p, q))| p != q)
         .map(|(i, (p, q))| {
@@ -616,8 +616,8 @@ fn dump_items_at(lw: &LayoutWindow, x: u32, y: u32) {
 
 fn differing_pixels(a: &AzulPixmap, b: &AzulPixmap) -> usize {
     a.data()
-        .chunks_exact(4)
-        .zip(b.data().chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(b.data().as_chunks::<4>().0.iter())
         .filter(|(p, q)| p != q)
         .count()
 }

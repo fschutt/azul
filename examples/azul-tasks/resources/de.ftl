@@ -283,7 +283,7 @@ aztasks-attachments = { $count ->
     [one] 1 Anhang
    *[other] { $count } Anhänge
  }
-aztasks-colour = Farbe
+aztasks-color = Farbe
 aztasks-name = Name
 aztasks-default = Standard
 aztasks-selected = { $count ->
@@ -331,7 +331,7 @@ aztasks-due-tomorrow = Morgen fällig
 aztasks-detail-schedule = Planung
 aztasks-detail-steps = Schritte
 aztasks-detail-notes = Notizen
-aztasks-detail-organise = Eigenschaften
+aztasks-detail-organize = Eigenschaften
 aztasks-detail-files = Dateien
 aztasks-select-task-see-details = Wähle eine Aufgabe, um sie hier zu sehen. Planung, Schritte, Notizen, Eigenschaften und Dateien liegen hinter den Schaltflächen oben.
 aztasks-group-due = Fällig

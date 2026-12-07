@@ -7,7 +7,7 @@
 //!
 //! The address book of the card is made of what the data model has: one vCard file per contact, the
 //! groups are vCard categories. So the sidebar's first section, "Address books", holds the smart
-//! lists - All contacts, Favourites, Possible duplicates, Recently added - and the second, "Groups",
+//! lists - All contacts, Favorites, Possible duplicates, Recently added - and the second, "Groups",
 //! the groups with their member counts (left out while no contact has a group).
 //!
 //! A row of the sidebar carries ONE number, its tag, and the tag says what the row is: a smart list
@@ -22,8 +22,8 @@ pub(crate) const MAX_GROUPS: usize = 500;
 pub(crate) enum Shown {
     /// Every contact.
     All,
-    /// The contacts marked as favourites.
-    Favourites,
+    /// The contacts marked as favorites.
+    Favorites,
     /// The contacts added in the last days (`recent.rs`).
     Recent,
     /// The contacts of the group of that name.
@@ -34,14 +34,14 @@ pub(crate) enum Shown {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Smart {
     All,
-    Favourites,
+    Favorites,
     /// The merge screen: pairs that may be one person.
     Duplicates,
     Recent,
 }
 
 /// The smart lists in the order the sidebar lists them.
-pub(crate) static SMART: [Smart; 4] = [Smart::All, Smart::Favourites, Smart::Duplicates, Smart::Recent];
+pub(crate) static SMART: [Smart; 4] = [Smart::All, Smart::Favorites, Smart::Duplicates, Smart::Recent];
 
 impl Smart {
     /// What the main view shows for this smart list; `None` for the merge screen, which replaces the
@@ -50,7 +50,7 @@ impl Smart {
     pub(crate) fn shown(self) -> Option<Shown> {
         match self {
             Smart::All => Some(Shown::All),
-            Smart::Favourites => Some(Shown::Favourites),
+            Smart::Favorites => Some(Shown::Favorites),
             Smart::Recent => Some(Shown::Recent),
             Smart::Duplicates => None,
         }
@@ -61,7 +61,7 @@ impl Smart {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Smart::All => "contacts",
-            Smart::Favourites => "star",
+            Smart::Favorites => "star",
             Smart::Duplicates => "merge",
             Smart::Recent => "schedule",
         }
@@ -122,7 +122,7 @@ pub(crate) struct Words {
     pub address_books: String,
     pub groups: String,
     pub all: String,
-    pub favourites: String,
+    pub favorites: String,
     pub duplicates: String,
     pub recent: String,
 }
@@ -131,7 +131,7 @@ pub(crate) struct Words {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Counts {
     pub all: usize,
-    pub favourites: usize,
+    pub favorites: usize,
     pub duplicates: usize,
     pub recent: usize,
 }
@@ -192,7 +192,7 @@ pub(crate) fn plan(input: &NavInput<'_>) -> Vec<NavSection> {
         open: input.sections_open[0],
         rows: vec![
             smart(Smart::All, &input.words.all, input.counts.all),
-            smart(Smart::Favourites, &input.words.favourites, input.counts.favourites),
+            smart(Smart::Favorites, &input.words.favorites, input.counts.favorites),
             smart(Smart::Duplicates, &input.words.duplicates, input.counts.duplicates),
             smart(Smart::Recent, &input.words.recent, input.counts.recent),
         ],
@@ -233,14 +233,14 @@ pub(crate) fn group_name(groups: &[(String, usize)], i: usize) -> Option<&str> {
 /// What a quick-access button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Quick {
-    Favourite,
+    Favorite,
     Call,
     Edit,
     New,
 }
 
 /// The buttons in the order the rail draws them: the most used LAST, nearest to the thumb.
-pub(crate) static QUICK: [Quick; 4] = [Quick::Favourite, Quick::Call, Quick::Edit, Quick::New];
+pub(crate) static QUICK: [Quick; 4] = [Quick::Favorite, Quick::Call, Quick::Edit, Quick::New];
 
 /// How a quick-access button stands (the widget's `SidebarQuickState`, without the widget).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,8 +278,8 @@ pub(crate) fn quick_of(tag: usize) -> Option<Quick> {
 pub(crate) struct QuickInput {
     /// A contact is selected.
     pub selected: bool,
-    /// The selected contact is a favourite.
-    pub favourite: bool,
+    /// The selected contact is a favorite.
+    pub favorite: bool,
     /// The selected contact has a phone number a link can call.
     pub has_phone: bool,
 }
@@ -290,11 +290,11 @@ pub(crate) fn quick_plan(input: QuickInput) -> Vec<QuickPlan> {
     QUICK
         .iter()
         .map(|&quick| match quick {
-            Quick::Favourite => QuickPlan {
+            Quick::Favorite => QuickPlan {
                 quick,
                 icon: "star",
-                label: "azcontacts-favourite",
-                state: match (input.selected, input.favourite) {
+                label: "azcontacts-favorite",
+                state: match (input.selected, input.favorite) {
                     (false, _) => QuickState::Disabled,
                     (true, true) => QuickState::On,
                     (true, false) => QuickState::Off,
@@ -330,7 +330,7 @@ pub(crate) enum SheetAction {
     Call,
     Mail,
     Share,
-    Favourite,
+    Favorite,
     Edit,
     Delete,
 }
@@ -344,13 +344,13 @@ pub(crate) struct SheetRow {
     pub danger: bool,
 }
 
-/// The rows, in the order the sheet draws them (the destructive one last). The Favourite row's icon
-/// and words are the app's: they say what a tap does now ([`favourite_row`]).
+/// The rows, in the order the sheet draws them (the destructive one last). The Favorite row's icon
+/// and words are the app's: they say what a tap does now ([`favorite_row`]).
 pub(crate) static SHEET: [SheetRow; 6] = [
     SheetRow { action: SheetAction::Call, icon: "call", label: "azcontacts-cmd-call", danger: false },
     SheetRow { action: SheetAction::Mail, icon: "mail", label: "azcontacts-mail", danger: false },
     SheetRow { action: SheetAction::Share, icon: "share", label: "azcontacts-cmd-share", danger: false },
-    SheetRow { action: SheetAction::Favourite, icon: "star_border", label: "azcontacts-favourite-add", danger: false },
+    SheetRow { action: SheetAction::Favorite, icon: "star_border", label: "azcontacts-favorite-add", danger: false },
     SheetRow { action: SheetAction::Edit, icon: "edit", label: "azcontacts-edit", danger: false },
     SheetRow { action: SheetAction::Delete, icon: "delete", label: "azcontacts-delete", danger: true },
 ];
@@ -367,14 +367,14 @@ pub(crate) fn sheet_row_of(tag: usize) -> Option<&'static SheetRow> {
     tag.checked_sub(1).and_then(|i| SHEET.get(i))
 }
 
-/// The icon and the words of the Favourite row: it adds the contact to the favourites, or takes it
+/// The icon and the words of the Favorite row: it adds the contact to the favorites, or takes it
 /// out again.
 #[must_use]
-pub(crate) fn favourite_row(is_favourite: bool) -> (&'static str, &'static str) {
-    if is_favourite {
-        ("star", "azcontacts-favourite-remove")
+pub(crate) fn favorite_row(is_favorite: bool) -> (&'static str, &'static str) {
+    if is_favorite {
+        ("star", "azcontacts-favorite-remove")
     } else {
-        ("star_border", "azcontacts-favourite-add")
+        ("star_border", "azcontacts-favorite-add")
     }
 }
 
@@ -486,7 +486,7 @@ pub(crate) enum Screen {
 pub(crate) struct PlaceWords {
     pub contacts: String,
     pub all: String,
-    pub favourites: String,
+    pub favorites: String,
     pub recent: String,
     pub duplicates: String,
     pub new_contact: String,
@@ -513,7 +513,7 @@ pub(crate) fn place_of(shown: &Shown, screen: Screen, words: &PlaceWords) -> Pla
         Screen::Merge => words.duplicates.clone(),
         Screen::Card => match shown {
             Shown::All => words.all.clone(),
-            Shown::Favourites => words.favourites.clone(),
+            Shown::Favorites => words.favorites.clone(),
             Shown::Recent => words.recent.clone(),
             Shown::Group(name) => name.clone(),
         },

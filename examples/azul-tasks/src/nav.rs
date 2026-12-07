@@ -11,7 +11,7 @@
 //! - SMART LISTS: Today, Upcoming, Scheduled, Flagged, All, Completed, each with its count (Completed
 //!   shows none: it only grows);
 //! - LISTS: the user's lists in the order the app keeps them, a list group as a row with a triangle
-//!   and its lists under it, each list with its open count and its colour;
+//!   and its lists under it, each list with its open count and its color;
 //! - TAGS: every tag of an open task with its count (left out while there is none).
 //!
 //! A row carries ONE number, its tag, and the tag says what the row is: a smart list (1 to 6, the
@@ -126,7 +126,7 @@ pub fn badge(count: usize) -> String {
     }
 }
 
-/// The colour of `#rrggbb` as its three bytes; `None` for text that is no such colour.
+/// The color of `#rrggbb` as its three bytes; `None` for text that is no such color.
 #[must_use]
 pub fn hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let digits = hex.trim().strip_prefix('#')?;
@@ -176,7 +176,7 @@ pub struct ListInput {
     pub name: String,
     /// The open tasks in it.
     pub open: usize,
-    /// Its colour, `#rrggbb`.
+    /// Its color, `#rrggbb`.
     pub color: String,
 }
 
@@ -231,7 +231,7 @@ pub struct NavRow {
     /// A button of the rail: the smart lists, the lists and the groups; never a list inside a
     /// group, never a tag.
     pub in_rail: bool,
-    /// The colour of a list's icon.
+    /// The color of a list's icon.
     pub tint: Option<(u8, u8, u8)>,
 }
 
@@ -837,7 +837,7 @@ pub enum DetailKind {
     /// The notes.
     Notes,
     /// Priority, flag, list, tags.
-    Organise,
+    Organize,
     /// The attached files, and when the task was made.
     Files,
 }
@@ -856,7 +856,7 @@ pub static DETAILS: [DetailRow; 5] = [
     DetailRow { kind: DetailKind::Schedule, icon: "event", label: "aztasks-detail-schedule" },
     DetailRow { kind: DetailKind::Steps, icon: "checklist", label: "aztasks-detail-steps" },
     DetailRow { kind: DetailKind::Notes, icon: "notes", label: "aztasks-detail-notes" },
-    DetailRow { kind: DetailKind::Organise, icon: "label", label: "aztasks-detail-organise" },
+    DetailRow { kind: DetailKind::Organize, icon: "label", label: "aztasks-detail-organize" },
     DetailRow { kind: DetailKind::Files, icon: "attach_file", label: "aztasks-detail-files" },
 ];
 

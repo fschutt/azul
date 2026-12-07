@@ -14,13 +14,13 @@ pub(crate) struct Snapshot {
     pub phone: bool,
     /// The contacts of the book.
     pub contacts: usize,
-    /// How many of them are favourites.
-    pub favourites: usize,
+    /// How many of them are favorites.
+    pub favorites: usize,
     /// The possible duplicates the finder sees (pairs).
     pub duplicates: usize,
     /// The contacts the list has rows for (the search, the group and the cap taken into account).
     pub listed: usize,
-    /// What the list shows: `all`, `favourites`, `recent` or `group`.
+    /// What the list shows: `all`, `favorites`, `recent` or `group`.
     pub shown: &'static str,
     /// The name of the group while `shown` is `group`.
     pub group: String,
@@ -91,7 +91,7 @@ impl Snapshot {
             "\"success\":true".to_string(),
             format!("\"phone\":{}", self.phone),
             format!("\"contacts\":{}", self.contacts),
-            format!("\"favourites\":{}", self.favourites),
+            format!("\"favorites\":{}", self.favorites),
             format!("\"duplicates\":{}", self.duplicates),
             format!("\"listed\":{}", self.listed),
             format!("\"shown\":{}", quoted(self.shown)),

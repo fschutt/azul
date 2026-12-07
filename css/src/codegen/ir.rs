@@ -128,7 +128,7 @@ pub enum Expr {
     Call {
         class: String,
         method: String,
-        args: Vec<Expr>,
+        args: Vec<Self>,
     },
     /// An enum variant. `args` is empty for a unit variant, one element for
     /// a tuple variant (api.json variants carry at most one payload).
@@ -136,19 +136,19 @@ pub enum Expr {
         ty: String,
         shape: EnumShape,
         variant: String,
-        args: Vec<Expr>,
+        args: Vec<Self>,
     },
     /// A struct literal, fields in declaration order (api.json order ==
     /// Rust order, checked by the generator).
     Struct {
         ty: String,
-        fields: Vec<(String, Expr)>,
+        fields: Vec<(String, Self)>,
     },
     /// An api.json `XxxVec` built from its items.
     Vec {
         ty: String,
         elem: String,
-        items: Vec<Expr>,
+        items: Vec<Self>,
     },
     /// A value the bindings cannot express; `what` explains it (printed as
     /// a comment). A `Vec` item that is `Unsupported` is dropped by printers.
@@ -158,10 +158,10 @@ pub enum Expr {
     /// the api.json `snake_case` name. A chain of them nests: the innermost
     /// `recv` is the constructor.
     Method {
-        recv: Box<Expr>,
+        recv: Box<Self>,
         class: String,
         method: String,
-        args: Vec<Expr>,
+        args: Vec<Self>,
     },
     /// The value of parameter `name` of the enclosing [`Item`] (declared in
     /// [`Item::params`]), as the api.json type the parameter declares
@@ -169,7 +169,7 @@ pub enum Expr {
     Param(Ident),
     /// An api.json `String` joined from its parts, each an [`Expr::Str`] or
     /// an [`Expr::Param`] (a template text like `"by {author}"`).
-    Concat(Vec<Expr>),
+    Concat(Vec<Self>),
     /// Calls another item in the same module by name with one argument per
     /// parameter (preserving component render boundaries). Each argument is
     /// passed as the language's native string (`Expr::Str`, `Expr::Param`, or
@@ -179,7 +179,7 @@ pub enum Expr {
         /// The callee's parameter names, one per argument (for languages
         /// with labeled / named arguments).
         params: Vec<Ident>,
-        args: Vec<Expr>,
+        args: Vec<Self>,
     },
 }
 

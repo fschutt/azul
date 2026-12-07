@@ -142,7 +142,7 @@ impl View {
 pub enum SectionKind {
     /// A plain header (none when the title is empty).
     Plain,
-    /// The overdue tasks: the header in the warning colour.
+    /// The overdue tasks: the header in the warning color.
     Overdue,
     /// A list's completed tasks: a header that folds.
     Completed,

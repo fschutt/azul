@@ -4,7 +4,7 @@
 //! file turns it into widgets and runs what the sidebar reports.
 //!
 //! Collapsed it is the 18 px rail: the smart lists, the lists and the groups as the navigation icons at
-//! the top (a list's icon wears its colour), the quick-access buttons at the bottom - search, flag,
+//! the top (a list's icon wears its color), the quick-access buttons at the bottom - search, flag,
 //! complete and, last, nearest the thumb, New task - then the status slot (a pie for the save state, a
 //! badge for the overdue tasks) and the toggle. On a phone the open sidebar is a drawer that pushes the
 //! list aside, and choosing a list closes it.
@@ -48,7 +48,7 @@ fn smart_input(s: &Tasks, smart: Smart, today: chrono::NaiveDate) -> nav::SmartI
 }
 
 /// Every list and group as the plan reads them, in the order the app keeps them; `dark` picks the
-/// colour a list's icon wears.
+/// color a list's icon wears.
 fn list_entries(s: &Tasks, dark: bool) -> Vec<nav::ListEntry> {
     let input = |i: usize| {
         let list = &s.lists[i];

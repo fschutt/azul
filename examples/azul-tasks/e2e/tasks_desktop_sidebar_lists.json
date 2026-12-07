@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_desktop_choosing_a_smart_list_a_list_and_a_tag_shows_it_and_names_it_in_the_location",
-    "description": "A row of the sidebar shows its tasks in the main view and names it in the location (File tab): a smart list, a list of the user's (its colour on its icon), the completed tasks. The row is lit, the Preview follows to the first task of what is shown.",
+    "description": "A row of the sidebar shows its tasks in the main view and names it in the location (File tab): a smart list, a list of the user's (its color on its icon), the completed tasks. The row is lit, the Preview follows to the first task of what is shown.",
     "only_on": [
       "linux",
       "windows",

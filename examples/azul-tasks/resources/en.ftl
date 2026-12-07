@@ -283,7 +283,7 @@ aztasks-attachments = { $count ->
     [one] 1 attachment
    *[other] { $count } attachments
  }
-aztasks-colour = Colour
+aztasks-color = Color
 aztasks-name = Name
 aztasks-default = Default
 aztasks-selected = { $count ->
@@ -331,7 +331,7 @@ aztasks-due-tomorrow = Due tomorrow
 aztasks-detail-schedule = Schedule
 aztasks-detail-steps = Steps
 aztasks-detail-notes = Notes
-aztasks-detail-organise = Properties
+aztasks-detail-organize = Properties
 aztasks-detail-files = Files
 aztasks-select-task-see-details = Select a task to see it here. Its schedule, steps, notes, properties and files are behind the buttons at the top.
 aztasks-group-due = Due

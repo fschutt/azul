@@ -289,8 +289,7 @@ pub fn register_scroll_nodes(layout_window: &mut LayoutWindow, now: &Instant) {
                 .styled_nodes
                 .as_container()
                 .get(dom_node_id)
-                .map(|n| n.styled_node_state)
-                .unwrap_or_default();
+                .map_or_default(|n| n.styled_node_state);
             let overscroll_x = match crate::solver3::getters::get_overscroll_behavior_x(
                 &layout_result.styled_dom,
                 dom_node_id,

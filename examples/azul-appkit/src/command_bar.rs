@@ -329,6 +329,7 @@ fn list<S: BarHost>(app: &RefAny, host: &S, ctx: &Ctx<'_>, window_width: f32, ba
     let height = popup_height(rows + usize::from(bar.message().is_some()), row_px, bar.room_px());
     let mut panel = Dom::create_div()
         .with_id(AzString::from(LIST_ID))
+        .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_list_key::<S>)
         .with_css(format!(
             "display: flex; flex-direction: column; width: {}px; max-width: 100%; max-height: {height}px; overflow-y: auto; \
              box-sizing: border-box; padding: 4px 0px; background: system:window-background; color: system:text; \
@@ -635,7 +636,15 @@ fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Ke
         return Update::DoNothing;
     }
     info.stop_propagation();
-    apply(s, info, app, effect, &ctx)
+    // Escape closed the popup: the engine takes the keyboard from the field with the popup, so the field asks for it again. The next
+    // Escape then clears the bar.
+    let popup_closed = key == Key::Escape && effect == Effect::Redraw;
+    let update = apply(s, info, app, effect, &ctx);
+    if popup_closed {
+        s.bar_mut().want_focus();
+        start_ticks::<S>(info, app);
+    }
+    update
 }
 
 /// Carries out what a key or a tap on a row asked for.
@@ -744,9 +753,58 @@ extern "C" fn on_step_button<S: BarHost>(mut data: RefAny, mut info: CallbackInf
 }
 
 extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state::<S>(&mut data, &mut info, |_info, _app, s| {
+    with_state::<S>(&mut data, &mut info, |info, app, s| {
         s.bar_mut().close_popup();
-        Update::RefreshDom
+        // what the popup's window left for this window (a key that runs a command)
+        let Some(effect) = s.bar_mut().take_deferred() else {
+            return Update::RefreshDom;
+        };
+        let ctx = context_in(info, s);
+        let update = apply(s, info, app, effect, &ctx);
+        if !s.phone() {
+            // the popup took the keyboard from the field on its way out
+            s.bar_mut().want_focus();
+            start_ticks::<S>(info, app);
+        }
+        update
+    })
+}
+
+/// The keys of a list reach the popup on a desktop: the shell hands a popup that leaves the focus on its field the keys that move in a
+/// list (Up, Down, Home, End, Page Up, Page Down, Enter) and the field never hears them. This runs in the popup's window and moves the
+/// highlight. A key that asks for more than that (Enter runs a command) is left for the main window and the popup closes.
+extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(code) = info.get_current_keyboard_state().current_virtual_keycode.into_option() else {
+        return Update::DoNothing;
+    };
+    let m = info.get_key_modifiers();
+    if m.ctrl || m.alt || m.meta {
+        return Update::DoNothing;
+    }
+    let Some(key) = key_of(code, m.shift).filter(|k| !matches!(k, Key::Tab | Key::Escape)) else {
+        return Update::DoNothing;
+    };
+    // the list is in the main window's document too: only the popup window's copy answers
+    let list = info.get_hit_node();
+    let Some(popup) = info.get_parent(list).into_option() else {
+        return Update::DoNothing;
+    };
+    if info.get_parent(popup).into_option().is_some() {
+        return Update::DoNothing;
+    }
+    info.prevent_default();
+    with_state::<S>(&mut data, &mut info, |info, _app, s| {
+        let ctx = context_in(info, s);
+        match s.bar_mut().press(key, &ctx) {
+            Effect::Pass | Effect::Nothing => Update::DoNothing,
+            Effect::Redraw => Update::RefreshDom,
+            other => {
+                s.bar_mut().defer(other);
+                s.bar_mut().close_popup();
+                info.set_transient_window_open(popup, false);
+                Update::RefreshDom
+            }
+        }
     })
 }
 
