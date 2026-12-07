@@ -1,0 +1,427 @@
+[
+ {
+  "name": "azcalendar_bar_desktop_ctrl_f_a_slash_lists_the_commands_and_a_word_searches_the_events",
+  "description": "The search and command bar of the Home tab: Ctrl or Cmd + F brings the Home tab forward and gives the bar the keyboard, a leading slash lists the commands, /month runs the month's button, a word finds an event and the bar counts the matches, and /go with a text that is no date says so.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample",
+    "scene": "showcase"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "print",
+    "text": "picture: Ctrl or Cmd + F: the Home tab comes forward and the bar takes the keyboard"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "text_input",
+    "text": "/month"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":0"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_view-month"
+   },
+   {
+    "op": "print",
+    "text": "picture: /month ran: the month is the main view and the bar is empty again"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "roadmap"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "1 / 1"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: a search for roadmap: the one event is selected, its day is shown, the bar counts 1 / 1"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "/go nonsense"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait",
+    "ms": 800,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "not a date"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: /go with something that is no date: the bar says so under the field and keeps the text"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "/"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
+   },
+   {
+    "op": "print",
+    "text": "picture: a first slash: the popup lists the commands of the calendar"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]
