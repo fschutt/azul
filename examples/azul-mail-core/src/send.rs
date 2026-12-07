@@ -3457,6 +3457,7 @@ mod tests {
                 auth,
                 folder: None,
                 azlin: None,
+                protocol: account::Protocol::Imap,
             },
         )
         .unwrap();

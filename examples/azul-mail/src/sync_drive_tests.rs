@@ -15,7 +15,7 @@ use azul_storage::{
 };
 
 use crate::{
-    account::{Account, AuthKind, AzlinLink, Secret, Security, Server},
+    account::{Account, AuthKind, AzlinLink, Protocol, Secret, Security, Server},
     azlin::{self, AzlinSession},
     store::MailStore,
     sync::{SyncError, SyncReport},
@@ -102,6 +102,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             token_url: String::from(TOKEN_SERVER),
             drive_id: String::from(DRIVE),
         }),
+        protocol: Protocol::Imap,
     };
     keyring
         .set(

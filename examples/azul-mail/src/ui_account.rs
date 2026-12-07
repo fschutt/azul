@@ -393,6 +393,9 @@ fn form_error(e: &account::FormError) -> String {
     match e {
         account::FormError::BadEmail => t("azmail-form-bad-email"),
         account::FormError::NoImapHost => t("azmail-form-no-imap-host"),
+        account::FormError::NoIncomingHost(name) => {
+            t_args("azmail-form-no-incoming-host", &[("protocol", Arg::from(*name))])
+        }
         account::FormError::BadPort { field, value } => t_args(
             "azmail-form-bad-port",
             &[("field", Arg::from(*field)), ("value", Arg::from(value.as_str()))],

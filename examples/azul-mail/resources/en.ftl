@@ -299,6 +299,7 @@ azmail-acct-paste-token = Paste your OAuth access token.
 azmail-acct-enter-password = Enter your password or app password.
 azmail-form-bad-email = Enter your mail address (name@example.org).
 azmail-form-no-imap-host = Enter the IMAP server.
+azmail-form-no-incoming-host = Enter the { $protocol } server.
 azmail-form-bad-port = The { $field } port "{ $value }" is not a port (1 - 65535).
 azmail-form-plain-not-local = An unencrypted connection is only allowed to a test server on this computer, not to { $host }: your password would cross the network in the clear.
 azmail-form-no-token-server = Enter the Azlin token server (https://...), or name it in the endpoints of ~/.azlin/config.json, in AZLIN_TOKEN_URL or with --azlin-token-url.

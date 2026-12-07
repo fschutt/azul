@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use crate::{
-    account::{self, Account, AuthKind, Security, Server},
+    account::{self, Account, AuthKind, Protocol, Security, Server},
     message, sample_showcase,
     send::{SendRoute, SendSettings, TlsPolicy},
     store::{self, DriveFolder, FolderState, IndexEntry, MailStore},
@@ -81,6 +81,7 @@ pub fn sample_account() -> Account {
         auth: AuthKind::Password,
         folder: None,
         azlin: None,
+        protocol: Protocol::Imap,
     }
 }
 

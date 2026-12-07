@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::{
-    account::{Account, AuthKind, Secret, Security, Server},
+    account::{Account, AuthKind, Protocol, Secret, Security, Server},
     imap_actions::{self, ImapAction},
     imap_client::ImapSource,
     imap_watch,
@@ -55,6 +55,7 @@ fn account(user: &str, tls: bool) -> Account {
         auth: AuthKind::Password,
         folder: None,
         azlin: None,
+        protocol: Protocol::Imap,
     }
 }
 
