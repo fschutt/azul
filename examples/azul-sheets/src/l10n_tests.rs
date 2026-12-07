@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use azul::{css::SystemLanguage, prelude::AppConfig};
 use azul_appkit::{
     l10n::{set_locale, t},
     l10n_check::check,
@@ -53,4 +54,30 @@ fn an_engine_error_of_azsheets_is_said_and_ironcalcs_own_words_stay() {
     set_locale("de-DE");
     assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Dieses Blatt gibt es nicht.");
     set_locale("en-US");
+}
+
+/// What `start` does first on a desktop whose language is `language`: the app's words are
+/// registered with the config of that system, before any window exists.
+fn start_on_a_desktop_in(language: &str) {
+    let mut config = AppConfig::create();
+    config.system_style.language = SystemLanguage {
+        id: language.into(),
+        is_rtl: false,
+    };
+    crate::l10n::register(&mut config);
+}
+
+/// The state a start makes holds the first workbook, before any window or callback has said a
+/// language: its title is in the language of the desktop.
+#[test]
+fn the_first_workbook_of_a_start_is_titled_in_the_language_of_the_desktop() {
+    for (desktop, title) in [("de-DE", "Mappe1"), ("en-US", "Book1")] {
+        std::thread::spawn(move || {
+            start_on_a_desktop_in(desktop);
+            let state = crate::AppState::new(std::path::PathBuf::from("data"));
+            assert_eq!(state.doc.title, title, "a desktop in {desktop}");
+        })
+        .join()
+        .expect("the thread ends");
+    }
 }
