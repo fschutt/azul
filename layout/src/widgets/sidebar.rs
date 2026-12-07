@@ -24,8 +24,8 @@
 //! down to the footer. On a phone its collapsed rail starts below the tab row (`AppFrame`), and its
 //! expanded state is a DRAWER that pushes the whole main view aside, never an overlay with a dim.
 //! It has three states ([`SidebarState`]): the icon RAIL is the collapsed one and the one an app
-//! starts in (18 px, with an invisible hit slop 18 px inward and an edge swipe that opens the
-//! drawer); the 16 px HANDLE is supported and never part of the toggle's round unless the app asks
+//! starts in (18 px on a desktop, 29 pt on a phone, with an invisible hit slop 18 px inward and an
+//! edge swipe that opens the drawer); the 16 px HANDLE is supported and never part of the toggle's round unless the app asks
 //! for it.
 //!
 //! # What the app gives it
@@ -65,8 +65,8 @@
 //!
 //! The expanded sidebar FOLLOWS the system's text size: a row, a section title and a foot row have a
 //! height that is a FLOOR (28 px, 48 px for a finger), so they grow with their text, and an icon's
-//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces, its glyphs and digits
-//! are capped at 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
+//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces (29 pt and 27 pt on a
+//! phone), its glyphs and digits are capped at 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
 //!
 //! # The surface
 //!
@@ -107,8 +107,9 @@ use super::{
         EXPANDED_WIDTH_DEFAULT_REM, EXPANDED_WIDTH_MAX_PERCENT,
         BUILT_FOR, TOUCH_PLATFORM,
         INDENT_PER_DEPTH, MAX_DEPTH, MAX_QUICK_ACTIONS, MAX_ROWS, MAX_STATUSES,
-        RAIL_BUTTON_DESKTOP, RAIL_BUTTON_PHONE, RAIL_ICON_PX, RAIL_SLOP, RAIL_STATUS_PX,
-        RAIL_WIDTH, ROW_HEIGHT_DESKTOP, ROW_HEIGHT_PHONE, STATUS_PIE_PX,
+        rail_icon_px, rail_status_px, rail_width, PHONE_SCALE,
+        RAIL_BUTTON_DESKTOP, RAIL_BUTTON_PHONE, RAIL_SLOP,
+        ROW_HEIGHT_DESKTOP, ROW_HEIGHT_PHONE, STATUS_PIE_PX,
     },
     themes::{OptionUiTheme, UiTheme},
     widget_p_with_text,
@@ -1418,7 +1419,7 @@ impl Sidebar {
         super::sidebar_layout::header_left_pad(self.controls_left, self.column().px)
     }
 
-    /// Left content inset in logical pixels below the tab row on phone form factors (`18.0` for
+    /// Left content inset in logical pixels below the tab row on phone form factors (`29.0` for
     /// rail, `16.0` for handle).
     ///
     /// Returns `0.0` when the drawer is expanded or on desktop form factors where the sidebar
@@ -1716,6 +1717,9 @@ struct Ctx {
     /// The edge of the window the sidebar stands at (`sidebar_edge`: the one place that decides it).
     edge: Edge,
     state: SidebarState,
+    /// Whether this is the phone's form: its rail is wider and its glyphs larger than a desktop's
+    /// (`PHONE_SCALE`).
+    phone: bool,
     /// Whether the rows and the rail's slots are finger-sized: the phone's form, or any touch
     /// platform (a tablet at 600 dp and more is the desktop's form with fingers on it).
     touch: bool,
@@ -1731,6 +1735,55 @@ impl Ctx {
             ROW_HEIGHT_PHONE
         } else {
             ROW_HEIGHT_DESKTOP
+        }
+    }
+
+    /// `px` of the wireframe's drawing, in the size it has on this form: the same on a desktop,
+    /// [`PHONE_SCALE`] times larger on a phone (a glyph, a text size, a gap; the touch floor of
+    /// 48 does not go through here).
+    fn u(&self, px: f32) -> f32 {
+        if self.phone {
+            (px * PHONE_SCALE).round()
+        } else {
+            px
+        }
+    }
+
+    /// The room between the edge of a row of the drawer and its icon and text: the wireframe's 6 px at the phone's scale is 10;
+    /// the drawer's rows are wider and lower than a desktop's (the owner, 2026-12-05).
+    const fn row_pad(&self) -> f32 {
+        if self.phone {
+            10.0
+        } else {
+            8.0
+        }
+    }
+
+    /// The margin at both sides of a row of the drawer.
+    const fn row_margin(&self) -> f32 {
+        if self.phone {
+            4.0
+        } else {
+            6.0
+        }
+    }
+
+    /// The width of the rail's column.
+    const fn rail_w(&self) -> f32 {
+        rail_width(self.phone)
+    }
+
+    /// The size of the glyphs of the rail.
+    const fn rail_glyph(&self) -> f32 {
+        rail_icon_px(self.phone)
+    }
+
+    /// The disc of a document's pie at the corner of its button in the rail.
+    fn rail_pie_px(&self) -> f32 {
+        if self.phone {
+            (RAIL_PIE_PX * PHONE_SCALE).round()
+        } else {
+            RAIL_PIE_PX
         }
     }
 
@@ -1765,7 +1818,7 @@ fn icon(name: &str, px: f32, color: &str) -> Dom {
 }
 
 /// The icon `name` at `px` of the COLLAPSED RAIL, in `color`: chrome, a box of `px + 2` in px (the rail is 18 px
-/// wide whatever the user's text size is).
+/// on a desktop and 29 pt on a phone whatever the user's text size is).
 fn rail_icon(name: &str, px: f32, color: &str) -> Dom {
     let css = if color.is_empty() {
         format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center;", px + 2.0)
@@ -1784,10 +1837,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let h = ctx.row_h();
     let depth = row.depth.min(MAX_DEPTH);
     #[allow(clippy::cast_precision_loss)] // at most 12 levels
-    let pad = 8.0 + depth as f32 * INDENT_PER_DEPTH;
+    let gap = if ctx.phone { 12.0 } else { 8.0 };
+    let pad = ctx.row_pad() + depth as f32 * ctx.u(INDENT_PER_DEPTH);
+    let (side, margin) = (ctx.row_pad(), ctx.row_margin());
     let mut css = format!(
-        "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
-         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px 8px 0px {pad}px; border-radius: 6px; \
+        "display: flex; flex-direction: row; align-items: center; gap: {gap}px; box-sizing: border-box; \
+         flex-shrink: 0; min-height: {h}px; margin: 1px {margin}px; padding: 0px {side}px 0px {pad}px; border-radius: 6px; \
          cursor: pointer; "
     );
     if row.selected {
@@ -1816,9 +1871,9 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // the triangle: a node of its own for a row with children, the room of one for a row without
     // (so the icons of a level line up)
     if row.has_children {
-        let tri = icon(if row.expanded { "expand_more" } else { "chevron_right" }, 16.0, "");
-        let tri = styled(tri, &format!("opacity: 0.7; width: 18px; min-height: {h}px; display: flex; \
-             align-items: center; justify-content: center; margin-left: -4px;"))
+        let tri = icon(if row.expanded { "expand_more" } else { "chevron_right" }, ctx.u(16.0), "");
+        let tri = styled(tri, &format!("opacity: 0.7; width: {}px; min-height: {h}px; display: flex; \
+             align-items: center; justify-content: center; margin-left: -4px;", ctx.u(18.0)))
         .with_ids_and_classes(classes(SIDEBAR_DISCLOSURE_CLASS, &[]))
         .with_accessibility_info(AccessibilityInfo::named(
             if row.expanded { "Collapse" } else { "Expand" },
@@ -1840,13 +1895,13 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
                 "check_box_outline_blank"
             };
             let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
-            children.push(icon(name, 18.0, &tint));
+            children.push(icon(name, ctx.u(18.0), &tint));
         }
     }
     if !row.icon.as_str().is_empty() {
         let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
         let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
-        children.push(icon(row.icon.as_str(), 18.0, &color));
+        children.push(icon(row.icon.as_str(), ctx.u(18.0), &color));
     }
     children.push(styled(
         widget_p_with_text(row.label.clone()),
@@ -1857,8 +1912,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
             styled(
                 widget_p_with_text(row.badge.clone()),
                 &format!(
-                    "flex-shrink: 0; margin: 0px; padding: 0px 7px; border-radius: 9px; font-size: 11px; \
-                     line-height: 16px; color: {}; background: rgba(127, 127, 127, 0.22);",
+                    "flex-shrink: 0; margin: 0px; padding: 0px {}px; border-radius: {}px; font-size: {}px; \
+                     line-height: {}px; color: {}; background: rgba(127, 127, 127, 0.22);",
+                    ctx.u(7.0),
+                    ctx.u(9.0),
+                    ctx.u(11.0),
+                    ctx.u(16.0),
                     ctx.look.quiet
                 ),
             )
@@ -1869,7 +1928,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // the row's own state, a glyph at its end (a cloud drive's)
     if !row.status_icon.as_str().is_empty() {
         children.push(
-            icon(row.status_icon.as_str(), 16.0, ctx.look.quiet)
+            icon(row.status_icon.as_str(), ctx.u(16.0), ctx.look.quiet)
                 .with_ids_and_classes(classes(SIDEBAR_STATUS_ICON_CLASS, &[]))
                 .with_accessibility_info(AccessibilityInfo::named(
                     row.status_tip.clone(),
@@ -1880,11 +1939,12 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     // an open document: its own pie (sync) and its collaboration switch
     if row.has_pie() {
         let pie = styled(
-            Dom::create_div().with_child(disc_dom(ROW_PIE_PX, row.pie_fraction, row.pie_tone)),
+            Dom::create_div().with_child(disc_dom(ctx.u(ROW_PIE_PX), row.pie_fraction, row.pie_tone)),
             &format!(
-                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 24px; \
-                 height: 24px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
-                ctx.look.hover
+                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {s}px; \
+                 height: {s}px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
+                ctx.look.hover,
+                s = ctx.u(24.0)
             ),
         )
         .with_ids_and_classes(classes(SIDEBAR_ROW_PIE_CLASS, &[]))
@@ -1911,13 +1971,14 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         let button = styled(
             Dom::create_div().with_child(icon(
                 if lit { "group" } else { "person_add" },
-                18.0,
+                ctx.u(18.0),
                 if lit { "system:accent" } else { ctx.look.quiet },
             )),
             &format!(
-                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; \
-                 height: 28px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
-                ctx.look.hover
+                "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {s}px; \
+                 height: {s}px; border-radius: 6px; cursor: pointer; :hover {{ background: {}; }}",
+                ctx.look.hover,
+                s = ctx.u(28.0)
             ),
         )
         .with_ids_and_classes(classes(SIDEBAR_COLLAB_CLASS, &[]))
@@ -2039,9 +2100,14 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     }
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; flex-shrink: 0; \
-         min-height: 24px; margin: 14px 6px 2px 6px; padding: 0px 8px; font-size: 11px; font-weight: 700; \
+         min-height: {}px; margin: {}px {m}px 2px {m}px; padding: 0px {}px; font-size: {}px; font-weight: 700; \
          color: {}; @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
-        ctx.look.quiet
+        if ctx.phone { 30.0 } else { 24.0 },
+        if ctx.phone { 10.0 } else { 14.0 },
+        ctx.row_pad(),
+        ctx.u(11.0),
+        ctx.look.quiet,
+        m = ctx.row_margin()
     );
     let mut children: Vec<Dom> = alloc::vec![styled(
         widget_p_with_text(section.title.clone()),
@@ -2050,7 +2116,7 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     let mut node;
     if section.collapsible {
         css.push_str(" cursor: pointer;");
-        children.push(icon(if section.open { "expand_more" } else { "chevron_right" }, 16.0, ""));
+        children.push(icon(if section.open { "expand_more" } else { "chevron_right" }, ctx.u(16.0), ""));
         node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css)
             .with_accessibility_info(AccessibilityInfo {
                 role: AccessibilityRole::PushButton,
@@ -2080,9 +2146,9 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     Some(node.with_ids_and_classes(classes(SIDEBAR_SECTION_CLASS, &[])))
 }
 
-/// The slop of one button of the rail: a transparent child of the button's face, `RAIL_WIDTH` +
-/// `RAIL_SLOP` wide and a whole slot tall, so a finger that lands beside the 16 px face still
-/// hits it. It is the face's own descendant (a press on it is the face's, and so is `:hover`) and
+/// The slop of one button of the rail: a transparent child of the button's face, the rail's width +
+/// `RAIL_SLOP` wide and a whole slot tall, so a finger that lands beside the face still hits it.
+/// It is the face's own descendant (a press on it is the face's, and so is `:hover`) and
 /// it is positioned, so it lies over the main view beside the rail. It carries the face's cursor:
 /// a node with no callback, cursor or state of its own is not in the hit test at all, and a press
 /// on it would fall through to the main view under it.
@@ -2092,21 +2158,22 @@ fn slop(ctx: &Ctx) -> Dom {
         &format!(
             "position: absolute; {}: -1px; top: -3px; width: {}px; height: {}px; z-index: 1; cursor: pointer;",
             ctx.edge.offset(),
-            RAIL_WIDTH + RAIL_SLOP,
+            ctx.rail_w() + RAIL_SLOP,
             ctx.slot_h()
         ),
     )
     .with_ids_and_classes(classes(SIDEBAR_SLOP_CLASS, &[]))
 }
 
-/// The face of a slot of the rail: 16 px wide in the 18 px column (one px of room before it and
-/// the column's own hairline after it), a slot tall less its margins.
+/// The face of a slot of the rail: the column's width less 2 px (one px of room before it and
+/// the column's own hairline after it), a slot tall less its margins. 16 px in a desktop's 18 px
+/// column, 27 pt in a phone's 29 pt one.
 fn face_css(ctx: &Ctx) -> String {
     format!(
         "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; \
          position: relative; width: {}px; height: {}px; margin: 3px 0px; {}: 1px; border-radius: 6px; \
          cursor: pointer; ",
-        RAIL_WIDTH - 2.0,
+        ctx.rail_w() - 2.0,
         ctx.slot_h() - 6.0,
         ctx.edge.margin_outer()
     )
@@ -2148,11 +2215,11 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     let tint = row.tint.as_ref().map(|c| rgb_css(*c)).unwrap_or_default();
     let color = if tint.is_empty() { String::from(ctx.look.quiet) } else { tint };
     let name = AzString::from(row.rail_name());
-    let mut face: Vec<Dom> = alloc::vec![rail_icon(row.icon.as_str(), RAIL_ICON_PX, &color)];
+    let mut face: Vec<Dom> = alloc::vec![rail_icon(row.icon.as_str(), ctx.rail_glyph(), &color)];
     // a document keeps its pie in the rail: a small one at the corner of its button
     if row.has_pie() {
         face.push(styled(
-            disc_dom(RAIL_PIE_PX, row.pie_fraction, row.pie_tone),
+            disc_dom(ctx.rail_pie_px(), row.pie_fraction, row.pie_tone),
             "position: absolute; right: 0px; bottom: 1px;",
         ));
     }
@@ -2233,7 +2300,7 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
         face_states(ctx, &mut css, on);
     }
     let ink = if on { "system:text" } else { ctx.look.quiet };
-    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), RAIL_ICON_PX, ink)];
+    let mut face: Vec<Dom> = alloc::vec![rail_icon(action.icon.as_str(), ctx.rail_glyph(), ink)];
     if let Some(c) = action.swatch.as_ref() {
         face.push(styled(
             Dom::create_div(),
@@ -2364,7 +2431,7 @@ fn badge_dom(text: &str, tone: PieTone, px: f32) -> Dom {
 fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUiTheme) -> Dom {
     let spoken = status.spoken();
     let badge = status.shape == SidebarStatusShape::Badge;
-    let mark_px = if expanded { STATUS_PIE_PX } else { RAIL_STATUS_PX };
+    let mark_px = if expanded { STATUS_PIE_PX } else { rail_status_px(ctx.phone) };
     let mark = if badge {
         badge_dom(status.text.as_str(), status.tone, mark_px)
     } else {
@@ -2373,9 +2440,13 @@ fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUi
     let mut css = if expanded {
         let h = ctx.row_h();
         format!(
-            "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
-             flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px 8px; border-radius: 6px; cursor: pointer; \
-             width: calc(100% - 12px); "
+            "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
+             flex-shrink: 0; min-height: {h}px; margin: 1px {m}px; padding: 0px {p}px; border-radius: 6px; cursor: pointer; \
+             width: calc(100% - {}px); ",
+            2.0 * ctx.row_margin(),
+            g = if ctx.phone { 12.0 } else { 8.0 },
+            m = ctx.row_margin(),
+            p = ctx.row_pad()
         )
     } else {
         face_css(ctx)
@@ -2398,7 +2469,8 @@ fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUi
                 widget_p_with_text(status.text.clone()),
                 &format!(
                     "flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; \
-                     margin: 0px; font-size: 12px; color: {};",
+                     margin: 0px; font-size: {}px; color: {};",
+                    ctx.u(12.0),
                     ctx.look.quiet
                 ),
             ));
@@ -2451,7 +2523,7 @@ const STATUS_BLOCK_CSS: &str = "display: block; width: 100%;";
 fn rail_foot_button(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
     let mut css = face_css(ctx);
     face_states(ctx, &mut css, false);
-    let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, RAIL_ICON_PX, ctx.look.quiet), slop(ctx)];
+    let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, ctx.rail_glyph(), ctx.look.quiet), slop(ctx)];
     let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
         .with_ids_and_classes(classes(class, &[]))
         .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::PushButton))
@@ -2465,9 +2537,13 @@ fn rail_foot_button(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str
 fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
     let h = ctx.row_h();
     let mut css = format!(
-        "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
-         flex-shrink: 0; min-height: {h}px; margin: 1px 6px; padding: 0px 8px; border-radius: 6px; cursor: pointer; \
-         width: calc(100% - 12px); "
+        "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
+         flex-shrink: 0; min-height: {h}px; margin: 1px {m}px; padding: 0px {p}px; border-radius: 6px; cursor: pointer; \
+         width: calc(100% - {}px); ",
+        2.0 * ctx.row_margin(),
+        g = if ctx.phone { 12.0 } else { 8.0 },
+        m = ctx.row_margin(),
+        p = ctx.row_pad()
     );
     let _ = write!(
         css,
@@ -2475,7 +2551,7 @@ fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: Si
         ctx.look.hover, ctx.look.hover
     );
     let children: Vec<Dom> = alloc::vec![
-        icon(icon_name, 18.0, ctx.look.quiet),
+        icon(icon_name, ctx.u(18.0), ctx.look.quiet),
         styled(
             widget_p_with_text(AzString::from(label)),
             "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;",
@@ -2614,6 +2690,7 @@ fn build(sb: Sidebar) -> Dom {
     let ctx = Ctx {
         edge,
         state,
+        phone,
         touch: phone || TOUCH_PLATFORM,
         look,
         on_event,
@@ -2637,8 +2714,10 @@ fn build(sb: Sidebar) -> Dom {
         state == SidebarState::Expanded && !phone && !(expanded_width.is_finite() && expanded_width > 0.0);
     let mut root_css = format!(
         "display: flex; flex-direction: column; flex-shrink: 0; flex-grow: 0; height: 100%; box-sizing: border-box; \
-         {overflow} position: relative; font-size: 13px; user-select: none; \
+         {overflow} position: relative; font-size: {}px; user-select: none; \
          {}: 1px solid system:separator; {} {} {}",
+        // the wireframe's 12.5 px row text at the phone's scale is 20
+        if phone { 20.0 } else { 13.0 },
         edge.inner_border(),
         if grows_with_text { default_width_css(col) } else { width_css(col) },
         // the column slides between its states (a transition of the width: it needs a width in px
@@ -2711,7 +2790,7 @@ fn build(sb: Sidebar) -> Dom {
     if !expanded {
         // every group is as wide as the face and its slop, so that the slop is inside the group's
         // own clip; the rail itself clips nothing
-        let group_w = RAIL_WIDTH + RAIL_SLOP;
+        let group_w = ctx.rail_w() + RAIL_SLOP;
         let mut nav: Vec<Dom> = Vec::new();
         let mut index = 0usize;
         let mut first_section = true;
@@ -2751,9 +2830,11 @@ fn build(sb: Sidebar) -> Dom {
             kids.push(
                 styled(
                     Dom::create_div().with_children(DomVec::from_vec(buttons)),
+                    // the strip gives way before the foot does: in a window too short for it, it scrolls inside
+                    // itself and the toggle stays in the window
                     &format!(
-                        "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; \
-                         width: {group_w}px;",
+                        "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: 0px; \
+                         width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none;",
                         edge.align_start()
                     ),
                 )

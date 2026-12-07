@@ -121,6 +121,19 @@ fn folding_counts_the_fewest_folders_that_make_the_rest_fit() {
 }
 
 #[test]
+fn a_phones_trail_and_name_have_the_proportions_of_the_wireframe_not_its_pixels() {
+    // the wireframe draws a phone 252 px wide with a 12 px trail over a 25 px name; a Pixel 8 is 412 pt wide
+    let share = |px: f32, whole: f32| px / whole;
+    let (drawing, phone) = (252.0, 412.0);
+    #[allow(clippy::cast_precision_loss)] // two digits
+    let (trail, name) = (trail_px(true) as f32, name_px(true) as f32);
+    assert!((share(trail, phone) - share(12.0, drawing)).abs() < 0.005, "the trail");
+    assert!((share(name, phone) - share(25.0, drawing)).abs() < 0.005, "the name");
+    // a desktop keeps its sizes
+    assert_eq!((trail_px(false), name_px(false)), (13, 28));
+}
+
+#[test]
 fn a_phone_folds_sooner_than_a_desktop() {
     let parents: Vec<LocationCrumb> = (0..6)
         .map(|i| LocationCrumb::create(AzString::from(format!("directory-{i}")), i))
