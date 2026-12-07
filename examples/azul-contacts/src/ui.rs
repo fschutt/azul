@@ -2680,6 +2680,8 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             if !matches!(s.reading, Reading::Card) {
                 return;
             }
+            // the list owns the arrow keys: the engine's own scroll of the box under the pointer must not follow them
+            info.prevent_default();
             let list = s.list();
             let Some(next) = nav::step(&list.view, s.selected_index(), key == K::Down) else {
                 return;
