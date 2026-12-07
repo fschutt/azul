@@ -12766,6 +12766,12 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
          own unit tests",
     ),
     (
+        "virtual_view_limits",
+        "not a manager: two pure functions that hold the rects a virtual view's callback reported to the limit of the \
+         window's settings (`WindowSettings::max_virtual_view_extent`); no state of its own. What they held shows in \
+         the virtual view's own manager and in the one diagnostic they raise. Pinned by its own unit tests",
+    ),
+    (
         "window_activation",
         "owns no window state: one mutex queue of the APP (`AppServices::raise`) of `registry_window_id`s that an \
          off-loop thread (the MPRIS worker) parks a raise request in, which `take_raise_request` \
@@ -13939,6 +13945,11 @@ fn not_fingerprintable() -> Vec<(&'static str, &'static str)> {
         (
             "share_area",
             "not a manager — files on disk and a path rule; see the matching entry in UNOBSERVABLE_MANAGERS",
+        ),
+        (
+            "virtual_view_limits",
+            "not a manager — two pure functions that hold a reported rect to a limit; see the matching entry in \
+             UNOBSERVABLE_MANAGERS",
         ),
         (
             "scroll_into_view",
