@@ -1,0 +1,124 @@
+[
+  {
+    "name": "aznotes_desktop_five_thousand_notes_are_listed_capped_and_searched",
+    "description": "A library of 5000 generated notes (and the 13 of the sample) (the QA op aznotes_load_many): the sidebar lists the first 1000 pages of a section and says how many are left (4013), the status line counts every page, and the search finds a title among them. A drive with 20000 notes or a note over 8 MiB is capped with a diagnostic by the storage job (its tests).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "AzNotes with 5000 generated notes"
+      },
+      {
+        "op": "aznotes_load_many",
+        "count": 5000
+      },
+      {
+        "op": "wait",
+        "ms": 45000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pages",
+        "equals": 5013
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "4013 more pages"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT 5000 generated notes: the sidebar lists the first 1000 pages of All pages and a row that says how many are left, the status line counts 5000 pages, the window stays responsive"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azbar_input"
+      },
+      {
+        "op": "text_input",
+        "text": "Checklist 47"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Checklist 47"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The search \"Checklist 47\" in 5000 notes: the pages that hold it, found at once"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

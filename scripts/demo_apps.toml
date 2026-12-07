@@ -554,8 +554,27 @@ group = "Workspace"
 status = "demo"
 dir = "examples/azul-notes"
 description = "notes as Markdown files in notebooks, with tags and a rich-text editor"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
+mobile_lib = "mobile"
+e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
+
+# What AzNotes opens (a viewer: a file or a shared text becomes a page of its own, a copy - the file it came from is never written back): the
+# system's "Open with" and "Share to" lists offer the app for these, and its open handler (`set_open_handler`, examples/azul-notes/src/jobs.rs)
+# makes pages of them. Plain text is declared because "share this text to my notes" is what a notes app is for.
+[[app.documents]]
+name = "Markdown document"
+role = "viewer"
+extensions = ["md", "markdown"]
+mime = ["text/markdown"]
+uti = "net.daringfireball.markdown"
+
+[[app.documents]]
+name = "Text document"
+role = "viewer"
+extensions = ["txt"]
+mime = ["text/plain"]
+uti = "public.plain-text"
 
 [[app]]
 package = "AzPasswordManager"

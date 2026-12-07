@@ -1,0 +1,118 @@
+[
+  {
+    "name": "aznotes_phone_the_rail_holds_the_quick_access_and_new_page_opens_a_blank_page",
+    "description": "On a phone the rail's quick-access buttons are the page's formatting and New page, anchored at the bottom of the rail where the thumb reaches. New page opens a blank page and the drawer, if it was open, gives way. The state says there are fourteen pages and the open one is blank.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-quick-button"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:last-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pages",
+        "equals": 14
+      },
+      {
+        "op": "assert_response",
+        "path": "result.open_blank",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": true
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-app-frame-catcher"
+      },
+      {
+        "op": "print",
+        "text": "SHOT New page on a phone: a blank page, the rail unchanged"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

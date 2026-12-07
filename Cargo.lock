@@ -251,6 +251,7 @@ dependencies = [
  "azul-pim",
  "azul-storage",
  "chrono",
+ "ctor",
 ]
 
 [[package]]

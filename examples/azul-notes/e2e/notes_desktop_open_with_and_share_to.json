@@ -1,0 +1,174 @@
+[
+  {
+    "name": "aznotes_desktop_what_the_system_opens_with_the_app_becomes_pages_and_a_shared_text_is_a_page_of_its_own",
+    "description": "The system plays 'Open with' (the engine's simulate_open of three files: a Markdown note, a text list, a file named like a note whose bytes are a picture): the two text files become pages of the shown notebook, the last one opens, and the footer names the refusal of the picture with its reason. Then a text is shared to the app ('Share to'): it becomes a page of its own, each line a paragraph.",
+    "only_on": [
+      "linux"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_stage_files",
+        "folder": "/tmp/azul-e2e-aznotes-open-with"
+      },
+      {
+        "op": "simulate_open",
+        "action": "view",
+        "files": [
+          "/tmp/azul-e2e-aznotes-open-with/Trip plan.md",
+          "/tmp/azul-e2e-aznotes-open-with/shopping.txt",
+          "/tmp/azul-e2e-aznotes-open-with/picture.md"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Trip plan"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Shopping"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "pages opened"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "picture.md is not a text file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_footer"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_note-body"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Open with: the system hands the app a Markdown note, a text list and a picture - the first two became pages of the shown notebook, the last one is open, the footer says why the picture is none"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "simulate_open",
+        "action": "send",
+        "texts": [
+          "Remember the oat milk\nand the rain jacket"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Remember the oat milk"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "1 page opened"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Share to: a text another app shared became a page of its own, the footer says so"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
