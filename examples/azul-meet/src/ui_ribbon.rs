@@ -56,6 +56,40 @@ fn share_button(app: &RefAny, callback: ButtonOnClickCallbackType, call: bool) -
     button(app, "screen_share", "azmeet-share-screen", callback, call && can_share_screen(), why)
 }
 
+/// The groups after the band on a desktop's Home tab (a phone has none): New, the open room's actions and the connection.
+fn home_groups(home: RibbonTab, app: &RefAny, actions: &Actions, room_open: bool, can_call: bool) -> RibbonTab {
+    home.with_group(
+        RibbonGroup::create(label("azmeet-group-new"))
+            .with_item(large(callback_button("video_call", "azmeet-new-meeting", app.clone(), ui_frame::go_new_meeting)))
+            .with_item(large(callback_button("chat", "azmeet-new-chat-room", app.clone(), ui_frame::go_new_chat_room))),
+    )
+    .with_group(
+        RibbonGroup::create(label("azmeet-group-room"))
+            .with_item(large(button(app, "arrow_back", "azmeet-back", actions.room_back, room_open, "azmeet-needs-room")))
+            .with_item(large(button(app, "call", "azmeet-join-call", ui_frame::go_room_call, can_call, "azmeet-needs-room")))
+            .with_item(large(button(
+                app,
+                "link",
+                crate::share::link_button_key(false, false),
+                actions.room_copy,
+                room_open,
+                "azmeet-needs-room",
+            )))
+            .with_item(large(button(app, "logout", "azmeet-leave-room", actions.room_leave, room_open, "azmeet-needs-room"))),
+    )
+    .with_group(
+        RibbonGroup::create(label("azmeet-group-connection"))
+            .with_item(large(callback_button("settings", "azmeet-settings", app.clone(), actions.settings)))
+            .with_item(large(callback_button("phone_in_talk", "azmeet-direct-title", app.clone(), ui_frame::go_direct_call)))
+            .with_item(large(callback_button(
+                "cloud",
+                "azmeet-connection-settings",
+                app.clone(),
+                actions.connection_settings,
+            ))),
+    )
+}
+
 /// File (the location), Home, Call and View; `strip`: the room the OS's window controls take, a
 /// phone's icon squares.
 pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &ui_frame::Strip) -> Dom {
@@ -67,38 +101,10 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
         .with_icon("folder")
         .with_location(ui_location::location(view, app));
 
-    let home = RibbonTab::create(label("azmeet-tab-home"))
-        .with_icon("home")
-        .with_group(
-            RibbonGroup::create(label("azmeet-group-new"))
-                .with_item(large(callback_button("video_call", "azmeet-new-meeting", app.clone(), ui_frame::go_new_meeting)))
-                .with_item(large(callback_button("chat", "azmeet-new-chat-room", app.clone(), ui_frame::go_new_chat_room))),
-        )
-        .with_group(
-            RibbonGroup::create(label("azmeet-group-room"))
-                .with_item(large(button(app, "arrow_back", "azmeet-back", actions.room_back, room_open, "azmeet-needs-room")))
-                .with_item(large(button(app, "call", "azmeet-join-call", ui_frame::go_room_call, can_call, "azmeet-needs-room")))
-                .with_item(large(button(
-                    app,
-                    "link",
-                    crate::share::link_button_key(false, strip.phone),
-                    actions.room_copy,
-                    room_open,
-                    "azmeet-needs-room",
-                )))
-                .with_item(large(button(app, "logout", "azmeet-leave-room", actions.room_leave, room_open, "azmeet-needs-room"))),
-        )
-        .with_group(
-            RibbonGroup::create(label("azmeet-group-connection"))
-                .with_item(large(callback_button("settings", "azmeet-settings", app.clone(), actions.settings)))
-                .with_item(large(callback_button("phone_in_talk", "azmeet-direct-title", app.clone(), ui_frame::go_direct_call)))
-                .with_item(large(callback_button(
-                    "cloud",
-                    "azmeet-connection-settings",
-                    app.clone(),
-                    actions.connection_settings,
-                ))),
-        );
+    // A phone's Home is the band alone: the room's actions are the rail's and the search bar's `/commands`.
+    let home = RibbonTab::create(label("azmeet-tab-home")).with_icon("home");
+    let home = if strip.phone { home } else { home_groups(home, app, actions, room_open, can_call) };
+    let home = home.with_location(ui_location::band(view, app, actions, strip.phone, strip.width));
 
     let mic_icon = if view.mic { "mic" } else { "mic_off" };
     let cam_icon = if view.cam { "videocam" } else { "videocam_off" };
