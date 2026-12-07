@@ -174,14 +174,79 @@ fn broken(extra: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_feature_is_one_short_sentence() {
+fn a_feature_is_one_or_two_short_sentences() {
     let two = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two.\"\n";
-    assert!(broken(two).iter().any(|p| p.contains("one sentence")));
+    assert!(broken(two).is_empty(), "{:?}", broken(two));
+    let three = "[[page.feature]]\nname = \"A\"\ntext = \"One. Two. Three.\"\n";
+    assert!(broken(three).iter().any(|p| p.contains("two sentences")));
     let long = format!(
         "[[page.feature]]\nname = \"A\"\ntext = \"{}.\"\n",
-        "word ".repeat(21).trim()
+        "word ".repeat(41).trim()
     );
-    assert!(broken(&long).iter().any(|p| p.contains("20 words")));
+    assert!(broken(&long).iter().any(|p| p.contains("40 words")));
+}
+
+// ---- a hidden product -------------------------------------------------------------------------
+
+/// A product whose pages are all planned is hidden. ShareDot Pages is built and hidden until link
+/// sharing works. It has no tab, no flyover, no drawer entry, no page, no entry in the sitemap or
+/// the search, and no line in the sign-up form.
+#[test]
+fn a_hidden_product_leaves_no_trace_in_the_generated_site() {
+    let map = crate::docgen::site_map::SiteMap::embedded();
+    let hidden = map.product("pages").expect("ShareDot Pages is in the site map");
+    assert!(!hidden.is_public() && hidden.pages().all(|p| !p.is_public()));
+    let nav = crate::docgen::azlin_nav("workspace");
+    let tabs = crate::docgen::site_nav::tabs_html(&map, "workspace");
+    let drawer = crate::docgen::site_nav::drawer_html(&map, "workspace");
+    for html in [&nav, &tabs, &drawer] {
+        for trace in ["ShareDot", "fly-pages", "href=\"/pages\""] {
+            assert!(!html.contains(trace), "{trace}");
+        }
+    }
+    assert!(!map.sitemap_xml(&[]).contains("/pages"));
+    assert!(!map.search_json().contains("ShareDot"));
+    assert!(pages(&map).iter().all(|(p, h)| p != "pages" && !h.contains("ShareDot")));
+    let form = crate::docgen::notify::form_html(
+        crate::docgen::notify::Placement::Page,
+        &crate::docgen::notify::Config::embedded(),
+        &map,
+    );
+    assert!(!form.contains("value=\"pages\"") && !form.contains("ShareDot"));
+}
+
+/// One line flips it: delete `planned = true` of its page. Then it shows everywhere.
+#[test]
+fn deleting_one_line_shows_the_product_everywhere() {
+    let text = include_str!("../../site_map.toml");
+    let shown_text = text.replace("href = \"/pages\"\nplanned = true", "href = \"/pages\"");
+    assert_ne!(text, shown_text, "the flag is where this test looks for it");
+    let shown = crate::docgen::site_map::SiteMap::parse(&shown_text).expect("the map is valid");
+    assert!(shown.product("pages").unwrap().is_public());
+    let tabs = crate::docgen::site_nav::tabs_html(&shown, "workspace");
+    assert!(tabs.contains(">ShareDot Pages</a>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
+    assert!(tabs.contains("data-accent=\"black\""));
+    assert!(crate::docgen::site_nav::drawer_html(&shown, "workspace").contains(">ShareDot Pages</a>"));
+    assert!(shown.sitemap_xml(&[]).contains("/pages"));
+    assert!(shown.search_json().contains("ShareDot Pages"));
+    let written = pages(&shown);
+    let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
+    assert!(html.contains("<h1 id=\"hero-heading\">ShareDot Pages</h1>"));
+    assert!(html.contains("data-accent=\"black\"") && html.contains("Status: planned"));
+    let form = crate::docgen::notify::form_html(
+        crate::docgen::notify::Placement::Page,
+        &crate::docgen::notify::Config::embedded(),
+        &shown,
+    );
+    assert!(form.contains("<option value=\"pages\">ShareDot Pages</option>"), "{form}");
+}
+
+/// The page of the hidden product is complete: a block for each feature, all of them planned.
+#[test]
+fn the_hidden_page_has_its_blocks() {
+    let page = embedded().into_iter().find(|d| d.product == "pages").expect("the page of ShareDot Pages");
+    assert!(page.features.len() >= 6);
+    assert!(page.features.iter().all(|f| f.status.as_deref() == Some("planned")));
 }
 
 #[test]
@@ -239,8 +304,6 @@ fn the_text_names_no_price_no_security_design_and_no_internal_name() {
         "azlin/1",
         "azlinfs",
         "libazlinfs",
-        "sharedot",
-        "azmeet",
         "sev",
         "snp",
         "gbit",

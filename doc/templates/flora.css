@@ -161,11 +161,13 @@
     --site-accent-pink: #923F66; --site-accent-pink-deep: #712D4D; --site-accent-pink-glow: #CB9AB1; --site-accent-pink-soft: #EFE6EA;
     --site-accent-red: #7C2D37; --site-accent-red-deep: #581D25; --site-accent-red-glow: #C47882; --site-accent-red-soft: #F0E5E6;
     --site-accent-violet: #573D7B; --site-accent-violet-deep: #3E2A5B; --site-accent-violet-glow: #A28FBD; --site-accent-violet-soft: #EAE8EE;
+    --site-accent-black: #2B2B2F; --site-accent-black-deep: #151517; --site-accent-black-glow: #A5A5AE; --site-accent-black-soft: #E7E7EA;
     --site-accent-blue-band: #2B4477 0%, #1B2C4C 46%, #16233D 100%;
     --site-accent-green-band: #30553F 0%, #1E3829 46%, #182B20 100%;
     --site-accent-pink-band: #7C3657 0%, #5D2841 46%, #4E2237 100%;
     --site-accent-red-band: #702933 0%, #43181E 46%, #341318 100%;
     --site-accent-violet-band: #503870 0%, #332348 46%, #291D3A 100%;
+    --site-accent-black-band: #2A2A2E 0%, #1A1A1D 46%, #121214 100%;
 
     /* ---- scrollbar ---- */
     --fl-sbA: #D4D1C9;  --fl-sbB: #ADAAA1;
@@ -344,6 +346,7 @@
         --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
         --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
         --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
+        --site-accent-black-band: #232326 0%, #131315 46%, #0E0E10 100%;
 
         --fl-sbA: #3F3F3F; --fl-sbB: #333333;
         --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
@@ -413,6 +416,7 @@
     --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
     --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
     --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
+    --site-accent-black-band: #232326 0%, #131315 46%, #0E0E10 100%;
 
     --fl-sbA: #3F3F3F; --fl-sbB: #333333;
     --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
@@ -1040,7 +1044,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .fl-fly a[aria-current="page"],
 .fl-m-group a[aria-current="page"] {
     text-decoration: underline;
-    text-decoration-color: var(--tab-acc, var(--fl-acc));
+    text-decoration-color: var(--tab-line, var(--tab-acc, var(--fl-acc)));
     text-decoration-thickness: 2px;
     text-underline-offset: 5px;
 }
@@ -3778,11 +3782,23 @@ pre[class*="language-"] code {
     --fl-glow: var(--site-accent-violet-glow); --fl-soft: var(--site-accent-violet-soft);
     --fl-band: linear-gradient(180deg, var(--site-accent-violet-band));
 }
-[data-accent="blue"] { --tab-acc: var(--site-accent-blue); --tab-deep: var(--site-accent-blue-deep); --tab-glow: var(--site-accent-blue-glow); }
-[data-accent="green"] { --tab-acc: var(--site-accent-green); --tab-deep: var(--site-accent-green-deep); --tab-glow: var(--site-accent-green-glow); }
-[data-accent="pink"] { --tab-acc: var(--site-accent-pink); --tab-deep: var(--site-accent-pink-deep); --tab-glow: var(--site-accent-pink-glow); }
-[data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); --tab-glow: var(--site-accent-red-glow); }
-[data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); --tab-glow: var(--site-accent-violet-glow); }
+/* Black is a very dark neutral. On a dark page it has a light edge: the gold edge of the buttons,
+   and a light line where a page is underlined (--tab-line). */
+:root[data-accent="black"] {
+    --fl-acc: var(--site-accent-black); --fl-deep: var(--site-accent-black-deep);
+    --fl-glow: var(--site-accent-black-glow); --fl-soft: var(--site-accent-black-soft);
+    --fl-band: linear-gradient(180deg, var(--site-accent-black-band));
+}
+[data-accent="blue"] { --tab-acc: var(--site-accent-blue); --tab-deep: var(--site-accent-blue-deep); --tab-glow: var(--site-accent-blue-glow); --tab-line: var(--site-accent-blue); }
+[data-accent="green"] { --tab-acc: var(--site-accent-green); --tab-deep: var(--site-accent-green-deep); --tab-glow: var(--site-accent-green-glow); --tab-line: var(--site-accent-green); }
+[data-accent="pink"] { --tab-acc: var(--site-accent-pink); --tab-deep: var(--site-accent-pink-deep); --tab-glow: var(--site-accent-pink-glow); --tab-line: var(--site-accent-pink); }
+[data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); --tab-glow: var(--site-accent-red-glow); --tab-line: var(--site-accent-red); }
+[data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); --tab-glow: var(--site-accent-violet-glow); --tab-line: var(--site-accent-violet); }
+[data-accent="black"] { --tab-acc: var(--site-accent-black); --tab-deep: var(--site-accent-black-deep); --tab-glow: var(--site-accent-black-glow); --tab-line: var(--site-accent-black); }
+:root[data-theme="dark"] [data-accent="black"] { --tab-line: var(--site-accent-black-glow); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) [data-accent="black"] { --tab-line: var(--site-accent-black-glow); }
+}
 
 /* ==========================================================================
    THE BETA BANNER

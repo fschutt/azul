@@ -50,3 +50,47 @@ product = "storage"
 
 [[page]]
 product = "sdk"
+
+# ShareDot Pages is hidden until link sharing works (doc/site_map.toml). Its blocks stay here.
+[[page]]
+product = "pages"
+
+[[page.feature]]
+name = "A small app in one file"
+text = "A ShareDot page is a small app. It is a zip of WebAssembly code and files."
+status = "planned"
+
+[[page.feature]]
+name = "Not an installed app"
+text = "The other Azlin products are programs that you install. A page is data in a space, and you open it in AzDrive."
+status = "planned"
+
+[[page.feature]]
+name = "No server runs it"
+text = "The code runs on the devices of the people who use the page. Storage is the only server."
+status = "planned"
+
+[[page.feature]]
+name = "Always in a sandbox"
+text = "A page sees only its own folder and data. It has no network and no other files unless an admin of the space allows it."
+status = "planned"
+
+[[page.feature]]
+name = "Made from a template"
+text = "Start from a form, a wiki, a table or a blog. Share the page by link."
+status = "planned"
+
+[[page.feature]]
+name = "Data stays in your space"
+text = "A page keeps its data in the space where it lives. The grants of the space decide who may read and write."
+status = "planned"
+
+[[page.feature]]
+name = "Secrets stay on one device"
+text = "A password or a key never goes to the people who use a page. One device of your company holds it and carries out the requests."
+status = "planned"
+
+[[page.feature]]
+name = "Inside the company first"
+text = "Pages are for use inside a company at first. Publishing a page on the internet comes later, from your own domain."
+status = "planned"

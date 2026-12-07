@@ -85,6 +85,17 @@ fn every_accent_of_the_site_map_has_its_colors_in_the_stylesheet() {
 }
 
 #[test]
+fn black_gives_a_neutral_dark_disc() {
+    let t = tones(FLORA, "black").unwrap();
+    for tone in [&t.hi, &t.lo] {
+        let c = channels(tone);
+        assert!((c[0] - c[2]).abs() <= 8, "{tone} is neutral");
+        assert!(c.iter().all(|v| *v < 90), "{tone} is dark");
+    }
+    assert!(!swapped("black").contains(DISC_HI));
+}
+
+#[test]
 fn a_logo_that_changed_is_refused() {
     let tones = tones(FLORA, "green").unwrap();
     assert!(orb_svg("<svg></svg>", &tones).is_err());

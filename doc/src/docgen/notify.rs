@@ -147,9 +147,9 @@ pub fn is_known_product(map: &SiteMap, slug: &str) -> bool {
     slug == "blog" || map.products.iter().any(|p| p.id == slug)
 }
 
-/// The products the form page lists: the ones that are not available yet.
+/// The products the form page lists: the ones that are not available yet and are not hidden.
 fn listed_products(map: &SiteMap) -> impl Iterator<Item = &super::site_map::Product> {
-    map.products.iter().filter(|p| p.beta)
+    map.products.iter().filter(|p| p.beta && p.is_public())
 }
 
 /// The form for one placement.

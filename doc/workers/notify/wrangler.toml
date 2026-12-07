@@ -17,7 +17,7 @@ enabled = false
 ALLOWED_ORIGINS = "https://azul.rs"
 # The slugs a signup may name, besides "blog". These are the product ids of doc/site_map.toml.
 # The setup script reads the site map again on every deploy. A test keeps this line equal to it.
-PRODUCTS = "workspace,ui,storage,sdk,ci"
+PRODUCTS = "workspace,ui,storage,sdk,ci,pages"
 # New signups accepted in one hour, over all visitors. The Worker answers 503 above it.
 MAX_SIGNUPS_PER_HOUR = "600"
 

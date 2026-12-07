@@ -6,7 +6,9 @@
 # A product is one tab of the navigation. Its groups and pages fill the flyover under the tab.
 # A page with `planned = true` is listed here but stays out of the navigation, the sitemap and
 # the search until its file exists. Remove the flag in the commit that adds the page. The site
-# build fails when a planned page exists or when a public page is missing.
+# build fails when a planned page exists or when a public page is missing. A product whose pages
+# are all planned is hidden: it has no tab, no flyover, no drawer entry, no page and no entry in
+# the sign-up form.
 #
 # `accent` names a color set in flora.css (`--site-accent-<accent>`).
 # `status` is available, beta or planned.
@@ -147,6 +149,25 @@ title = "About"
 id = "ci"
 title = "Overview"
 href = "/ci"
+
+# ---------------------------------------------------------------------------------------------
+# ShareDot Pages is built and hidden. It ships when link sharing works, because it builds on that.
+# To show it everywhere, delete the line `planned = true` below. Nothing else changes.
+[[product]]
+id = "pages"
+name = "ShareDot Pages"
+accent = "black"
+status = "planned"
+beta = true
+
+[[product.group]]
+title = "About"
+
+[[product.group.page]]
+id = "pages"
+title = "Overview"
+href = "/pages"
+planned = true
 
 # ---------------------------------------------------------------------------------------------
 # Old addresses. Each one stays alive and forwards to its new home.

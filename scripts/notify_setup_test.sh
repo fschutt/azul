@@ -70,7 +70,7 @@ check "the database address reaches the secret" grep -q '^TURSO_URL=libsql://azu
 check "the token is not in an argument" bash -c "! grep -q '$FAKE_TOKEN' '$WORK/state/calls.log'"
 check "the token is not in the output" bash -c "! grep -q '$FAKE_TOKEN' '$WORK/out.log'"
 check "the token is limited to the table" grep -q 'tokens create azul-notify -p subscribers:data_read,data_add' "$WORK/state/calls.log"
-check "the products come from the site map" grep -q -- '--var PRODUCTS:workspace,ui,storage,sdk,ci' "$WORK/state/calls.log"
+check "the products come from the site map" grep -q -- '--var PRODUCTS:workspace,ui,storage,sdk,ci,pages' "$WORK/state/calls.log"
 check "the test signup is deleted" grep -q "DELETE FROM subscribers WHERE email = 'setup-check@example.invalid'" "$WORK/state/calls.log"
 check "the database is created before the table" bash -c "awk '/db create/{c=NR} /db shell azul-notify\$/{s=NR} END{exit !(c && s && c < s)}' '$WORK/state/calls.log'"
 
