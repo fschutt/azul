@@ -1382,11 +1382,7 @@ fn row(
     )];
     if s.is_dirty() {
         head.push(
-            dialog_kit::line(
-                AzString::from_const_str("\u{25CF}"),
-                FIXED_BASE,
-                &look.modified,
-            )
+            dialog_kit::icon_line("fiber_manual_record", FIXED_BASE, &look.modified)
             .with_ids_and_classes(dialog_kit::class(SETTING_MODIFIED_CLASS))
             .with_accessibility_info(AccessibilityInfo::named(
                 dialog.modified_label.clone(),

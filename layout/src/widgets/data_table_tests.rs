@@ -690,7 +690,15 @@ fn a_header_click_sorts_a_small_table_at_once_and_the_header_says_so() {
     assert_eq!(h.states.as_ref(), &[AccessibilityState::SortedAscending], "aria-sort");
     let mut seen = Vec::new();
     texts(header, &mut seen);
-    assert_eq!(seen, vec!["Amount \u{25B2}".to_string()]);
+    // The title is the text; the arrow is an icon of the icon font, not a character: no face an
+    // app bundles draws a triangle, and a character no face draws waits for the system fonts.
+    assert_eq!(seen, vec!["Amount".to_string()]);
+    assert!(
+        header.children.as_ref().iter().any(
+            |c| matches!(c.root.get_node_type(), NodeType::Icon(i) if i.as_str() == "arrow_drop_up")
+        ),
+        "an ascending column shows the triangle that points up"
+    );
     let other = &dom.children.as_ref()[0].children.as_ref()[0];
     assert!(other.root.get_accessibility_info().expect("a role").states.as_ref().is_empty());
 }
