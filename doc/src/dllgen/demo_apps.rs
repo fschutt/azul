@@ -163,19 +163,39 @@ impl Column {
         }
     }
 
-    /// The heading of the column on the release page.
-    pub fn release_heading(self) -> &'static str {
-        match self {
-            Column::Linux => "Linux",
-            Column::MacosArm64 => "macOS (M1+)",
-            Column::MacosIntel => "macOS (Intel, 10.12+)",
-            Column::Windows => "Windows",
-            Column::AndroidArm64 => "Android (.apk, sideload)",
-            Column::AndroidX86_64 => "Android emulator (.apk)",
-            Column::IosDevice => "iOS device (.app)",
-            Column::IosSim => "iOS Simulator (.app)",
-        }
+    /// The heading of the column on the release page: `doc/templates/release-demos.toml`.
+    pub fn release_heading(self) -> String {
+        headings()
+            .column
+            .get(self.id())
+            .cloned()
+            .unwrap_or_else(|| panic!("doc/templates/release-demos.toml has no heading for {}", self.id()))
     }
+}
+
+/// The words of the Demos section, `doc/templates/release-demos.toml` compiled in. The owner's text: the file is locked by
+/// `scripts/docs_lock.py`, so no heading is spelled in this module.
+pub const HEADINGS_TOML: &str = include_str!("../../templates/release-demos.toml");
+
+#[derive(Debug, Deserialize)]
+struct Headings {
+    column: BTreeMap<String, String>,
+    web: WebHeading,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebHeading {
+    heading: String,
+}
+
+fn headings() -> Headings {
+    toml::from_str(HEADINGS_TOML)
+        .unwrap_or_else(|e| panic!("doc/templates/release-demos.toml does not parse: {e}"))
+}
+
+/// The heading of the web column.
+pub fn web_heading() -> String {
+    headings().web.heading
 }
 
 /// One app of `scripts/demo_apps.toml`. The keys the page does not need (`weight`'s balancing, the
@@ -487,7 +507,7 @@ fn column_html(version: &str, manifest: &Manifest, column: Column, asset_url: As
     }
     format!(
         "<li class='release-os'><strong>{}</strong>\n                  <ul>\n                    {}\n                  </ul></li>",
-        esc(column.release_heading()),
+        esc(&column.release_heading()),
         items.join("\n                    ")
     )
 }
@@ -520,8 +540,9 @@ fn web_column_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> S
         return String::new();
     }
     format!(
-        "<li class='release-os release-os-web'><strong>Web (Docker, experimental)</strong>\n                  \
+        "<li class='release-os release-os-web'><strong>{}</strong>\n                  \
          <ul>\n                    {}\n                  </ul></li>",
+        esc(&web_heading()),
         items.join("\n                    ")
     )
 }
