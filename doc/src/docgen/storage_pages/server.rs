@@ -40,6 +40,12 @@ pub struct Block {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Content {
+    /// Where the downloadable files are (see `downloads.rs`).
+    #[serde(default)]
+    pub downloads: Option<super::downloads::Settings>,
+    /// The download buttons, in the order they are shown.
+    #[serde(default, rename = "download")]
+    pub download: Vec<super::downloads::Download>,
     #[serde(default, rename = "feature")]
     pub features: Vec<Block>,
 }
@@ -59,7 +65,7 @@ impl Content {
 
     /// Everything that is wrong with the file.
     pub fn problems(&self) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut out = super::downloads::problems(&self.downloads, &self.download);
         if self.features.is_empty() {
             out.push("there is no feature".to_string());
         }

@@ -6397,8 +6397,39 @@ jobs:
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 
+      # The Storage Server page (/storage) links two downloads, the ISO and AzCtl. A job of a private repository builds
+      # them and publishes them as the assets of one release of a public repository (doc/storage_pages/storage_server.toml
+      # names both; the page lists them in storage-downloads.json). What is not published yet is a disabled button that
+      # says "Coming soon", never a dead link. A release that does not exist yet is the same as an empty one.
+      - name: Mark the Storage Server downloads that are not published yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cfg=website/storage-downloads.json
+          [ -f "$cfg" ] || { echo "no $cfg - skipping"; exit 0; }
+          repo=$(jq -r .repo "$cfg")
+          tag=$(jq -r .tag "$cfg")
+          if gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' > /tmp/storage-asset-names.txt 2> /tmp/storage-gh.err; then
+            echo "$(wc -l < /tmp/storage-asset-names.txt) assets in $repo $tag"
+          elif grep -qi 'not found' /tmp/storage-gh.err; then
+            echo "no release $tag in $repo yet: every download says Coming soon"
+            : > /tmp/storage-asset-names.txt
+          else
+            cat /tmp/storage-gh.err
+            echo "::error::could not list the assets of $repo $tag - refusing to mark the downloads, because a failed call would look like an empty release"
+            exit 1
+          fi
+          python3 scripts/prune_dead_release_links.py \
+            --missing-label "Coming soon" \
+            --version "$tag" \
+            --repo "$repo" \
+            --release-dir website \
+            --release-assets /tmp/storage-asset-names.txt \
+            website/storage.html website/storage/index.html
+
       # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file
-      # in the tree and a Release URL needs its asset. The step above covers the release page only.
+      # in the tree and a Release URL needs its asset. The two steps above cover the release page and the Storage Server page only.
       # A missing file is a warning: some files come from builds that may fail, and the checks after the
       # deploy fail on those.
       - name: Check that every documented download exists
