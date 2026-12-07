@@ -85,28 +85,28 @@ impl VideoConfig {
 
     /// Whether the video starts playing as soon as its first frame is decoded.
     #[must_use]
-    pub fn with_autoplay(mut self, autoplay: bool) -> Self {
+    pub const fn with_autoplay(mut self, autoplay: bool) -> Self {
         self.autoplay = autoplay;
         self
     }
 
     /// Whether the video restarts when the stream ends.
     #[must_use]
-    pub fn with_looping(mut self, looping: bool) -> Self {
+    pub const fn with_looping(mut self, looping: bool) -> Self {
         self.looping = looping;
         self
     }
 
     /// Whether playback is held on the current frame.
     #[must_use]
-    pub fn with_paused(mut self, paused: bool) -> Self {
+    pub const fn with_paused(mut self, paused: bool) -> Self {
         self.paused = paused;
         self
     }
 
     /// The seek position in seconds.
     #[must_use]
-    pub fn with_timestamp(mut self, timestamp: f32) -> Self {
+    pub const fn with_timestamp(mut self, timestamp: f32) -> Self {
         self.timestamp = timestamp;
         self
     }

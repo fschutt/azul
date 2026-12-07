@@ -1,8 +1,8 @@
 <widget class="MapWidget" stage="460x280" frame="true">
   <field name="layer">
-    <widgets:map-tile-layer theme="Positron"/>
+    <widgets:map-tile-layer theme="Google"/>
   </field>
-  <field name="theme" value="Positron"/>
+  <field name="theme" value="Google"/>
   <field name="pitch" value="30"/>
   <field name="bearing" value="15"/>
 </widget>
