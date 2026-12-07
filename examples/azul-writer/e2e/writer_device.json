@@ -60,6 +60,20 @@
    },
    {
     "op": "assert_layout",
+    "selector": "#__azwriter_band_thing",
+    "property": "height",
+    "expected": 34.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons",
+    "property": "width",
+    "expected": 192.0,
+    "tolerance": 4.0
+   },
+   {
+    "op": "assert_layout",
     "selector": "#__azwriter_band_buttons > div:nth-child(4)",
     "property": "y",
     "expected": 0.0,

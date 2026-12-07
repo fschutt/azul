@@ -16,6 +16,7 @@ use azul::{
         RefAny, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
     dom::Dom,
+    str::String as AzString,
 };
 
 use crate::{
@@ -28,6 +29,12 @@ use crate::{
 /// tall at the least, and the 106 px of the band hold them only with the lines of a desktop's size (a phone's headline of 38 px made the
 /// band 111 to 114 px tall on the Pixel 8 emulator). The host's phone form has the same lines, so that a picture of it is what the device shows.
 const PHONE_LINES: bool = false;
+
+/// The id of a line of the band `band`: the band's id, `_` and `which` (`context` for the small row, `thing` for the big one).
+#[must_use]
+pub fn band_line_id(band: &str, which: &str) -> String {
+    format!("{band}_{which}")
+}
 
 /// The width of the band beside the groups of a desktop's Home tab, in pixels. A phone's band is the whole tab and has no width of its own.
 pub const LEAD_PX: f32 = 440.0;
@@ -183,7 +190,10 @@ impl HomeBand {
                     Row::Text(text) => headline(&text, PHONE_LINES),
                     Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700, one_row).dom(PHONE_LINES),
                 };
-                vec![context, thing]
+                vec![
+                    context.with_id(AzString::from(band_line_id(&self.id, "context"))),
+                    thing.with_id(AzString::from(band_line_id(&self.id, "thing"))),
+                ]
             }
             Top::Block(block) => vec![block],
         };
@@ -199,3 +209,7 @@ impl HomeBand {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "home_band_test.rs"]
+mod home_band_test;
