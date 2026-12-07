@@ -84,6 +84,7 @@ fn a_save_covers_the_changes_sent_before_it_and_not_the_ones_after_it() {
 
 #[test]
 fn the_grid_is_laid_out_at_the_persons_zoom_times_the_systems_text_size() {
+    crate::l10n::in_english();
     let mut s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
     assert!((s.grid_zoom() - 1.0).abs() < 1e-6, "100 % at the normal text size");
     s.zoom = 150;
