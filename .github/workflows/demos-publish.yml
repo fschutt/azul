@@ -5,9 +5,9 @@
 #
 # The run is the one whose status table was read (the `demo-status` artifact of rust.yml's run_mode=demos): what is published is exactly
 # the files that run built and tested, under the names scripts/demo_apps.toml gives them (the release page links those names), plus
-# companion.json when AzCompanion's four files are there and demo-status.json, which lets the website deploy say WHY a link of the page
-# is not available. An app that did not build has no file and so no asset: the page then reads "not available" for it
-# (scripts/prune_dead_release_links.py). The QA builds (demoe2e-* artifacts: the debug server) are never read here.
+# companion.json when AzCompanion's four files are there and demo-status.json, the status of the run. An app that did not build has no
+# file and so no asset: the release page then drops its link (scripts/prune_dead_release_links.py). The QA builds (demoe2e-* artifacts:
+# the debug server) are never read here.
 #
 # Nothing here signs: the iOS device apps are unsigned on purpose (AzReview signs them for the phone they are installed on) and the APKs
 # carry the fixed public debug key of scripts/android/debug.keystore. companion.json is unsigned too (scripts/demo_publish.py says so).
