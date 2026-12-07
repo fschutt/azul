@@ -36,6 +36,7 @@ pub mod autoconfig;
 pub mod azlin;
 pub mod dkim;
 pub mod folders;
+pub mod jmap;
 pub mod mail_drive;
 pub mod message;
 pub mod mutf7;
