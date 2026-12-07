@@ -86,7 +86,7 @@ fn changed_outside_damage(transform: &str) -> (usize, usize, Vec<azul_core::geom
     let (a, w) = rendered(&lw_old, &old);
     let (b, _) = rendered(&lw_new, &new);
     let (mut changed, mut outside) = (0, 0);
-    for (i, (pa, pb)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+    for (i, (pa, pb)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).enumerate() {
         if pa == pb {
             continue;
         }

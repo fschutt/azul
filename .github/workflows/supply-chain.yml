@@ -72,7 +72,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
 
       - name: Cache cargo-vet
         id: cache-cargo-vet
@@ -220,7 +220,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Cache cargo-audit
         id: cache-cargo-audit
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

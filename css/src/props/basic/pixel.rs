@@ -762,7 +762,7 @@ pub enum CssPixelValueParseError<'a> {
 impl_debug_as_display!(CssPixelValueParseError<'a>);
 
 impl_display! { CssPixelValueParseError<'a>, {
-    EmptyString => format!("Missing [px / pt / em / %] value"),
+    EmptyString => "Missing [px / pt / em / %] value",
     NoValueGiven(input, metric) => format!("Expected floating-point pixel value, got: \"{}{}\"", input, metric),
     ValueParseErr(err, number_str) => format!("Could not parse \"{}\" as floating-point value: \"{}\"", number_str, err),
     InvalidPixelValue(s) => format!("Invalid pixel value: \"{}\"", s),

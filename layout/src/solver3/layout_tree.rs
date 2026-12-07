@@ -1450,8 +1450,7 @@ impl TextStyleKey {
         Self {
             own: get_style_properties_cached(styles, styled_dom, dom_id, system_style, viewport),
             decoration: parent
-                .map(|p| propagated_text_decoration(styled_dom, p, viewport))
-                .unwrap_or_default(),
+                .map_or_default(|p| propagated_text_decoration(styled_dom, p, viewport)),
             inline_boxes,
         }
     }
@@ -3066,13 +3065,11 @@ impl LayoutTreeBuilder {
         let node_position = self
             .nodes
             .get(node_idx)
-            .map(|n| n.computed_style.position)
-            .unwrap_or_default();
+            .map_or_default(|n| n.computed_style.position);
         let node_float = self
             .nodes
             .get(node_idx)
-            .map(|n| n.computed_style.float)
-            .unwrap_or_default();
+            .map_or_default(|n| n.computed_style.float);
         let is_absolute_or_fixed = matches!(
             node_position,
             LayoutPosition::Absolute | LayoutPosition::Fixed
@@ -3129,8 +3126,7 @@ impl LayoutTreeBuilder {
                             let pos = self
                                 .nodes
                                 .get(idx)
-                                .map(|n| n.computed_style.position)
-                                .unwrap_or_default();
+                                .map_or_default(|n| n.computed_style.position);
                             if pos.is_positioned() {
                                 break Some(idx);
                             }
@@ -3914,8 +3910,7 @@ impl LayoutTreeBuilder {
         let (position, float) = self
             .nodes
             .get(node_idx)
-            .map(|n| (n.computed_style.position, n.computed_style.float))
-            .unwrap_or_default();
+            .map_or_default(|n| (n.computed_style.position, n.computed_style.float));
         let is_absolute_or_fixed =
             matches!(position, LayoutPosition::Absolute | LayoutPosition::Fixed);
         let is_floated = float != LayoutFloat::None;
@@ -4985,8 +4980,7 @@ fn compute_layout_style(styled_dom: &StyledDom, dom_id: NodeId) -> ComputedLayou
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
 
     // Get display property
     let display = match get_display_property(styled_dom, Some(dom_id)) {

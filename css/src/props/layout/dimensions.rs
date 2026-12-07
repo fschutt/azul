@@ -178,7 +178,7 @@ fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
 /// Find the end of a numeric value token in a `calc()` expression.
 /// Returns the byte offset where the value ends.
 #[cfg(feature = "parser")]
-fn find_value_end(s: &str) -> usize {
+const fn find_value_end(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut i = 0;
 
@@ -331,14 +331,14 @@ define_dimension_property!(LayoutMinHeight, || Self {
 /// The layout solver must handle the unconstrained sentinel without overflowing
 /// when adding padding or margin.
 define_dimension_property!(LayoutMaxWidth, || Self {
-    inner: PixelValue::px(core::f32::MAX)
+    inner: PixelValue::px(f32::MAX)
 });
 /// CSS `max-height` property (unconstrained by default via `core::f32::MAX`).
 ///
 /// The layout solver must handle the unconstrained sentinel without overflowing
 /// when adding padding or margin.
 define_dimension_property!(LayoutMaxHeight, || Self {
-    inner: PixelValue::px(core::f32::MAX)
+    inner: PixelValue::px(f32::MAX)
 });
 
 /// Represents a `box-sizing` attribute

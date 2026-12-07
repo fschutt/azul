@@ -42,7 +42,7 @@ impl Drive for FlakyDelete {
     fn delete(&self, key: &str) -> Result<(), DriveError> {
         let failing = self
             .failing
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
         if failing.is_ok() {
             return Err(DriveError::Transport(String::from("connection reset")));
         }

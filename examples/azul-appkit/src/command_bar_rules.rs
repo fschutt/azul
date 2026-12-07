@@ -448,7 +448,7 @@ pub enum Rank {
     Name,
     /// A word of the name, or a keyword, starts with what is typed.
     Keyword,
-    /// The title holds what is typed.
+    /// A word of the title starts with what is typed.
     Title,
     /// Nothing is typed: every command is listed.
     All,
@@ -485,14 +485,17 @@ fn name_rank(names: impl Iterator<Item = &'static str>, takes_text: bool, q: &st
     best
 }
 
+/// Whether a word of `text`, or the words from it on, start with `q` (`q` is [`norm`]alized).
+fn starts_a_word(text: &str, q: &str) -> bool {
+    let n = norm(text);
+    let words: Vec<&str> = n.split(' ').collect();
+    (0..words.len()).any(|i| words[i..].join(" ").starts_with(q))
+}
+
 /// Whether a word of the name, or a keyword, starts with `q`.
 fn keyword_hit(command: &Command, q: &str) -> bool {
-    let words_of = |name: &str| {
-        let n = norm(name);
-        let words: Vec<&str> = n.split(' ').collect();
-        (0..words.len()).any(|i| words[i..].join(" ").starts_with(q))
-    };
-    command.keywords.iter().any(|k| norm(k).starts_with(q)) || std::iter::once(command.name).chain(command.aliases.iter().copied()).any(words_of)
+    command.keywords.iter().any(|k| norm(k).starts_with(q))
+        || std::iter::once(command.name).chain(command.aliases.iter().copied()).any(|name| starts_a_word(name, q))
 }
 
 /// The rank of one command for `q` (normalized), or `None` when it does not match.
@@ -507,10 +510,10 @@ fn rank_of(command: &Command, title: &str, q: &str) -> Option<Rank> {
     if keyword_hit(command, q) {
         return Some(Rank::Keyword);
     }
-    norm(title).contains(q).then_some(Rank::Title)
+    starts_a_word(title, q).then_some(Rank::Title)
 }
 
-/// The rows for `typed` (the text after the slash): exact name, then name prefix, then keyword prefix, then title. Ties keep the
+/// The rows for `typed` (the text after the slash): exact name, then name prefix, then keyword prefix, then a word of the title. Ties keep the
 /// most used command first, then the order the app registered them in. A command with choices lists them once its name and a space
 /// are typed.
 #[must_use]
@@ -743,6 +746,7 @@ pub struct BarState {
     reported: [bool; 3],
     focus_ticks: u8,
     caret_due: bool,
+    deferred: Option<Effect>,
     room_px: Option<f32>,
 }
 
@@ -770,6 +774,7 @@ impl BarState {
             reported: [false; 3],
             focus_ticks: 0,
             caret_due: false,
+            deferred: None,
             room_px: None,
         }
     }
@@ -894,6 +899,18 @@ impl BarState {
     /// The caret is behind the text.
     pub fn caret_done(&mut self) {
         self.caret_due = false;
+    }
+
+    /// A key the popup's window took (a desktop's popup is a window of its own and the shell hands it the keys that move in a list)
+    /// asks for something only the main window can do (run a command, put text into the field). The popup keeps it here and closes. The
+    /// main window hears the close and carries it out.
+    pub fn defer(&mut self, effect: Effect) {
+        self.deferred = Some(effect);
+    }
+
+    /// The effect the popup left for the main window, once.
+    pub fn take_deferred(&mut self) -> Option<Effect> {
+        self.deferred.take()
     }
 
     /// The room between the bar and the window's edge or the keyboard, as the window measured it last.

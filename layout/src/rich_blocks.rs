@@ -41,7 +41,7 @@ enum InlineNode {
         source: Option<NodeId>,
         // Boxed: a `NodeData` is hundreds of bytes, a text or break node a few.
         data: Box<NodeData>,
-        children: Vec<InlineNode>,
+        children: Vec<Self>,
     },
     Text(String),
     Break,

@@ -1460,9 +1460,9 @@ mod autotest_generated {
         let out = construct_html_cascade_tree(&hierarchy_ref, &depths, &data_ref);
 
         assert_eq!(out.len(), CHILDREN + 1);
-        for i in 1..=CHILDREN {
+        for (i, got) in out.internal.iter().enumerate().take(CHILDREN + 1).skip(1) {
             let expected = info(u32::try_from(i - 1).unwrap(), i == CHILDREN);
-            assert_eq!(out.internal[i], expected, "child {i}");
+            assert_eq!(*got, expected, "child {i}");
         }
     }
 
@@ -1488,9 +1488,9 @@ mod autotest_generated {
         let out = construct_html_cascade_tree(&hierarchy_ref, &depths, &data_ref);
 
         assert_eq!(out.len(), DEPTH);
-        for i in 0..DEPTH {
+        for got in out.internal.iter().take(DEPTH) {
             assert_eq!(
-                out.internal[i],
+                *got,
                 info(0, true),
                 "every node in a chain is an only child"
             );

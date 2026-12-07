@@ -64,7 +64,7 @@ pub type GLclampf = f32;
 /// 32-bit OpenGL floating-point scalar (`f32`).
 pub type GLfloat = f32;
 
-pub const GL_RESTART_INDEX: u32 = core::u32::MAX;
+pub const GL_RESTART_INDEX: u32 = u32::MAX;
 
 /// Passing `*const c_void` is not easily possible when generating APIs, so this wrapper struct is for easier API generation
 #[repr(C)]

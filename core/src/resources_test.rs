@@ -2720,7 +2720,7 @@ mod rgba_to_nv12_tests {
         .expect("converts");
         assert_eq!(Some(nv12.len()), Nv12Layout::new(3, 3).checked_total_len());
         let back = nv12_to_rgba(&nv12, 3, 3, RawImageFormat::NV12Rec601Full).expect("decodes");
-        for px in back.chunks_exact(4) {
+        for px in back.as_chunks::<4>().0 {
             assert!(
                 px[0] <= 2 && px[1] <= 2 && px[2] >= 253,
                 "blue came back as {px:?}"

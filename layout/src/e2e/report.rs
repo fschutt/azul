@@ -314,7 +314,7 @@ pub fn e2e_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Strin
                 .map_err(|e| format!("cannot read E2E directory '{}': {e}", folder.display()))?;
             let path = entry.path();
             // A link to a folder is not followed: it could lead back up.
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
             if is_dir {
                 folders.push(path);
             } else if path.extension().and_then(|s| s.to_str()) == Some("json") {

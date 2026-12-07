@@ -801,8 +801,7 @@ fn default_on_text_input_inner(mut text_area: RefAny, mut info: CallbackInfo) ->
     // user hook; `valid` cannot veto what already happened.
     let inserted_text = info
         .get_text_changeset()
-        .map(|c| c.inserted_text.as_str().to_string())
-        .unwrap_or_default();
+        .map_or_default(|c| c.inserted_text.as_str().to_string());
 
     let _value = value_node(&info)?;
     let container = info.get_hit_node();

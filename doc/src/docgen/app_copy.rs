@@ -30,7 +30,7 @@ use crate::{
 pub const CARD_MAX_WORDS: usize = 40;
 
 /// The fewest and the most words a description may have.
-pub const DESCRIPTION_WORDS: std::ops::RangeInclusive<usize> = 30..=180;
+pub const DESCRIPTION_WORDS: std::ops::RangeInclusive<usize> = 30..=200;
 
 /// The most words one sentence may have.
 pub const SENTENCE_MAX_WORDS: usize = 40;

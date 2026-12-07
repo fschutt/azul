@@ -773,7 +773,7 @@ mod autotest_generated {
                     return false;
                 };
                 let bytes = f.bytes.as_ref();
-                let tick0 = bytes.chunks_exact(4).all(|px| px == &[0u8, 0, 0, 255][..]);
+                let tick0 = bytes.as_chunks::<4>().0.iter().all(|px| px == &[0u8, 0, 0, 255][..]);
                 WORKER_LOG
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

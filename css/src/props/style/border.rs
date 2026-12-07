@@ -154,7 +154,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderTopStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderTopStyle {{ inner: {} }}",
-            &self.inner.format_as_rust_code(tabs)
+            self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -164,7 +164,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderRightStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderRightStyle {{ inner: {} }}",
-            &self.inner.format_as_rust_code(tabs)
+            self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -174,7 +174,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderLeftStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderLeftStyle {{ inner: {} }}",
-            &self.inner.format_as_rust_code(tabs)
+            self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -184,7 +184,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderBottomStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderBottomStyle {{ inner: {} }}",
-            &self.inner.format_as_rust_code(tabs)
+            self.inner.format_as_rust_code(tabs)
         )
     }
 }

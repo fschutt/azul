@@ -1962,7 +1962,7 @@ mod autotest_generated {
         let row_len = (f.width as usize).saturating_mul(4);
         let mut row0_palette: Vec<[u8; 4]> = Vec::new();
         if row_len > 0 && bytes.len() >= row_len {
-            for px in bytes[..row_len].chunks_exact(4) {
+            for px in bytes[..row_len].as_chunks::<4>().0 {
                 let px = [px[0], px[1], px[2], px[3]];
                 if row0_palette.len() < 32 && !row0_palette.contains(&px) {
                     row0_palette.push(px);

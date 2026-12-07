@@ -610,14 +610,14 @@ pub mod encode {
         match format {
             RawImageFormat::BGR8 => {
                 let mut out = pixels.to_vec();
-                for chunk in out.chunks_exact_mut(3) {
+                for chunk in out.as_chunks_mut::<3>().0 {
                     chunk.swap(0, 2);
                 }
                 Some(out)
             }
             RawImageFormat::BGRA8 => {
                 let mut out = pixels.to_vec();
-                for chunk in out.chunks_exact_mut(4) {
+                for chunk in out.as_chunks_mut::<4>().0 {
                     chunk.swap(0, 2);
                 }
                 Some(out)
@@ -646,7 +646,7 @@ pub mod encode {
         };
         match format {
             RawImageFormat::R8 => Some((Cow::Borrowed(pixels), L8)),
-            RawImageFormat::RG8 => Some((Cow::Owned(pixels.chunks_exact(2).map(|px| px[0]).collect()), L8)),
+            RawImageFormat::RG8 => Some((Cow::Owned(pixels.as_chunks::<2>().0.iter().map(|px| px[0]).collect()), L8)),
             RawImageFormat::RGB8 => Some((Cow::Borrowed(pixels), Rgb8)),
             RawImageFormat::BGR8 => Some((rgb(3, true), Rgb8)),
             RawImageFormat::RGBA8 => Some((rgb(4, false), Rgb8)),

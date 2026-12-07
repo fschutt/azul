@@ -2,7 +2,7 @@
 //! random source or panicking call and lowers no lint (rules 6 and 7 of the launch rules), every public item
 //! names its caller or the later unit it is a seam of (rule 9), every file of the folder is declared by
 //! `pack/mod.rs` and every declared file exists (rule 10: the module tree resolves), and each file cites the
-//! plan by section. `cargo clippy --all-targets -- -D warnings` on Rust 1.91 and on 1.99, rustfmt and the
+//! plan by section. `cargo clippy --all-targets -- -D warnings` on Rust 1.100, rustfmt and the
 //! wasm32 check are the lane's holds: cargo cannot run inside `cargo test`.
 
 use std::collections::BTreeSet;

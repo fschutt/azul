@@ -155,8 +155,8 @@ jobs:
           - { channel: pacman,   image: "archlinux:base@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a",                 prep: "pacman -Sy --noconfirm curl" }
           - { channel: apk,      image: "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",                    prep: "apk add -q bash curl coreutils" }
           - { channel: bindings, image: "python:3.12-bookworm@sha256:581429e3df12d76e6af4be5ab7d0e7fc2013eb57dc23d2de691411c8efdbb970",           prep: "" }
-          - { channel: rust,     image: "rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33",             prep: "" }
-          - { channel: cargo,    image: "rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33",             prep: "" }
+          - { channel: rust,     image: "rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85",             prep: "" }
+          - { channel: cargo,    image: "rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85",             prep: "" }
           - { channel: doclinks, image: "python:3.12-bookworm@sha256:581429e3df12d76e6af4be5ab7d0e7fc2013eb57dc23d2de691411c8efdbb970",           prep: "" }
     container:
       image: ${{ matrix.image }}
@@ -320,7 +320,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         if: matrix.lang == 'rust'
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         if: matrix.lang == 'python'
         with:

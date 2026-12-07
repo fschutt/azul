@@ -764,7 +764,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azdrive_command_bar_input"
+        "selector": "#__azbar_input"
       },
       {
         "op": "wait_frame"
@@ -774,7 +774,7 @@
       },
       {
         "op": "text_input",
-        "text": "?notes"
+        "text": "notes"
       },
       {
         "op": "wait_frame"
@@ -808,7 +808,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT ?notes typed in the command line: the search view of the folder and everything below it"
+        "text": "SHOT notes typed in the bar: the search view of the folder and everything below it"
       },
       {
         "op": "take_screenshot"

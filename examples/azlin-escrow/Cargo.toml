@@ -6,7 +6,7 @@
 name = "azlin-escrow"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.100"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin escrow: threshold escrow (envelope algorithm 7): Feldman shares, DKG, resharing, partial decryption"

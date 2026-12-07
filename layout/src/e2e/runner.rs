@@ -538,8 +538,7 @@ impl Runner {
     fn service(&mut self, changes: &Arc<Mutex<Vec<CallbackChange>>>, needs_update: bool) {
         let drained = changes
             .lock()
-            .map(|mut c| std::mem::take(&mut *c))
-            .unwrap_or_default();
+            .map_or_default(|mut c| std::mem::take(&mut *c));
 
         // Each change is applied IN ORDER, as it is drained — NOT collapsed into
         // "the last one wins". The real shell runs `apply_user_change` once per
@@ -3859,8 +3858,7 @@ impl Runner {
                     .layout_window
                     .system_style
                     .as_deref()
-                    .map(|style| style.audio)
-                    .unwrap_or_default();
+                    .map_or_default(|style| style.audio);
                 self.layout_window.sound_manager.play(*sound);
                 self.layout_window.sound_manager.record_without_playing(
                     azul_core::sound::SoundPlatform::current(),
@@ -3947,8 +3945,7 @@ impl Runner {
                     let physics = lw
                         .system_style
                         .as_ref()
-                        .map(|s| s.scroll_physics)
-                        .unwrap_or_default();
+                        .map_or_default(|s| s.scroll_physics);
                     let interval_ms = physics.timer_interval_ms.max(1);
                     let state =
                         ScrollPhysicsState::new(lw.scroll_manager.get_input_queue(), physics);

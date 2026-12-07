@@ -49,7 +49,7 @@ use crate::{
         self, chip_text, filter_branches, AheadBehind, Branch, Changes, Head, Limits, RepoInfo,
         Stamp, SwitchPlan, Unknown,
     },
-    look, palette, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
+    hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
 };
 
@@ -772,7 +772,7 @@ extern "C" fn on_filter_key(
             everywhere(with_state(&mut data, &mut info, |_info, _app, s| {
                 let count = shown_branches(s).len();
                 let switcher = &mut s.git.switcher;
-                switcher.hot = palette::step(switcher.hot, delta, count);
+                switcher.hot = hot_row::step(switcher.hot, delta, count);
             }))
         }
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {

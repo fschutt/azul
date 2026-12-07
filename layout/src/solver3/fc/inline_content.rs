@@ -456,7 +456,7 @@ pub(super) fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                     ctx.system_style.as_ref(),
                     PhysicalSize::new(ctx.viewport_size.width, ctx.viewport_size.height),
                 );
-                let style = match split_chain.clone() {
+                let style = match split_chain {
                     Some(chain) => {
                         let mut own = (*style).clone();
                         own.inline_boxes = chain;
@@ -521,7 +521,7 @@ pub(super) fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                     PhysicalSize::new(ctx.viewport_size.width, ctx.viewport_size.height),
                 );
                 // Inside a part of a broken inline box, as text is above.
-                if let Some(chain) = split_chain.clone() {
+                if let Some(chain) = split_chain {
                     span_style.inline_boxes = chain;
                 }
                 // The span's own box: the first of the wrapper's children
@@ -925,8 +925,7 @@ pub(super) fn push_inline_image<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
 
     // Calculate the used size respecting CSS width/height constraints
     let tentative_size = crate::solver3::sizing::calculate_used_size_for_node(

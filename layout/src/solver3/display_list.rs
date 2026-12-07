@@ -1024,7 +1024,7 @@ impl DisplayList {
             first.point.x + ink.max.0,
             first.point.y + ink.max.1,
         );
-        ([at.0, at.1, at.2, at.3].iter().all(|v| v.is_finite()) && at.2 >= at.0 && at.3 >= at.1)
+        (at.0.is_finite() && at.1.is_finite() && at.2.is_finite() && at.3.is_finite() && at.2 >= at.0 && at.3 >= at.1)
             .then_some(at)
     }
 
@@ -2550,7 +2550,7 @@ fn parse_dash_array(value: Option<&str>) -> Vec<(f32, f32)> {
     if period < 1e-3 || lengths.len() > 32 {
         return Vec::new();
     }
-    lengths.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    lengths.as_chunks::<2>().0.iter().map(|p| (*p).into()).collect()
 }
 
 /// A command in the display list. Can be either a drawing primitive or a
@@ -3864,7 +3864,7 @@ pub(crate) fn hull_through(
     // eigenvalue of its Gram matrix [[a a + b b, a c + b d], [a c + b d, c c + d d]].
     let stretch = {
         let (sum, difference, mixed) = (a * a + b * b + c * c + d * d, a * a + b * b - c * c - d * d, a * c + b * d);
-        ((sum + (difference * difference + 4.0 * mixed * mixed).sqrt()) * 0.5).max(0.0).sqrt()
+        f32::midpoint(sum, (difference * difference + 4.0 * mixed * mixed).sqrt()).max(0.0).sqrt()
     };
     for point in points.iter_mut() {
         let (px, py) = (point.0 - o.x, point.1 - o.y);
@@ -6931,7 +6931,7 @@ impl<'a> PatchState<'a> {
 struct StackingContext {
     node_index: usize,
     z_index: i32,
-    child_contexts: Vec<StackingContext>,
+    child_contexts: Vec<Self>,
     /// Children that do not create their own stacking contexts and are painted in DOM order.
     in_flow_children: Vec<usize>,
     /// A positioned box with `z-index: auto` (`node_paints_as_positioned_box`),
@@ -7460,8 +7460,7 @@ where
             .styled_nodes
             .as_container()
             .get(dom_id)
-            .map(|n| n.styled_node_state)
-            .unwrap_or_default()
+            .map_or_default(|n| n.styled_node_state)
     }
 
     // +spec:overflow:visibility - CSS 2.2 §11.2: visibility:hidden makes the box invisible
@@ -7606,8 +7605,7 @@ where
             )> = text_selection
                 .remote_ranges
                 .get(&block)
-                .map(|ranges| ranges.iter().collect())
-                .unwrap_or_default();
+                .map_or_default(|ranges| ranges.iter().collect());
             if local_ranges.is_some() || !remote_ranges.is_empty() {
                 // Get inline layout using the unified helper that handles IFC membership
                 // This is critical: text nodes don't have their own inline_layout_result,
@@ -11810,12 +11808,11 @@ where
 
         // Get CSS scrollbar style for this node (cached per LayoutContext).
         let scrollbar_style = node_id
-            .map(|nid| {
+            .map_or_default(|nid| {
                 let node_state =
                     &self.ctx.styled_dom.styled_nodes.as_container()[nid].styled_node_state;
                 crate::solver3::getters::get_scrollbar_style_cached(self.ctx, nid, node_state)
-            })
-            .unwrap_or_default();
+            });
 
         // Skip if scrollbar-width: none - no gutter to paint either. (The bars
         // themselves need no special case: `presence` below is `None` on
@@ -11899,7 +11896,7 @@ where
             BorderRadius::default()
         } else {
             node_id
-                .map(|nid| {
+                .map_or_default(|nid| {
                     let node_state =
                         &self.ctx.styled_dom.styled_nodes.as_container()[nid].styled_node_state;
                     let element_size = PhysicalSizeImport {
@@ -11918,7 +11915,6 @@ where
                         viewport_size,
                     )
                 })
-                .unwrap_or_default()
         };
 
         // Calculate the inner rect (content-box) where scrollbars should be placed
@@ -12894,7 +12890,7 @@ where
             // from the dense view when the stored form is the retirement
             // sentinel.
             let moved_nodes: Vec<(NodeId, LogicalPosition)> = run_shifts
-                .map(|shifts| {
+                .map_or_default(|shifts| {
                     glyph_runs
                         .iter()
                         .zip(shifts)
@@ -12903,15 +12899,13 @@ where
                             (s.x != 0.0 || s.y != 0.0).then_some((node, *s))
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             let (text_payload, text_bounds) = if lines_above || !moved_nodes.is_empty() {
                 let dy = if lines_above { layout_bounds.y } else { 0.0 };
                 let mut moved = UnifiedLayout {
                     items: if layout.items.is_empty() {
                         dense_view
-                            .map(text3::dense::DenseText::to_unified_items)
-                            .unwrap_or_default()
+                            .map_or_default(text3::dense::DenseText::to_unified_items)
                     } else {
                         layout.items.clone()
                     },
@@ -13017,8 +13011,7 @@ where
             let expanded;
             let items: &[PositionedItem] = if layout.items.is_empty() {
                 expanded = dense_view
-                    .map(text3::dense::DenseText::to_unified_items)
-                    .unwrap_or_default();
+                    .map_or_default(text3::dense::DenseText::to_unified_items);
                 &expanded
             } else {
                 &layout.items
@@ -17574,7 +17567,7 @@ impl SvgMaskRaster {
     fn r8_image(&self, rgba: &[u8]) -> Option<ImageRef> {
         use azul_core::resources::{RawImage, RawImageData, RawImageFormat};
 
-        let r8_data: Vec<u8> = rgba.chunks_exact(4).map(|px| px[3]).collect();
+        let r8_data: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect();
         ImageRef::new_rawimage(RawImage {
             pixels: RawImageData::U8(r8_data.into()),
             width: self.width as usize,
@@ -17683,7 +17676,7 @@ fn mask_pixels_r8(mask: &ImageRef) -> Option<(Vec<u8>, usize, usize)> {
     let out = match descriptor.format {
         RawImageFormat::R8 if bytes.len() >= px => bytes[..px].to_vec(),
         RawImageFormat::BGRA8 if bytes.len() >= px * 4 => {
-            bytes.chunks_exact(4).take(px).map(|c| c[3]).collect()
+            bytes.as_chunks::<4>().0.iter().take(px).map(|c| c[3]).collect()
         }
         _ => {
             let channels = bytes.len().checked_div(px)?;

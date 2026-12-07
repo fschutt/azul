@@ -1048,8 +1048,7 @@ pub fn text_input(mut ti: TextInput) -> Dom {
         .inner
         .placeholder
         .as_ref()
-        .map(|s| s.as_str().to_string())
-        .unwrap_or_default();
+        .map_or_default(|s| s.as_str().to_string());
 
     // Resolved before `ti.text_input_state` is moved out below, and through the
     // widget's own resolver rather than a second copy of its default — the point
@@ -1706,8 +1705,7 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
         .inner
         .placeholder
         .as_ref()
-        .map(|s| s.as_str().to_string())
-        .unwrap_or_default();
+        .map_or_default(|s| s.as_str().to_string());
 
     let state_ref = RefAny::new(ta.text_area_state);
 

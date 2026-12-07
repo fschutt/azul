@@ -140,7 +140,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Install clang and the X11 / GL / video headers
         if: steps.cache.outputs.cache-hit != 'true'
         run: sudo apt-get update -qq || true && sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev
@@ -196,7 +196,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: Install coreutils
         if: steps.cache.outputs.cache-hit != 'true'
@@ -250,7 +250,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: MinGW-w64, as the library and the demo jobs of rust.yml have it (the image's, else chocolatey's)
         if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
@@ -325,7 +325,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         if: steps.cache.outputs.cache-hit != 'true'
@@ -381,7 +381,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: Download generated bindings
         if: steps.cache.outputs.cache-hit != 'true'
@@ -437,7 +437,7 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: Free disk space and install the system packages
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
@@ -496,7 +496,7 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: Download generated bindings
         uses: ./.github/actions/codegen-tree
@@ -553,7 +553,7 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
       - name: MinGW-w64, as the library and the demo jobs of rust.yml have it (the image's, else chocolatey's)
         shell: bash
         run: |
@@ -624,7 +624,7 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
@@ -693,7 +693,7 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.91.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: Download generated bindings
         uses: ./.github/actions/codegen-tree

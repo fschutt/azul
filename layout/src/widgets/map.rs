@@ -2941,7 +2941,7 @@ pub fn parse_tile_labels(block: &str) -> Vec<TileLabel> {
             priority: svg_attr(attrs, "data-priority")
                 .and_then(|v| v.trim().parse::<i32>().ok())
                 .unwrap_or(i32::MAX / 2),
-            kind: svg_attr(attrs, "data-kind").map(xml_unescape).unwrap_or_default(),
+            kind: svg_attr(attrs, "data-kind").map_or_default(xml_unescape),
             italic: svg_attr(attrs, "font-style") == Some("italic"),
             angle: svg_attr(attrs, "transform")
                 .and_then(parse_rotate)

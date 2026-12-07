@@ -675,7 +675,7 @@ macro_rules! impl_vec_mut {
 
             #[inline]
             const fn alloc_guard(alloc_size: usize) -> Result<(), bool> {
-                if core::mem::size_of::<usize>() < 8 && alloc_size > ::core::isize::MAX as usize {
+                if core::mem::size_of::<usize>() < 8 && alloc_size > isize::MAX as usize {
                     Err(true)
                 } else {
                     Ok(())

@@ -62,10 +62,6 @@ pub const FIND_SUGGESTIONS: AzString = AzString::from_const_str("__azdrive_find_
 pub const TAB_OVERVIEW: AzString = AzString::from_const_str("__azdrive_tab_overview");
 /// Quick Look's scrim (Space): the selected item's preview, large.
 pub const QUICK_LOOK: AzString = AzString::from_const_str("__azdrive_quick_look");
-/// The command palette's scrim (Cmd+K), its box, a row of it.
-pub const PALETTE: AzString = AzString::from_const_str("__azdrive_palette");
-pub const PALETTE_INPUT: AzString = AzString::from_const_str("__azdrive_palette_input");
-pub const PALETTE_ROW_CLASS: AzString = AzString::from_const_str("__azdrive_palette_row");
 
 /// Windows 8's ribbon (its tab strip is the window's title bar; its first tab is the location).
 pub const RIBBON: AzString = AzString::from_const_str("__azdrive_ribbon");

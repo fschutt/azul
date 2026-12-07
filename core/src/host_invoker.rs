@@ -265,6 +265,31 @@ pub extern "C" fn AzRefAny_getHostHandle(refany: *const RefAny) -> u64 {
 /// invoke managed wrappers via `<Wrapper>::invoke`.
 pub trait HostCtxCarrier {
     fn install_host_ctx(&mut self, ctx: &crate::refany::OptionRefAny);
+
+    /// The words of the window this callback runs for ([`CallbackWords`]): the info
+    /// of a callback that has a window says them, any other says none. `<Wrapper>::invoke`
+    /// asks for them before it calls the callback, so [`running_words`] has them for the
+    /// whole call.
+    fn words(&self) -> Option<CallbackWords> {
+        None
+    }
+}
+
+/// What the window of a running callback says its words with: its language and its Fluent
+/// localizer.
+///
+/// A callback is no layout pass, so nothing hands it these. They are set for it, by
+/// `<Wrapper>::invoke` (the one way the engine calls a callback), from the window the callback
+/// belongs to: a callback says the words of its own window whatever thread it runs on, however
+/// long ago a layout pass ran, and whichever window laid out last.
+#[derive(Debug, Clone)]
+pub struct CallbackWords {
+    /// The window's language as a BCP 47 tag (`de-DE`): the app's `set_locale` choice, else the
+    /// system's.
+    pub locale: AzString,
+    /// The window's Fluent localizer, `azul_layout::fluent::FluentLocalizerHandle` (opaque to
+    /// `azul-core`); `None` when the app registered no translations.
+    pub localizer: Option<alloc::sync::Arc<dyn core::any::Any + Send + Sync>>,
 }
 
 /// Return type of a host-invoked callback kind, written by the host via an
@@ -408,15 +433,25 @@ impl DataArg for &mut RefAny {
     }
 }
 
+/// The callback running on this thread: the function, the wrapper's context, and the words of the window it runs for.
+#[cfg(feature = "std")]
+struct Running {
+    callee: usize,
+    ctx: crate::refany::OptionRefAny,
+    words: Option<alloc::sync::Arc<CallbackWords>>,
+}
+
 #[cfg(feature = "std")]
 std::thread_local! {
     /// The callback function libazul is invoking on this thread right now,
-    /// with its wrapper's context. Set by every macro-generated
-    /// `<Wrapper>::invoke`, restored when that call returns.
+    /// with its wrapper's context and its window's words. Set by every
+    /// macro-generated `<Wrapper>::invoke`, restored when that call returns.
     ///
     /// Thread-scoped because the callee is a bare C function pointer with the kind's own
     /// arguments (no context among them): the invocation is the one running on this thread.
-    static INVOCATION: core::cell::RefCell<Option<(usize, crate::refany::OptionRefAny)>> =
+    /// The words are scoped the same way, for the same reason: the callee says a word with a free
+    /// function (`FluentLocalizerHandle::of_running_callback`), which has no argument to find its window by.
+    static INVOCATION: core::cell::RefCell<Option<Running>> =
         const { core::cell::RefCell::new(None) };
 }
 
@@ -426,23 +461,57 @@ std::thread_local! {
 #[derive(Debug)]
 pub struct Invocation {
     #[cfg(feature = "std")]
-    prev: Option<(usize, crate::refany::OptionRefAny)>,
+    prev: Option<Running>,
+}
+
+#[cfg(feature = "std")]
+impl core::fmt::Debug for Running {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Running")
+            .field("callee", &self.callee)
+            .field("words", &self.words)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Records that `callee` - the wrapper's `cb`, as a function address - is
-/// being invoked with the wrapper's `ctx`, until the returned guard drops.
-pub fn enter_invocation(callee: usize, ctx: &crate::refany::OptionRefAny) -> Invocation {
+/// being invoked with the wrapper's `ctx` and the `words` of its window, until
+/// the returned guard drops. A callback with no words of its own (its info has no window,
+/// or it is a kind without an info) says the words of the callback it runs inside, if any.
+pub fn enter_invocation(
+    callee: usize,
+    ctx: &crate::refany::OptionRefAny,
+    words: Option<CallbackWords>,
+) -> Invocation {
     #[cfg(feature = "std")]
     {
-        let entry = Some((callee, ctx.clone()));
-        let prev = INVOCATION.try_with(|s| s.replace(entry)).ok().flatten();
+        let words = words.map(alloc::sync::Arc::new);
+        let prev = INVOCATION
+            .try_with(|s| {
+                let mut slot = s.borrow_mut();
+                let words = words.or_else(|| slot.as_ref().and_then(|r| r.words.clone()));
+                slot.replace(Running {
+                    callee,
+                    ctx: ctx.clone(),
+                    words,
+                })
+            })
+            .ok()
+            .flatten();
         Invocation { prev }
     }
     #[cfg(not(feature = "std"))]
     {
-        let _ = (callee, ctx);
+        let _ = (callee, ctx, words);
         Invocation {}
     }
+}
+
+/// Says `words` for what runs on this thread until the returned guard drops: for a call that is
+/// made without an info of a window (a `VirtualView` callback's info has none, and the view is
+/// rendered on a scroll too, outside any pass of its window's `layout()`).
+pub fn enter_words(words: CallbackWords) -> Invocation {
+    enter_invocation(0, &crate::refany::OptionRefAny::None, Some(words))
 }
 
 impl Drop for Invocation {
@@ -467,7 +536,7 @@ pub fn invocation_ctx(callee: usize) -> crate::refany::OptionRefAny {
     {
         INVOCATION
             .try_with(|s| match &*s.borrow() {
-                Some((c, ctx)) if *c == callee => ctx.clone(),
+                Some(running) if running.callee == callee => running.ctx.clone(),
                 _ => crate::refany::OptionRefAny::None,
             })
             .unwrap_or(crate::refany::OptionRefAny::None)
@@ -476,6 +545,23 @@ pub fn invocation_ctx(callee: usize) -> crate::refany::OptionRefAny {
     {
         let _ = callee;
         crate::refany::OptionRefAny::None
+    }
+}
+
+/// The words of the window the callback running on this thread belongs to, or `None` outside a
+/// callback (a layout pass, a worker thread, a test) and in a callback whose info has no window.
+#[must_use]
+pub fn running_words() -> Option<alloc::sync::Arc<CallbackWords>> {
+    #[cfg(feature = "std")]
+    {
+        INVOCATION
+            .try_with(|s| s.borrow().as_ref().and_then(|r| r.words.clone()))
+            .ok()
+            .flatten()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        None
     }
 }
 
@@ -533,7 +619,9 @@ pub unsafe extern "C" fn AzApp_getInvocationCtxByref(
 ///
 /// Every `invoke` also sets the invocation slot, so a binding's own C
 /// trampoline can read the context of any kind through
-/// [`AzApp_getInvocationCtx`].
+/// [`AzApp_getInvocationCtx`]. The slot holds the words of the callback's window too
+/// ([`HostCtxCarrier::words`], read through [`running_words`]), so the callback can say a word
+/// without being handed its window.
 ///
 /// `default_ret` is returned when the context is not a host handle, no
 /// invoker is registered, the host panics, or it leaves `out` unwritten (see
@@ -716,7 +804,7 @@ macro_rules! impl_managed_callback {
         $info.get_ctx()
     };
     (@thunk_ctx [ invocation ] $thunk_fn:ident) => {
-        $crate::host_invoker::invocation_ctx($thunk_fn as usize)
+        $crate::host_invoker::invocation_ctx($thunk_fn as *const () as usize)
     };
     // What `invoke` installs besides the invocation slot.
     (@install [ info $info:ident ] $ctx:expr) => {
@@ -724,6 +812,14 @@ macro_rules! impl_managed_callback {
         <_ as $crate::host_invoker::HostCtxCarrier>::install_host_ctx(&mut $info, $ctx);
     };
     (@install [ invocation ] $ctx:expr) => {};
+    // The words of the window the callback runs for: its info says them; a kind without an info
+    // has none of its own and says the words of the callback it runs inside.
+    (@words [ info $info:ident ]) => {
+        <_ as $crate::host_invoker::HostCtxCarrier>::words(&$info)
+    };
+    (@words [ invocation ]) => {
+        None
+    };
 
     (
         @expand
@@ -899,8 +995,11 @@ macro_rules! impl_managed_callback {
                 $( $arg : $arg_ty , )*
             ) -> $ret {
                 $crate::impl_managed_callback!(@install [ $( $ctx_from )* ] &self.$ctx_field);
-                let _invocation =
-                    $crate::host_invoker::enter_invocation(self.cb as usize, &self.$ctx_field);
+                let _invocation = $crate::host_invoker::enter_invocation(
+                    self.cb as *const () as usize,
+                    &self.$ctx_field,
+                    $crate::impl_managed_callback!(@words [ $( $ctx_from )* ]),
+                );
                 // direct-cb-call: this is `invoke` itself.
                 (self.cb)($( $data, )? $( $arg ),* )
             }

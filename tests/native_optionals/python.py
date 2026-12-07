@@ -1,9 +1,9 @@
 # Python: None or the value where an Option is asked for, None or the value
-# back, a ValueError for an Err. Run by scripts/native_optionals_smoke.sh
+# back, a raised <Error>Exception for an Err. Run by scripts/native_optionals_smoke.sh
 # against the python-extension build of libazul (imported as `azul`).
 import sys
 
-from azul import FileDialog, FileOpenResult, IconVariants, Update, Url
+from azul import AzulError, FileDialog, FileOpenResult, IconVariants, Update, Url, UrlParseErrorException
 
 
 class DataModel:
@@ -39,13 +39,13 @@ check(icons.light == "light.png", "Some in, Some out")
 icons.light = None
 check(icons.light is None, "None in, None out")
 
-# A result: the Ok value, or a raised ValueError.
+# A result: the Ok value, or the exception of the error type.
 check(Url.parse("https://azul.rs/guide") is not None, "Url.parse Ok")
 try:
     Url.parse("no scheme")
     check(False, "Url.parse Err raises")
-except ValueError:
-    pass
+except UrlParseErrorException as err:
+    check(isinstance(err, AzulError), "the exception derives from AzulError")
 
 # A downcast of something that is not a file dialog's answer is None.
 check(FileOpenResult.downcast(DataModel()) is None, "downcast of another value is None")

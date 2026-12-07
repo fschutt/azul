@@ -58,9 +58,9 @@
 // crate it checks: `test-support` is azlin-keys' (a lane's crate), not a feature of this crate.
 #![allow(clippy::redundant_feature_names)]
 #![allow(
-    // `unknown_lints` lets the two forward-compat lints below be listed even on
-    // the CI toolchain (1.90), where they may not be known yet, without emitting an
-    // "unknown lint" warning of their own. They still apply on newer rustc.
+    // `unknown_lints` lets the two lints below be listed even on an older toolchain, where they
+    // may not be known yet, without an "unknown lint" warning of their own. The pin is 1.100.1,
+    // which knows both.
     unknown_lints,
     mismatched_lifetime_syntaxes,          // newer rustc; fires in macro-generated code
     function_casts_as_integer,             // newer rustc; widget callback pointer identity

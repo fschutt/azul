@@ -2426,7 +2426,7 @@ pub mod parser {
                 colour = layer_colour;
             }
             layers.push(image.unwrap_or(StyleBackgroundContent::Color(ColorU::TRANSPARENT)));
-            clips.push(boxes.map(|(_, clip)| clip).unwrap_or_default());
+            clips.push(boxes.map_or_default(|(_, clip)| clip));
             origins.push(
                 boxes.map_or_else(StyleBackgroundOrigin::default, |(origin, _)| origin.into()),
             );

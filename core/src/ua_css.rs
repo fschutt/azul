@@ -1736,11 +1736,10 @@ pub fn evaluate_ua_scrollbar_css(ctx: &DynamicSelectorContext) -> ResolvedUaScro
                     fade_delay = Some(*d);
                 }
             }
-            CssProperty::ScrollbarFadeDuration(CssPropertyValue::Exact(d)) => {
-                if fade_duration.is_none() {
+            CssProperty::ScrollbarFadeDuration(CssPropertyValue::Exact(d))
+                if fade_duration.is_none() => {
                     fade_duration = Some(*d);
                 }
-            }
             _ => {}
         }
         if color.is_some()

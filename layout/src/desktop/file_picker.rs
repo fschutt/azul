@@ -156,14 +156,13 @@ pub fn parse_answer(json: &str) -> PickAnswer {
             let paths: Vec<String> = answer
                 .get("items")
                 .and_then(serde_json::Value::as_array)
-                .map(|items| {
+                .map_or_default(|items| {
                     items
                         .iter()
                         .filter_map(|item| item.get("path").and_then(serde_json::Value::as_str))
                         .map(String::from)
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             if paths.is_empty() {
                 // A cloud handle without a copy has no path: nothing the
                 // path-only requests can hand the app.
@@ -221,13 +220,12 @@ impl Registration {
             value
                 .get(key)
                 .and_then(serde_json::Value::as_array)
-                .map(|a| {
+                .map_or_default(|a| {
                     a.iter()
                         .filter_map(serde_json::Value::as_str)
                         .map(String::from)
                         .collect()
                 })
-                .unwrap_or_default()
         };
         let exec = value
             .get("exec")

@@ -175,7 +175,7 @@ extern "C" fn tapped(mut data: RefAny, info: FrameTapInfo) {
     }
     let rects = info.damage.as_slice();
     let rects: Vec<(usize, usize, usize, usize)> = rects
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|r| (r[0] as usize, r[1] as usize, r[2] as usize, r[3] as usize))
         .collect();
     if info.full || seen.picture.len() != pixels.len() {
@@ -254,7 +254,7 @@ fn a_frame_tap_hears_every_frame_that_changed_and_builds_the_windows_picture() {
         assert!(t.named[1] < 600 * 400 / 4, "a part, not the window: {} px of {}", t.named[1], 600 * 400);
         assert!(t.named[1] >= 120 * 80, "the box of 60 x 40 logical px is 120 x 80 device px: {}", t.named[1]);
         assert_eq!(t.picture, shown(&backend), "the rows of the rectangles are the whole of the change");
-        assert!(t.picture.chunks_exact(4).any(|p| p == [255, 0, 0, 255]), "the new colour is in it");
+        assert!(t.picture.as_chunks::<4>().0.contains(&[255, 0, 0, 255]), "the new colour is in it");
         assert!(t.wrong.is_empty(), "{:?}", t.wrong);
     });
 
@@ -326,7 +326,7 @@ fn a_frame_painted_into_the_platforms_buffer_is_told_with_the_buffers_rows() {
             let (from, to) = (row * pitch, row * pitch + w as usize * 4);
             assert_eq!(t.picture[from..to], buffer[from..to], "row {row}");
         }
-        assert!(t.picture.chunks_exact(4).any(|p| p == [0, 0, 255, 255]), "the blue box is in it");
+        assert!(t.picture.as_chunks::<4>().0.contains(&[0, 0, 255, 255]), "the blue box is in it");
     });
 }
 

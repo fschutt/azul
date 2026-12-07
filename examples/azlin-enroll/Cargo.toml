@@ -4,7 +4,7 @@
 name = "azlin-enroll"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.100"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin enroll: enrollment holds, recovery paths and escrow-opening waits"

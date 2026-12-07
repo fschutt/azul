@@ -828,7 +828,7 @@ mod autotest_generated {
                     for row in bytes.chunks_exact(stride) {
                         let v = row[0];
                         row_values.push(v);
-                        if !row.chunks_exact(4).all(|px| px == &[v, v, v, 255][..]) {
+                        if !row.as_chunks::<4>().0.iter().all(|px| px == &[v, v, v, 255][..]) {
                             rows_uniform_opaque = false;
                         }
                     }

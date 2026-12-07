@@ -66,8 +66,8 @@ pub enum InlineContent {
     },
     // Ruby annotation
     Ruby {
-        base: Vec<InlineContent>,
-        text: Vec<InlineContent>,
+        base: Vec<Self>,
+        text: Vec<Self>,
         // Style for the ruby text itself
         style: Arc<StyleProperties>,
     },

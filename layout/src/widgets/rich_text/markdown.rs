@@ -396,8 +396,7 @@ pub fn markdown_to_doc(markdown: &str) -> RichTextDoc {
                         // The font a span names on top of the one around it.
                         let outer = b.fonts.last().cloned().unwrap_or_default();
                         let own = span_style(html.trim())
-                            .map(RichFont::from_style_attr)
-                            .unwrap_or_default();
+                            .map_or_default(RichFont::from_style_attr);
                         let font = RichFont {
                             family: if own.family.is_some() { own.family } else { outer.family },
                             half_points: if own.half_points > 0 {

@@ -2685,7 +2685,7 @@ mod autotest_generated {
         );
         assert_eq!(out.len(), 2 * 3 * 4);
         assert!(
-            out.chunks_exact(4).all(|px| px == [0, 0, 0, 255]),
+            out.as_chunks::<4>().0.iter().all(|px| *px == [0, 0, 0, 255]),
             "tick 0 is opaque black"
         );
         (vt.close)(h);
@@ -2966,12 +2966,12 @@ mod headless_device_tests {
         assert_eq!(samples[0], 0.0, "the tone starts at phase 0");
         assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 0.2));
         assert!(samples.iter().any(|s| s.abs() > 0.1), "a tone, not silence");
-        for pair in samples.chunks_exact(2) {
+        for pair in samples.as_chunks::<2>().0 {
             assert_eq!(pair[0], pair[1]);
         }
         // 440 Hz at 8 kHz: one period is ~18.2 frames, so 160 frames hold
         // 8.8 periods, i.e. about 17 sign changes.
-        let mono: Vec<f32> = samples.chunks_exact(2).map(|pair| pair[0]).collect();
+        let mono: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|pair| pair[0]).collect();
         let crossings = mono
             .windows(2)
             .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))

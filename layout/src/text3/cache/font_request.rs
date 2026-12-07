@@ -253,8 +253,7 @@ impl FontRequest {
         let mut all: Vec<(FourCc, f32)> = self
             .settings
             .as_deref()
-            .map(|known| known.iter().map(|(known, v)| (*known, v.to_f32())).collect())
-            .unwrap_or_default();
+            .map_or_default(|known| known.iter().map(|(known, v)| (*known, v.to_f32())).collect());
         all.push((tag, value));
         self.with_settings(&all)
     }

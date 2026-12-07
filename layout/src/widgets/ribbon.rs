@@ -4164,14 +4164,13 @@ impl Ribbon {
         let group_labels: Vec<AzString> = tabs
             .as_slice()
             .get(active_tab)
-            .map(|t| {
+            .map_or_default(|t| {
                 t.groups
                     .as_slice()
                     .iter()
                     .map(|g| g.label.clone())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         let mut bar_children: Vec<Dom> = Vec::with_capacity(tabs.len() + 3);
         // The window's one chevron stands first in a row of the layout; in the status bar's band the

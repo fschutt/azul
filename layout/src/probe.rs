@@ -172,7 +172,7 @@ mod imp {
                     || azul_core::profile::memory_enabled()
                     || azul_core::profile::heap_enabled();
                 let resolved = if on { 1 } else { 2 };
-                let _ = RECORDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                let _ = RECORDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                     (old & MODE_MASK == 0).then_some(old | resolved)
                 });
                 on
@@ -182,7 +182,7 @@ mod imp {
 
     /// Stores the mode bits of [`RECORDING`], keeping [`THREAD_CHOICES`] and [`NO_ADDR2LINE`].
     fn store_mode(mode: u8) {
-        let _ = RECORDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        let _ = RECORDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
             Some((old & (THREAD_CHOICES | NO_ADDR2LINE)) | mode)
         });
     }
@@ -975,7 +975,7 @@ pub fn print_drained_events(label: &str, events: &[Event]) {
             (name, n, total as u64, avg, p99, max)
         })
         .collect();
-    rows.sort_by(|a, b| b.2.cmp(&a.2));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     // The report goes out in one write: a line per write cost the pass that
     // prints it ~40 us a line, half of what a profiled frame measured.
@@ -1004,15 +1004,14 @@ pub fn print_drained_events(label: &str, events: &[Event]) {
         let mut prev: Option<u64> = None;
         for (lbl, bytes) in &rss_marks {
             let delta = prev
-                .map(|p| {
+                .map_or_default(|p| {
                     let diff = i128::from(*bytes) - i128::from(p);
                     if diff >= 0 {
                         format!("  (Δ +{:.2} MiB)", diff as f64 / 1_048_576.0)
                     } else {
                         format!("  (Δ -{:.2} MiB)", -diff as f64 / 1_048_576.0)
                     }
-                })
-                .unwrap_or_default();
+                });
             let _ = writeln!(
                 out,
                 "[CPU]   {:<28}  {:.2} MiB{}",

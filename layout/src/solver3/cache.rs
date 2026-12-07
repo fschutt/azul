@@ -1916,8 +1916,7 @@ pub fn reposition_block_flow_siblings(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
 
     let writing_mode = get_writing_mode(styled_dom, dom_id, &styled_node_state).unwrap_or_default();
 
@@ -4805,8 +4804,7 @@ pub fn apply_content_scroll_necessity(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
     // Computed values (CSS Overflow 3 §3.1), like every other reader.
     let overflow_x = get_overflow_x(styled_dom, dom_id, &node_state);
     let overflow_y = get_overflow_y(styled_dom, dom_id, &node_state);
@@ -5723,12 +5721,10 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
 
                     let box_props = tree
                         .get(LayoutNodeId::new(node_index))
-                        .map(|n| n.box_props.unpack())
-                        .unwrap_or_default();
+                        .map_or_default(|n| n.box_props.unpack());
                     let writing_mode = tree
                         .warm(LayoutNodeId::new(node_index))
-                        .map(|w| w.computed_style.writing_mode)
-                        .unwrap_or_default();
+                        .map_or_default(|w| w.computed_style.writing_mode);
                     let self_content_box_pos =
                         calculate_content_box_pos(containing_block_pos, &box_props);
 
@@ -5780,8 +5776,7 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
                             }
                             let child_bp = tree
                                 .get(LayoutNodeId::new(*child_index))
-                                .map(|c| c.box_props.unpack())
-                                .unwrap_or_default();
+                                .map_or_default(|c| c.box_props.unpack());
                             position_bfc_child_descendants(
                                 tree,
                                 *child_index,
@@ -5803,8 +5798,7 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
                             }
                             let (child_bp, child_used_size) = tree
                                 .get(LayoutNodeId::new(*child_index))
-                                .map(|c| (c.box_props.unpack(), c.used_size.unwrap_or_default()))
-                                .unwrap_or_default();
+                                .map_or_default(|c| (c.box_props.unpack(), c.used_size.unwrap_or_default()));
                             position_flex_child_descendants(
                                 tree,
                                 *child_index,
@@ -5927,8 +5921,7 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
     // For anonymous boxes, use default styled node state
     let styled_node_state = dom_id
         .and_then(|id| ctx.styled_dom.styled_nodes.as_container().get(id).cloned())
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
 
     let css_height: MultiValue<LayoutHeight> = match dom_id {
         Some(id) => get_css_height(ctx.styled_dom, id, &styled_node_state),
@@ -6288,8 +6281,7 @@ fn position_flex_child_descendants(
         let cbp = child_node.box_props.unpack();
         let child_writing_mode = tree
             .warm(LayoutNodeId::new(child_index))
-            .map(|w| w.computed_style.writing_mode)
-            .unwrap_or_default();
+            .map_or_default(|w| w.computed_style.writing_mode);
         let child_content_box = LogicalPosition::new(
             child_abs_pos.x + cbp.border.left + cbp.padding.left,
             child_abs_pos.y + cbp.border.top + cbp.padding.top,

@@ -67,6 +67,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   RUST_BACKTRACE: 1
+  # What dtolnay/rust-toolchain set before: a network error while the toolchain downloads is tried again.
+  RUSTUP_MAX_RETRIES: 10
+  CARGO_NET_RETRY: 10
   AZ_REQUIRE_TEST_FONTS: 1
 
 jobs:
@@ -81,11 +84,13 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # The toolchain is the one the checked-out ref names (rust-toolchain.toml). This file comes from master,
+      # the code from `ref`, so a branch that bumps the pin builds with its own pin.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
-        with:
-          toolchain: 1.91.0
-          components: clippy, rustfmt
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          rustup show active-toolchain
 
       - name: Install packages (Ubuntu)
         if: runner.os == 'Linux' && inputs.apt != ''

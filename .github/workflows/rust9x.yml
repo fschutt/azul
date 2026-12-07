@@ -35,8 +35,8 @@ jobs:
       - name: Install bootstrap Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          # Bootstrap compiler for the rust9x build; kept in step with the
-          # workspace toolchain (rust-toolchain.toml).
+          # Bootstrap compiler for the rust9x build. The rust9x source decides which one it
+          # takes, so this does not follow the workspace toolchain (rust-toolchain.toml).
           toolchain: 1.91.0
 
       - name: Install Python

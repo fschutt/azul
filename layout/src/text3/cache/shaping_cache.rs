@@ -554,11 +554,7 @@ impl TextCacheMemoryReport {
     /// engines. `None` when nothing is cached.
     #[must_use]
     pub const fn bytes_per_cluster(&self) -> Option<usize> {
-        if self.cluster_count == 0 {
-            None
-        } else {
-            Some(self.total_bytes() / self.cluster_count)
-        }
+        self.total_bytes().checked_div(self.cluster_count)
     }
 }
 

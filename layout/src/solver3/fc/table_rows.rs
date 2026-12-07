@@ -1053,8 +1053,7 @@ pub(super) fn position_table_cells<T: ParsedFontTrait>(
                         cached_layout
                             .dense
                             .as_deref()
-                            .map(text3::dense::DenseText::to_unified_items)
-                            .unwrap_or_default()
+                            .map_or_default(text3::dense::DenseText::to_unified_items)
                     } else {
                         cached_layout.layout.items.clone()
                     };

@@ -142,7 +142,7 @@ pub(super) struct BuilderNode {
     /// Attributes. On an element, `text` is its text content (written before
     /// the children); on a component instance these are its arguments.
     pub attrs: BTreeMap<String, String>,
-    pub children: Vec<BuilderNode>,
+    pub children: Vec<Self>,
 }
 
 impl BuilderNode {
@@ -2372,8 +2372,7 @@ fn render_tree_node_json(node: &BuilderNode) -> serde_json::Value {
             let classes: Vec<&str> = node
                 .attrs
                 .get("class")
-                .map(|c| c.split_whitespace().collect())
-                .unwrap_or_default();
+                .map_or_default(|c| c.split_whitespace().collect());
             let attrs: BTreeMap<&String, &String> = node
                 .attrs
                 .iter()
@@ -2492,8 +2491,7 @@ fn element_from_render_json(
     if let Some(serde_json::Value::Array(cs)) = obj.get("classes") {
         let mut classes: Vec<&str> = attrs
             .get("class")
-            .map(|c| c.split_whitespace().collect())
-            .unwrap_or_default();
+            .map_or_default(|c| c.split_whitespace().collect());
         for c in cs.iter().filter_map(serde_json::Value::as_str) {
             // UI state, not markup: the mini tree tags its own drops, and a
             // subtree taken from a mounted document carries the builder's
@@ -2713,8 +2711,7 @@ fn title_case(name: &str) -> String {
         .map(|w| {
             let mut cs = w.chars();
             cs.next()
-                .map(|f| f.to_ascii_uppercase().to_string() + cs.as_str())
-                .unwrap_or_default()
+                .map_or_default(|f| f.to_ascii_uppercase().to_string() + cs.as_str())
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -2728,8 +2725,7 @@ fn pascal_case(display: &str) -> String {
         .map(|w| {
             let mut cs = w.chars();
             cs.next()
-                .map(|f| f.to_ascii_uppercase().to_string() + cs.as_str())
-                .unwrap_or_default()
+                .map_or_default(|f| f.to_ascii_uppercase().to_string() + cs.as_str())
         })
         .collect();
     if s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit()) {

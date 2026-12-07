@@ -300,8 +300,7 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map(|n| n.styled_node_state)
-        .unwrap_or_default();
+        .map_or_default(|n| n.styled_node_state);
 
     // Calculate tentative border-box size based on CSS properties
     // This correctly handles explicit width/height, box-sizing, and constraints

@@ -53,7 +53,7 @@ fn render(markup: &str, size: f32) -> azul_layout::cpurender::ComponentPreviewRe
 /// (opaque pixel count, total pixel count)
 fn coverage(r: &azul_layout::cpurender::ComponentPreviewResult) -> (usize, usize) {
     let total = (r.pixel_width * r.pixel_height) as usize;
-    let painted = r.rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
+    let painted = r.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
     (painted, total)
 }
 
@@ -72,7 +72,7 @@ fn centre(r: &azul_layout::cpurender::ComponentPreviewResult) -> [u8; 4] {
 /// with the font. A test that samples one pixel breaks for reasons that have
 /// nothing to do with what it checks.
 fn count_of(r: &azul_layout::cpurender::ComponentPreviewResult, want: [u8; 4]) -> usize {
-    r.rgba.chunks_exact(4).filter(|p| *p == want).count()
+    r.rgba.as_chunks::<4>().0.iter().filter(|p| **p == want).count()
 }
 
 /// THE regression: a filled path must produce pixels.
@@ -170,7 +170,7 @@ fn geometry_scales_from_the_view_box_into_the_painted_box() {
 fn an_svgs_own_style_element_styles_it_and_nothing_else() {
     const GREEN: [u8; 4] = [0, 255, 0, 255];
     let green = |r: &azul_layout::cpurender::ComponentPreviewResult| {
-        r.rgba.chunks_exact(4).filter(|p| *p == GREEN).count()
+        r.rgba.as_chunks::<4>().0.iter().filter(|p| **p == GREEN).count()
     };
 
     let alone = render(
@@ -219,7 +219,7 @@ fn a_stroked_path_paints_its_outline() {
     );
     let red = r
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60 && p[3] > 200)
         .count();
     // A 16-long, 4-wide rule is 64 px; allow for the anti-aliased ends.
@@ -294,7 +294,7 @@ fn fill_and_stroke_are_independent_paints() {
             </svg>"##,
         16.0,
     );
-    let count = |pred: fn(&&[u8]) -> bool| r.rgba.chunks_exact(4).filter(pred).count();
+    let count = |pred: fn(&&[u8; 4]) -> bool| r.rgba.as_chunks::<4>().0.iter().filter(pred).count();
     let green = count(|p| p[1] > 200 && p[0] < 60 && p[3] > 200);
     let red = count(|p| p[0] > 200 && p[1] < 60 && p[3] > 200);
     assert!(green > 0, "the fill must paint");
@@ -314,7 +314,7 @@ fn stroke_comes_through_css_as_well_as_the_attribute() {
     );
     let red = r
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|p| p[0] > 200 && p[1] < 60 && p[3] > 200)
         .count();
     assert!(red > 32, "a stylesheet stroke must paint, got {red}");
@@ -532,10 +532,10 @@ fn a_curved_edge_is_antialiased_not_stepped() {
     );
     let partial = r
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|p| p[3] > 8 && p[3] < 247)
         .count();
-    let opaque = r.rgba.chunks_exact(4).filter(|p| p[3] >= 247).count();
+    let opaque = r.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] >= 247).count();
 
     assert!(opaque > 400, "the disc itself must paint, got {opaque} px");
     assert!(

@@ -437,8 +437,8 @@ fn differing(a: &crate::cpurender::AzulPixmap, b: &crate::cpurender::AzulPixmap)
         "harness: two frames of one window"
     );
     a.data()
-        .chunks_exact(4)
-        .zip(b.data().chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(b.data().as_chunks::<4>().0.iter())
         .filter(|(one, other)| one != other)
         .count()
 }

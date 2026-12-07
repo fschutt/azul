@@ -1699,7 +1699,7 @@ where
 
         let working_dom = working
             .take()
-            .map_or_else(|| section_styled.reconstruct_dom_subtree(None), |d| d);
+            .unwrap_or_else(|| section_styled.reconstruct_dom_subtree(None));
         // No block starts after the cut: everything fits after all.
         let Some(path) = &spine else {
             out.sections.push(SectionPagination {
@@ -2846,8 +2846,7 @@ fn line_text_start(
     let items: &[PositionedItem] = if layout.items.is_empty() {
         expanded = tree
             .get_dense_for_node(layout_idx)
-            .map(|dense| dense.to_unified_items())
-            .unwrap_or_default();
+            .map_or_default(|dense| dense.to_unified_items());
         &expanded
     } else {
         &layout.items

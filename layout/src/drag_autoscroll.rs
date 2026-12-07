@@ -83,7 +83,7 @@ pub fn selection_anchor_at_press(
     finger_down: bool,
 ) -> Option<LogicalPosition> {
     let press_targets: Vec<DomNodeId> = hit_test
-        .map(|ht| {
+        .map_or_default(|ht| {
             ht.hovered_nodes
                 .iter()
                 .flat_map(|(dom_id, hit)| {
@@ -93,8 +93,7 @@ pub fn selection_anchor_at_press(
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let press_on_text = press_targets.iter().any(|dnid| {
         if node_is_window_drag_region(lw, *dnid) {
             return false;

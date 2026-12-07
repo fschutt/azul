@@ -92,7 +92,7 @@ fn red_columns(p: &cpurender::AzulPixmap, y: u32) -> (u32, u32) {
     let w = p.width();
     let row = &p.data()[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
     let red: Vec<u32> = row
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .enumerate()
         .filter(|(_, px)| px[0] > 150 && px[1] < 120 && px[2] < 120)
         .map(|(x, _)| x as u32)

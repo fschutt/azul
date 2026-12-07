@@ -1519,8 +1519,7 @@ pub fn load_rice(env: &RiceEnv, chain: &[String]) -> LoadedRice {
             root: AzString::from(
                 env.root
                     .as_ref()
-                    .map(|r| r.display().to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|r| r.display().to_string()),
             ),
             app: AzString::from(env.app.clone()),
             azul_version: AzString::from(env.azul_version.clone()),
@@ -1714,10 +1713,9 @@ pub fn rice_status(ctx: Option<&DynamicSelectorContext>) -> RiceStatus {
         root: AzString::from(
             env.as_ref()
                 .and_then(|e| e.root.as_ref())
-                .map(|r| r.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|r| r.display().to_string()),
         ),
-        app: AzString::from(env.as_ref().map(|e| e.app.clone()).unwrap_or_default()),
+        app: AzString::from(env.as_ref().map_or_default(|e| e.app.clone())),
         azul_version: AzString::from(crate::AZUL_VERSION),
         warnings: StringVec::from(vec![why.to_string()]),
         mode,

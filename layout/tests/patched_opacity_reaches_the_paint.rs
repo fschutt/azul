@@ -69,7 +69,7 @@ fn red_pixels(lw: &LayoutWindow, rr: &RendererResources) -> usize {
     .unwrap();
     pixmap
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| px[0] > 200 && px[1] < 80 && px[2] < 80)
         .count()
 }

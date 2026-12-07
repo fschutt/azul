@@ -161,11 +161,10 @@ pub fn validate_form(
                 // The syntax a `type` demands, again only for a NON-EMPTY
                 // value. `tel` has none (only the keyboard changes); a type
                 // this build does not check constrains nothing.
-                AttributeType::InputType(ty) if !value.is_empty() => {
-                    if !value_matches_type(ty.as_str(), &value) {
+                AttributeType::InputType(ty) if !value.is_empty()
+                    && !value_matches_type(ty.as_str(), &value) => {
                         push(ValidityReason::TypeMismatch);
                     }
-                }
                 _ => {}
             }
         }

@@ -2420,8 +2420,10 @@ fn every_api_function_is_reachable_from_the_idiomatic_api() {
 ///
 /// * a borrowed slice (`VecRef`/`VecRefMut`) is `{ptr, len}` over memory the
 ///   caller owns - a pyclass over one is a dangling pointer with a `__del__`;
-/// * the rest map onto a builtin: `String` is `str`, `U8Vec` is `bytes`,
-///   `StringVec`/`GLintVec`/`GLuintVec` are lists, `RefAny` is the Python
+/// * an Option, a Vec, a slice and a Result are `None` or the value, a list
+///   (`bytes` for `U8Vec`), and a raised exception: the emitter decides it
+///   by the shape of the class, and so does this test;
+/// * the rest map onto a builtin: `String` is `str`, `RefAny` is the Python
 ///   object itself, and their methods are the builtin's own;
 /// * `InstantPtr` carries its own clone/destructor function pointers around
 ///   an opaque `*const c_void`, and `StringMenuItem` is the recursive knot of
@@ -2433,19 +2435,12 @@ fn python_has_no_class(class: &str) -> bool {
     {
         return true;
     }
+    if super::lang_python::is_native_collection(class, ir()) {
+        return true;
+    }
     // allow-api-name: the classes whose Python form is a builtin. There is no
     // IR property for "this one is a `str`"; the emitter keeps the same list.
-    matches!(
-        class,
-        "String"
-            | "U8Vec"
-            | "StringVec"
-            | "GLintVec"
-            | "GLuintVec"
-            | "RefAny"
-            | "InstantPtr"
-            | "StringMenuItem"
-    )
+    matches!(class, "String" | "RefAny" | "InstantPtr" | "StringMenuItem")
 }
 
 /// Why Python cannot expose this function, or `None` if it must.
@@ -2479,6 +2474,12 @@ fn python_unbridgeable(f: &FunctionDef) -> Option<&'static str> {
     let raw_pointer = |t: &str| t.contains("*const") || t.contains("*mut");
     let fn_pointer = |t: &str| ir().callback_typedefs.iter().any(|c| c.name == t.trim());
 
+    // An Option, a Vec, a slice or a Result crosses as a plain value, which needs
+    // everything it holds to have a Python value. A payload that has none (a raw
+    // pointer, a bare callback) is a property of the signature, like a raw pointer.
+    if let Some(reason) = super::lang_python::collection_blocks_signature(f, ir()) {
+        return Some(reason);
+    }
     for a in &f.args {
         if matches!(a.ref_kind, ArgRefKind::Ptr | ArgRefKind::PtrMut) || raw_pointer(&a.type_name) {
             return Some("takes a raw pointer");
@@ -2922,21 +2923,17 @@ fn generated_rust_has_no_colliding_inherent_methods() {
     assert_none("colliding inherent methods in generated Rust", offenders);
 }
 
-/// Every public Vec-typed field of a wrapped struct is reachable from Python.
+/// Every public Vec, Option or Result field of a wrapped struct that can cross is reachable from
+/// Python: a getter when the value can go out, a setter when it can come in.
 ///
-/// `generate_field_accessors` gates non-primitive fields on
-/// `!is_direct_ffi_type`, which excludes BOTH the `String` and the `Vec`
-/// category. Strings have their own branch above it; Vec fields had none, so
-/// each one fell through to no accessor at all and the field was simply
-/// absent from the Python class - silently, because nothing in the generator
-/// or the compiler notices a field it declined to emit.
-/// (`ComponentLibrary.components`, `Dom.children`, ~115 more.)
+/// `generate_field_accessors` once gated non-primitive fields on `!is_direct_ffi_type`, so each Vec
+/// field fell through to no accessor at all and was silently absent from the Python class
+/// (`ComponentLibrary.components`, `Dom.children`, ~115 more). The collections now cross as plain
+/// values, and this test keeps that fix: a field the generator can hand over has its accessor.
 ///
-/// A Vec Python reaches through a builtin (`bytes` for `U8Vec`, a list) is
-/// excluded on purpose: those have no wrapper struct, so there is no `.inner`
-/// to read and no class to hold the accessor.
+/// A Result field has no setter: nothing comes back in as a Result.
 #[test]
-fn every_wrapped_vec_field_has_a_python_accessor() {
+fn every_collection_field_that_can_cross_has_a_python_accessor() {
     let py = generated("python_api.rs");
     let ir = ir();
 
@@ -2950,6 +2947,7 @@ fn every_wrapped_vec_field_has_a_python_accessor() {
         .collect();
 
     let mut missing = Vec::new();
+    let mut checked = 0;
     for s in &ir.structs {
         if !emitted.contains(&s.name) {
             continue;
@@ -2968,20 +2966,31 @@ fn every_wrapped_vec_field_has_a_python_accessor() {
                 continue;
             }
             let t = f.type_name.as_str();
-            let is_wrapped_vec = ir
-                .find_struct(t)
-                .map(|d| d.category == TypeCategory::Vec)
-                .unwrap_or(false)
-                && emitted.contains(t);
-            if is_wrapped_vec && !body.contains(&format!("#[getter({})]", f.name)) {
-                missing.push(format!("{}.{}: {}", s.name, f.name, t));
+            if !super::lang_python::is_native_collection(t, ir) {
+                continue;
+            }
+            let (out, back) = super::lang_python::collection_crossing(t, ir);
+            // A field named like a method keeps the method; the accessor is skipped on purpose.
+            if body.contains(&format!("fn {}(", f.name)) {
+                continue;
+            }
+            checked += 1;
+            let clone = ir.find_struct(t).map(|d| d.traits.is_clone)
+                .or_else(|| ir.find_enum(t).map(|d| d.traits.is_clone))
+                .unwrap_or(false);
+            if out && clone && !body.contains(&format!("#[getter({})]", f.name)) {
+                missing.push(format!("{}.{}: {} (getter)", s.name, f.name, t));
+            }
+            if back && !body.contains(&format!("#[setter({})]", f.name)) {
+                missing.push(format!("{}.{}: {} (setter)", s.name, f.name, t));
             }
         }
     }
 
+    assert!(checked > 100, "only {checked} collection fields were checked");
     assert!(
         missing.is_empty(),
-        "{} Vec-typed field(s) are unreachable from Python - `generate_field_accessors` emitted \
+        "{} collection field(s) are unreachable from Python - `generate_field_accessors` emitted \
          no accessor:\n  {}",
         missing.len(),
         missing.join("\n  ")
