@@ -52,6 +52,6 @@ class StorageSpace
   method add_sync_folder(local_path: string, path: string, mode: SyncMode) -> SyncFolder!
 
 class SyncClient
-  static connect(profile: string) -> SyncClient!
+  static connect(service: string, login: string) -> SyncClient!
   method open_space(name: string) -> StorageSpace!
   method create_space(name: string) -> StorageSpace!
