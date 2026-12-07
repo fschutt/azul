@@ -6964,7 +6964,7 @@
         "apps": {
             "AzWriter": {
                 "card": [
-                    "Write documents that flow like a Markdown editor or sit on A4 pages. Import Word text, export PDF or Markdown."
+                    "Write documents that flow like a Markdown editor or sit on A4 pages. Open and save Word files, and export PDF or Markdown."
                 ],
                 "description": [
                     "AzWriter is a document editor.",
@@ -6976,9 +6976,8 @@
                     "- Tables, page breaks, text alignment, font family and font size.",
                     "- One undo history for each document, an outline, and a count of words and pages.",
                     "- Several documents open at once, listed in the sidebar.",
-                    "- Import of Markdown and Word (.docx) files.",
-                    "- Export as PDF and as Markdown.",
-                    "- Status: planned. Save as Word (.docx).",
+                    "- Open Markdown and Word (.docx) files. A sentence names what a Word file has that AzWriter does not keep.",
+                    "- Export as PDF, as Markdown and as Word (.docx).",
                     "- Status: planned. Spell checking and comments."
                 ],
                 "sections": [
@@ -7045,9 +7044,9 @@
                         ]
                     },
                     {
-                        "title": "Import and export",
+                        "title": "Word, Markdown and PDF",
                         "text": [
-                            "Import Markdown and Word files in File, New. Export as PDF or as Markdown. The PDF keeps the A4 layout."
+                            "Open Markdown and Word files in File, New. Export as PDF, Markdown or Word. The PDF keeps the A4 layout."
                         ],
                         "shots": [
                             {
@@ -7080,14 +7079,13 @@
                     "## Files and formats",
                     "",
                     "- A document is a Markdown (.md) file.",
-                    "- You can import Markdown (.md) and Word (.docx) files. In File > New, choose Import a file.",
+                    "- You can open Markdown (.md) and Word (.docx) files. In File > New, choose Import a file.",
                     "- You can also pass files on the command line, or open them with AzWriter from the system.",
                     "- An imported file becomes a new document in your data folder. AzWriter never writes into the original file.",
-                    "- Word import reads bold, italic, underline, strikethrough, alignment, headings, bulleted and numbered lists, tables and page breaks.",
-                    "- Word import skips everything else, such as pictures and comments.",
+                    "- When a Word file has something that AzWriter does not keep, one sentence names it.",
                     "- A .docx file that cannot be read is reported as an error. It does not open as an empty document.",
-                    "- Export as PDF keeps the A4 layout. Export as Markdown keeps the text and its structure.",
-                    "- Status: planned. Saving as Word (.docx).",
+                    "- Export as PDF keeps the A4 layout. Export as Markdown or as Word keeps the text and its structure.",
+                    "- Export as Word writes a .docx file into your data folder. Save a Word file... lets you choose where it goes.",
                     "",
                     "## Keyboard shortcuts",
                     "",
@@ -7133,6 +7131,7 @@
                             "",
                             "### December 2026",
                             "",
+                            "- Word (.docx) files open, and export and save as Word files. A sentence names what a Word file has that AzWriter does not keep.",
                             "- Files that the system hands to AzWriter open as documents of their own. This covers a file manager's Open with and a share sheet.",
                             "- The text flows by default. A4 pages are a View option. AzWriter remembers the choice on each device.",
                             "- The sidebar lists the open documents, the outline and the styles.",
@@ -7146,7 +7145,7 @@
                             "",
                             "### October 2026",
                             "",
-                            "- Word (.docx) import.",
+                            "- Word (.docx) files open.",
                             "- A4 pages. A paragraph that is longer than the rest of a page continues on the next page.",
                             "- Documents and exports are files in your data folder.",
                             "- The Home tab has the clipboard group and the font and size boxes.",
@@ -7185,7 +7184,7 @@
                     "- Several sheets in a workbook and several workbooks open at once.",
                     "- Named ranges, and the sum, average and count of the selection in the status bar.",
                     "- A chart preview with line, area, column, stacked column, scatter, pie and donut charts.",
-                    "- Open and save .xlsx workbooks. AzSheets keeps its own copy of a workbook you open.",
+                    "- Open and save .xlsx workbooks. A sentence names what a file has that AzSheets does not keep.",
                     "- Import and export CSV. Export a sheet or a chart as PDF.",
                     "- Status: planned. Charts placed in the sheet. The engine has no charts yet."
                 ],
@@ -7288,7 +7287,10 @@
                     "",
                     "## Files and formats",
                     "",
-                    "- Open .xlsx workbooks. A workbook you open from outside your data folder is copied into it. Saving changes the copy and never the original file.",
+                    "- Open .xlsx workbooks. AzSheets checks a file before it opens it, and repairs a style sheet that leaves optional parts out.",
+                    "- A sentence names what the file has that AzSheets does not keep.",
+                    "- On a desktop, Save writes the file the workbook was opened from. It does not, when that would drop tables, rules, filters, charts, pictures, pivot tables or notes.",
+                    "- Save an Excel file... writes a new .xlsx file where you choose, on a desktop and on a phone.",
                     "- A workbook larger than 32 MiB is not opened.",
                     "- Open CSV and TSV files as workbooks. AzSheets reads the delimiter the file uses, including the semicolon of German files.",
                     "- A CSV file opens with at most 50,000 rows and 256 columns. AzSheets tells you when it cuts a file.",
@@ -7330,7 +7332,7 @@
                     "",
                     "Inside that folder:",
                     "",
-                    "- Each workbook is `<id>.xlsx`. The id is random.",
+                    "- A workbook that AzSheets keeps for you is `<id>.xlsx`. The id is random.",
                     "- Beside it, `<id>.json` holds the title, the zoom, and the sheet and cell you were on.",
                     "- Exports go to `exports/`.",
                     "- `settings.json` holds the theme, the light or dark mode and the language.",
@@ -7345,6 +7347,7 @@
                             "",
                             "### December 2026",
                             "",
+                            "- Excel files are checked before the engine loads them. Save writes the file you opened, and Save an Excel file... makes a new one.",
                             "- Files that the system hands to AzSheets open as workbooks of their own.",
                             "- The status bar names the workbook once a file you asked for is open.",
                             "- The sidebar lists the open workbooks, at most eight. AzSheets saves them when you switch, close one or leave the app. Save As keeps the row.",
@@ -7378,7 +7381,7 @@
             },
             "AzShow": {
                 "card": [
-                    "A presentation editor with slide thumbnails, speaker notes and a presenter view. Export PDF and PNG."
+                    "A presentation editor with slide thumbnails, speaker notes and a presenter view. Open and save PowerPoint files, and export PDF and PNG."
                 ],
                 "description": [
                     "AzShow is a presentation editor.",
@@ -7393,7 +7396,7 @@
                     "- The slide show runs full screen. The presenter view shows the current slide, the next slide, the notes and a timer, on the monitor you choose.",
                     "- Find and replace across slides, tables and notes.",
                     "- Export a deck as a .show file, as a PDF with one slide per page, and a slide as a PNG.",
-                    "- Status: planned. Open and save PowerPoint (.pptx) files."
+                    "- Open PowerPoint (.pptx) files, and export a deck as PowerPoint. A sentence names what was not kept."
                 ],
                 "sections": [
                     {
@@ -7484,7 +7487,8 @@
                     "- Save Slide as Picture writes the current slide as a PNG. Open the normal view first.",
                     "- Pictures you insert are copied into the deck. Fit, Fill and Stretch set how a picture sits in its box.",
                     "- A deck holds at most 1,000 slides. A title takes at most 100 characters. Notes take at most 20,000 characters.",
-                    "- Status: planned. Opening and saving PowerPoint (.pptx) files.",
+                    "- Open a .pptx file with File > Open > Open a file. It opens as a deck with its shapes, text, tables, pictures, notes, background colors, hidden flag and the fade, push and wipe transitions. A sentence names what was not kept.",
+                    "- Export as PowerPoint writes a .pptx file into your data folder. Save a PowerPoint file... lets you choose where it goes. Shapes, their text and places, notes and pictures go along. Animations and a master do not.",
                     "",
                     "## Keyboard shortcuts",
                     "",
@@ -7532,6 +7536,7 @@
                             "",
                             "### December 2026",
                             "",
+                            "- PowerPoint (.pptx) files open. Export as PowerPoint and Save a PowerPoint file... write the deck out.",
                             "- Files that the system hands to AzShow open as decks of their own.",
                             "- A .show file carries the pictures of its deck, so a shared deck arrives whole.",
                             "- Several decks are open at once, at most eight.",
