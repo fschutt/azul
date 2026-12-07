@@ -65,7 +65,13 @@ pub(crate) fn command_of(tag: usize) -> Option<Command> {
 /// Goes to the next (or the previous) slide that holds the text of the bar. Nothing found says why under the bar.
 fn find(s: &mut AppState, backwards: bool) -> SearchStatus {
     match find_ui::go_from_line(s, backwards) {
-        None => SearchStatus { total: 1, current: 1 },
+        None => {
+            let (total, current) = s
+                .open
+                .get(s.active)
+                .map_or((1, 1), |d| crate::find::tally(&d.editor.deck, s.search.last, &s.search.text, s.search.how));
+            SearchStatus { total, current }
+        }
         Some(said) => {
             s.bar.say(said);
             SearchStatus::default()
