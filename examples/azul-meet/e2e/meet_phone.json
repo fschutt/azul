@@ -323,6 +323,30 @@
    },
    {
     "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_tab",
+    "index": 1
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_band"
+   },
+   {
+    "op": "print",
+    "text": "picture: Home with a room open on a phone: the band alone, the search and command line under the room's name"
+   },
+   {
+    "op": "take_screenshot"
    }
   ]
  },
