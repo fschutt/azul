@@ -81,6 +81,7 @@ pub mod ids;
 pub mod imap_actions;
 pub mod imap_client;
 pub mod imap_watch;
+pub mod jmap_source;
 pub mod listing;
 pub mod local_actions;
 mod mail_commands;
@@ -1586,6 +1587,7 @@ fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     // Azlin account's secret opens its drive, it is no password of a mail server.
     settings.sign_in = (!job.account.is_azlin()).then(|| job.secret.clone());
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
+    settings.jmap = Some(sources::jmap_link());
     let mut results = send::retry_outbox(&job.azmail_root, &job.account.id, &settings, false);
     results.extend(retry_local_outbox(&job.azmail_root));
     results

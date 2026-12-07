@@ -1,11 +1,14 @@
-//! Which server code an account's mail comes through: IMAP, POP3 (and JMAP) behind the one trait the sync and
+//! Which server code an account's mail comes through: IMAP, POP3 and JMAP behind the one trait the sync and
 //! the actions are written against ([`MailSource`]).
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
+
+use azul_storage::{azul_transport::AzulTransport, Transport};
 
 use crate::{
     account::{Account, Protocol, Secret},
     imap_client::ImapSource,
+    jmap_source::JmapSource,
     pop3_source::Pop3Source,
     store::MailStore,
     sync::{MailSource, SyncError},
@@ -31,10 +34,20 @@ pub(crate) fn open(
         Protocol::Pop3 { .. } => Ok(Box::new(Pop3Source::connect(
             account, secret, roots, extra_ca, store, now,
         )?)),
-        Protocol::Jmap { .. } => Err(SyncError::Protocol(String::from(
-            "JMAP accounts are not supported by this build",
-        ))),
+        Protocol::Jmap { .. } => {
+            Ok(Box::new(JmapSource::connect(account, secret, jmap_transport(), store, now)?))
+        }
     }
+}
+
+/// The HTTP client a JMAP account reads and sends mail with: the program's own, on its roots.
+pub(crate) fn jmap_transport() -> Arc<dyn Transport> {
+    Arc::new(AzulTransport::foreign(crate::USER_AGENT))
+}
+
+/// [`jmap_transport`] as the sending settings take it.
+pub(crate) fn jmap_link() -> crate::send::JmapLink {
+    crate::send::JmapLink(jmap_transport())
 }
 
 /// Whether the account's folders and mail are on its server (IMAP, JMAP) and not partly on this computer

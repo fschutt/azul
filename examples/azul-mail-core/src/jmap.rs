@@ -741,11 +741,20 @@ impl Jmap {
     ///
     /// The call failed, or the account has more than [`MAX_EMAILS`].
     pub fn all_email_ids(&self) -> Result<Vec<String>, JmapError> {
+        self.query_all(&Value::Null)
+    }
+
+    /// The ids of every email that matches `filter` (`null`: all of them), the oldest first, page after page.
+    ///
+    /// # Errors
+    ///
+    /// The call failed, or more than [`MAX_EMAILS`] match.
+    pub fn query_all(&self, filter: &Value) -> Result<Vec<String>, JmapError> {
         let mut ids: Vec<String> = Vec::new();
         loop {
             let args = self.mail_call(
                 "Email/query",
-                json!({ "accountId": self.account(),
+                json!({ "accountId": self.account(), "filter": filter,
                         "sort": [{ "property": "receivedAt", "isAscending": true }],
                         "position": ids.len(), "limit": 1000, "calculateTotal": false }),
             )?;
@@ -882,6 +891,16 @@ impl Jmap {
     /// The server refused one of them.
     pub fn add_to_mailbox(&self, ids: &[String], to: &str) -> Result<(), JmapError> {
         self.update_emails(ids, &map_of([(format!("mailboxIds/{to}"), json!(true))]))
+    }
+
+    /// Takes the emails out of the mailbox `from`; an email that is in no other mailbox is deleted by the server (a
+    /// JMAP email is always in one) - use [`Jmap::destroy_emails`] for those.
+    ///
+    /// # Errors
+    ///
+    /// The server refused one of them.
+    pub fn remove_from_mailbox(&self, ids: &[String], from: &str) -> Result<(), JmapError> {
+        self.update_emails(ids, &map_of([(format!("mailboxIds/{from}"), Value::Null)]))
     }
 
     fn update_emails(&self, ids: &[String], patch: &Value) -> Result<(), JmapError> {

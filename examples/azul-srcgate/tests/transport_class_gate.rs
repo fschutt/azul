@@ -61,6 +61,12 @@ const ALLOWED: &[Allow] = &[
          servers: the autoconfig files of the address's own domain (the wizard, once per address)",
     ),
     Allow::exactly(
+        "examples/azul-mail/src/sources.rs",
+        FOREIGN,
+        1,
+        "the JMAP server of an account: the host the user typed, with the account's own sign-in",
+    ),
+    Allow::exactly(
         "examples/azul-news/src/jobs.rs",
         FOREIGN,
         4,
