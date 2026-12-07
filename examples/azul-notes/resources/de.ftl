@@ -244,7 +244,6 @@ aznotes-cmd-heading = Überschrift
 aznotes-cmd-sort = Die Seiten sortieren
 aznotes-cmd-theme = Thema
 aznotes-cmd-mode = Modus
-aznotes-cmd-move-hint = Tippe /move und den Namen eines Notizbuchs, zum Beispiel /move Arbeit.
 aznotes-cmd-no-notebook = Kein Notizbuch hat diesen Namen.
 aznotes-cmd-no-page = Keine Seite hat diesen Titel.
 aznotes-cmd-no-section = Sage all, pinned, trash, ein Notizbuch oder einen #Tag.

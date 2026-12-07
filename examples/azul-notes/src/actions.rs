@@ -57,7 +57,7 @@ pub(crate) enum Action {
     TextSize(TextSize),
     /// The bar takes the keyboard (Ctrl+F).
     Palette,
-    /// The bar takes the keyboard and says how to move the page: type /move and a notebook.
+    /// The bar takes the keyboard with "/move " in it: the page goes to the notebook typed next.
     MovePage,
     Settings,
     Shortcuts,
@@ -194,7 +194,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
             let _ = azul_appkit::command_bar::focus_bar(s, info, app);
         }
         Action::MovePage => {
-            s.bar.say(azul_appkit::l10n::t("aznotes-cmd-move-hint"));
+            azul_appkit::command_bar::put_text(info, s, "/move ");
             let _ = azul_appkit::command_bar::focus_bar(s, info, app);
         }
         Action::Settings => {
