@@ -625,3 +625,34 @@ fn a_scene_that_has_no_picture_yet_shows_the_placeholder_of_its_device_at_the_si
         "{html}"
     );
 }
+
+// ---- the system of the visitor ------------------------------------------------------------------
+
+#[test]
+fn every_tile_names_its_system_and_stays_a_plain_link_in_the_order_of_the_list() {
+    let m = manifest();
+    let html = downloads_html("0.2.0", app(&m, "AzReview"));
+    for (os, heading) in [("linux", "Linux"), ("macos", "macOS Apple Silicon"), ("macos", "macOS Intel"), ("windows", "Windows")] {
+        assert!(
+            html.contains(&format!("data-os=\"{os}\" href=\"")) && html.contains(&format!("<h4>{heading}</h4>")),
+            "{os} {heading}: {html}"
+        );
+    }
+    let at = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}"));
+    assert!(at("<h4>Linux</h4>") < at("<h4>macOS Apple Silicon</h4>") && at("<h4>macOS Intel</h4>") < at("<h4>Windows</h4>"));
+    assert!(html.matches("<a class=\"docs-card\" ").count() >= 4);
+}
+
+#[test]
+fn one_script_after_the_grid_moves_the_tiles_of_the_visitors_system_to_the_front() {
+    let m = manifest();
+    let html = downloads_html("0.2.0", app(&m, "AzReview"));
+    assert_eq!(html.matches("<script>").count(), 1, "{html}");
+    assert!(html.find("</div>").unwrap() < html.find("<script>").unwrap(), "the script follows the grid");
+    let script = &html[html.find("<script>").unwrap()..];
+    for needle in ["previousElementSibling", "navigator.userAgentData", "data-os=", "insertBefore", "Android", "iPhone", "Win", "Mac"] {
+        assert!(script.contains(needle), "{needle}");
+    }
+    assert!(script.find("Android").unwrap() < script.find("Linux").unwrap(), "an Android phone is not taken for Linux");
+    assert!(script.find("iPhone").unwrap() < script.find("/Mac/").unwrap(), "an iPhone is not taken for a Mac");
+}

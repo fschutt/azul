@@ -19,7 +19,7 @@ use super::{
 };
 use crate::api::AppCopy;
 use crate::dllgen::{
-    demo_apps::{cell, columns_of, release_name, App, Cell, Manifest},
+    demo_apps::{cell, columns_of, release_name, App, Cell, Column, Manifest},
     deploy::asset_url,
 };
 
@@ -322,14 +322,34 @@ pub fn front_cards_html(
 
 // ---- the pages -------------------------------------------------------------------------------
 
+/// The system a build is for, as the script of the page names it.
+fn os_of(column: Column) -> &'static str {
+    match column {
+        Column::Linux => "linux",
+        Column::MacosArm64 | Column::MacosIntel => "macos",
+        Column::Windows => "windows",
+        Column::AndroidArm64 | Column::AndroidX86_64 => "android",
+        Column::IosDevice | Column::IosSim => "ios",
+    }
+}
+
+/// A few lines that move the tiles of the system of the visitor to the front of the grid, in
+/// their order. A Mac gets both macOS tiles first, because a browser cannot tell Apple Silicon from
+/// Intel. Without script the tiles stay in the order of the list, as plain links.
+static OS_FIRST: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);})();</script>
+"#;
+
 /// The downloads of an app as the release page shows its downloads: a tile for each build with
-/// the platform and the name of the file. The tiles are the `.docs-card` of flora.css.
+/// the platform and the name of the file. The tiles are the `.docs-card` of flora.css. The tile of
+/// each build names its system in `data-os`, and [`OS_FIRST`] puts the tiles of the visitor's
+/// system first.
 fn downloads_html(version: &str, app: &App) -> String {
     let mut tiles = String::new();
     for column in columns_of(app) {
         if let Cell::Download { path } = cell(app, column) {
             tiles.push_str(&format!(
-                "<a class=\"docs-card\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
+                "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
+                os_of(column),
                 esc(&asset_url(version, &path)),
                 column.heading(),
                 esc(&release_name(app, column)),
@@ -339,7 +359,7 @@ fn downloads_html(version: &str, app: &App) -> String {
     if tiles.is_empty() {
         String::new()
     } else {
-        format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n")
+        format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}")
     }
 }
 
