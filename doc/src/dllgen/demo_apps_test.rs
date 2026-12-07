@@ -71,7 +71,7 @@ fn columns_of_section(html: &str) -> Vec<(String, String)> {
 
 /// The column of `column` of the page: its html, or None when the page does not write it.
 fn column_of(html: &str, column: Column) -> Option<String> {
-    let heading = esc(column.release_heading());
+    let heading = esc(&column.release_heading());
     columns_of_section(html)
         .into_iter()
         .find(|(h, _)| *h == heading)
@@ -613,7 +613,7 @@ fn the_columns_are_the_files_in_the_order_of_the_manifest_and_each_holds_its_app
                 .iter()
                 .any(|a| matches!(cell(a, *c), Cell::Download { .. }))
         })
-        .map(|c| esc(c.release_heading()))
+        .map(|c| esc(&c.release_heading()))
         .collect();
     assert_eq!(page, want);
     assert!(want.len() >= 6, "the page has the columns of the manifest: {want:?}");
@@ -648,8 +648,29 @@ fn the_headings_are_the_ones_of_the_old_page_and_the_phone_files_say_what_they_a
     // the apps pages keep their own headings
     assert_eq!(Column::AndroidArm64.heading(), "Android arm64 APK");
     assert_eq!(Column::MacosIntel.heading(), "macOS Intel");
-    let headings: BTreeSet<&str> = COLUMNS.iter().map(|c| c.release_heading()).collect();
+    let headings: BTreeSet<String> = COLUMNS.iter().map(|c| c.release_heading()).collect();
     assert_eq!(headings.len(), COLUMNS.len(), "two columns share a heading");
+}
+
+#[test]
+fn the_headings_come_from_the_data_file_and_are_not_spelled_in_the_generator() {
+    let table: toml::Table = toml::from_str(HEADINGS_TOML).expect("the headings parse");
+    let columns = table["column"].as_table().expect("a [column] table");
+    assert_eq!(columns.len(), COLUMNS.len(), "a heading for every column and no other");
+    for c in COLUMNS.iter().copied() {
+        assert_eq!(
+            columns[c.id()].as_str().expect("a string"),
+            c.release_heading()
+        );
+    }
+    assert_eq!(web_heading(), "Web (Docker, experimental)");
+    let source = include_str!("demo_apps.rs");
+    for spelled in ["macOS (M1+)", "Android (.apk, sideload)", "iOS Simulator (.app)", "Web (Docker"] {
+        assert!(
+            !source.contains(spelled),
+            "demo_apps.rs spells {spelled:?}: the headings are in doc/templates/release-demos.toml"
+        );
+    }
 }
 
 #[test]

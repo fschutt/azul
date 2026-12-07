@@ -1,0 +1,16 @@
+# The words of the Demos section of the release page: the heading of each column and of the web column.
+# The owner's text. scripts/docs_lock.py locks it: an agent does not change a word of it.
+# The apps and the files come from scripts/demo_apps.toml; this file only says how a column is called.
+
+[column]
+linux = "Linux"
+macos-arm64 = "macOS (M1+)"
+macos-intel = "macOS (Intel, 10.12+)"
+windows = "Windows"
+android-arm64 = "Android (.apk, sideload)"
+android-x86_64 = "Android emulator (.apk)"
+ios-device = "iOS device (.app)"
+ios-sim = "iOS Simulator (.app)"
+
+[web]
+heading = "Web (Docker, experimental)"
