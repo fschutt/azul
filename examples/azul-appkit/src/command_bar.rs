@@ -650,11 +650,12 @@ fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Ke
         return Update::DoNothing;
     }
     info.stop_propagation();
-    // Escape closed the popup: the engine takes the keyboard from the field with the popup, so the field asks for it again. The next
-    // Escape then clears the bar.
-    let popup_closed = key == Key::Escape && effect == Effect::Redraw;
+    // Escape closed the popup, or cleared the bar: the engine takes the keyboard from the field with the popup and its own Escape lets
+    // go of the focus, so the field asks for it again. The next Escape then clears the bar, and the one after it gives the keyboard to
+    // the view.
+    let keeps_keyboard = key == Key::Escape && matches!(effect, Effect::Redraw | Effect::Clear);
     let update = apply(s, info, app, effect, &ctx);
-    if popup_closed {
+    if keeps_keyboard {
         s.bar_mut().want_focus();
         start_ticks::<S>(info, app);
     }

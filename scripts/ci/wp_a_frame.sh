@@ -105,6 +105,12 @@ tests_code=$?
 echo "=== unit tests exit $tests_code"
 awk '/^error/ {p=1} p' "$out/unit-tests.txt" | head -200
 grep -E '^test result|FAILED|panicked|^failures:' "$out/unit-tests.txt" | head -120
+# the kit's command bar (azul-appkit): the rules of the bar and the table checks the apps' commands pass
+cargo test -p azul-appkit --lib command_bar > "$out/appkit-tests.txt" 2>&1
+appkit_code=$?
+echo "=== azul-appkit command_bar tests exit $appkit_code"
+grep -E '^test result|FAILED|panicked|^failures:' "$out/appkit-tests.txt" | head -40
+[ "$appkit_code" = 0 ] || tests_code=1
 fi
 [ "$tests_code" = 0 ] || status=1
 

@@ -248,7 +248,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "link or the code"
+    "text": "link or code"
    },
    {
     "op": "assert_response",
