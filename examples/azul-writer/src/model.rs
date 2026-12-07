@@ -6,7 +6,7 @@
 //! A document is a Markdown file in the data tree, `writer/<uuid>.md`
 //! (`crate::storage`), read with `RichTextDoc::create_from_markdown` and
 //! written with `to_markdown` (headings, lists, check items, quotes, code,
-//! tables, rules and page breaks round-trip; alignment has no Markdown form).
+//! tables, rules, page breaks and the alignment of paragraphs and headings round-trip).
 
 use azul::widgets::{RichBlockKind, RichTextDoc, RichTextEditorState};
 

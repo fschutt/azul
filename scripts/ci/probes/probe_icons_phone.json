@@ -1,0 +1,370 @@
+[
+  {
+    "name": "probe_icon_centering_phone",
+    "description": "No assertion that should pass: every assert_layout asks for -1, its message carries the value found (x, y, width, height of a pill, a rail button and the glyph inside each). QA tool of the sidebar fidelity work.",
+    "config": {"continue_on_failure": true},
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > span",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > span",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > span",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > span",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > p",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > p",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > p",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-tabs-icon-pill > p",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button > span",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button > span",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button > span",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-button > span",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button > span",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button > span",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button > span",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-quick-button > span",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen > div",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen > div",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen > div",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen > div",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen span",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen span",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen span",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-location-pen span",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help span",
+        "property": "x",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help span",
+        "property": "y",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help span",
+        "property": "width",
+        "expected": -1,
+        "tolerance": 0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-preview-help span",
+        "property": "height",
+        "expected": -1,
+        "tolerance": 0
+      }
+    ]
+  }
+]

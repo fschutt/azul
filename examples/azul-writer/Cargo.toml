@@ -25,7 +25,8 @@ azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 azul-storage = { path = "../azul-storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-docx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "c1983b7174ccefabd2ed80527813ea8c80782af3" }
+# Word files in and out (OOXML package limits, the Word model and its writer): no libazul in it.
+azul-office-core = { path = "../azul-office-core", features = ["docx"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ctor = "0.2"

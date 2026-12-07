@@ -8093,6 +8093,33 @@ pub trait PlatformWindow {
         }
     }
 
+    /// Publishes the hit test under one FINGER (`azul_core::window::touch_point_key` names it): the node that finger's `TouchStart`,
+    /// `TouchMove` and `TouchEnd` are aimed at (`event_determination`: the node under THAT point, the mouse's own only where none was
+    /// published). A shell whose finger also drives the mouse calls this for every finger of every motion: the mouse's hit test is
+    /// taken away where a pan lifts (the lift is a cancelled mouse gesture, so that it is no click), and the end of the pan must
+    /// still find the node under the finger that made it - a pull that never heard its end stayed pulled on the screen.
+    fn update_touch_hit_test_at(&mut self, key: u64, position: LogicalPosition) {
+        use azul_layout::managers::hover::InputPointId;
+        let hit_test = self.get_common_mut().perform_hit_test(position);
+        if let Some(layout_window) = self.get_layout_window_mut() {
+            layout_window
+                .hover_manager
+                .push_hit_test(InputPointId::Touch(key), hit_test);
+        }
+    }
+
+    /// Forgets the hit tests of fingers that have left the screen, once the pass that delivered their ends has run.
+    fn forget_touch_hit_tests(&mut self, keys: &[u64]) {
+        use azul_layout::managers::hover::InputPointId;
+        if let Some(layout_window) = self.get_layout_window_mut() {
+            for key in keys {
+                layout_window
+                    .hover_manager
+                    .remove_input_point(&InputPointId::Touch(*key));
+            }
+        }
+    }
+
     // Provided: Callback Invocation (Cross-Platform)
 
     /// Returns the deepest node under the current drag gesture's press position, or `None` if no gesture is active.

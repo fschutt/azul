@@ -27,6 +27,8 @@ kit-doc-section = Open documents
 kit-doc-too-many = { $count } documents are open, which is the most. Close one first.
 kit-exported = Exported to { $path }
 kit-open-too-big = This file is { $size } MiB. The largest this app opens is { $cap } MiB.
+kit-copy-saved = Saved a copy as { $name }.
+kit-copy-failed = The copy could not be saved: { $why }
 kit-share-failed = The file is in { $path }, but it could not be shared: { $why }
 kit-open-failed = { $name } could not be opened: { $why }
 
@@ -292,6 +294,118 @@ kit-update-later = Later
 kit-update-skip = Skip this version
 kit-update-failed = The update could not be started: { $reason }
 kit-update-no-manager = AzInstallManager was not found. Close the app and open AzInstallManager to finish the update.
+
+## Office files (office.rs: what the apps say when a Word, Excel or PowerPoint file comes in)
+kit-office-refuse-empty = The file is empty.
+kit-office-refuse-ole = This file is protected with a password, or it is an old Office file (.doc, .xls or .ppt). Save a copy as .docx, .xlsx or .pptx without a password, then open that.
+kit-office-refuse-not-zip = This is not an Office file.
+kit-office-refuse-unreadable = The file is damaged and could not be read: { $why }
+kit-office-refuse-file-large = The file is { $size } MiB. The most this app opens is { $max } MiB.
+kit-office-refuse-entries = The file holds { $count } parts. The most this app opens is { $max }.
+kit-office-refuse-part-large = One part of the file ({ $part }) is larger than the { $max } MiB this app opens.
+kit-office-refuse-total-large = Unpacked, the file is larger than the { $max } MiB this app opens.
+kit-office-refuse-bomb = One part of the file ({ $part }) unpacks to an unreasonable size. The app did not open it.
+kit-office-refuse-wrong-kind = This is a { $found } file, not the kind this app opens.
+kit-office-refuse-sheet-missing = A sheet of this workbook points to a part that is not in the file, so the file is damaged.
+kit-office-lost-intro = Not kept from this file: { $list }.
+kit-office-cut = The file has more paragraphs than fits: the first { $max } were opened and { $count } were left out.
+kit-office-lost-notes = { $count ->
+    [one] 1 footnote or endnote
+   *[other] { $count } footnotes and endnotes
+ }
+kit-office-lost-comments = { $count ->
+    [one] 1 comment
+   *[other] { $count } comments
+ }
+kit-office-lost-tracked-changes = { $count ->
+    [one] 1 tracked change (the final text is shown)
+   *[other] { $count } tracked changes (the final text is shown)
+ }
+kit-office-lost-headers-footers = { $count ->
+    [one] 1 header or footer
+   *[other] { $count } headers and footers
+ }
+kit-office-lost-text-boxes = { $count ->
+    [one] 1 text box
+   *[other] { $count } text boxes
+ }
+kit-office-lost-charts = { $count ->
+    [one] 1 chart
+   *[other] { $count } charts
+ }
+kit-office-lost-diagrams = { $count ->
+    [one] 1 diagram
+   *[other] { $count } diagrams
+ }
+kit-office-lost-equations = { $count ->
+    [one] 1 equation
+   *[other] { $count } equations
+ }
+kit-office-lost-embedded-objects = { $count ->
+    [one] 1 embedded object
+   *[other] { $count } embedded objects
+ }
+kit-office-lost-macros = macros (never run, never kept)
+kit-office-lost-fields = { $count ->
+    [one] 1 field (its shown text is kept)
+   *[other] { $count } fields (their shown text is kept)
+ }
+kit-office-lost-content-controls = { $count ->
+    [one] 1 form control (its text is kept)
+   *[other] { $count } form controls (their text is kept)
+ }
+kit-office-lost-pictures = { $count ->
+    [one] 1 picture
+   *[other] { $count } pictures
+ }
+kit-office-lost-pivot-tables = { $count ->
+    [one] 1 pivot table
+   *[other] { $count } pivot tables
+ }
+kit-office-lost-cell-notes = { $count ->
+    [one] 1 cell note
+   *[other] { $count } cell notes
+ }
+kit-office-lost-drawings = { $count ->
+    [one] 1 picture or drawing on the sheet
+   *[other] { $count } pictures and drawings on the sheets
+ }
+kit-office-lost-slicers = { $count ->
+    [one] 1 slicer
+   *[other] { $count } slicers
+ }
+kit-office-lost-external-links = { $count ->
+    [one] 1 link to another workbook
+   *[other] { $count } links to other workbooks
+ }
+kit-office-lost-tables = { $count ->
+    [one] 1 table
+   *[other] { $count } tables
+ }
+kit-office-lost-data-validation = { $count ->
+    [one] 1 data validation rule
+   *[other] { $count } data validation rules
+ }
+kit-office-lost-filters = { $count ->
+    [one] 1 filter
+   *[other] { $count } filters
+ }
+kit-office-lost-animations = { $count ->
+    [one] animations on 1 slide
+   *[other] animations on { $count } slides
+ }
+kit-office-lost-transitions = { $count ->
+    [one] a transition on 1 slide
+   *[other] transitions on { $count } slides
+ }
+kit-office-lost-media = { $count ->
+    [one] 1 sound or video
+   *[other] { $count } sounds and videos
+ }
+kit-office-lost-masters = { $count ->
+    [one] the slide master (its look is applied)
+   *[other] { $count } slide masters (their look is applied)
+ }
 
 ## A file that arrives (azul_appkit::arrive): why it was refused
 kit-bar-field = Search or command

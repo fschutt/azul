@@ -54,6 +54,9 @@ pub struct Sidecar {
     pub top_left: (i32, i32),
     /// Last saved, seconds since 1970-01-01 UTC.
     pub modified: u64,
+    /// The file the workbook was opened from on a desktop (a path the person picked or named): a save writes it back there too.
+    /// `None` for a workbook made here, one the system handed over as a working copy, and every workbook on a phone.
+    pub origin: Option<String>,
 }
 
 impl Default for Sidecar {
@@ -65,6 +68,7 @@ impl Default for Sidecar {
             active: (1, 1),
             top_left: (1, 1),
             modified: 0,
+            origin: None,
         }
     }
 }
@@ -197,6 +201,7 @@ mod tests {
             active: (7, 2),
             top_left: (3, 1),
             modified: 1_790_000_000,
+            origin: Some(String::from("/home/me/Budget.xlsx")),
         };
         let json = serde_json::to_string(&sidecar).unwrap();
         assert_eq!(serde_json::from_str::<Sidecar>(&json).unwrap(), sidecar);

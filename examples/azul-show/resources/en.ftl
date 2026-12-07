@@ -303,6 +303,11 @@ azshow-sheet-show = Show
 azshow-sheet-collab-on = Switch collaboration on
 azshow-sheet-collab-off = Switch collaboration off
 azshow-sheet-export-pdf = Export as PDF
+azshow-sheet-export-pptx = Export as PowerPoint
+azshow-export-pptx-about = Make a PowerPoint file in show/exports/, or choose where it goes. The shapes, their text and places, the notes and the pictures go along; animations and a master do not.
+azshow-export-pptx = Export as PowerPoint
+azshow-save-copy-pptx = Save a PowerPoint file...
+azshow-pptx-failed = The PowerPoint file could not be made: { $why }
 azshow-sheet-export-deck = Save a copy as .show
 azshow-sheet-close = Close
 azshow-pane-notes = Notes
@@ -335,6 +340,7 @@ azshow-imported-missing = { $count ->
    *[other] Opened { $name }: { $count } pictures are missing from the file and show as placeholders.
  }
 azshow-import-failed = Could not open the file: { $why }
-azshow-show-files = AzShow presentations
+azshow-slides-cut = The file has more slides than fits: the first { $max } were opened and { $count } were left out.
+azshow-show-files = AzShow and PowerPoint presentations
 azshow-export-deck-about = Save a copy of the deck as a .show file in show/exports/: a file another AzShow opens, with its pictures.
 azshow-save-copy = Save a Copy as .show

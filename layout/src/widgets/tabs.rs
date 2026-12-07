@@ -1654,14 +1654,11 @@ pub(crate) fn resolve_icon_pills(
 ) -> Option<IconPills> {
     use crate::widgets::tab_strip as strip;
 
+    if !icon_pills_wanted(labels, names, icons) {
+        return None;
+    }
     let count = names.len();
-    if labels == TabLabels::Text || count == 0 || count > strip::MAX_STRIP_PILLS {
-        return None;
-    }
     let named = |i: usize| icons.get(i).copied().filter(|icon| !icon.is_empty());
-    if labels == TabLabels::Auto && (0..count).any(|i| named(i).is_none()) {
-        return None;
-    }
     let icons: Vec<String> = (0..count)
         .map(|i| named(i).unwrap_or(FALLBACK_TAB_ICON).to_string())
         .collect();
@@ -1692,6 +1689,30 @@ pub(crate) fn resolve_icon_pills(
         side: layout.pill_width,
         positions: layout.fits.then_some(layout.positions),
     })
+}
+
+/// Whether the pills of a touch strip are icons: what [`resolve_icon_pills`] answers before it
+/// stands them in lanes. The row of an icon strip is taller than a row of text pills
+/// ([`touch_row`]), so the strip asks first.
+pub(crate) fn icon_pills_wanted(labels: TabLabels, names: &[&str], icons: &[&str]) -> bool {
+    let count = names.len();
+    if labels == TabLabels::Text || count == 0 || count > crate::widgets::tab_strip::MAX_STRIP_PILLS {
+        return false;
+    }
+    let named = |i: usize| icons.get(i).copied().filter(|icon| !icon.is_empty());
+    labels != TabLabels::Auto || (0..count).all(|i| named(i).is_some())
+}
+
+/// The height of a row of touch pills, px: [`crate::widgets::tab_strip::PHONE_ROW`] where the pills
+/// are icon squares (the wireframe's band at the phone's scale), [`crate::widgets::tab_strip::TOUCH_ROW`]
+/// where they are text.
+#[must_use]
+pub(crate) const fn touch_row(icons: bool) -> f32 {
+    if icons {
+        crate::widgets::tab_strip::PHONE_ROW
+    } else {
+        crate::widgets::tab_strip::TOUCH_ROW
+    }
 }
 
 /// Header bar for a tab widget, containing the clickable tab labels.
@@ -2649,9 +2670,10 @@ impl TabHeader {
         let band = self.status_bar.into_option().filter(tab_strip::StatusBarBand::is_in_band);
         #[allow(clippy::cast_precision_loss)] // a few px
         let gap_px = TOUCH_GAP as f32;
-        let row = band
-            .as_ref()
-            .map_or(tab_strip::TOUCH_ROW, |b| b.height.max(tab_strip::TOUCH_ROW));
+        let names: Vec<&str> = self.tabs.as_ref().iter().map(AzString::as_str).collect();
+        let icon_names: Vec<&str> = self.icons.as_ref().iter().map(AzString::as_str).collect();
+        let base_row = touch_row(icon_pills_wanted(self.labels, &names, &icon_names));
+        let row = band.as_ref().map_or(base_row, |b| b.height.max(base_row));
         // The window's one chevron, at the left end of the first lane: the pills start after it.
         #[allow(clippy::cast_precision_loss)] // 2px
         let chevron = if self.content_toggle {
@@ -2670,8 +2692,6 @@ impl TabHeader {
 
         // One icon per pill, every pill the same square (a phone's rule, where every tab names an
         // icon: `TabLabels`).
-        let names: Vec<&str> = self.tabs.as_ref().iter().map(AzString::as_str).collect();
-        let icon_names: Vec<&str> = self.icons.as_ref().iter().map(AzString::as_str).collect();
         let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX } else { 0.0 };
         let icon_pills = resolve_icon_pills(self.labels, &names, &icon_names, band.as_ref(), chevron_px);
         // Lane by lane (the pills fit: nothing scrolls) or in the plain row.
@@ -3730,19 +3750,36 @@ pub const ICON_PILL_CLASS: &str = "__azul-native-tabs-icon-pill";
 /// The class of the icon inside an icon pill: what a test finds its box by.
 pub const ICON_PILL_GLYPH_CLASS: &str = "__azul-native-tabs-icon-pill-glyph";
 
-/// The size of an icon pill's icon, in px: the glyph of a 32 px pill.
-const ICON_PILL_GLYPH: isize = 20;
+/// The size of an icon pill's icon, in px: the wireframe's 15 px glyph in its 30 px pill at the
+/// phone's scale (`PHONE_SCALE`).
+const ICON_PILL_GLYPH: isize = 24;
 
-/// The body of an icon pill: the `<p>` a label would stand in, holding the tab's icon instead of
-/// its text (the pill's accessible name, set by the caller, is still the tab's label).
+/// The CSS of the icon inside an icon pill: its size, a line as high as the icon is wide, and nothing that grows.
+#[must_use]
+pub(crate) fn icon_pill_glyph_css() -> String {
+    format!("font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;")
+}
+
+/// The body of an icon pill: the `<p>` a label would stand in, holding `glyph` (the tab's icon) instead of its text. The
+/// pill's accessible name, set by the caller, is still the tab's label.
+///
+/// The `<p>` is a box that centres its glyph and takes none of the pill's line height.
+/// The pill's own line (`side - 2` px) is made for a label.
+/// An icon in that line stands on the baseline of the label's font, about 6 px above the pill's middle.
+#[must_use]
+pub(crate) fn icon_pill_body_of(glyph: Dom) -> Dom {
+    crate::widgets::widget_p_chrome()
+        .with_css("display: flex; align-items: center; justify-content: center; line-height: 1;")
+        .with_child(glyph)
+}
+
+/// [`icon_pill_body_of`] the icon `icon`.
 #[must_use]
 pub(crate) fn icon_pill_body(icon: &str) -> Dom {
-    crate::widgets::widget_p_chrome().with_child(
+    icon_pill_body_of(
         Dom::create_icon(AzString::from(icon))
             .with_class(AzString::from_const_str(ICON_PILL_GLYPH_CLASS))
-            .with_css(&format!(
-                "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
-            )),
+            .with_css(&icon_pill_glyph_css()),
     )
 }
 

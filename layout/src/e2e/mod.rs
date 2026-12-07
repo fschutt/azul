@@ -152,6 +152,10 @@ mod bottom_sheet_ops_tests;
 #[cfg(test)]
 mod sidebar_family_ops_tests;
 
+// An icon in a box stands in the middle of the box: the icon pill of a phone's ribbon, through the layout of a headless window.
+#[cfg(test)]
+mod icon_centering_tests;
+
 // The size of a flex item with a `flex-basis` beside its width and height: the basis is the main size, in a row the width and in a
 // column the height; the width of an item of a column stays.
 #[cfg(test)]

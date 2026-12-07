@@ -30,6 +30,8 @@ azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 pulldown-cmark = { version = "0.9", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# PowerPoint files in and out (package limits, the deck model and its writer): no libazul in it.
+azul-office-core = { path = "../azul-office-core", features = ["pptx"] }
 # A `.show` file carries the deck's pictures inside it as base64 (the crate and the version azul-storage uses).
 base64 = "0.22"
 

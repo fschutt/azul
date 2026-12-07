@@ -1,0 +1,38 @@
+[package]
+name = "azul-office-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The file formats of AzWriter, AzSheets and AzShow without azul types: what
+    is inside an OOXML package (and what a hostile one may do), Word documents
+    read into and written from a small document model, PowerPoint decks the
+    same way, and the plain-words list of what the apps do not keep. No libazul,
+    so its tests run in seconds on any machine.
+"""
+publish = false
+
+[dependencies]
+# The package container. Deflate only, the same features azul-doc uses (one zip in the lock file).
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
+
+# Word files in: office_oxide reads them into a semantic intermediate representation (headings, lists, tables, runs): MIT or Apache-2.0, on crates.io, bounded by
+# limits. Off by default; AzWriter turns it on.
+office_oxide = { version = "=0.1.17", optional = true }
+# PowerPoint files in: the viewer's parser resolves masters, layouts and groups into shapes with their places (git, pinned; the model crates are not on
+# crates.io). Off by default; AzShow turns it on.
+pptx-parser = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", default-features = false, optional = true }
+pptx-model = { git = "https://github.com/yukiyokotani/office-open-xml-viewer", rev = "7b0be4e1641b87310a16769443c86844c87bcf6f", optional = true }
+
+[features]
+docx = ["dep:office_oxide"]
+pptx = ["dep:pptx-parser", "dep:pptx-model"]
+
+[lib]
+name = "azoffice"
+path = "src/lib.rs"
+
+[dev-dependencies]
+# Every part the writer makes must be well-formed XML (already in the lock file through the viewer's parsers).
+roxmltree = "0.20"

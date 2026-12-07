@@ -160,6 +160,9 @@ pub enum Job {
     /// Writes the `.show` file of `deck` (`name` with its extension) to `show/exports/`: the deck's JSON and the pictures it uses,
     /// read from the deck's folder, so that the file is the whole deck.
     ExportDeck { name: String, deck: Box<Deck> },
+    /// Writes the `.pptx` file of `deck` (`name` with its extension) to `show/exports/`: the shapes, the notes, the pictures read from the
+    /// deck's folder.
+    ExportPptx { name: String, deck: Box<Deck> },
     /// Reads a `.show` file from outside the data tree as a deck of its own, with the id `id`
     /// (the file's own id may be one of a deck that is open already); the pictures inside the file are written to the new deck's folder.
     ImportDeck { path: PathBuf, id: String },
@@ -185,6 +188,19 @@ pub enum Outcome {
     /// The deck a `.show` file holds and the pictures inside it (media key, bytes; they are in the deck's folder already), or why it is
     /// not a deck.
     Imported(Result<LoadedDeck, String>),
+    /// The deck a PowerPoint file made (written to the data tree like an imported `.show`), or why the file was not opened.
+    ImportedOffice(Result<OfficeImport, azul_appkit::phrase::Text>),
+}
+
+/// A deck made from a PowerPoint file.
+#[derive(Debug, Clone)]
+pub struct OfficeImport {
+    /// The deck and its pictures, written to the deck's folder already.
+    pub loaded: LoadedDeck,
+    /// What the file has that the deck does not keep.
+    pub lost: azoffice::report::Report,
+    /// Slides past the deck limit that were left out.
+    pub slides_cut: usize,
 }
 
 fn why(e: DriveError) -> String {
@@ -208,6 +224,43 @@ fn import_deck(drive: &dyn Drive, path: &Path, id: String) -> Result<LoadedDeck,
     }
     drive.put(&deck_key(&deck.id), deck.to_json().as_bytes()).map_err(why)?;
     Ok((Box::new(deck), pictures))
+}
+
+/// The deck as a `.pptx` file: its pictures read from the deck's folder, the deck mapped (`office::to_office`), the file written.
+///
+/// # Errors
+/// The words of the failure, English (a worker has no language).
+pub fn pptx_file(drive: &dyn Drive, deck: &Deck) -> Result<Vec<u8>, String> {
+    let mut pictures = std::collections::HashMap::new();
+    for key in media_of(deck) {
+        if let Ok(bytes) = drive.get(&media_key(&deck.id, &key)) {
+            pictures.insert(key, bytes);
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    azoffice::pptx::write(&crate::office::to_office(deck, now, &|key| pictures.get(key).cloned()))
+}
+
+/// Whether `path` names a PowerPoint file (by its extension).
+#[must_use]
+pub fn is_pptx(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pptx"))
+}
+
+/// A PowerPoint file read as a deck of its own with the id `id`: the file is checked (`azoffice::package`), read, mapped (`office::from_office`),
+/// its pictures are written to the new deck's folder, then the deck itself (`deck.json`, last: a deck that is listed has its pictures).
+fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImport, azul_appkit::phrase::Text> {
+    use azul_appkit::phrase::Text;
+    let bytes = azul_appkit::files::read_outside(path).map_err(Text::plain)?;
+    let read = azoffice::pptx_read::read(&bytes, &azoffice::package::STANDARD).map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
+    let mut deck_in = read.deck;
+    deck_in.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let imported = crate::office::from_office(&deck_in, &id, &mut azul_storage::ids::new_uuid);
+    for (key, bytes) in &imported.media {
+        drive.put(&media_key(&id, key), bytes).map_err(|e| Text::plain(why(e)))?;
+    }
+    drive.put(&deck_key(&id), imported.deck.to_json().as_bytes()).map_err(|e| Text::plain(why(e)))?;
+    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost: read.report, slides_cut: imported.slides_cut })
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).
@@ -323,6 +376,10 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                     .and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)),
             )
         }
+        Job::ExportPptx { name, deck } => {
+            let key = export_key(&name);
+            Outcome::Exported(pptx_file(drive, &deck).and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)))
+        }
         Job::PutMedia { deck, name, bytes } => {
             let media = format!("media/{name}");
             Outcome::MediaStored(
@@ -332,7 +389,13 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                     .map_err(why),
             )
         }
-        Job::ImportDeck { path, id } => Outcome::Imported(import_deck(drive, &path, id)),
+        Job::ImportDeck { path, id } => {
+            if is_pptx(&path) {
+                Outcome::ImportedOffice(import_pptx(drive, &path, id))
+            } else {
+                Outcome::Imported(import_deck(drive, &path, id))
+            }
+        }
     }
 }
 

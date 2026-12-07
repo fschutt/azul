@@ -17,10 +17,10 @@ fn saved(id: &str, markdown: &str) -> DocumentModel {
 #[test]
 fn the_answer_of_an_import_read_is_a_document_or_a_sentence() {
     crate::l10n::in_english();
-    let doc = imported("notes.md", Ok(Some(b"# Hello\n\nworld\n".to_vec()))).expect("markdown");
+    let doc = imported("notes.md", Ok(Some(b"# Hello\n\nworld\n".to_vec()))).expect("markdown").doc;
     assert_eq!(crate::model::title_of(&doc), "Hello");
     let docx = include_bytes!("../testdata/sample.docx").to_vec();
-    let doc = imported("Report.docx", Ok(Some(docx))).expect("word");
+    let doc = imported("Report.docx", Ok(Some(docx))).expect("word").doc;
     assert_eq!(crate::model::title_of(&doc), "A Real Heading");
     assert_eq!(
         imported("gone.md", Ok(None)).err().as_deref(),
@@ -36,10 +36,10 @@ fn the_answer_of_an_import_read_is_a_document_or_a_sentence() {
 
 #[test]
 fn an_import_reads_word_by_name_and_markdown_otherwise() {
-    let doc = import_bytes("notes.md", b"# Hello\n\nworld\n").expect("markdown");
+    let doc = import_bytes("notes.md", b"# Hello\n\nworld\n").expect("markdown").doc;
     assert_eq!(crate::model::title_of(&doc), "Hello");
     let docx = include_bytes!("../testdata/sample.docx");
-    let doc = import_bytes("Report.DOCX", docx).expect("word");
+    let doc = import_bytes("Report.DOCX", docx).expect("word").doc;
     assert_eq!(crate::model::title_of(&doc), "A Real Heading");
 }
 
