@@ -1,0 +1,22 @@
+{
+ "format": "azmail.outbox",
+ "version": 1,
+ "id": "invoice-1",
+ "message_id": "invoice-1.7f3a@example.org",
+ "from": "ada@example.org",
+ "subject": "Invoice 2026-118 for the garden seeds",
+ "created": 1796625000,
+ "attempts": 2,
+ "last_attempt": 1796625120,
+ "next_attempt": 1796632200,
+ "state": "queued",
+ "recipients": [
+  {
+   "address": "cleo.martin@example.net",
+   "state": "pending",
+   "reason": "Connection refused: smtp.example.net port 25",
+   "code": null,
+   "server": "smtp.example.net"
+  }
+ ]
+}
