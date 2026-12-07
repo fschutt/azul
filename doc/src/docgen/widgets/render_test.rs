@@ -242,3 +242,61 @@ fn a_picture_is_cut_to_what_is_not_ground_and_all_ground_is_blank() {
     let at = ((4 * cut.width + 4) * 4) as usize;
     assert_eq!(&cut.rgba[at..at + 3], &[10, 10, 10]);
 }
+
+/// The share of the pixels of `shot` that are not its ground, in percent.
+fn coverage(shot: &Shot) -> f32 {
+    let g = shot.ground;
+    let differs = |px: &[u8]| {
+        px[0].abs_diff(g[0]) > 6 || px[1].abs_diff(g[1]) > 6 || px[2].abs_diff(g[2]) > 6
+    };
+    let total = shot.rgba.len() / 4;
+    let drawn = shot.rgba.chunks_exact(4).filter(|px| differs(px)).count();
+    drawn as f32 * 100.0 / total.max(1) as f32
+}
+
+#[test]
+fn every_picture_is_big_enough_and_has_something_in_it() {
+    // The size and the share of drawn pixels of the picture of every widget, in the look the
+    // page opens with. A picture that is tiny or nearly all ground wants a better stage or a
+    // state with something in it: give the definition a stage, or set a field.
+    let api = api();
+    let catalog = load(&api);
+    let renderer = Renderer::new(&ToolSettings::default()).expect("renderer");
+    let look = Look {
+        flora: true,
+        dark: false,
+    };
+    let mut weak = Vec::new();
+    for w in catalog
+        .widgets
+        .iter()
+        .filter(|w| w.gap.is_none() && w.blank.is_none())
+    {
+        let module = catalog.module(w, false).expect("lowers");
+        let Rendered::Picture(shot) = renderer
+            .render(&module, w.stage, w.surface, w.backdrop.as_deref(), look)
+            .expect("renders")
+        else {
+            continue;
+        };
+        let (width, height) = (shot.css_width(), shot.css_height());
+        let share = coverage(&shot);
+        println!(
+            "[picture] {:<26} {width:>4}x{height:<4} {share:>5.1}% drawn",
+            w.class
+        );
+        if width < MIN_WIDTH || height < MIN_HEIGHT || share < MIN_DRAWN {
+            weak.push(format!("{} ({width}x{height}, {share:.1}% drawn)", w.class));
+        }
+    }
+    assert!(
+        weak.is_empty(),
+        "pictures that are tiny or nearly empty: {}",
+        weak.join(", ")
+    );
+}
+
+/// The least width, height (CSS px) and share of drawn pixels (percent) of a picture.
+const MIN_WIDTH: u32 = 40;
+const MIN_HEIGHT: u32 = 24;
+const MIN_DRAWN: f32 = 4.0;
