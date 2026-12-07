@@ -46,6 +46,10 @@ fn xml_tree(child: &XmlNodeChild, out: &mut String) {
             }
             out.push_str("](");
             for c in e.children.as_ref() {
+                // The white space between two elements is not a node of the tree.
+                if matches!(c, XmlNodeChild::Text(t) if t.as_str().trim().is_empty()) {
+                    continue;
+                }
                 xml_tree(c, out);
                 out.push(' ');
             }
