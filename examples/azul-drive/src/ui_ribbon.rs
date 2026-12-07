@@ -4,10 +4,11 @@
 //!
 //! ```text
 //! File | Home | Share | View                  (at This PC: File | Computer | View)
-//! File:  the location - the parents of the open place as links over the folder's name, big
-//!        and bold, with the pen (`ui_location`) - and the more button for what File held
-//!        (New tab, New window, Open terminal here, Delete history, Keyboard shortcuts,
-//!        Options, About, Close: `ui_more`)
+//! File:  the band (`ui_location::band`): the location - the parents of the open place as links
+//!        over the folder's name, big and bold, with the pen - and the more button for what
+//!        File held (New tab, New window, Open terminal here, Delete history, Keyboard
+//!        shortcuts, Options, About, Close: `ui_more`), the four buttons New folder, Copy,
+//!        Paste and Delete, and under them the bar of the window (search, /commands)
 //! Home:  Navigate  [Back][Forward][Up][Refresh]
 //!        Clipboard [Copy][Paste] Cut / Copy path / Paste shortcut
 //!        Organize  [Move to v][Copy to v][Delete|v][Rename] Undo
@@ -853,7 +854,7 @@ pub(crate) fn ribbon(s: &DriveState, app: &RefAny, strip: &Strip) -> Dom {
         .map(|tab| {
             let built = match tab {
                 RibbonTabKind::File => RibbonTab::create(label(tab.key()))
-                    .with_location(ui_location::location(s, app)),
+                    .with_location(ui_location::band(s, app)),
                 RibbonTabKind::Home => home_tab(s, app),
                 RibbonTabKind::Share => share_tab(s, app),
                 RibbonTabKind::View => view_tab(s, app),

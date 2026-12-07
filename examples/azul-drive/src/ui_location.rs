@@ -13,20 +13,25 @@
 //!   otherwise slide the row from under the pointer ([`cancel_is_blur`]).
 //!
 //! While a search of the folder is open the name says so ("Search: report"): the text is in the
-//! command line at the window's foot. The dots beside the pen are File's old menu (`ui_more`).
+//! bar under it ([`band`]). The dots beside the pen are File's old menu (`ui_more`).
 
 use azul::{
-    callbacks::LocationOnEventCallbackType,
+    callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
     prelude::*,
     str::String as AzString,
     widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::l10n::{label, t_args, Arg, Phrase};
+use azul_appkit::{
+    command_bar::command_bar,
+    edit_line::band_button,
+    home_band::HomeBand,
+    l10n::{label, t_args, Arg, Phrase},
+};
 
 use crate::{
-    actions,
+    actions::{self, action_ref, on_action, why_not, Action},
     browse::{self, Place},
-    go, ui_view, with_state, DriveState,
+    go, ids, ui_view, with_state, DriveState,
 };
 
 /// The trail of `place` in the window's language, the open place last: This PC (for a folder),
@@ -71,6 +76,25 @@ pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
         bar = bar.with_parent(LocationCrumb::create(AzString::from(text.as_str()), tag));
     }
     bar.dom()
+}
+
+/// The band of the File tab: the location (the parents of the open place over the folder's name, the pen, the dots), the four
+/// buttons a folder is worked with first, and the bar of the window under them.
+pub(crate) fn band(s: &DriveState, app: &RefAny) -> Dom {
+    let phone = s.phone;
+    let button = |icon: &str, key: &str, action: Action| {
+        let reason = why_not(s, &action);
+        band_button(icon, key, action_ref(app, action), on_action as ButtonOnClickCallbackType, false, reason.as_deref(), phone)
+    };
+    HomeBand::around(ids::BAND.as_str(), location(s, app), command_bar::<DriveState>(app, s, s.window_width))
+        .with_buttons(vec![
+            button("create_new_folder", "azdrive-ribbon-new-folder", Action::NewFolder),
+            button("content_copy", "azdrive-ribbon-copy", Action::Copy),
+            button("content_paste", "azdrive-ribbon-paste", Action::Paste),
+            button("delete", "azdrive-ribbon-delete", Action::Delete),
+        ])
+        .with_phone(phone)
+        .dom()
 }
 
 /// What Enter in the location's field goes to.

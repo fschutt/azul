@@ -49,7 +49,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The bar at the foot: the placeholder says what is searched and that a slash lists the commands"
+        "text": "SHOT The bar in the band of the File tab: the placeholder says what is searched and that a slash lists the commands"
       },
       {
         "op": "take_screenshot"
