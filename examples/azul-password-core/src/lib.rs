@@ -26,9 +26,11 @@ pub mod container;
 pub mod crypto;
 pub mod db;
 pub mod engine;
+pub mod export;
 pub mod file;
 pub mod keychain;
 pub mod merge;
+pub mod migrate;
 pub mod model;
 pub mod schema;
 
@@ -39,6 +41,8 @@ mod crypto_tests;
 #[cfg(test)]
 mod db_tests;
 #[cfg(test)]
+mod export_tests;
+#[cfg(test)]
 mod file_tests;
 #[cfg(test)]
 mod hostile_tests;
@@ -46,6 +50,8 @@ mod hostile_tests;
 mod keychain_tests;
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod migrate_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
