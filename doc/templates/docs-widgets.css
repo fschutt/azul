@@ -44,8 +44,7 @@
 .wg-card a:focus-visible,
 .wg-tabs button:focus-visible,
 .wg-copy:focus-visible,
-.wg-pre:focus-visible,
-.wg-xml summary:focus-visible {
+.wg-pre:focus-visible {
     outline: 2px solid var(--fl-acc);
     outline-offset: 2px;
 }
@@ -127,8 +126,7 @@
     color: var(--fl-on-acc);
 }
 .wg-pane { position: relative; }
-.wg-card .wg-pre,
-.wg-card .wg-xml pre {
+.wg-card .wg-pre {
     margin: 0;
     padding: 14px 16px;
     max-height: 340px;
@@ -143,7 +141,6 @@
     tab-size: 4;
 }
 .wg-card .wg-pre code,
-.wg-card .wg-xml pre code,
 .wg-card .wg-pre code[class*="language-"] {
     font-family: inherit;
     font-size: inherit;
@@ -170,8 +167,6 @@
 .wg-copy:hover { background: rgba(255, 255, 255, 0.08); }
 .wg-note { margin: 0 0 8px; font-size: 14px; color: var(--fl-ink); }
 
-.wg-xml summary { cursor: pointer; font-size: 14px; color: var(--fl-ink); padding: 2px 0; }
-.wg-xml .wg-pane { margin-top: 8px; }
 
 @media (max-width: 640px) {
     .wg-toolbar { position: static; }

@@ -27,10 +27,6 @@ pub struct ShotRef {
 pub struct Card {
     pub class: String,
     pub summary: String,
-    /// The documented XML instance.
-    pub xml: String,
-    /// How many fields the XML lists.
-    pub fields: usize,
     pub shots: Vec<ShotRef>,
     /// `Some(reason)` for a widget no binding can build: the card says so and has no picture.
     pub gap: Option<String>,
@@ -136,20 +132,9 @@ fn card_html(card: &Card, version: &str) -> String {
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
 {stage}      <section class="wg-code" aria-label="{class} code"></section>
-      <details class="wg-xml">
-        <summary>XML definition with {fields} {customizations}</summary>
-        <div class="wg-pane"><pre class="wg-pre" tabindex="0"><code class="language-markup">{xml}</code></pre></div>
-      </details>
     </article>
 "##,
         summary = summary_html(&card.summary),
-        fields = card.fields,
-        customizations = if card.fields == 1 {
-            "customization"
-        } else {
-            "customizations"
-        },
-        xml = esc(&card.xml),
     )
 }
 

@@ -1221,11 +1221,11 @@ impl Widget {
         out
     }
 
-    /// The instance XML a reader copies: a comment per field (type, default, note), then
-    /// the complete instance.
+    /// One note per field, for the definition a reader copies: the name of the field, its
+    /// head (`name (type, default)`) and its text.
     #[must_use]
-    pub fn documented_xml(&self) -> String {
-        let mut out = String::new();
+    pub fn field_notes(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
         for f in &self.fields {
             let default = if f.ctor_arg || f.ty.is_child() {
                 if f.ty.is_child() {
@@ -1251,6 +1251,17 @@ impl Widget {
                 _ => {}
             }
             let head = format!("{} ({}, {default})", f.xml_name(), f.ty.word());
+            out.push((f.xml_name(), head, note));
+        }
+        out
+    }
+
+    /// The instance XML a reader copies: a comment per field (type, default, note), then
+    /// the complete instance.
+    #[must_use]
+    pub fn documented_xml(&self) -> String {
+        let mut out = String::new();
+        for (_, head, note) in self.field_notes() {
             out.push_str(&comment(&head, &note));
         }
         out.push_str(&self.instance_xml(true));
@@ -1274,18 +1285,23 @@ impl Catalog {
     /// # Errors
     /// The instance does not parse.
     pub fn module(&self, widget: &Widget, full: bool) -> Result<Module, String> {
-        let nodes = widget.nodes(full)?;
+        Ok(self.lower(widget, &widget.nodes(full)?))
+    }
+
+    /// The IR of the XML `nodes` of an instance of `widget`: one item `render_<tag>`.
+    #[must_use]
+    pub fn lower(&self, widget: &Widget, nodes: &[XmlNodeChild]) -> Module {
         let components = Components {
             map: &self.map,
             template: &|_: &ComponentDef| None,
         };
-        Ok(lower_components_fragment(
-            &nodes,
+        lower_components_fragment(
+            nodes,
             "",
             &Self::function_name(widget),
             Vec::new(),
             &components,
-        ))
+        )
     }
 
     /// The name of the render function the snippet of `widget` defines: `render_button`.

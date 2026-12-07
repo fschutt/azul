@@ -16,6 +16,7 @@ use crate::{api::ApiData, settings::ToolSettings};
 
 pub mod catalog;
 pub mod def;
+pub mod definition;
 pub mod eval;
 pub mod images;
 pub mod page;
@@ -52,7 +53,9 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
         .ok_or_else(|| format!("api.json has no version {latest}"))?;
     let defs = def::load_defs(&def::defs_dir())?;
     let catalog = catalog::build(version, &defs)?;
-    let languages = snippets::languages();
+    // The programming languages of the site, then the two formats of the definition.
+    let mut languages = snippets::languages();
+    languages.extend(definition::languages());
     let renderer = render::Renderer::new(settings)?;
 
     let mut site = Site::default();
@@ -109,8 +112,6 @@ fn build_widget(
             card: page::Card {
                 class: widget.class.clone(),
                 summary: widget.summary.clone(),
-                xml: String::new(),
-                fields: 0,
                 shots: Vec::new(),
                 gap: Some(reason.clone()),
                 blank: None,
@@ -133,6 +134,14 @@ fn build_widget(
             snippets::Snippet::NoDom => {}
         }
     }
+    code.insert(
+        "xml".to_string(),
+        serde_json::Value::String(widget.documented_xml()),
+    );
+    code.insert(
+        "json".to_string(),
+        serde_json::Value::String(definition::json_of(widget)?),
+    );
     let snippets = serde_json::to_string(&serde_json::Value::Object(code))
         .map_err(|e| format!("snippets: {e}"))?;
 
@@ -184,8 +193,6 @@ fn build_widget(
         card: page::Card {
             class: widget.class.clone(),
             summary: widget.summary.clone(),
-            xml: widget.documented_xml(),
-            fields: widget.fields.len(),
             shots,
             gap: None,
             blank: widget.blank.clone(),
@@ -194,6 +201,10 @@ fn build_widget(
         images,
     })
 }
+
+#[cfg(test)]
+#[path = "definition_test.rs"]
+mod definition_test;
 
 #[cfg(test)]
 #[path = "render_test.rs"]
