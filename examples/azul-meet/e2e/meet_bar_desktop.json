@@ -1,0 +1,551 @@
+[
+ {
+  "name": "azmeet_bar_desktop_ctrl_f_a_slash_lists_the_commands_and_a_command_runs_the_button",
+  "description": "The search and command bar of the Home tab: Ctrl or Cmd + F brings the Home tab forward and gives the bar the keyboard, a leading slash lists the commands, /direct call opens the direct call page, and /join without a link says what to type.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "print",
+    "text": "picture: Ctrl or Cmd + F: the Home tab comes forward and the bar takes the keyboard"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "text_input",
+    "text": "/direct call"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_field"
+   },
+   {
+    "op": "print",
+    "text": "picture: /direct call ran: the direct call page is open"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "/join"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait",
+    "ms": 800,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "link or code"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: /join without a link: the bar says what to type after it"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "/"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_popups"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"popup_count\":1"
+   },
+   {
+    "op": "print",
+    "text": "picture: a first slash: the popup lists the commands of AzMeet, those that need a call or a room dimmed with their reason"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_bar_desktop_a_word_searches_the_rooms_and_enter_opens_the_hit",
+  "description": "The search of the bar looks through the titles and the chats of the rooms of this device: a word is counted while it is typed, Enter opens the room that has it.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "text_input",
+    "text": "gate"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "1 / 1"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: a search for gate in the rooms: one room has the word, the bar counts 1 / 1 and has not opened it yet"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Is the gate green?"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "1 / 1"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: Enter opened the room that has the word: its conversation is shown and the bar counts 1 / 1"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

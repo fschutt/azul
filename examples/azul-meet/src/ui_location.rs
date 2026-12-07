@@ -3,20 +3,32 @@
 //! old File items (the settings, the direct call, the connection to the meeting server) are behind
 //! the `...` beside the name: a desktop's menu, a phone's action sheet. There is no pen: a room has
 //! the name its code gives it, nobody renames it.
+//!
+//! The Home tab shows the band of the other apps: where the person is, the room's name, four buttons in
+//! a grid of two by two (a new meeting, a new chat room, the link of the open room, the settings) and
+//! the search and command bar.
 
 use super::*;
 
 use azul::{
-    callbacks::LocationOnEventCallbackType,
+    callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
     menu::{Menu, MenuItem, MenuPopupPosition, StringMenuItem},
     widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::l10n::label;
+use azul_appkit::{
+    edit_line::band_button,
+    home_band::{HomeBand, Row, LEAD_PX},
+    l10n::label,
+};
 
 use crate::{
-    ui::{CallView, SheetView, UiScreen},
+    ids,
+    ui::{Actions, CallView, SheetView, UiScreen},
     ui_frame,
 };
+
+/// The app's name: the first row of the band over the places that have no trail.
+const APP_NAME: &str = "AzMeet";
 
 /// What the location says: the trail, and the name under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +83,47 @@ pub(crate) fn place(view: &CallView) -> Place {
             settings: t("azmeet-settings"),
         },
     )
+}
+
+/// Where the person is, as the band's first row says it: the trail's last step ("Rooms" over a room), or the app's name over a place
+/// that stands at the top.
+#[must_use]
+pub(crate) fn where_of(place: &Place) -> String {
+    place.crumbs.last().map_or_else(|| String::from(APP_NAME), |(name, _)| name.clone())
+}
+
+/// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
+#[must_use]
+pub(crate) fn band(view: &CallView, app: &RefAny, actions: &Actions, phone: bool, window_width: f32) -> Dom {
+    let place = place(view);
+    let room_open = view.screen == UiScreen::Room;
+    let button = |icon: &str, name: &str, callback: ButtonOnClickCallbackType, reason: Option<&str>| {
+        band_button(icon, name, app.clone(), callback, false, reason, phone)
+    };
+    let link = button(
+        "link",
+        crate::share::link_button_key(false, phone),
+        actions.room_copy,
+        (!room_open).then_some("azmeet-needs-room"),
+    );
+    let band = HomeBand::create(
+        ids::BAND.as_str(),
+        Row::Text(where_of(&place)),
+        Row::Text(place.name.clone()),
+        crate::commands::bar_dom(app, window_width),
+    )
+    .with_buttons(vec![
+        button("video_call", "azmeet-new-meeting", ui_frame::go_new_meeting, None),
+        button("chat", "azmeet-new-chat-room", ui_frame::go_new_chat_room, None),
+        link,
+        button("settings", "azmeet-settings", actions.settings, None),
+    ])
+    .with_phone(phone);
+    if phone {
+        band.dom()
+    } else {
+        band.with_width(LEAD_PX).dom()
+    }
 }
 
 /// The location block of the File tab.
