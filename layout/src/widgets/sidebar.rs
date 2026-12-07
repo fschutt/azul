@@ -3115,9 +3115,11 @@ fn build(sb: Sidebar) -> Dom {
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
                 &format!(
                     "display: flex; flex-direction: column; align-items: {}; flex-grow: 1; flex-shrink: 1; \
-                     flex-basis: 0px; min-height: 0px; width: {group_w}px; overflow-y: auto; overflow-x: hidden; \
+                     flex-basis: 0px; min-height: {}px; width: {group_w}px; overflow-y: auto; overflow-x: hidden; \
                      scrollbar-width: none; padding: 4px 0px;",
-                    edge.align_start()
+                    edge.align_start(),
+                    // the tools take what the window has, but the navigation keeps room for two buttons
+                    2.0 * ctx.slot_h()
                 ),
             )
             .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))

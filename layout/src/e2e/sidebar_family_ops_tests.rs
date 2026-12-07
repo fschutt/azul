@@ -849,3 +849,21 @@ fn a_rail_with_more_tools_than_the_window_holds_keeps_its_foot_in_view() {
     assert!(quick_y + quick_h <= toggle_y + 0.5, "the strip ends where the foot begins: {quick_y} + {quick_h} against {toggle_y}");
     assert!(quick_h > 40.0, "the strip keeps room for buttons: {quick_h}");
 }
+
+#[test]
+fn a_rail_with_many_tools_keeps_room_for_two_navigation_buttons() {
+    // the same crowded phone, with navigation buttons too: the tools shrink first, the navigation keeps two slots of 40 pt
+    let steps = [
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-list" }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
+    ];
+    let (result, told) = run_page("crowded_tools_and_rows", (915, 411), &steps, |t| {
+        page_full(t, FormFactor::Phone, SidebarState::Rail, (915.0, 411.0), (4, 12), None)
+    });
+    assert_passes(&result, &told);
+    let (_, _, _, list_h) = laid_out_rect(&result, 1);
+    let (_, toggle_y, _, toggle_h) = laid_out_rect(&result, 2);
+    assert!(list_h >= 79.5, "the navigation keeps two slots: {list_h}");
+    assert!(toggle_y + toggle_h <= 411.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
+}
