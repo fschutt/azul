@@ -177,7 +177,7 @@ pub struct Package {
     pub damaged: Vec<String>,
 }
 
-fn zip_refusal(e: &ZipError) -> Refusal {
+pub(crate) fn zip_refusal(e: &ZipError) -> Refusal {
     match e {
         ZipError::InvalidArchive(_) | ZipError::UnsupportedArchive(_) => Refusal::NotAZip,
         ZipError::Io(io) => Refusal::Unreadable(io.to_string()),
@@ -186,7 +186,7 @@ fn zip_refusal(e: &ZipError) -> Refusal {
 }
 
 /// The most a part of this name may inflate to: an XML part is held to its own, lower limit.
-fn part_cap(name: &str, limits: &Limits) -> u64 {
+pub(crate) fn part_cap(name: &str, limits: &Limits) -> u64 {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".xml") || lower.ends_with(".rels") {
         limits.max_xml_bytes.min(limits.max_part_bytes)
