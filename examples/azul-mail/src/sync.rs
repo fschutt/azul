@@ -157,6 +157,18 @@ pub trait MailSource {
         Ok(IdleEvent::Unsupported)
     }
 
+    /// Told after messages of the folder `server_name` are written to the store AND recorded in the folder's
+    /// index and state: only then may a source take its copy off the server (a POP3 account that deletes after
+    /// the download). A crash before this call loses nothing. The sync calls it after every checkpoint and at
+    /// the end.
+    fn stored(&mut self, _server_name: &str, _uids: &[u32]) -> Result<(), SyncError> {
+        Ok(())
+    }
+
+    /// Ends the session as the protocol wants (`LOGOUT`, `QUIT`: a POP3 server carries out its deletions then).
+    /// Errors do not matter any more.
+    fn close(&mut self) {}
+
     /// Files `bytes` as a new message of the folder `server_name` with `flags` (`\Seen`) and the
     /// date `internal_date` (seconds since 1970).
     fn append(
@@ -641,6 +653,8 @@ fn sync_folder_with(
         }
     }
 
+    // The messages written since the last checkpoint: the source is told when they are recorded.
+    let mut unacked: Vec<u32> = Vec::new();
     let result = (|| -> Result<(), SyncError> {
         let new = match options.older {
             // Load older mail: the next messages below the floor, not the new ones.
@@ -728,6 +742,7 @@ fn sync_folder_with(
                     message::index_entry(meta.uid, &bytes, &meta.flags, meta.internal_date, path),
                 );
                 index_dirty = true;
+                unacked.push(meta.uid);
             }
             if let Some(last) = range.clone().last().filter(|_| options.older.is_none()) {
                 state.last_uid = state.last_uid.max(metas[last].uid);
@@ -745,6 +760,8 @@ fn sync_folder_with(
                 )?;
                 index_dirty = false;
                 since_checkpoint = 0;
+                source.stored(&mailbox.server_name, &unacked)?;
+                unacked.clear();
             }
             if !progress(Progress::Messages {
                 display: mailbox.display.clone(),
@@ -766,8 +783,15 @@ fn sync_folder_with(
         Stamp::of(clocks, options.now, &synced_before),
         index_dirty,
     );
+    // What the checkpoint recorded is the source's to take off the server, whatever stopped the batches.
+    let acked = if recorded.is_ok() && !unacked.is_empty() {
+        source.stored(&mailbox.server_name, &unacked)
+    } else {
+        Ok(())
+    };
     result?;
     recorded?;
+    acked?;
     report.messages = index.len() as u64;
     report.not_downloaded = state.not_downloaded;
     Ok(report)

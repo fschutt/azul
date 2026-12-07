@@ -265,7 +265,7 @@ fn starttls_stream(
 }
 
 /// A TCP connection to `host:port`, trying each address in turn.
-fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, SyncError> {
+pub(crate) fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, SyncError> {
     let addresses = (host, port)
         .to_socket_addrs()
         .map_err(|e| SyncError::Connect(format!("{host}: {e}")))?;
@@ -288,7 +288,7 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, SyncError> {
 
 /// The TLS stream to `host` over `tcp`, verified against `roots` (the Mozilla roots for
 /// `None`) and `extra_ca`: azul-mail-core's configuration, the one its SMTP clients use too.
-fn tls_stream(
+pub(crate) fn tls_stream(
     host: &str,
     tcp: TcpStream,
     roots: Option<&[String]>,
@@ -328,6 +328,11 @@ fn protocol(command: &'static str) -> impl Fn(imap::Error) -> SyncError {
 }
 
 impl MailSource for ImapSource {
+    fn close(&mut self) {
+        // collapse-ok: the sync is over; a server that does not answer LOGOUT has nothing left to say.
+        let _ = self.session.logout();
+    }
+
     fn list(&mut self) -> Result<Vec<ServerMailbox>, SyncError> {
         let names = self
             .session
