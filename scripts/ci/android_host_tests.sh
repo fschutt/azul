@@ -18,6 +18,7 @@ cargo test -p azul-dll --features build-dll \
   --test android_permission_flow_contract \
   --test android_capability_glue_contract \
   --test android_manifest_contract \
+  --test android_first_picture_insets_contract \
   --test android_asset_paths_contract \
   --test android_display_features_contract \
   --test android_system_bars_contract \
