@@ -88,7 +88,11 @@ fn header<'a>(facts: &'a Facts, name: &str) -> Option<&'a str> {
 /// The result of one check in an `Authentication-Results` header (`spf=pass`, `dmarc=fail`): its word, lower case.
 fn auth_result(results: &str, method: &str) -> Option<String> {
     let results = results.to_lowercase();
-    let at = results.find(&format!("{method}="))?;
+    // The method is a word of its own: `arc=` is not the end of `dmarc=`.
+    let at = results
+        .match_indices(&format!("{method}="))
+        .map(|(at, _)| at)
+        .find(|at| !results[..*at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()))?;
     let word: String = results[at + method.len() + 1..]
         .chars()
         .take_while(|c| c.is_ascii_alphabetic())
