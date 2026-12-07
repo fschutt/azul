@@ -306,7 +306,7 @@ pub(crate) fn say(key: &str, args: &[(&str, Arg)]) -> Text {
 pub(crate) fn check_server(room: &mut RoomSession, now: u64) -> HttpJob {
     room.checks = room.checks.wrapping_add(1);
     room.checked_at = now;
-    room.server_status = t_args("azmeet-asking-server", &[("server", Arg::from(&room.worker))]);
+    room.server_status = say("azmeet-asking-server", &[("server", Arg::from(&room.worker))]);
     HttpJob::health(room)
 }
 

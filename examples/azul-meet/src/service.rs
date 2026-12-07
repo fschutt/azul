@@ -418,29 +418,26 @@ pub(crate) fn verified_peers(
 }
 
 /// What to tell the user about a failed request.
-pub(crate) fn server_trouble(worker: &str, answer: &Result<(u16, Option<Json>), String>) -> String {
+pub(crate) fn server_trouble(worker: &str, answer: &Result<(u16, Option<Json>), String>) -> Text {
     match answer {
-        Ok((429, _)) => t("azmeet-too-many-attempts"),
+        Ok((429, _)) => Text::key("azmeet-too-many-attempts"),
         Ok((status, json)) => {
             let message = json
                 .as_ref()
                 .and_then(|j| json_text(j, "message"))
                 .unwrap_or_default();
-            t_args(
-                "azmeet-server-answered",
-                &[("status", Arg::from(status.to_string())), ("message", Arg::from(message))],
-            )
+            say("azmeet-server-answered", &[("status", Arg::from(status.to_string())), ("message", Arg::from(message))])
         }
-        Err(e) => t_args("azmeet-server-unreachable", &[("server", Arg::from(worker)), ("why", Arg::from(e))]),
+        Err(e) => say("azmeet-server-unreachable", &[("server", Arg::from(worker)), ("why", Arg::from(e))]),
     }
 }
 
 /// What the header says when the meetings service failed a request: that it does not answer,
 /// or what it answered. Never its address or the network's reason, which name the address too:
 /// Settings > Meetings shows those ([`server_trouble`]).
-pub(crate) fn service_notice(answer: &Result<(u16, Option<Json>), String>) -> String {
+pub(crate) fn service_notice(answer: &Result<(u16, Option<Json>), String>) -> Text {
     match answer {
-        Err(_) => t("azmeet-service-down"),
+        Err(_) => Text::key("azmeet-service-down"),
         answered => server_trouble("", answered),
     }
 }
@@ -674,7 +671,7 @@ pub(crate) extern "C" fn on_room_opened(data: RefAny, mut info: CallbackInfo, re
             // A meeting the service did not make (it is down, or answered an error): made
             // here, so the waiting room and its camera still open.
             None if making_a_meeting && !matches!(&answer, Ok((200 | 201 | 404, _))) => {
-                let notice = Text::from(service_notice(&answer));
+                let notice = service_notice(&answer);
                 let _ = open_local_meeting(s, notice);
                 None
             }
@@ -685,7 +682,7 @@ pub(crate) extern "C" fn on_room_opened(data: RefAny, mut info: CallbackInfo, re
                 s.notice = match &answer {
                     Ok((404, _)) => Text::key("azmeet-meeting-ended"),
                     Ok((200 | 201, _)) => Text::key("azmeet-answer-unreadable"),
-                    other => Text::from(service_notice(other)),
+                    other => service_notice(other),
                 };
                 None
             }
@@ -750,7 +747,7 @@ pub(crate) extern "C" fn on_announced(data: RefAny, mut info: CallbackInfo, resu
             other => {
                 room.announced_at = None;
                 room.trouble = true;
-                s.notice = Text::from(service_notice(other));
+                s.notice = service_notice(other);
                 (None, Update::RefreshDom)
             }
         }
@@ -848,7 +845,7 @@ pub(crate) extern "C" fn on_peers(data: RefAny, _info: CallbackInfo, result: Ref
         }
         other => {
             room.trouble = true;
-            s.notice = Text::from(service_notice(&other));
+            s.notice = service_notice(&other);
             Update::RefreshDom
         }
     }

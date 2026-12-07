@@ -15,7 +15,7 @@ fn room_with_a_silent_service() -> RoomSession {
 #[test]
 fn a_meetings_service_that_does_not_answer_is_said_without_its_address() {
     let _room = room_with_a_silent_service();
-    let notice = service_notice(&Err(format!("{WORKER}/rooms: Connection refused (os error 61)")));
+    let notice = t_text(&service_notice(&Err(format!("{WORKER}/rooms: Connection refused (os error 61)"))));
     assert!(!notice.is_empty());
     assert!(!notice.contains("127.0.0.1"), "{notice}");
 }
@@ -23,9 +23,20 @@ fn a_meetings_service_that_does_not_answer_is_said_without_its_address() {
 #[test]
 fn a_meetings_service_that_answers_with_an_error_is_said_without_its_address() {
     let _room = room_with_a_silent_service();
-    let notice = service_notice(&Ok((503, None)));
+    let notice = t_text(&service_notice(&Ok((503, None))));
     assert!(notice.contains("503"), "{notice}");
     assert!(!notice.contains("127.0.0.1"), "{notice}");
+}
+
+#[test]
+fn a_notice_kept_in_the_state_is_said_in_the_language_of_the_layout_that_shows_it() {
+    crate::l10n::in_english();
+    let notice = service_notice(&Err(String::from("refused")));
+    let english = t_text(&notice);
+    azul_appkit::l10n::set_locale("de-DE");
+    assert_ne!(t_text(&notice), english, "the same notice, said again, is German");
+    azul_appkit::l10n::set_locale("en-US");
+    assert_eq!(t_text(&notice), english);
 }
 
 #[test]
