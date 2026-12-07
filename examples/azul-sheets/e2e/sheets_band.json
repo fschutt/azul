@@ -46,8 +46,22 @@
         "op": "assert_layout",
         "selector": "#__azsheets_formula-row",
         "property": "height",
-        "expected": 102.0,
-        "tolerance": 6.0
+        "expected": 94.0,
+        "tolerance": 4.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azsheets_name-box",
+        "property": "height",
+        "expected": 20.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azsheets_formula",
+        "property": "height",
+        "expected": 34.0,
+        "tolerance": 3.0
       },
       {
         "op": "assert_layout",

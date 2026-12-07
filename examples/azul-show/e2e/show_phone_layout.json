@@ -61,8 +61,15 @@
         "op": "assert_layout",
         "selector": "#__azshow_band",
         "property": "height",
-        "expected": 102.0,
-        "tolerance": 6.0
+        "expected": 94.0,
+        "tolerance": 4.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azshow_title",
+        "property": "height",
+        "expected": 34.0,
+        "tolerance": 3.0
       },
       {
         "op": "assert_layout",
