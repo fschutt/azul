@@ -1,6 +1,6 @@
 <widget class="MoneyInput">
   <field name="currency">
-    <widgets:money-currency code="EUR"/>
+    <widgets:money-currency code="EUR" symbol="€" minor_digits="2"/>
   </field>
   <field name="amount" value="123456"/>
   <field name="accessibility_name"/>
