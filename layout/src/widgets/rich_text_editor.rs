@@ -1541,7 +1541,7 @@ fn table_dom(table: &RichTable, quote_left: f32) -> Dom {
             };
             let mut cell_node = cell_node.with_css(&format!(
                 "border: 1px solid system:separator; padding: 4px 8px; white-space: pre-wrap; \
-                 min-width: 40px;{}",
+                 min-width: 40px;{} @media (max-width: 600px) {{ padding: 4px 4px; }}",
                 if header { " font-weight: bold;" } else { "" }
             ));
             if !cell.as_str().is_empty() {
