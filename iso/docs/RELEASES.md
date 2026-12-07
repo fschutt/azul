@@ -193,3 +193,54 @@ rolls it out across the process-mode nodes (they re-execute themselves instead o
 publishes one signed with a key nobody trusts and checks that no node moves. `azctl test e2e --only images`
 stores a 12 MiB file in the environment's sqld and reads it back two rows per query, and checks the images'
 guard rails on the real sqld. The real kexec path runs only on Linux (`azctl test kernel`, the VM drills).
+
+## Public downloads
+
+The Storage Server page of the website (azul.rs/storage) offers two downloads: the ISO and AzCtl. They are not built
+for the page. They are the artifacts of a release, and `storage-publish.yml` copies them to a public place.
+
+| File | What | From |
+|---|---|---|
+| `StorageServer-x86_64.iso` | the boot image of one storage server (x86-64 only: arm64 has no ISO) | `iso-image.yml`, image `generic-x86-v1` |
+| `AzCtl-macos-arm64.tar.gz` | AzCtl for macOS on Apple silicon | `azctl-standalone.yml` |
+| `AzCtl-linux-x86_64.tar.gz` | AzCtl for Linux on x86-64 | `azctl-standalone.yml` |
+| `SHA256SUMS` | the SHA-256 of the three files | the publish job |
+
+The public place is a repository that holds nothing but these files (`fschutt/azlin-storage-downloads`, or the one the
+repository variable `STORAGE_DOWNLOADS_REPO` names). Each publish makes the release `storage-<tag>` there once, and never
+changes it, and replaces the assets of the release `storage-latest`. The page links `storage-latest`, so its addresses
+never change. The token that writes there is a fine-grained token of that one repository. It cannot touch azul or this
+repository. The site build needs no network: the deploy asks GitHub which assets exist and marks the others "Coming soon".
+
+The files are not signed. CI never signs (see above), and no key of ours signs a download yet. The job checks what it
+can: the run ids are runs of the right workflows, AzCtl was built from the tag's own commit, the ISO's manifest names the
+tag and the commit and its SHA-256 matches the file, the AzCtl files are executables of the right platform, and every
+published file is downloaded again from its public address and compared.
+
+One-time setup. The token is made in the browser (Settings, Developer settings, Fine-grained tokens): resource owner
+`fschutt`, only the repository `azlin-storage-downloads`, permission Contents: read and write, nothing else. `gh secret set`
+asks for it on its own line, so it is never in a file or a shell history.
+
+```sh
+gh repo create fschutt/azlin-storage-downloads --public --add-readme --description "Downloads of the Azlin Storage Server: the ISO and AzCtl"
+gh api -X PUT repos/fschutt/azul-apps/environments/public-release           # add yourself as a required reviewer in the web UI if you want a stop
+gh secret set STORAGE_DOWNLOADS_TOKEN --env public-release -R fschutt/azul-apps
+gh variable set STORAGE_DOWNLOADS_REPO --body fschutt/azlin-storage-downloads -R fschutt/azul-apps   # only for another name
+```
+
+Every release:
+
+```sh
+azctl release prepare v1.0.0 --floor v1.0.0 --min-from v1.0.0 --approvers-min 1   # the first release takes itself as floor
+git push origin main v1.0.0
+gh workflow run iso-image.yml -f tag=v1.0.0 -f profile="all non-draft"
+gh workflow run azctl-standalone.yml --ref v1.0.0                                  # platforms: all
+# after both finished (`gh run list`), and after `azctl image reproduce` if the ISO is to be trusted:
+gh workflow run storage-publish.yml -f tag=v1.0.0 -f iso_run=<iso-image run id> -f azctl_run=<azctl-standalone run id>
+gh workflow run storage-publish.yml -f tag=v1.0.0 -f iso_run=<id> -f azctl_run=<id> -f dry_run=false
+gh workflow run rust.yml -R fschutt/azul -f run_mode=website                       # the site shows the buttons live
+```
+
+The first command of the two publish runs is a dry run: it checks and assembles the files, and you can download them
+from the run (`storage-downloads-<tag>`). Nothing is published until `dry_run=false`.
+
