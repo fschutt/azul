@@ -262502,7 +262502,7 @@
                                 "doc": [
                                     "The Fluent localizer of the window the callback running on this thread belongs to.",
                                     "",
-                                    "- Says a callback's words with `locale_of_running_callback`: the engine sets both for the whole call, from the window the callback was dispatched for (an event, a timer, a thread's answer, the window's create callback), so they are right on any thread and before the first layout pass.",
+                                    "- Says a callback's words with [`Self::locale_of_running_callback`]: the engine sets both for the whole call, from the window the callback was dispatched for (an event, a timer, a thread's answer, the window's create callback), so they are right on any thread and before the first layout pass.",
                                     "- `None` outside a callback (a layout pass has `LayoutCallbackInfo::get_fluent_localizer`; a worker thread has what it was handed) and when the app registered no translations."
                                 ],
                                 "fn_args": [],
