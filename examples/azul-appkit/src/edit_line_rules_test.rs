@@ -53,3 +53,11 @@ fn the_text_of_a_line_scrolls_sideways_on_one_line() {
         assert!(LABEL_CSS.contains(needed), "{needed}");
     }
 }
+
+#[test]
+fn the_grid_of_a_band_holds_four_buttons_and_leaves_out_the_rest() {
+    assert_eq!(GRID_BUTTONS, 4);
+    for (handed_in, shown) in [(0, 0), (1, 1), (3, 3), (4, 4), (5, 4), (400, 4)] {
+        assert_eq!(grid_cells(handed_in), shown, "{handed_in} buttons");
+    }
+}
