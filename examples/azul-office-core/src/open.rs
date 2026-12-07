@@ -45,6 +45,9 @@ pub enum Origin {
     /// The file is a package whose part names broke a rule of the standard (backslashes, another case, a main part in another place): the
     /// package has the standard names, the file has not.
     Renamed,
+    /// The end of the file is missing or its list of parts is damaged: the package is made of the whole parts that are in the file
+    /// ([`crate::recover`]). The file is not the package, and a part that was cut off is not in it.
+    Recovered,
 }
 
 /// An Office file ready for the readers.
@@ -130,6 +133,19 @@ fn not_a_zip(bytes: &[u8]) -> Refusal {
     }
 }
 
+/// The file at `bytes` read from the start, when its list of parts is missing or damaged and the parts that are whole make an Office package.
+fn recovered(bytes: &[u8], limits: &Limits) -> Option<Result<Opened, Refusal>> {
+    let package = crate::recover::rebuild(bytes, limits.max_entries)?;
+    let info = match package::open(&package, limits) {
+        Ok(info) => info,
+        // a bomb or a part over a limit stays what it is
+        Err(refusal @ (Refusal::Bomb { .. } | Refusal::PartTooLarge { .. } | Refusal::TotalTooLarge { .. } | Refusal::TooManyEntries { .. })) => return Some(Err(refusal)),
+        Err(_) => return None,
+    };
+    let family = family_of(info.kind())?;
+    Some(Ok(Opened { family, package, info, origin: Origin::Recovered }))
+}
+
 /// Opens the file at `bytes` as an Office package of the current kind.
 ///
 /// `password` is what the person typed for a protected file; `None` tries only Office's default passwords.
@@ -148,7 +164,7 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
     }
     let package = match package::open(bytes, limits) {
         Ok(package) => package,
-        Err(Refusal::NotAZip) => return Err(not_a_zip(bytes)),
+        Err(Refusal::NotAZip) => return recovered(bytes, limits).unwrap_or_else(|| Err(not_a_zip(bytes))),
         Err(other) => return Err(other),
     };
     match family_of(package.kind()) {

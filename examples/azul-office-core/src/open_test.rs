@@ -92,15 +92,22 @@ fn a_package_is_still_checked_for_bombs() {
 }
 
 #[test]
-fn a_zip_that_is_cut_or_damaged_says_so_and_not_that_it_is_no_zip() {
+fn a_zip_that_is_cut_or_damaged_opens_from_its_whole_parts_or_says_so_and_not_that_it_is_no_zip() {
     let file = zip_of(&[("word/document.xml", &[b'a'; 4000])]);
-    // the end is missing: a copy stopped early
+    // the end is missing and the part is whole: a copy stopped early, the file opens from the part
     let cut = &file[..file.len() - 40];
-    assert!(matches!(refusal(cut), Refusal::Unreadable(why) if why.contains("end of the file")), "{:?}", refusal(cut));
-    // the end is there and the list of the parts is not right
+    let opened = open(cut, &STANDARD, None).expect("opens from the part");
+    assert_eq!((opened.family, opened.origin), (Family::Word, Origin::Recovered));
+    // the end is missing and the part is cut: nothing whole is left, and the refusal says that the end of the file is missing
+    let half = &file[..60];
+    assert!(matches!(refusal(half), Refusal::Unreadable(why) if why.contains("end of the file")), "{:?}", refusal(half));
+    // the end is there and the list of the parts is not right: the parts are read from the start
     let mut damaged = file.clone();
     let at = damaged.windows(4).position(|w| w == [b'P', b'K', 1, 2]).unwrap();
     damaged[at + 2] = 9;
+    assert_eq!(open(&damaged, &STANDARD, None).expect("opens from the part").origin, Origin::Recovered);
+    // the list and the first part are both damaged: no part is whole, and the refusal says the list is damaged
+    damaged[2] = 9;
     assert!(matches!(refusal(&damaged), Refusal::Unreadable(why) if !why.contains("end of the file")), "{:?}", refusal(&damaged));
 }
 

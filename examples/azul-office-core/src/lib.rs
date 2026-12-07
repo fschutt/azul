@@ -5,6 +5,7 @@
 //! This crate is that edge.
 //!
 //! - [`open`]: what a file is. Packages, old binary files, files with a password and files of other families are told apart by their bytes.
+//! - [`recover`]: a zip whose end is missing or whose list of parts is damaged, read from its start: the whole parts make the package.
 //! - [`names`]: part names written the standard way (backslashes, other case, a main part in another place), so such a file opens.
 //! - [`patch`]: a lossless save. The package is kept, only the parts that changed are written again, the others are copied byte for byte.
 //! - [`package`]: what is inside an OOXML zip, checked before anything reads it. Size, entries and zip bombs are limited.
@@ -46,6 +47,7 @@ pub mod pptx;
 pub mod pptx_peek;
 #[cfg(feature = "pptx")]
 pub mod pptx_read;
+pub mod recover;
 pub mod report;
 #[cfg(feature = "calamine")]
 pub mod sheets_import;

@@ -306,6 +306,7 @@ kit-office-refuse-formulas = Die Arbeitsmappe hat { $count } Formeln. Mehr als {
 kit-office-lost-intro = Aus dieser Datei nicht übernommen: { $list }.
 kit-office-kept-intro = Hier nicht angezeigt: { $list }. Sie bleiben in der Datei, solange du nur den Inhalt von Zellen änderst.
 kit-office-legacy-note = Diese Datei wurde über eine Umwandlung gelesen. Text, Tabellen, Werte und Formeln bleiben, die Formatierung nur zum Teil.
+kit-office-recovered-note = Das Ende dieser Datei fehlt, deshalb wurde sie geöffnet, soweit sie sich lesen ließ. Die Datei selbst bleibt unverändert.
 kit-office-cut = Die Datei hat mehr Absätze, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
 kit-office-lost-notes = { $count ->
     [one] 1 Fuß- oder Endnote
