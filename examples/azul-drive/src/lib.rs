@@ -168,12 +168,6 @@
 //! plain drive's own listing waited for).
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
-// `azul_storage::DriveError` and `azcloud_kit::CloudResult` are large (the service's answer sits in them inline), so
-// every function of the app that returns one trips `result_large_err`. Boxing the error is the storage crate's and the
-// kit's change, not something 33 signatures of the app can do alone (the kit carries ~1,000 of these itself, see
-// lints/clippy.toml): the gate lets them pass here and the finding is the storage / kit owner's.
-#![allow(clippy::result_large_err)]
-
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
 mod transfer_actions;
