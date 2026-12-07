@@ -430,6 +430,42 @@ fn the_ribbons_icon_pills_stand_lane_by_lane_and_nothing_scrolls() {
     assert_eq!(heard, 0);
 }
 
+/// The left padding the node declares last, in px.
+fn lead_of(bar: &Dom) -> Option<f32> {
+    declared(bar).iter().rev().find_map(|p| match p {
+        CssProperty::PaddingLeft(v) => v.get_property().map(|pad| pad.inner.number.get()),
+        _ => None,
+    })
+}
+
+/// The pills of a phone that stand in lanes start where the lanes put the first of them, whether the ribbon is the window's
+/// title bar or not. A touch row has no controls' room to clear: the title bar took the lead away and the pills lay from the edge,
+/// the first under the chevron and the second lane's under the camera (AzNotes on the Pixel 8, 2026-12-05).
+#[test]
+fn a_touch_row_in_the_title_bar_starts_where_its_lanes_put_the_first_pill() {
+    let first = crate::widgets::tabs::resolve_icon_pills(
+        TabLabels::Icons,
+        &["File", "Home", "Share", "View"],
+        &["folder", "home", "share", "view_sidebar"],
+        Some(&pixel_8_band()),
+        0.0,
+    )
+    .and_then(|pills| pills.positions)
+    .map(|positions| positions[0])
+    .expect("the pills stand lane by lane on a Pixel 8");
+    assert!(first > 12.0, "the first pill stands inside the lane, not at its edge: {first}");
+    let plain = iconic(TabLabels::Icons).with_active_tab(1).dom_desktop();
+    assert_eq!(lead_of(tab_bar_of(&plain)), Some(first));
+    // Whatever room the window's controls ask, a touch row's lead is its lane's.
+    for (left, right) in [(0.0, 0.0), (78.0, 0.0), (0.0, 100.0)] {
+        let titled = iconic(TabLabels::Icons)
+            .with_active_tab(1)
+            .with_tabs_in_titlebar(crate::widgets::titlebar::TabsInTitlebar::create(0.0, left, right))
+            .dom_desktop();
+        assert_eq!(lead_of(tab_bar_of(&titled)), Some(first), "controls' room {left} / {right}");
+    }
+}
+
 #[test]
 fn a_ribbon_tab_without_an_icon_keeps_the_strip_on_text() {
     let mut ribbon = iconic(TabLabels::Auto);
