@@ -329,7 +329,7 @@ weight = 1
 # QUESTION FOR THE OWNER (ledger): AzBuilder sets AZ_DEBUG and talks to the debug server of its libazul, and the shipped
 # libazul (`dist`) has none (a door shut on purpose). Built against it, the demo opens its window and no editor in the
 # browser. A variant of the library with `debug-server` for this one app ([lib.desktop-debug], four more library builds
-# of ~25 minutes) would make it what the page says; until it is decided the page says what is missing.
+# of ~25 minutes) would make it what the guide says; until it is decided the `needs` line below keeps the note (no page shows it).
 needs = ["a libazul with the debug server (AZ_DEBUG) for its browser editor: the shipped libazul has none, so the editor does not open"]
 
 [[app]]
