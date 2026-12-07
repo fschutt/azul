@@ -32,7 +32,12 @@ office-crypto = { version = "0.4", optional = true }
 # default; AzSheets turns it on.
 calamine = { version = "=0.38.0", default-features = false, optional = true }
 
+# OpenDocument text files and presentations in (the XML of `content.xml` and `styles.xml`): roxmltree reads it without a DTD and with a ceiling on its
+# elements (MIT or Apache-2.0, already in the lock file). Off by default; AzWriter and AzShow turn it on.
+roxmltree = { version = "0.20", optional = true }
+
 [features]
+odf = ["dep:roxmltree"]
 docx = ["dep:office_oxide"]
 # Old binary files (.doc, .xls, .ppt) are read by office_oxide as well.
 legacy = ["docx"]

@@ -39,7 +39,12 @@ fn a_file_that_is_no_office_file_says_what_it_is_when_it_can() {
     assert_eq!(refusal(b"%PDF-1.7 ..."), Refusal::Unsupported { what: "a PDF file".to_string() });
     assert_eq!(refusal(b"<?xml version=\"1.0\"?><pkg:package xmlns:pkg=\"http://schemas.microsoft.com/office/2006/xmlPackage\"/>"), Refusal::Unsupported { what: "a flat XML Word document".to_string() });
     let odt = zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("content.xml", b"<x/>")]);
-    assert_eq!(refusal(&odt), Refusal::Unsupported { what: "an OpenDocument text file (.odt)".to_string() });
+    if cfg!(feature = "odf") {
+        // the text reader is tried and says plainly that this one has no text
+        assert!(matches!(refusal(&odt), Refusal::Unreadable(why) if why.contains("no text")), "{:?}", refusal(&odt));
+    } else {
+        assert_eq!(refusal(&odt), Refusal::Unsupported { what: "an OpenDocument text file (.odt)".to_string() });
+    }
     let ods = zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet")]);
     if cfg!(feature = "calamine") {
         // the spreadsheet reader is tried and says plainly that it cannot read this one

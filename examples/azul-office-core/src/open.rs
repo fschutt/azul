@@ -40,7 +40,7 @@ pub enum Origin {
     Package,
     /// The file was protected with a password and is decrypted.
     Decrypted,
-    /// The file is an old binary file, written again as a package of the current kind.
+    /// The file is an old binary file or an OpenDocument file, written again as a package of the current kind.
     Legacy,
     /// The file is a package whose part names broke a rule of the standard (backslashes, another case, a main part in another place): the
     /// package has the standard names, the file has not.
@@ -176,6 +176,16 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
                     if let Some(family) = family_of(info.kind()) {
                         return Ok(Opened { family, package: fixed, info, origin: Origin::Renamed });
                     }
+                }
+            }
+            // an OpenDocument text file or presentation is converted to the package of the family it is
+            #[cfg(feature = "odf")]
+            {
+                if let Some(kind) = crate::odf::kind(bytes) {
+                    let made = crate::odf::convert(bytes, kind, limits)?;
+                    let info = package::open(&made, limits)?;
+                    let family = family_of(info.kind()).ok_or_else(|| Refusal::WrongKind { found: info.kind() })?;
+                    return Ok(Opened { family, package: made, info, origin: Origin::Legacy });
                 }
             }
             #[cfg(feature = "calamine")]

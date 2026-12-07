@@ -5,6 +5,7 @@
 //! This crate is that edge.
 //!
 //! - [`open`]: what a file is. Packages, old binary files, files with a password and files of other families are told apart by their bytes.
+//! - [`odf`] (feature `odf`): OpenDocument text files and presentations, read into the models and written as the package of the family.
 //! - [`recover`]: a zip whose end is missing or whose list of parts is damaged, read from its start: the whole parts make the package.
 //! - [`names`]: part names written the standard way (backslashes, other case, a main part in another place), so such a file opens.
 //! - [`patch`]: a lossless save. The package is kept, only the parts that changed are written again, the others are copied byte for byte.
@@ -36,6 +37,8 @@ pub mod text_patch;
 pub mod docx_peek;
 #[cfg(feature = "docx")]
 pub mod docx_read;
+#[cfg(feature = "odf")]
+pub mod odf;
 pub mod names;
 pub mod open;
 pub mod package;
