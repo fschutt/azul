@@ -232,11 +232,13 @@ pub fn screens_or_placeholders(root: &Path, slug: &str) -> Vec<Screen> {
 /// The strip of screenshots of an app: the phone first, then the desktop, in one row that
 /// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it.
 pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
+    // A picture that only a feature section uses (`strip = false`) is not in the strip.
+    let screens: Vec<&Screen> = screens.iter().filter(|s| s.strip).collect();
     if screens.is_empty() {
         return String::new();
     }
-    let mut ordered: Vec<&Screen> = screens.iter().filter(|s| s.platform == "mobile").collect();
-    ordered.extend(screens.iter().filter(|s| s.platform != "mobile"));
+    let mut ordered: Vec<&Screen> = screens.iter().copied().filter(|s| s.platform == "mobile").collect();
+    ordered.extend(screens.iter().copied().filter(|s| s.platform != "mobile"));
     let mut out = format!(
         "<div class=\"shots\" tabindex=\"0\" role=\"region\" aria-label=\"{}\">\n",
         esc(name)
@@ -374,8 +376,9 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
     shell("Apps - Azlin", ACCENT, "workspace-apps", &main)
 }
 
-/// `/apps/<slug>`: the app, its description, its strip of pictures, its builds and, where there
-/// is one, its web version. The description is the copy of the app in api.json.
+/// `/apps/<slug>`: the app, its description, its feature sections or else its strip of pictures,
+/// its builds and, where there is one, its web version. The description and the sections are the
+/// copy of the app in api.json.
 pub fn app_html(
     map: &SiteMap,
     app: &App,
@@ -399,11 +402,17 @@ pub fn app_html(
             )
         })
         .unwrap_or_default();
+    // The feature sections show the pictures of the app. An app without sections shows its strip.
+    let sections = app_copy::sections_html(copy, &slug, screens);
+    let strip = if sections.is_empty() {
+        strip_html(name, &slug, screens)
+    } else {
+        String::new()
+    };
     let body = format!(
-        "{}{}{downloads}{web}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
+        "{}{sections}{strip}{downloads}{web}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
         app_copy::description_html(copy),
-        strip_html(name, &slug, screens),
     );
     let main = format!("{}{}", hero_html(name, &label_html(app)), section(&body));
     shell(

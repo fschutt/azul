@@ -527,3 +527,101 @@ fn the_placeholders_have_the_size_of_the_pictures_of_the_job() {
     assert_eq!(size("mobile"), PHONE_SIZE);
     assert_eq!(size("desktop"), DESKTOP_SIZE);
 }
+
+// ---- the feature sections ---------------------------------------------------------------------
+
+fn screen(platform: &str, file: &str, key: &str, strip: bool) -> Screen {
+    let (width, height) = if platform == "mobile" { PHONE_SIZE } else { DESKTOP_SIZE };
+    Screen {
+        platform: platform.to_string(),
+        file: file.to_string(),
+        width,
+        height,
+        alt: "alt of the job".to_string(),
+        name: key.to_string(),
+        key: Some(key.to_string()),
+        strip,
+    }
+}
+
+fn shot(scene: &str, device: crate::api::Device) -> crate::api::SectionShot {
+    crate::api::SectionShot {
+        scene: scene.to_string(),
+        device,
+        alt: format!("{scene} on a {}", device.name()),
+    }
+}
+
+fn copy_with_sections() -> AppCopy {
+    let mut c = copy();
+    c.sections = vec![
+        crate::api::AppSection {
+            title: "First feature".to_string(),
+            text: vec!["The text of the first feature.".to_string()],
+            shots: vec![shot("chart", crate::api::Device::Desktop)],
+            cta: None,
+        },
+        crate::api::AppSection {
+            title: "Second feature".to_string(),
+            text: vec!["The text of the second feature.".to_string()],
+            shots: vec![shot("notes", crate::api::Device::Mobile), shot("notes", crate::api::Device::Desktop)],
+            cta: Some(crate::api::SectionLink { label: "Read more".to_string(), href: "/apps/azreview/docs".to_string() }),
+        },
+    ];
+    c
+}
+
+fn job_screens() -> Vec<Screen> {
+    vec![
+        screen("desktop", "desktop-1.webp", "chart", false),
+        screen("mobile", "mobile-1.webp", "notes", false),
+        screen("desktop", "desktop-2.webp", "notes", false),
+        screen("desktop", "desktop-3.webp", "home", true),
+    ]
+}
+
+#[test]
+fn the_sections_stand_between_the_description_and_the_downloads_and_take_the_place_of_the_strip() {
+    let map = site_map();
+    let m = manifest();
+    let c = copy_with_sections();
+    let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), Some(&c));
+    let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle} in {html}"));
+    assert!(at("A description of the app.") < at("class=\"app-features\""), "{html}");
+    assert!(at("class=\"app-features\"") < at("<h2>Downloads</h2>"), "{html}");
+    assert!(at("First feature") < at("Second feature"));
+    assert!(html.contains("app-feature-text-left") && html.contains("app-feature-text-right"));
+    assert!(!html.contains("class=\"shots\""), "the strip is left out: {html}");
+    assert!(html.contains("src=\"/apps/azreview/desktop-1.webp\"") && html.contains("src=\"/apps/azreview/mobile-1.webp\""));
+}
+
+#[test]
+fn an_app_without_sections_keeps_its_strip_and_leaves_out_the_pictures_of_the_sections() {
+    let map = site_map();
+    let m = manifest();
+    let c = copy();
+    let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), Some(&c));
+    assert!(html.contains("class=\"shots\"") && !html.contains("app-features"), "{html}");
+    assert!(html.contains("desktop-3.webp"));
+    for left_out in ["desktop-1.webp", "mobile-1.webp", "desktop-2.webp"] {
+        assert!(!html.contains(left_out), "{left_out} is for a section only: {html}");
+    }
+    let only = vec![screen("desktop", "desktop-1.webp", "chart", false)];
+    assert_eq!(strip_html("A", "a", &only), "");
+}
+
+#[test]
+fn a_scene_that_has_no_picture_yet_shows_the_placeholder_of_its_device_at_the_size_of_the_job() {
+    let map = site_map();
+    let m = manifest();
+    let c = copy_with_sections();
+    let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &[], Some(&c));
+    assert!(
+        html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"843\""),
+        "{html}"
+    );
+}
