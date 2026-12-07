@@ -1391,7 +1391,9 @@ def dial_phase(args, binary, logs, out, capped, procs):
     ada.screenshot(os.path.join(out, "azmeet-dial-ada-prompt.png"))
     ben.screenshot(os.path.join(out, "azmeet-dial-ben-ringing.png"))
 
-    ada.click(selector="#" + ada.id("direct-accept"))
+    # the incoming call is a Modal (a window of its own on a desktop): its Accept button is in that window
+    dialog = until("Ada's incoming-call dialog", lambda: ada.popup(), deadline, procs)
+    ada.click_exact("Accept", window=dialog)
     for app, other in ((ada, "Ben"), (ben, "Ada")):
         got = until("%s in the direct call (AZMEET_DIRECT_CALL)" % app.tag,
                     lambda app=app: (app.printed("AZMEET_DIRECT_CALL") or [None])[-1], deadline, procs)
