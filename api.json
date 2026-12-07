@@ -167101,7 +167101,7 @@
                             },
                             "set_rail_top": {
                                 "doc": [
-                                    "Where a phone's rail starts, px from the top of the frame (0: below a 48 px tab row)."
+                                    "Where a phone's rail starts, px from the top of the frame (0: below the 62 px row of a phone's icon pills)."
                                 ],
                                 "fn_args": [
                                     {
@@ -168467,7 +168467,7 @@
                             },
                             "phone_content_inset": {
                                 "doc": [
-                                    "Left content inset in logical pixels below the tab row on phone form factors (`18.0` for",
+                                    "Left content inset in logical pixels below the tab row on phone form factors (`29.0` for",
                                     "rail, `16.0` for handle).",
                                     "",
                                     "Returns `0.0` when the drawer is expanded or on desktop form factors where the sidebar",
@@ -170243,8 +170243,8 @@
                                 },
                                 "Rail": {
                                     "doc": [
-                                        "Default collapsed 18 px icon rail showing top navigation icons, bottom quick-access",
-                                        "buttons with tooltips, the status slot, and the toggle."
+                                        "Default collapsed icon rail (18 px on a desktop, 29 pt on a phone) showing top navigation",
+                                        "icons, bottom quick-access buttons with tooltips, the status slot, and the toggle."
                                     ]
                                 },
                                 "Handle": {

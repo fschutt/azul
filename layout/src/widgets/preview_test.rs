@@ -177,9 +177,9 @@ fn what_the_app_puts_at_the_end_of_the_header_is_in_the_header() {
 // ---- the size ----
 
 #[test]
-fn the_pane_starts_at_320_wide_or_at_its_130_px_peek_when_the_app_says_nothing() {
+fn the_pane_starts_at_320_wide_or_at_its_212_px_peek_when_the_app_says_nothing() {
     assert!(near(preview().with_form(FormFactor::Desktop).built_size(), 320.0));
-    assert!(near(preview().with_form(FormFactor::Phone).built_size(), 130.0));
+    assert!(near(preview().with_form(FormFactor::Phone).built_size(), 212.0));
 }
 
 #[test]
@@ -187,13 +187,13 @@ fn a_size_is_held_to_the_limits_and_a_bad_number_is_the_default() {
     assert!(near(preview().with_form(FormFactor::Desktop).with_size(50.0).built_size(), 200.0));
     assert!(near(preview().with_form(FormFactor::Desktop).with_size(f32::NAN).built_size(), 320.0));
     assert!(near(preview().with_form(FormFactor::Phone).with_size(5.0).built_size(), PANE_COLLAPSED));
-    assert!(near(preview().with_form(FormFactor::Phone).with_size(f32::INFINITY).built_size(), 130.0));
+    assert!(near(preview().with_form(FormFactor::Phone).with_size(f32::INFINITY).built_size(), 212.0));
 }
 
 #[test]
 fn the_pane_range_is_the_collapsed_bar_to_85_percent() {
     let (low, high) = pane_range(1000.0);
-    assert!(near(low, 30.0) && near(high, 850.0));
+    assert!(near(low, 48.0) && near(high, 850.0));
 }
 
 // ---- the grab zone and the drag ----
@@ -212,10 +212,10 @@ fn a_press_on_the_right_docks_border_grabs_it_and_one_elsewhere_does_not() {
 #[test]
 fn a_press_on_the_bottom_panes_grip_row_grabs_it_and_one_in_its_content_does_not() {
     let st = state(PreviewDock::Bottom, 200.0);
-    // a 800 px tall container: the pane starts at 600 and its grip row is 28 tall
+    // a 800 px tall container: the pane starts at 600 and its grip row is 48 tall
     assert!(st.grabs(100.0, 610.0, 400.0, 800.0));
     assert!(st.grabs(100.0, 599.0, 400.0, 800.0), "a hair above the pane");
-    assert!(!st.grabs(100.0, 640.0, 400.0, 800.0), "in the header");
+    assert!(!st.grabs(100.0, 660.0, 400.0, 800.0), "in the content");
     assert!(!st.grabs(100.0, 300.0, 400.0, 800.0), "over the body");
 }
 
@@ -310,11 +310,11 @@ fn a_rebuild_after_the_pointer_is_up_takes_the_apps_size() {
 fn a_rebuild_that_changed_the_dock_starts_over() {
     let mut old = state(PreviewDock::Right, 400.0);
     old.dragging = true;
-    let fresh = state(PreviewDock::Bottom, 130.0);
+    let fresh = state(PreviewDock::Bottom, 212.0);
     let mut merged = merge_preview_state(RefAny::new(fresh), RefAny::new(old));
     let got = merged.downcast_ref::<DragState>().expect("a drag state");
     assert!(!got.dragging, "the anchor was on the other axis");
-    assert!(near(got.size, 130.0));
+    assert!(near(got.size, 212.0));
 }
 
 // ---- the surface ----

@@ -654,14 +654,43 @@ fn click(dom: Dom, data: RefAny) -> Dom {
     )
 }
 
+/// The size of the trail's text on a desktop and on a phone, px: the wireframe's 12 px at the phone's scale (20).
+const fn trail_px(phone: bool) -> u32 {
+    if phone {
+        20
+    } else {
+        13
+    }
+}
+
+/// The size of the big name of the folder on a desktop and on a phone, px: the wireframe's 25 px at the phone's
+/// scale (41, held to 40).
+const fn name_px(phone: bool) -> u32 {
+    if phone {
+        40
+    } else {
+        28
+    }
+}
+
+/// The size of the name in its field, px.
+const fn field_px(phone: bool) -> isize {
+    if phone {
+        36
+    } else {
+        24
+    }
+}
+
 /// One link of the trail.
 fn crumb(label: &str, tag: usize, kind: LocationEventKind, on_event: &OptionLocationOnEvent, phone: bool) -> Dom {
     let h = if phone { 32 } else { 20 };
+    let font = trail_px(phone);
     let node = styled(
         widget_p_with_text(AzString::from(label)),
         &format!(
             "margin: 0px; flex-shrink: 0; min-height: {h}px; display: flex; align-items: center; cursor: pointer; \
-             font-size: 13px; color: system:link; white-space: nowrap; :hover {{ text-decoration: underline; }}"
+             font-size: {font}px; color: system:link; white-space: nowrap; :hover {{ text-decoration: underline; }}"
         ),
     )
     .with_ids_and_classes(classes(&[LOCATION_CRUMB_CLASS]))
@@ -678,10 +707,13 @@ fn crumb(label: &str, tag: usize, kind: LocationEventKind, on_event: &OptionLoca
     )
 }
 
-fn separator(text: &str) -> Dom {
+fn separator(text: &str, phone: bool) -> Dom {
     styled(
         widget_p_with_text(AzString::from(text)),
-        "margin: 0px; flex-shrink: 0; font-size: 13px; color: system:secondary-text; white-space: nowrap;",
+        &format!(
+            "margin: 0px; flex-shrink: 0; font-size: {}px; color: system:secondary-text; white-space: nowrap;",
+            trail_px(phone)
+        ),
     )
     .with_ids_and_classes(classes(&[LOCATION_SEPARATOR_CLASS]))
 }
@@ -725,17 +757,20 @@ fn build(bar: LocationBar) -> Dom {
     if folded > 0 {
         // the "..." goes to the nearest folder it hides
         trail.push(crumb("...", parents[folded - 1].tag, LocationEventKind::CrumbClicked, &on_event, phone));
-        trail.push(separator(sep_text));
+        trail.push(separator(sep_text, phone));
     }
     for (i, p) in parents.iter().enumerate().skip(folded) {
         trail.push(crumb(p.label.as_str(), p.tag, LocationEventKind::CrumbClicked, &on_event, phone));
-        trail.push(separator(sep_text));
+        trail.push(separator(sep_text, phone));
         let _ = i;
     }
     let crumbs = styled(
         Dom::create_div().with_children(DomVec::from_vec(trail)),
-        "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0; min-height: 20px; \
-         overflow: hidden; white-space: nowrap;",
+        &format!(
+            "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 0; min-height: 20px; \
+             overflow: hidden; white-space: nowrap;",
+            if phone { 10 } else { 6 }
+        ),
     )
     .with_ids_and_classes(classes(&[LOCATION_CRUMBS_CLASS]));
 
@@ -782,7 +817,7 @@ fn build(bar: LocationBar) -> Dom {
         // the big bold name, as a field
         let mut label_style = input.resolved_label_style().into_library_owned_vec();
         label_style.push(CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            if phone { 22 } else { 24 },
+            field_px(phone),
         ))));
         label_style.push(decl::bold());
         let input = input.with_label_style(CssPropertyWithConditionsVec::from_vec(label_style));
@@ -811,7 +846,7 @@ fn build(bar: LocationBar) -> Dom {
                 &format!(
                     "margin: 0px; flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; \
                      text-overflow: ellipsis; font-size: {}px; font-weight: 700; line-height: 1.15;",
-                    if phone { 26 } else { 28 }
+                    name_px(phone)
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_NAME_CLASS])),
@@ -820,7 +855,11 @@ fn build(bar: LocationBar) -> Dom {
             let pen = styled(
                 Dom::create_div().with_child(styled(
                     Dom::create_icon(AzString::from_const_str("edit")),
-                    "font-size: 18px; width: 20px; text-align: center;",
+                    if phone {
+                        "font-size: 22px; width: 24px; text-align: center;"
+                    } else {
+                        "font-size: 18px; width: 20px; text-align: center;"
+                    },
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
@@ -841,7 +880,11 @@ fn build(bar: LocationBar) -> Dom {
             let button = styled(
                 Dom::create_div().with_child(styled(
                     Dom::create_icon(AzString::from_const_str("more_horiz")),
-                    "font-size: 20px; width: 22px; text-align: center;",
+                    if phone {
+                        "font-size: 26px; width: 28px; text-align: center;"
+                    } else {
+                        "font-size: 20px; width: 22px; text-align: center;"
+                    },
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
@@ -863,7 +906,7 @@ fn build(bar: LocationBar) -> Dom {
         for detail in limited_details(details.into_library_owned_vec()) {
             let PreviewDetail { content, label, icon } = detail;
             row.push(
-                help_button(&label, icon.as_str(), content, TransientAnchor::Bottom, theme)
+                help_button(&label, icon.as_str(), content, TransientAnchor::Bottom, theme, phone)
                     .with_ids_and_classes(classes(&[LOCATION_DETAIL_CLASS])),
             );
         }
@@ -878,8 +921,7 @@ fn build(bar: LocationBar) -> Dom {
         Dom::create_div().with_children(DomVec::from_vec(alloc::vec![crumbs, name_row])),
         &format!(
             "display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; \
-             width: 100%; height: 100%; padding: 8px {}px; overflow: hidden; {}",
-            if phone { 12 } else { 16 },
+             width: 100%; height: 100%; padding: 8px 16px; overflow: hidden; {}",
             // the block stands in the tab band, a fixed 106 px: its text keeps to it whatever the text size is
             chrome_text_cap()
         ),
