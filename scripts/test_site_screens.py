@@ -306,6 +306,12 @@ class Lint(unittest.TestCase):
         self.assertEqual(ss.lint_step({"op": "click"}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
         self.assertEqual(ss.lint_step({"op": "click", "x": 1.0}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
 
+    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
+    def test_a_wait_may_ask_for_the_wall_clock(self):
+        schema = ss.op_schema()
+        self.assertEqual(ss.lint_step({"op": "wait", "ms": 1500, "real": True}, schema), [])
+        self.assertEqual(len(ss.lint_step({"op": "wait", "ms": 1500, "fast": True}, schema)), 1)
+
     def test_the_steps_of_a_scene_are_linted_with_their_place(self):
         m = small(broken('{ op = "click", text = "INSERT" }', '{ op = "clik", text = "INSERT" }'))
         errors = ss.lint_steps(m, self.schema())

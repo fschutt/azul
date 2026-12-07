@@ -301,3 +301,11 @@ key = "tabs"
 shows = "Two folder tabs open, and the bar at the foot after /sh with a command and its output."
 sample = "Two sample folders; the command is /sh with a directory listing."
 alt = "Two folder tabs and the bar at the foot with the output of a command."
+
+[[scene]]
+package = "AzShow"
+device = "desktop"
+key = "sorter"
+shows = "The slide sorter of the sample deck: every slide as a thumbnail in a grid."
+sample = "The sample deck of AzShow."
+alt = "The slides of the deck as a grid of thumbnails."
