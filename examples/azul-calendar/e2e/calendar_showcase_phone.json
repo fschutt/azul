@@ -1,0 +1,147 @@
+[
+ {
+  "name": "azcalendar_showcase_phone_a_busy_made_up_week_for_the_pictures",
+  "description": "The showcase scene on a phone: the day, an event with people in the bottom pane, the month with its dots, and the day in the dark. Every name and address is made up.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample",
+    "scene": "showcase"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_view",
+    "view": "day"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the day on a phone: its events in their calendars' colors"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Roadmap planning"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: an event with people: the bottom pane"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_view",
+    "view": "month"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the month: numbers and dots in the calendars' colors"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "set_mode",
+    "mode": "dark"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_view",
+    "view": "day"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: dark: the day"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

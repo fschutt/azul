@@ -363,6 +363,16 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
+# What AzCalendar opens: an iCalendar file (a calendar invitation in a mail, a download, "Open with"). A viewer: the file is read INTO the
+# calendars (examples/azul-calendar/src/share.rs `open_file`, capped at 8 MiB and 5000 events) and never written back to where it came from.
+# The type is one the system knows (public.calendar-event), so it declares nothing of its own.
+[[app.documents]]
+name = "iCalendar file"
+role = "viewer"
+extensions = ["ics", "ical"]
+mime = ["text/calendar"]
+uti = "public.calendar-event"
+
 [[app]]
 package = "AzClock"
 group = "Utilities"

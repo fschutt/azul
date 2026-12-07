@@ -54,6 +54,9 @@ pub fn tasks_root(
 /// Moves the files the old To-Do bar wrote into the calendar's own folder (`data_dir`) into the
 /// store at `root`; nothing to do when both are one folder ([`load`] rewrites them there).
 /// Returns how many moved.
+// `DriveError` is azul-storage's type (168 bytes): boxing it here would change the storage crate's
+// trait for every caller, so the size is accepted at the places that return it.
+#[allow(clippy::result_large_err)]
 pub fn migrate_old_folder(
     data_dir: &Path,
     root: &Path,
@@ -125,6 +128,7 @@ pub fn new_task(title: &str, list: &str, order: i64, now: NaiveDateTime) -> Opti
 }
 
 /// Writes `task` to its file in the store at `root`.
+#[allow(clippy::result_large_err)]
 pub fn save(root: &Path, task: &Task) -> Result<(), DriveError> {
     LocalDrive::new(root).put(&task.key(), task_to_json(task).as_bytes())
 }
