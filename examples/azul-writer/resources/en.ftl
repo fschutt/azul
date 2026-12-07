@@ -163,3 +163,4 @@ azwriter-sheet-collab-on = Switch collaboration on
 azwriter-sheet-collab-off = Switch collaboration off
 azwriter-search-name = Search the document
 azwriter-where = Page { $page } of { $pages } · { $words } words
+azwriter-word-rewritten = The Word file is written again from the document. What this editor does not show (styles, headers, comments, text boxes) is not in the new file.

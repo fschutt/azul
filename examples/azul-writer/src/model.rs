@@ -15,6 +15,16 @@ use crate::{ids, paginate::Pages};
 /// The name a document has before it has a title of its own.
 pub const UNTITLED: &str = "Document1";
 
+/// The Word file a document was made from, and the document as it was when it was made. A document that is the same as it was made is saved
+/// as that file, with everything the editor does not show (styles, headers, comments, text boxes, fields, themes, pictures). A document in
+/// which only the text of runs changed is saved as that file with the text changed in place (`azoffice::text_patch`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocxOrigin {
+    /// Shared, so a copy of the document model does not copy the file.
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub doc: RichTextDoc,
+}
+
 /// A document AzWriter has open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocumentModel {
@@ -37,6 +47,8 @@ pub struct DocumentModel {
     pub collab: bool,
     /// The last write of this document failed; cleared by the next write that lands.
     pub save_failed: bool,
+    /// The Word file the document was made from in this session, `None` for a document made here or opened from the data tree.
+    pub docx_origin: Option<DocxOrigin>,
 }
 
 impl DocumentModel {
@@ -70,6 +82,7 @@ impl DocumentModel {
             paginating: None,
             collab: false,
             save_failed: false,
+            docx_origin: None,
         }
     }
 

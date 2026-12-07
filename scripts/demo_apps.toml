@@ -280,6 +280,34 @@ extensions = ["docx"]
 mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
 uti = "org.openxmlformats.wordprocessingml.document"
 
+[[app.documents]]
+name = "Word 97 document"
+role = "viewer"
+extensions = ["doc", "dot"]
+mime = ["application/msword"]
+uti = "com.microsoft.word.doc"
+
+[[app.documents]]
+name = "Word document with macros"
+role = "viewer"
+extensions = ["docm"]
+mime = ["application/vnd.ms-word.document.macroEnabled.12"]
+uti = "org.openxmlformats.wordprocessingml.document.macroenabled"
+
+[[app.documents]]
+name = "Word template"
+role = "viewer"
+extensions = ["dotx"]
+mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.template"]
+uti = "org.openxmlformats.wordprocessingml.template"
+
+[[app.documents]]
+name = "Word template with macros"
+role = "viewer"
+extensions = ["dotm"]
+mime = ["application/vnd.ms-word.template.macroEnabled.12"]
+uti = "org.openxmlformats.wordprocessingml.template.macroenabled"
+
 [[app]]
 package = "AzCompanion"
 group = "Utilities"

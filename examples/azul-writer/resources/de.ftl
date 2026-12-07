@@ -163,3 +163,4 @@ azwriter-sheet-collab-on = Zusammenarbeit einschalten
 azwriter-sheet-collab-off = Zusammenarbeit ausschalten
 azwriter-search-name = Im Dokument suchen
 azwriter-where = Seite { $page } von { $pages } · { $words } Wörter
+azwriter-word-rewritten = Die Word-Datei wird aus dem Dokument neu geschrieben. Was dieser Editor nicht zeigt (Formatvorlagen, Kopfzeilen, Kommentare, Textfelder), ist nicht in der neuen Datei.
