@@ -17,6 +17,8 @@ pub mod map;
 pub mod network;
 pub mod pdf;
 pub mod power;
+/// Where the debug server of this process listens (api.json's `RemoteControlConfig::running_address`).
+pub mod remote_control;
 /// The device-state readings (power, battery, network) beside the motion sensors: api.json's `sensor`
 /// module.
 pub mod sensors;

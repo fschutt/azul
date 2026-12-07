@@ -188500,7 +188500,7 @@
                                 "debug_port": {
                                     "type": "OptionU16",
                                     "doc": [
-                                        "Port for the debug server. If None, it will try to parse `AZ_DEBUG`."
+                                        "Port for the debug server (0: a free port the system picks). If None or 0, `AZ_DEBUG` names the port when it is set."
                                     ]
                                 },
                                 "allow_remote_control": {
@@ -188520,9 +188520,33 @@
                                     "doc": [
                                         "Whether the debug server is allowed to serialize/deserialize `RefAny` state (default: true)."
                                     ]
+                                },
+                                "require_key": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the debug server answers only requests that carry a key made for this run (default: false).",
+                                        "The key is in the address `RemoteControlConfig::running_address` returns; the first visit to that",
+                                        "address hands it to the browser as a cookie. A `debug_port` of 0 asks for a free port."
+                                    ]
                                 }
                             }
                         ],
+                        "functions": {
+                            "running_address": {
+                                "doc": [
+                                    "The address of the debug server this process runs, `http://127.0.0.1:<port>/`, with the key of this run when the config asked for one (`require_key`).",
+                                    "None when no debug server runs: it was not asked for, it could not start, or the libazul the app links has none."
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "The address to open in a browser, or `None` when no debug server runs."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::remote_control::running_address()"
+                            }
+                        },
                         "repr": "C"
                     },
                     "LocalizationConfig": {

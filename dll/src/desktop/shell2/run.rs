@@ -427,8 +427,22 @@ fn setup_debug_and_e2e(
             // identical either way.
             #[cfg(feature = "debug-server")]
             let rx = if let Some(port) = debug_port {
-                let (_handle, rx) = debug_server::start_debug_server_with_startup(port, startup);
-                rx
+                let require_key = config.remote_control.require_key;
+                match debug_server::start_debug_server_checked(port, require_key, startup) {
+                    Ok((_handle, rx)) => rx,
+                    // `AZ_DEBUG` on a port that is taken ends the process, as it always did. An app
+                    // that asked for a free port or a key reads the missing address
+                    // (`RemoteControlConfig::running_address`) and says so itself.
+                    Err(why) if require_key || port == 0 => {
+                        eprintln!("{why}");
+                        let (_handle, rx) = debug_server::create_debug_channel();
+                        rx
+                    }
+                    Err(why) => {
+                        eprintln!("{why}");
+                        exit_dumping_profile(1);
+                    }
+                }
             } else {
                 let (_handle, rx) = debug_server::create_debug_channel();
                 rx
