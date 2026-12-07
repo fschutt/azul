@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use azul_appkit::{
-    l10n::{set_locale, t, t_text},
+    args::LanguagePref,
+    l10n::{locale, set_locale, t, t_text},
     l10n_check::check,
 };
 
@@ -59,4 +60,24 @@ fn a_notice_is_said_in_the_language_of_the_pass_that_shows_it() {
     set_locale("de-DE");
     assert!(t_text(&notice).starts_with("Kein Besprechungsdienst"), "{}", t_text(&notice));
     set_locale("en-US");
+}
+
+/// AzMeet's first words (the meeting server's check) are said before a window and a config exist:
+/// in the system's language, or in the one the Language setting names.
+#[test]
+fn the_first_words_at_the_start_are_in_the_language_of_the_system_unless_one_is_chosen() {
+    std::thread::spawn(|| {
+        crate::l10n::speak_in(LanguagePref::System, "de-DE");
+        assert_eq!(locale(), "de-DE");
+        assert_eq!(t("azmeet-new-meeting"), "Neue Besprechung");
+    })
+    .join()
+    .expect("the thread ends");
+    std::thread::spawn(|| {
+        crate::l10n::speak_in(LanguagePref::English, "de-DE");
+        assert_eq!(locale(), "en-US");
+        assert_eq!(t("azmeet-new-meeting"), "New meeting");
+    })
+    .join()
+    .expect("the thread ends");
 }
