@@ -73,41 +73,37 @@ fn arrange_group(s: &CalState, app: &RefAny) -> RibbonGroup {
         })
 }
 
+/// The groups after the band on a desktop's Home tab (a phone has none): New, Go to, the views and the calendars.
+fn home_groups(home: RibbonTab, s: &CalState, app: &RefAny) -> RibbonTab {
+    home.with_group(
+        RibbonGroup::create(label("azcalendar-new"))
+            .with_item(large(app, "event", "azcalendar-new-appointment", editor_ui::on_new_appointment))
+            .with_item(large(app, "video_call", "azcalendar-new-meeting", editor_ui::on_new_meeting)),
+    )
+    .with_group(
+        RibbonGroup::create(label("azcalendar-go-to"))
+            .with_item(large(app, "today", "azcalendar-today", on_today))
+            .with_item(large(app, "date_range", "azcalendar-next-7-days", on_next_seven_days)),
+    )
+    .with_group(arrange_group(s, app))
+    .with_group(
+        RibbonGroup::create(label("azcalendar-manage-calendars"))
+            .with_item(large(app, "folder_open", "azcalendar-open-calendar", on_open_page))
+            .with_item(large(app, "edit_calendar", "azcalendar-file-calendars", on_calendars_page))
+            .with_item(large(app, "print", "azcalendar-file-print", on_print_page)),
+    )
+}
+
 /// File (the location: `ui_location.rs`), HOME and VIEW; the tab strip is the window's title bar
 /// (`strip`: the room the OS's window controls take, a phone's icon squares).
 pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom {
     let file = RibbonTab::create(label("azcalendar-tab-file"))
         .with_icon("folder")
         .with_location(ui_location::location(s, app));
-    let home = RibbonTab::create(label("azcalendar-tab-home"))
-        .with_icon("home")
-        .with_group(
-            RibbonGroup::create(label("azcalendar-new"))
-                .with_item(large(
-                    app,
-                    "event",
-                    "azcalendar-new-appointment",
-                    editor_ui::on_new_appointment,
-                ))
-                .with_item(large(
-                    app,
-                    "video_call",
-                    "azcalendar-new-meeting",
-                    editor_ui::on_new_meeting,
-                )),
-        )
-        .with_group(
-            RibbonGroup::create(label("azcalendar-go-to"))
-                .with_item(large(app, "today", "azcalendar-today", on_today))
-                .with_item(large(app, "date_range", "azcalendar-next-7-days", on_next_seven_days)),
-        )
-        .with_group(arrange_group(s, app))
-        .with_group(
-            RibbonGroup::create(label("azcalendar-manage-calendars"))
-                .with_item(large(app, "folder_open", "azcalendar-open-calendar", on_open_page))
-                .with_item(large(app, "edit_calendar", "azcalendar-file-calendars", on_calendars_page))
-                .with_item(large(app, "print", "azcalendar-file-print", on_print_page)),
-        );
+    // A phone's Home is the band alone: the views, the calendars and the print page are the rail's, the sheets' and the search bar's `/commands`.
+    let home = RibbonTab::create(label("azcalendar-tab-home")).with_icon("home");
+    let home = if strip.phone { home } else { home_groups(home, s, app) };
+    let home = home.with_location(ui_location::band(s, app, strip.phone, strip.width));
     let view = RibbonTab::create(label("azcalendar-tab-view"))
         .with_icon("visibility")
         .with_group(
@@ -673,7 +669,7 @@ pub(crate) extern "C" fn on_today(mut data: RefAny, _info: CallbackInfo) -> Upda
 }
 
 /// Next 7 Days: the list, from today.
-extern "C" fn on_next_seven_days(mut data: RefAny, _info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_next_seven_days(mut data: RefAny, _info: CallbackInfo) -> Update {
     with_state(&mut data, |s| {
         let today = s.today;
         s.set_view(ViewKind::Agenda);

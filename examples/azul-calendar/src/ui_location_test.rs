@@ -42,3 +42,13 @@ fn every_month_name_has_its_word_in_both_languages() {
     }
     set_locale("en-US");
 }
+
+#[test]
+fn the_band_says_the_trail_over_the_range_and_the_apps_name_when_there_is_none() {
+    crate::l10n::in_english();
+    let week = nav::place_of(ViewKind::Week, day(2026, 11, 25), (day(2026, 11, 23), day(2026, 11, 29)), &Words);
+    assert_eq!(where_of(&week), "2026 / November");
+    assert_eq!(week.name, "23 - 29 Nov");
+    let none = Place { crumbs: Vec::new(), name: String::from("Next 7 Days") };
+    assert_eq!(where_of(&none), "AzCalendar");
+}
