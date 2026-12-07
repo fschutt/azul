@@ -60,3 +60,9 @@ fn back_folds_the_drawer_then_shuts_the_pen_then_lets_go_of_the_event_and_only_o
     // nothing to step back from: the system leaves
     assert_eq!(back_step_of(true, false, false, false), None);
 }
+
+#[test]
+fn a_finger_moving_over_the_time_grid_scrolls_it_and_makes_no_event() {
+    assert!(drag_makes_events(false));
+    assert!(!drag_makes_events(true));
+}
