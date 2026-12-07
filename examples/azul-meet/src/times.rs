@@ -59,7 +59,7 @@ fn span(minutes: u64) -> String {
     let n = |v: u64| Arg::from(v.to_string());
     match minutes {
         0..=59 => t_args("azmeet-span-min", &[("min", n(minutes.max(1)))]),
-        60..=1439 if minutes % 60 == 0 => t_args("azmeet-span-h", &[("h", n(minutes / 60))]),
+        60..=1439 if minutes.is_multiple_of(60) => t_args("azmeet-span-h", &[("h", n(minutes / 60))]),
         60..=1439 => t_args("azmeet-span-h-min", &[("h", n(minutes / 60)), ("min", n(minutes % 60))]),
         _ => t_args("azmeet-span-days", &[("days", Arg::from(minutes / 1440))]),
     }

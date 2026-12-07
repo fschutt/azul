@@ -163,6 +163,11 @@ jobs:
           && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
 
+      # A new job cannot be forgotten: it is in the needs of release_gate, behind the gate, or on the allow-list, or this step is red.
+      # Every job that publishes needs the gate. The test runs the same rules on small workflows.
+      - name: The job graph holds release_gate (every job gated, every publisher behind it)
+        run: python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
+
       - name: Public tree (no credentials, no agent notes)
         run: python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
 
@@ -964,6 +969,14 @@ jobs:
           set -o pipefail
           cargo test -p azul-calendar-core --no-fail-fast 2>&1 | tee azul-calendar-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-calendar-core-tests.txt
+
+      # The Word, Excel and PowerPoint files of AzWriter, AzSheets and AzShow: package limits, the report of what is not kept, the Word and
+      # PowerPoint writers and readers (the readers are features, on here). No libazul.
+      - name: Run azul-office-core tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-office-core --features docx,pptx --no-fail-fast 2>&1 | tee azul-office-core-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-office-core-tests.txt
 
       - name: Run AzCalendar tests
         env:
@@ -5293,15 +5306,99 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # The release gate: nothing is deployed or published unless every job of the run passed. It needs every job that is not behind it
+  # (deploy_pages, publish_pages and the registry jobs need it) and not on the allow-list of scripts/ci/check_job_graph.py
+  # (experimental and best-effort jobs). `!cancelled()` lets it run when a job it needs failed or was skipped; its step reads the result
+  # of each job and fails unless each succeeded or was skipped on purpose for the mode (the `if` of that job says so). A job that
+  # is skipped because a job it needs failed does not pass: the failed job is in the list too. The content_state_lint job runs
+  # `scripts/ci/check_job_graph.py check`, which fails when a new job is neither in this list, behind the gate, nor on the allow-list.
+  release_gate:
+    name: Release gate (every job of the run passed)
+    if: ${{ !cancelled() && (github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website') }}
+    needs:
+      - demos
+      - supply_chain_preflight
+      - content_state_lint
+      - documentation_paths
+      - codegen_linux
+      - bindings_syntax_linux
+      - codegen_macos
+      - codegen_windows
+      - check_crates
+      - layout_feature_check
+      - no_std_check
+      - autofix_check
+      - azul_doc_tests
+      - dll_tests
+      - azlin_tests
+      - app_tests
+      - double_drop
+      - feature_matrix_check
+      - dll_windows_unit_tests
+      - windows_storage_check
+      - wasm32_check
+      - cross_compile_check
+      - cross_build_binaries
+      - test_lib
+      - miri
+      - test_heavy
+      - wpt_reference
+      - frame_budgets
+      - coverage
+      - ffi_safety_tests
+      - icu_parity
+      - c_compile_check
+      - export_code_e2e
+      - build_lib
+      - build_azuldbg
+      - build_pyext
+      - build_binaries
+      - build_dll_e2e
+      - e2e_headless
+      - e2e_native
+      - e2e_native_expensive
+      - build_linux_packages
+      - site_app_shots
+      - build_website_skeleton
+      - supply_chain
+      - clippy
+      - fuzz_build
+      - sanitizers
+      - dep_tree
+      - docs_pdf
+      - publish_safety
+      - pypi_wheels
+      - build_dll_linux
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the workflow and its checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/rust.yml
+            scripts/ci/check_job_graph.py
+          sparse-checkout-cone-mode: false
+
+      - name: Every job of the run passed or was skipped on purpose
+        env:
+          RUN_MODE: ${{ github.event.inputs.run_mode }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/check_job_graph.py verdict
+
   deploy_pages:
     # Deploys to GitHub Pages. Merges all artifacts into the website tree.
     name: Deploy to GitHub Pages
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    # release_gate needs every other job of the run, so a red job anywhere stops this deploy. The jobs listed after it are the
+    # ones whose artifacts this job merges.
     # NOT in needs on purpose (2026-11-26): build_rust9x (experimental, fails on memory), build_mobile and the old mobile app jobs
     # (best-effort, continue-on-error, hours long): the demos workflow (demos.yml, run mode `demos`) builds every app now, and
     # a page must not wait for it or be blocked by it; the links to what it did not publish are pruned below
-    # (scripts/prune_dead_release_links.py).
-    needs: [test_lib, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
+    # (scripts/prune_dead_release_links.py). They are on ALLOW in scripts/ci/check_job_graph.py, with their reasons.
+    needs: [release_gate, test_lib, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -7155,7 +7252,7 @@ jobs:
     if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     # A published azul-layout must build in printpdf's feature sets too.
-    needs: [publish_safety, layout_feature_check]
+    needs: [release_gate, publish_safety, layout_feature_check]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -7188,15 +7285,15 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: bash scripts/publish-crates.sh
 
-  pypi:
-    # Builds and publishes the python wheel via maturin/cibuildwheel.
-    name: PyPI (python wheel via maturin/cibuildwheel)
+  pypi_wheels:
+    # Builds the python wheel via maturin/cibuildwheel and keeps it as the artifact `pypi-dist`. It publishes nothing:
+    # the job `pypi` does, after release_gate. The build is the long part, so it stays in front of the gate.
+    name: PyPI wheels (python wheel via maturin/cibuildwheel)
     needs: [codegen_linux]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
-      id-token: write
       # Read and refresh the ghcr.io copy of the manylinux image (see
       # scripts/ci/pick_manylinux_image.sh).
       packages: write
@@ -7319,6 +7416,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  pypi:
+    # Publishes the wheels of pypi_wheels to PyPI (deploy mode, with the token). It waits for release_gate: nothing is
+    # published while a job of the run is red. In website mode it only passes the artifact on.
+    name: PyPI (publish the python wheel)
+    needs: [release_gate, pypi_wheels]
+    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the wheels
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pypi-dist
+          path: dist
+
       - name: Publish to PyPI
         if: github.event.inputs.run_mode == 'deploy'
         env:
@@ -7415,7 +7529,7 @@ jobs:
 
   go:
     name: Publish Go bindings
-    needs: build_dll_linux
+    needs: [release_gate, build_dll_linux]
     if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     steps:
@@ -7449,7 +7563,7 @@ jobs:
   npm:
     # Builds and publishes the Node binding (FFI loader via koffi).
     name: npm (node binding)
-    needs: build_dll_linux
+    needs: [release_gate, build_dll_linux]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -7525,7 +7639,7 @@ jobs:
   rubygems:
     # Builds and publishes the Ruby binding.
     name: RubyGems (ruby binding)
-    needs: build_dll_linux
+    needs: [release_gate, build_dll_linux]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -7605,7 +7719,7 @@ jobs:
   nuget:
     # Builds and publishes the C# binding (P/Invoke).
     name: NuGet (csharp binding)
-    needs: build_dll_linux
+    needs: [release_gate, build_dll_linux]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -7675,7 +7789,7 @@ jobs:
   maven-central:
     # Builds and publishes the Java/Kotlin binding (JNA loader) to Maven Central.
     name: Maven Central (java / kotlin binding)
-    needs: build_dll_linux
+    needs: [release_gate, build_dll_linux]
     if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
@@ -7940,6 +8054,7 @@ jobs:
   aur:
     # Deploys source build template to the Arch User Repository.
     name: AUR (Arch - libazul source build)
+    needs: [release_gate]
     if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     continue-on-error: true
@@ -7994,7 +8109,7 @@ jobs:
   luarocks:
     # Builds and publishes the Lua binding.
     name: LuaRocks (lua binding) [stub]
-    needs: [codegen_linux]
+    needs: [release_gate, codegen_linux]
     if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     continue-on-error: true

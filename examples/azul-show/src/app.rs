@@ -290,6 +290,8 @@ pub enum Export {
     Pdf,
     /// A copy of the deck as a `.show` file, which another AzShow opens.
     Deck,
+    /// The deck as a PowerPoint file.
+    Pptx,
 }
 
 /// The layout a new slide gets from the ribbon's New Slide, from its key and from the rail's "+": one
@@ -701,6 +703,8 @@ pub enum Command {
     Save,
     ExportPdf,
     ExportImages,
+    /// Asks where to put a PowerPoint copy of the shown deck (the system's save dialog).
+    SaveCopyPptx,
     /// Closes the shown deck (written first when it has changes).
     CloseDeck,
     // ---- the open decks ----

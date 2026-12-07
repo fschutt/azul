@@ -31,10 +31,10 @@ fn a_meetings_service_that_answers_with_an_error_is_said_without_its_address() {
 #[test]
 fn the_waiting_room_of_a_meeting_made_here_does_not_name_the_service() {
     let room = room_with_a_silent_service();
-    let notice = preview_notice(&room);
+    let notice = t_text(&preview_notice(&room));
     assert!(!notice.is_empty());
     assert!(!notice.contains("127.0.0.1"), "{notice}");
-    let notice = cannot_join_notice(&room);
+    let notice = t_text(&cannot_join_notice(&room));
     assert!(!notice.contains("127.0.0.1"), "{notice}");
 }
 

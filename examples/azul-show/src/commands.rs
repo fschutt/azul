@@ -607,7 +607,7 @@ fn picture_filter() -> OptionFileTypeList {
 fn show_filter() -> OptionFileTypeList {
     use azul::file::FileTypeList;
     OptionFileTypeList::Some(FileTypeList {
-        document_types: vec![AzString::from("*.show")].into(),
+        document_types: vec![AzString::from("*.show"), AzString::from("*.pptx")].into(),
         document_descriptor: AzString::from(t("azshow-show-files")),
     })
 }
@@ -641,6 +641,51 @@ pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> U
     let deck = Box::new(ed.deck.clone());
     s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
     spawn(info, app, s, Job::ExportDeck { name, deck });
+    Update::RefreshDom
+}
+
+/// File > Export: the shown deck as `<title>.pptx` in `show/exports/`, a file PowerPoint opens: the shapes, their text and places, the
+/// notes, the pictures (read from the deck's folder by the storage thread).
+pub fn export_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
+    sync_editing(s, info);
+    let Some(ed) = s.editor() else {
+        return Update::DoNothing;
+    };
+    let name = export_name(&ed.deck.title, "pptx");
+    let deck = Box::new(ed.deck.clone());
+    s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
+    spawn(info, app, s, Job::ExportPptx { name, deck });
+    Update::RefreshDom
+}
+
+/// The MIME type of a PowerPoint file.
+const PPTX_MIME: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+/// The person answered the "Save a copy" dialog (a cancel says nothing).
+extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let Some(answer) = azul_appkit::share::copy_answer(result) else {
+        return Update::DoNothing;
+    };
+    let Some(mut s) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    s.message = azul_appkit::share::copy_sentence(&answer);
+    Update::RefreshDom
+}
+
+/// File > Export > "Save a PowerPoint file...": the deck as a file where the person chooses. The pictures are read from the deck's
+/// folder here (a few megabytes at most: `limits::MAX_FILE_PICTURE_BYTES`), so the dialog gets the whole file at once.
+pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
+    sync_editing(s, info);
+    let Some(ed) = s.editor() else {
+        return Update::DoNothing;
+    };
+    let name = export_name(&ed.deck.title, "pptx");
+    let deck = ed.deck.clone();
+    match crate::storage::pptx_file(&*s.drive, &deck) {
+        Ok(bytes) => azul_appkit::share::save_copy(&name, PPTX_MIME, bytes, app.clone(), on_copy_saved),
+        Err(why) => s.message = t_args("azshow-pptx-failed", &[("why", Arg::from(why))]),
+    }
     Update::RefreshDom
 }
 
@@ -763,6 +808,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return match kind {
                 Export::Pdf => export_pdf(s, app, info),
                 Export::Deck => export_deck(s, app, info),
+                Export::Pptx => export_pptx(s, app, info),
             };
         }
         C::RibbonTab(i) => {
@@ -840,6 +886,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::ExportPdf => return export_pdf(s, app, info),
+        C::SaveCopyPptx => return save_copy_pptx(s, app, info),
         C::ExportImages => return export_image(s, app, info),
         C::CloseDeck => {
             let index = s.active;

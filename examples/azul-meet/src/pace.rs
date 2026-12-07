@@ -33,7 +33,8 @@ impl PumpPace {
         PumpPace::default()
     }
 
-    /// The interval the pump runs at now.
+    /// The interval the pump runs at now (what the tests read).
+    #[cfg(test)]
     pub fn interval_ms(&self) -> u64 {
         self.interval_ms
     }

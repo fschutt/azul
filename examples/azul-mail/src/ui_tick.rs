@@ -35,6 +35,8 @@ pub(crate) enum Tick {
     Nothing,
     /// Set the marks of the folder `folder` of the account `account` on the server.
     PushMarks { account: String, folder: String },
+    /// Bring the folder `folder` of the account `account` up to date: the watch saw it change.
+    Refresh { account: String, folder: String },
     /// Run Send / Receive of the account.
     SendReceive { account: String },
 }
@@ -52,15 +54,22 @@ pub(crate) struct Clock {
     pub(crate) auto: bool,
     /// Folders with marks not set on the server yet: (account id, folder key), in the order made.
     dirty: Vec<(String, String)>,
+    /// Folders the watch saw change and that are not brought up to date yet, in the order seen.
+    changed: Vec<(String, String)>,
     marks_due: Option<Instant>,
     next_auto: Instant,
     next_account: usize,
     /// Accounts whose secret the clock asked the keyring for already: once per run, so a locked
     /// keyring is not asked again every five minutes.
     asked: BTreeSet<String>,
-    /// Commands on a server running now (a move, a delete, a push of marks).
-    in_flight: usize,
+    /// When each command on a server that runs now started (a move, a delete, a push of marks).
+    running: Vec<Instant>,
 }
+
+/// How long a command on a server may run before the clock stops waiting for it: a thread that is
+/// gone (a panic in a build that aborts does not leave one, but a hung connection does) must not
+/// keep Send / Receive and the marks from going for ever. The connections time out well before.
+pub(crate) const COMMAND_LIMIT: Wait = Wait::from_secs(600);
 
 impl Clock {
     #[must_use]
@@ -68,11 +77,12 @@ impl Clock {
         Clock {
             auto,
             dirty: Vec::new(),
+            changed: Vec::new(),
             marks_due: None,
             next_auto: now + FIRST_SYNC,
             next_account: 0,
             asked: BTreeSet::new(),
-            in_flight: 0,
+            running: Vec::new(),
         }
     }
 
@@ -86,20 +96,34 @@ impl Clock {
         self.marks_due = Some(now + MARKS_DELAY);
     }
 
-    /// A command on a server starts (`true`) or ends (`false`).
-    pub(crate) fn in_flight(&mut self, starts: bool) {
-        self.in_flight = if starts {
-            self.in_flight + 1
-        } else {
-            self.in_flight.saturating_sub(1)
-        };
+    /// The watch saw `folder` of `account` change: it is brought up to date at the next tick that has
+    /// nothing else on the server to wait for. Many changes of one folder make one refresh.
+    pub(crate) fn folder_changed(&mut self, account: &str, folder: &str) {
+        let entry = (account.to_string(), folder.to_string());
+        if !self.changed.contains(&entry) {
+            self.changed.push(entry);
+        }
+    }
+
+    /// A command on a server starts.
+    pub(crate) fn started(&mut self, now: Instant) {
+        self.running.push(now);
+    }
+
+    /// The oldest command on a server ended: it answered, or failed, or was stopped.
+    pub(crate) fn finished(&mut self) {
+        if !self.running.is_empty() {
+            self.running.remove(0);
+        }
     }
 
     /// What to do at `now`. `syncing`: Send / Receive runs or waits for the keyring. The marks
     /// come first; Send / Receive goes to the accounts in turn, and one that needs the keyring
     /// is asked once per run.
     pub(crate) fn plan(&mut self, now: Instant, syncing: bool, accounts: &[Candidate<'_>]) -> Tick {
-        if syncing || self.in_flight > 0 {
+        // A command that has run longer than the limit is given up: its answer, if it comes, is welcome.
+        self.running.retain(|since| now.saturating_duration_since(*since) < COMMAND_LIMIT);
+        if syncing || !self.running.is_empty() {
             return Tick::Nothing;
         }
         if self.marks_due.is_some_and(|due| now >= due) {
@@ -111,6 +135,10 @@ impl Clock {
                 return Tick::PushMarks { account, folder };
             }
             self.marks_due = None;
+        }
+        if !self.changed.is_empty() {
+            let (account, folder) = self.changed.remove(0);
+            return Tick::Refresh { account, folder };
         }
         if !self.auto || accounts.is_empty() || now < self.next_auto {
             return Tick::Nothing;
@@ -164,16 +192,21 @@ fn tick(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) -> bool {
         })
         .collect();
     let plan = s.clock.plan(Instant::now(), syncing, &candidates);
-    match plan {
+    let redraw = match plan {
         Tick::Nothing => false,
         Tick::PushMarks { account, folder } => {
-            crate::spawn_imap_for(s, info, app, &account, crate::ImapAction::PushMarks { folder })
+            crate::spawn_imap_for(s, info, app.clone(), &account, crate::ImapAction::PushMarks { folder })
+        }
+        Tick::Refresh { account, folder } => {
+            crate::spawn_imap_for(s, info, app.clone(), &account, crate::ImapAction::Refresh { folder })
         }
         Tick::SendReceive { account } => {
-            crate::start_sync_for(s, info, app, &account);
+            crate::start_sync_for(s, info, app.clone(), &account);
             true
         }
-    }
+    };
+    // The watch for the folder the window shows follows what the window shows.
+    crate::ui_watch::follow(s, info, &app) || redraw
 }
 
 #[cfg(test)]

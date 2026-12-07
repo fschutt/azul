@@ -278,10 +278,67 @@ pub struct AppCopy {
     pub card: Vec<String>,
     /// The page of the app: a short introduction and a bulleted list of what the app does today.
     pub description: Vec<String>,
+    /// The features worth a picture, one block each, shown under the description. The side of
+    /// the picture alternates from block to block, and the page decides it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<AppSection>,
     /// The docs page: getting started, files and formats, shortcuts, where the data lives.
     pub docs: Vec<String>,
     /// The releases page, newest first.
     pub changelog: Vec<ChangelogEntry>,
+}
+
+/// The kind of device a picture of an app shows.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Device {
+    Desktop,
+    Mobile,
+}
+
+impl Device {
+    /// The name of the device in the data and in the id of a scene: `desktop` or `mobile`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Device::Desktop => "desktop",
+            Device::Mobile => "mobile",
+        }
+    }
+}
+
+/// One feature of an app: a short heading, a short text and one or two pictures.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppSection {
+    /// A short heading that names the feature.
+    pub title: String,
+    /// One to three short sentences, as lines of Markdown.
+    pub text: Vec<String>,
+    /// The pictures: a desktop picture, or a phone picture and a desktop picture, the phone first.
+    pub shots: Vec<SectionShot>,
+    /// A link below the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta: Option<SectionLink>,
+}
+
+/// A picture of a section: a scene of the screenshot job.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SectionShot {
+    /// The id of the scene of the app in `scripts/site_screens.toml`, for example `desktop-2`.
+    pub scene: String,
+    /// The device the scene is taken on. It is the first word of the id of the scene.
+    pub device: Device,
+    /// What the picture shows, in plain words, for the readers who do not see it.
+    pub alt: String,
+}
+
+/// A link below the text of a section. The address starts at the root of the site.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SectionLink {
+    pub label: String,
+    pub href: String,
 }
 
 /// One release in the changelog of an app.

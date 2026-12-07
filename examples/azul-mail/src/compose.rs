@@ -203,6 +203,67 @@ fn quoted_blocks(text: &str, extra: u8) -> Vec<RichBlock> {
     RichTextDoc::create_from_plain_text(text, extra).blocks.iter().cloned().collect()
 }
 
+/// The most characters and lines of a signature (it goes under every message: a cap, not a crash).
+pub const SIGNATURE_MAX_CHARS: usize = 2000;
+pub const SIGNATURE_MAX_LINES: usize = 20;
+
+/// The signature as it is kept: line ends as `\n`, space at the ends of the lines and of the text taken off,
+/// cut at [`SIGNATURE_MAX_LINES`] lines and [`SIGNATURE_MAX_CHARS`] characters (a line on stderr says so).
+#[must_use]
+pub fn clean_signature(typed: &str) -> String {
+    let lines: Vec<&str> = typed.lines().map(str::trim_end).collect();
+    let mut kept = lines.join("\n").trim().to_string();
+    if lines.len() > SIGNATURE_MAX_LINES || kept.chars().count() > SIGNATURE_MAX_CHARS {
+        eprintln!("[azmail] a signature is cut to {SIGNATURE_MAX_LINES} lines and {SIGNATURE_MAX_CHARS} characters");
+        kept = kept
+            .lines()
+            .take(SIGNATURE_MAX_LINES)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(SIGNATURE_MAX_CHARS)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+    }
+    kept
+}
+
+/// The lines under a message: the mark `-- ` (with its space, RFC 3676) and the signature's lines; none for
+/// an empty signature.
+#[must_use]
+pub fn signature_lines(signature: &str) -> Vec<String> {
+    let clean = clean_signature(signature);
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![String::from("-- ")];
+    lines.extend(clean.lines().map(str::to_string));
+    lines
+}
+
+/// `body` with the signature after its first block (the caret's empty paragraph: the caret stays above it).
+/// A body of no block gets that empty paragraph first. An empty signature changes nothing.
+#[must_use]
+pub fn signed(body: RichTextDoc, signature: &str) -> RichTextDoc {
+    let lines = signature_lines(signature);
+    if lines.is_empty() {
+        return body;
+    }
+    let mut blocks: Vec<RichBlock> = body.blocks.as_ref().to_vec();
+    if blocks.is_empty() {
+        blocks.push(paragraph(0, ""));
+    }
+    let tail = blocks.split_off(1);
+    blocks.push(paragraph(0, ""));
+    blocks.extend(lines.iter().map(|line| paragraph(0, line)));
+    if !tail.is_empty() {
+        blocks.push(paragraph(0, ""));
+    }
+    blocks.extend(tail);
+    body_of(blocks)
+}
+
 /// A body of `blocks`.
 fn body_of(blocks: Vec<RichBlock>) -> RichTextDoc {
     RichTextDoc::create_from_blocks(RichBlockVec::from_vec(blocks))
@@ -1040,3 +1101,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "compose_signature_test.rs"]
+mod compose_signature_test;

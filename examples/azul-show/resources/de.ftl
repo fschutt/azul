@@ -303,6 +303,11 @@ azshow-sheet-show = Anzeigen
 azshow-sheet-collab-on = Zusammenarbeit einschalten
 azshow-sheet-collab-off = Zusammenarbeit ausschalten
 azshow-sheet-export-pdf = Als PDF exportieren
+azshow-sheet-export-pptx = Als PowerPoint exportieren
+azshow-export-pptx-about = Erzeugt eine PowerPoint-Datei in show/exports/, oder du wählst, wohin sie kommt. Die Formen, ihr Text und ihre Plätze, die Notizen und die Bilder gehen mit; Animationen und ein Master nicht.
+azshow-export-pptx = Als PowerPoint exportieren
+azshow-save-copy-pptx = PowerPoint-Datei speichern...
+azshow-pptx-failed = Die PowerPoint-Datei konnte nicht erstellt werden: { $why }
 azshow-sheet-export-deck = Kopie als .show speichern
 azshow-sheet-close = Schließen
 azshow-pane-notes = Notizen
@@ -335,7 +340,8 @@ azshow-imported-missing = { $count ->
    *[other] { $name } geöffnet: { $count } Bilder fehlen in der Datei und werden als Platzhalter gezeigt.
  }
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
-azshow-show-files = AzShow-Präsentationen
+azshow-slides-cut = Die Datei hat mehr Folien, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
+azshow-show-files = AzShow- und PowerPoint-Präsentationen
 azshow-export-deck-about = Speichert eine Kopie der Präsentation als .show-Datei in show/exports/: eine Datei, die ein anderes AzShow samt Bildern öffnet.
 azshow-save-copy = Kopie als .show speichern
 azshow-where = Folie { $n } von { $count }

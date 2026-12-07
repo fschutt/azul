@@ -32,6 +32,7 @@ pub mod l10n;
 mod l10n_tests;
 pub mod model;
 pub mod nav;
+pub mod office;
 pub mod pages;
 pub mod paginate;
 mod place;
@@ -131,7 +132,12 @@ fn import_at_start(path: &std::path::Path) -> Option<azul::widgets::RichTextDoc>
     }
     let read = azul_appkit::files::read_outside(path).map(Some);
     match commands::imported(&path.display().to_string(), read) {
-        Ok(doc) => Some(doc),
+        Ok(imported) => {
+            if let Some(lost) = &imported.lost {
+                eprintln!("[azwriter] {lost}");
+            }
+            Some(imported.doc)
+        }
         Err(e) => {
             eprintln!("[azwriter] {e}");
             None
@@ -225,7 +231,7 @@ fn about_modal(app: &RefAny, st: &AppState) -> Dom {
         )))
         .with_copyright(AzString::from("Copyright 2026 the azul contributors"))
         .with_credit(AzString::from("azul"), AzString::from("MIT"))
-        .with_credit(AzString::from("docx-parser"), AzString::from("MIT"))
+        .with_credit(AzString::from("office_oxide"), AzString::from("MIT OR Apache-2.0"))
         .with_on_event(app.clone(), on_about)
         .dom()
         .with_id(ids::ABOUT);

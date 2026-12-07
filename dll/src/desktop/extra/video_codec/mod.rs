@@ -948,7 +948,7 @@ impl Default for VideoEncoder {
 }
 
 impl VideoEncoder {
-    /// Opens a hardware or platform video encoder (`width` x `height`, H.265 if `h265` else H.264, at `bitrate_kbps`). Returns a closed handle (`is_open() == false`) if unavailable.
+    /// Opens a hardware or platform video encoder (`width` x `height`, H.265 if `h265` else H.264, at `bitrate_kbps`). Returns a closed handle (`is_open() == false`) if unavailable. On Android it opens only once the app has a window: from the library's constructor it returns a closed handle, so open it from the window's create callback.
     ///
     /// # Arguments
     ///
@@ -1435,6 +1435,8 @@ impl VideoDecoder {
     /// Opens a platform-native video decoder (H.265 when `h265` is `true`, otherwise H.264) on a background thread (`decode` queues chunks for `recv_frame`).
     ///
     /// Returns an invalid handle (`is_open() == false`) when no decoder backend is compiled in, no hardware decoder can be opened, or `h265` is requested without backend support.
+    ///
+    /// On Android a decoder opens only once the app has a window: from the library's constructor it returns an invalid handle, so open it from the window's create callback.
     ///
     /// # Arguments
     ///

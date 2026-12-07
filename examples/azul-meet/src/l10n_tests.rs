@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use azul_appkit::{
-    l10n::{set_locale, t},
+    l10n::{set_locale, t, t_text},
     l10n_check::check,
 };
 
@@ -47,4 +47,16 @@ fn the_rooms_file_names_neither_the_kit_nor_azmeets_words_so_the_calendar_core_c
     for name in ["azul_appkit", "crate::l10n", "azul::"] {
         assert!(!source.contains(name), "rooms.rs names {name}");
     }
+}
+
+/// A notice made while the window had no language yet (or before the user changed it) is a text of
+/// a key: it is said in the language of the pass that shows it, not in the one of the moment it was set.
+#[test]
+fn a_notice_is_said_in_the_language_of_the_pass_that_shows_it() {
+    crate::l10n::in_english();
+    let notice = crate::data_tree::no_server_notice();
+    assert!(t_text(&notice).starts_with("No meetings service"), "{}", t_text(&notice));
+    set_locale("de-DE");
+    assert!(t_text(&notice).starts_with("Kein Besprechungsdienst"), "{}", t_text(&notice));
+    set_locale("en-US");
 }

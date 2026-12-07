@@ -648,7 +648,7 @@ impl CapacityEstimator {
 pub fn kbps_label(kbps: u32) -> String {
     if kbps < 1000 {
         format!("{kbps} kbps")
-    } else if kbps % 1000 == 0 {
+    } else if kbps.is_multiple_of(1000) {
         format!("{} Mbps", kbps / 1000)
     } else {
         format!("{:.1} Mbps", f64::from(kbps) / 1000.0)

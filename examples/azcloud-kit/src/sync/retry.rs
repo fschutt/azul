@@ -123,7 +123,7 @@ fn gate_closed(left: Duration) -> CloudError {
 
 /// [`gate_closed`] as the drive's own error.
 fn drive_gate_closed(left: Duration) -> DriveError {
-    DriveError::Service(azul_storage::ServiceError {
+    DriveError::service(azul_storage::ServiceError {
         status: 429,
         code: String::from("SlowDown"),
         message: format!(

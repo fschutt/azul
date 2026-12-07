@@ -303,6 +303,22 @@ def e2e_session(args):
         took, answer = srv.ready(args.server_timeout)
         s.check("the debug server answers get_state", took is not None, f"after {took:.1f} s" if took is not None else f"never: {answer}")
         state["ready"] = took is not None
+        if args.platform == "android" and (t is None or took is None):
+            # a start that showed no frame or never opened the server says why in the system log (a crash, a panic, a missing symbol): keep it,
+            # the crash buffer first (the session ends here and the emulator goes away with it)
+            crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
+            dev.save_log("logcat-start-failed.txt", crash + "\n---- the whole log ----\n" + dev.adb("logcat", "-d", "-v", "threadtime", timeout=60))
+            pid = dev.pid()
+            s.note(f"the app's process after the failed start: {pid or 'gone'}")
+            if pid:
+                # alive and silent is a hang: where every thread of it stands (needs a rootable emulator image; the file says so when it is not)
+                dev.adb("root", timeout=30)
+                dev.adb("wait-for-device", timeout=60)
+                native = dev.sh(f"debuggerd -b {pid} 2>&1 | head -c 600000", timeout=90)
+                dev.sh(f"kill -3 {pid}", timeout=30)
+                dev.settle(3.0)
+                art = dev.sh("cat /data/anr/anr_* 2>&1 | head -c 600000", timeout=60)
+                dev.save_log("threads-start-failed.txt", "---- debuggerd -b ----\n" + native + "\n---- SIGQUIT traces (/data/anr) ----\n" + art)
         if took is not None:
             (run.logs_dir / "get_state.json").write_text(json.dumps(answer, indent=2), encoding="utf-8")
             state["get_state"] = answer
@@ -614,7 +630,18 @@ def e2e_session(args):
         pkg = args.package
 
         def tree():
-            return srv.op("get_accessibility_tree", timeout=90)
+            # The words of two trees are compared node by node (the DOM index). A tree taken while the app still adds nodes (a status pie that
+            # appears when the battery was read, a line that goes when the key is loaded) shifts every index after it: wait until the count is the
+            # same twice in a row.
+            last, kept = None, None
+            for _ in range(5):
+                kept = srv.op("get_accessibility_tree", timeout=90)
+                count = len(la.a11y_nodes(kept))
+                if count == last:
+                    break
+                last = count
+                dev.settle(1.5)
+            return kept
 
         def wait_server(what):
             took, answer = srv.ready(args.server_timeout)
@@ -952,6 +979,43 @@ def e2e_session(args):
         showing = [k for k in ("azmeet-loading-key", "Loading this device") if k in xml]       # the raw key, and its English text
         s.check("the lobby no longer shows the 'loading this device's key' line (the create callback ran load_identity)", not showing,
                 f"still on the screen: {showing}" if showing else f"not in the {len(xml)} bytes of the accessibility tree")
+        if showing:
+            return
+        # The camera in a call: the sample call's screen (its people are the sample's, nothing is dialled), the permission granted the way a
+        # person grants it, the camera switch pressed. AzMeet opens the camera only then (the start screen opens no device). The emulator
+        # has a virtual camera and no microphone (-no-audio): the microphone switch must say so and leave the app alive. Nothing is kept.
+        dev.sh(f"pm grant {dev.package} android.permission.CAMERA", timeout=60)
+        settle_steps = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled"}]
+        call_steps = [{"op": "azmeet_reset"}] + settle_steps + [{"op": "azmeet_load_sample"}] + settle_steps + [{"op": "azmeet_demo_call", "room": "release-night"}] + settle_steps
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_call_screen", "steps": call_steps}])
+        dev.settle(2.0)
+        call_before = device_shot(s, "meet-call-before-camera")
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_camera_on", "steps": [{"op": "click", "selector": "#__azmeet_cam"}] + settle_steps}])
+        dev.settle(5.0)
+        call_cam = device_shot(s, "meet-call-camera-on")
+        s.check("the camera switch of the call changes the picture (the own tile shows the camera or says why not)", q.sig_diff(call_cam, call_before) > q.SAME_BELOW,
+                f"differs {q.sig_diff(call_cam, call_before):.3f}", required=False)
+        s.check("the process is alive with the camera open", dev.alive(), f"pid {dev.pid() or '-'}")
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_microphone_on", "steps": [{"op": "click", "selector": "#__azmeet_mic"}] + settle_steps}])
+        dev.settle(3.0)
+        device_shot(s, "meet-call-microphone-on")
+        s.check("the process is alive after the microphone switch (the emulator has no microphone)", dev.alive(), f"pid {dev.pid() or '-'}")
+        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_back_to_start", "steps": [{"op": "azmeet_reset"}] + settle_steps}])
+        # A link of a room, opened the way another app opens it: a VIEW intent for azlin://meet/<room> through the system. The manifest's
+        # filter (scheme azlin, host meet) hands it to AzMeet, the engine's open handler starts the room's lookup (a meeting server is not
+        # reachable here: the screen changes to the room's opening and ends in a notice), and a link of another host is left alone.
+        lobby = device_shot(s, "meet-before-link")
+        dev.sh(f"am start -W -a android.intent.action.VIEW -d azlin://meet/a2h859hyqkfaa11nhzxfh3gd7f {dev.package}", timeout=60)
+        dev.settle(5.0)
+        opened = device_shot(s, "meet-after-link")
+        s.check("an azlin://meet link of the system reaches the app: the screen changes (the room's lookup started)", q.sig_diff(opened, lobby) > q.SAME_BELOW,
+                f"differs {q.sig_diff(opened, lobby):.3f}")
+        said = [l for l in dev.adb("logcat", "-d", "-v", "threadtime", timeout=60).splitlines() if "[azmeet] not opened" in l]
+        s.check("the open handler did not refuse the link", not said, said[0][-160:] if said else "")
+        s.check("the process is alive after the link", dev.alive(), f"pid {dev.pid() or '-'}")
+        # the manifest names the host: a drive link of the same scheme is not offered to AzMeet at all
+        other = dev.sh(f"am start -W -a android.intent.action.VIEW -d azlin://drive/abc-def-ghj {dev.package}", timeout=60)
+        s.check("a link of another host (azlin://drive) is not offered to AzMeet by the system", "unable to resolve" in other.lower() or "error" in other.lower(), other.strip()[:160])
 
     def box_of(selector):
         """The window-space box (logical px) of the node the server names, or None."""
@@ -1338,6 +1402,14 @@ def e2e_session(args):
             # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
             # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
             short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
+            # a page that fits the screen has nothing to scroll (AzMeet's start page, AzCalendar's day): the swipe checks are for pages that scroll
+            try:
+                page_scrolls = any(x.get("max_scroll_y", 0) > 100 for x in la.scroll_states(st0))
+            except Exception:  # noqa: BLE001
+                page_scrolls = True
+            if not page_scrolls:
+                s.note("the page has nothing to scroll (no scroller with more than 100 px of range): the swipe checks are informational")
+                short_sample = True
             sx = w * 0.04
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
@@ -1383,6 +1455,8 @@ def e2e_session(args):
                 if args.platform == "android":
                     text = dev.adb("logcat", "-d", "-v", "threadtime", timeout=120)
                     dev.save_log(f"reconcile-{name}.txt", "\n".join(l for l in text.splitlines() if "[reconcile]" in l))
+                    # what the engine's keyring and the app say about the device key: the way back when an identity never loads
+                    dev.save_log(f"keyring-{name}.txt", "\n".join(l for l in text.splitlines() if "[keyring]" in l or "[azmeet]" in l))
             data = answer.get("data") if isinstance(answer, dict) else None
             results = (data or {}).get("results") if isinstance(data, dict) else None
             if results is None and isinstance(data, dict) and isinstance(data.get("value"), dict):

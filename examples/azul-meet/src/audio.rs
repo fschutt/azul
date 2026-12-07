@@ -658,7 +658,8 @@ impl OpusFramer {
         self.recent.clear();
     }
 
-    /// The sequence number the next packet gets.
+    /// The sequence number the next packet gets (what the tests read).
+    #[cfg(test)]
     pub fn next_sequence(&self) -> u32 {
         self.next_sequence
     }

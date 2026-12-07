@@ -1,0 +1,115 @@
+[
+ {
+  "name": "azmeet_share_a_rooms_link_goes_to_the_share_sheet_on_a_phone",
+  "description": "On a phone the link button of a room says Share link and hands the link (`ShareRequest::url`, titled for the receiver) to the system's share sheet instead of the clipboard; the scripted run records it and `assert_shared` reads it back. The button of a desktop keeps saying Copy link (the desktop file).",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_open_room",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Share link"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Copy link"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
+    "op": "print",
+    "text": "picture: the room on a phone: the link row of the bottom pane says Share link"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_room_copy"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_shared",
+    "title": "Join my AzMeet room",
+    "text": "azlin://meet/release-night"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Copied"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   }
+  ]
+ }
+]

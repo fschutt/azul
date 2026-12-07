@@ -395,7 +395,7 @@ pub fn normalize_server(input: &str) -> Option<String> {
     if s.is_empty() || s.len() > MAX_SERVER_CHARS || !s.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
-    if s.contains(|c: char| c == '?' || c == '#') {
+    if s.contains(['?', '#']) {
         return None;
     }
     let rest = strip_prefix_ignore_case(s, "https://")

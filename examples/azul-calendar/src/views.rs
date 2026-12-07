@@ -221,7 +221,7 @@ pub fn occurrences(
     let mut out: Vec<Occurrence> = events
         .iter()
         .enumerate()
-        .filter(|(_, e)| shown(*e))
+        .filter(|(_, e)| shown(e))
         .flat_map(|(index, e)| {
             let span = Duration::days(e.span_days());
             e.starts_between(from, to)

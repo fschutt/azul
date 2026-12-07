@@ -1,7 +1,7 @@
 # AzCalendar's words in German (azul's Fluent; the keys are `azcalendar-<area>-<what>`).
 # Every key the source names is here and in the other language's file (l10n_tests.rs).
 
-azcalendar-tab-home = START
+azcalendar-tab-home = Start
 
 ## The window: the ribbon, the panes, FILE's pages
 
@@ -28,18 +28,13 @@ azcalendar-file-print = Drucken
 azcalendar-file-calendars = Kalender
 azcalendar-file-options = Optionen
 azcalendar-file-about = Info
-azcalendar-module-mail = E-Mail
 azcalendar-module-calendar = Kalender
-azcalendar-module-contacts = Kontakte
-azcalendar-module-tasks = Aufgaben
 azcalendar-new-appointment = Neuer Termin
 azcalendar-new-meeting = Neue Besprechung
 azcalendar-today = Heute
 azcalendar-next-7-days = Nächste 7 Tage
 azcalendar-open-calendar = Kalender öffnen
-azcalendar-share-calendar = Kalender freigeben
 azcalendar-navigation-pane = Navigationsbereich
-azcalendar-todo-bar = Aufgabenleiste
 azcalendar-calendar-information = Kalenderinformationen
 azcalendar-meeting-server = Besprechungsserver
 azcalendar-import-icalendar-file-ics = Eine iCalendar-Datei importieren (.ics)
@@ -66,26 +61,22 @@ azcalendar-import-into = Importieren in
 azcalendar-calendar-export = Zu exportierender Kalender
 azcalendar-new-calendar-named-after = Ein neuer Kalender, benannt nach der Datei
 azcalendar-all-calendars = Alle Kalender
-azcalendar-show-todo-bar = Aufgabenleiste anzeigen
 azcalendar-show-navigation-pane = Navigationsbereich anzeigen
-azcalendar-tab-view = ANSICHT
+azcalendar-tab-view = Ansicht
 azcalendar-arrange = Anordnen
 azcalendar-new = Neu
 azcalendar-go-to = Gehe zu
 azcalendar-manage-calendars = Kalender verwalten
-azcalendar-share = Freigeben
 azcalendar-current-view = Aktuelle Ansicht
 azcalendar-layout = Layout
 azcalendar-look = Aussehen
-azcalendar-tab-file = DATEI
+azcalendar-tab-file = Datei
 azcalendar-navigation-pane-label = Navigationsbereich
 azcalendar-date-navigator = Datumsnavigator
 azcalendar-my-calendars = Meine Kalender
 azcalendar-into = In
 azcalendar-theme-mode = Design und Modus
 azcalendar-remove = Entfernen
-azcalendar-no-upcoming-appointments = Keine bevorstehenden Termine.
-azcalendar-type-new-task = Neue Aufgabe eingeben
 azcalendar-appearance = Darstellung
 azcalendar-status-sending = { $count ->
     [one] 1 Besprechungslink wird gesendet…
@@ -121,12 +112,6 @@ azcalendar-keys-views = Tag, Arbeitswoche, Woche, Monat, Zeitachsenansicht, List
 azcalendar-keys-back-forward = Zurück, vor
 azcalendar-keys-pane = Der nächste / vorige Bereich
 azcalendar-keys-save-close = Speichern & schließen, im Terminfenster
-azcalendar-share-later = Das Freigeben von Kalendern kommt später. Bis dahin speichert DATEI > Öffnen und exportieren einen Kalender als .ics-Datei, die jeder importieren kann, und DATEI > Drucken erstellt eine PDF davon.
-azcalendar-opening = { $app } wird geöffnet…
-azcalendar-app-not-started = { $app } konnte nicht gestartet werden: { $why }
-azcalendar-app-missing = { $app } ist nicht neben AzCalendar installiert.
-azcalendar-this-module = Dieses Modul
-azcalendar-module-not-built = { $module } gehört noch nicht zu diesem Build.
 azcalendar-import-dialog = Eine iCalendar-Datei importieren
 azcalendar-import-give-file = Gib die zu importierende Datei an oder suche sie mit „Durchsuchen“.
 azcalendar-reading = { $file } wird gelesen…
@@ -224,6 +209,7 @@ azcalendar-program-missing = { $path } existiert nicht
 azcalendar-program-folder-unknown = der Ordner des AzCalendar-Programms ist unbekannt
 azcalendar-opening-azmeet = AzMeet wird für „{ $title }“ geöffnet…
 azcalendar-azmeet-not-started = AzMeet konnte nicht gestartet werden ({ $why }), daher wurde der Meeting-Link kopiert: { $link }
+azcalendar-azmeet-no-handler = keine App auf diesem Gerät öffnet den Link
 
 ## The event window
 
@@ -260,8 +246,8 @@ azcalendar-delete = Löschen
 azcalendar-delete-occurrence = Dieses Vorkommen löschen
 azcalendar-ribbon-add-meet = AzMeet-Link hinzufügen
 azcalendar-close = Schließen
-azcalendar-tab-meeting = BESPRECHUNG
-azcalendar-tab-appointment = TERMIN
+azcalendar-tab-meeting = Besprechung
+azcalendar-tab-appointment = Termin
 azcalendar-occurrence-only = Nur dieses Vorkommen - wähle „Die ganze Serie“, um die Wiederholung zu ändern.
 azcalendar-replace = Ersetzen
 azcalendar-editor-edit = Bearbeiten
@@ -290,6 +276,11 @@ azcalendar-deleted-event = „{ $title }“ gelöscht.
 ## Import notes
 
 azcalendar-import-not-icalendar = Das ist keine iCalendar-Datei (kein BEGIN:VCALENDAR).
+azcalendar-import-too-big = { $file } ist größer, als ein Import liest ({ $max } MB): es wurde nichts importiert.
+azcalendar-import-capped = Die Datei hat mehr Termine, als ein Import behält: { $left } wurden ausgelassen.
+azcalendar-open-capped = Eine Anfrage enthält { $count } Dateien: die ersten { $max } wurden geöffnet.
+azcalendar-open-failed = { $name } konnte nicht geöffnet werden: { $why }
+azcalendar-share-failed = { $title } liegt in { $path }, aber das Teilen-Fenster konnte nicht gezeigt werden: { $why }
 azcalendar-import-zone-without-rules = Die Zeitzone „{ $zone }“ hat in der Datei keine Regeln: Ihre Zeiten bleiben, wie sie geschrieben sind.
 azcalendar-import-no-start = „{ $title }“ hat keinen Beginn und wird ausgelassen.
 azcalendar-import-past-midnight = „{ $title }“ geht über Mitternacht hinaus: Hier endet es um 23:59 an seinem ersten Tag.
@@ -303,3 +294,38 @@ azcalendar-import-not-events = { $count ->
 ## Calendars
 
 azcalendar-default-calendar = Kalender
+
+## Der Rahmen: die Seitenleiste, der Ort, die Vorschau, die Blätter
+
+azcalendar-tasks-section = Aufgaben
+azcalendar-add-a-calendar = Kalender hinzufügen
+azcalendar-status-links-label = Besprechungslinks
+azcalendar-goto-placeholder = Zu einem Datum: 24. Dez, 2026-12-24, +1w, heute
+azcalendar-goto-not-a-date = Das ist kein Datum. Versuche 24. Dez, 2026-12-24, +1w oder heute.
+azcalendar-select-event = Einen Termin auswählen
+azcalendar-select-event-detail = Zeit, Ort und Kalender erscheinen hier.
+azcalendar-preview-title = Termin
+azcalendar-preview-pane = Vorschau
+azcalendar-show-preview = Vorschau anzeigen
+azcalendar-sheet-edit = Bearbeiten
+azcalendar-sheet-join = An der Besprechung teilnehmen
+azcalendar-sheet-copy-link = Besprechungslink kopieren
+azcalendar-copy-link = Link kopieren
+azcalendar-link-copied = Der Besprechungslink liegt in der Zwischenablage.
+azcalendar-when-time = { $day }, { $time }
+azcalendar-when-all-day = { $day }, ganztägig
+azcalendar-when-all-day-range = { $first } - { $last }, ganztägig
+azcalendar-detail-attendees = Teilnehmer
+azcalendar-detail-notes = Notizen
+azcalendar-detail-reminder = Erinnerung
+azcalendar-detail-link = Besprechungslink
+azcalendar-more-attendees = Und { $count } weitere
+azcalendar-preview-link-waiting = Der Besprechungslink wartet auf den Besprechungsserver.
+azcalendar-preview-link-refused = Der Besprechungsserver hat den Link nicht angenommen.
+azcalendar-file-sheet-title = AzCalendar
+azcalendar-file-sheet-detail = Kalender, Import und Export, Drucken, Optionen
+azcalendar-undo = Rückgängig
+azcalendar-restored-event = „{ $title }“ wiederhergestellt.
+azcalendar-print-kept = Hier gibt es keinen Speichern-Dialog: Der Ausdruck liegt in { $path }.
+azcalendar-week-grid = Stunden der Woche
+azcalendar-day-column = { $day }: über die Stunden ziehen, um einen Termin anzulegen

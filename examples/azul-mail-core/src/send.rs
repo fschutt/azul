@@ -175,6 +175,10 @@ pub struct SendSettings {
     pub ignore_policy: bool,
     /// Sign with DKIM; `None`: unsigned.
     pub dkim: Option<DkimSettings>,
+    /// The account's signature, plain text: put under a new message, a reply and a forward when the window
+    /// opens, after `-- ` as mail programs write it. Empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub signature: String,
     /// The DKIM private key (PEM) read from the OS keyring by the caller. Never saved.
     #[serde(skip)]
     pub dkim_key: Option<Secret>,
@@ -989,6 +993,7 @@ pub fn outbox_index(entries: &[OutboxEntry]) -> Vec<IndexEntry> {
             path: format!("{OUTBOX_DIR}/{}.eml", entry.id),
             remote: String::new(),
             on_drive_since: None,
+            references: Vec::new(),
         })
         .collect()
 }
@@ -1490,7 +1495,7 @@ fn outbox_id(now: i64, message_id: &str) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message_id.hash(&mut hasher);
     now.hash(&mut hasher);
-    let stamp = message::rfc3339_utc(now).replace(|c: char| c == '-' || c == ':', "");
+    let stamp = message::rfc3339_utc(now).replace(['-', ':'], "");
     format!("{stamp}-{:08x}", hasher.finish() as u32)
 }
 
@@ -2256,12 +2261,15 @@ mod tests {
         }
     }
 
+    /// One call: the relay it went to (host and port; none for direct delivery) and its recipients.
+    type FakeCall = (Option<(String, u16)>, Vec<String>);
+
     /// A transport that answers every recipient with what `answer` says and records the calls,
     /// the messages and the port-25 probes (answered with `probe`). Submission (`submit`)
     /// answers the same way, or fails with `submit_failure`, and records each target.
     struct Fake {
         answer: Box<dyn FnMut(&str) -> RecipientStatus>,
-        calls: Vec<(Option<(String, u16)>, Vec<String>)>,
+        calls: Vec<FakeCall>,
         messages: Vec<Vec<u8>>,
         probe: Port25Probe,
         probes: usize,

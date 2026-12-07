@@ -19,9 +19,10 @@ use crate::{
     account::{Account, AuthKind, Secret, Security, Server},
     imap_actions::{self, ImapAction},
     imap_client::ImapSource,
+    imap_watch,
     message,
     store::{index_from_jsonl, index_key, IndexEntry, MailStore},
-    sync::{self, MailSource, SyncError, SyncOptions, SyncReport},
+    sync::{self, IdleEvent, MailSource, SyncError, SyncOptions, SyncReport},
     testutil::{MailFolder, TempDir},
 };
 
@@ -470,6 +471,275 @@ fn a_sent_copy_is_filed_in_the_servers_sent_folder_and_comes_back_as_the_servers
     other.select("Sent").unwrap();
     assert_eq!(other.search_from(1).unwrap().len(), before + 1);
     other.logout();
+}
+
+/// IDLE: the wait ends at once when another program files a message, and not before.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn idle_tells_of_a_new_message_and_of_nothing_when_nothing_comes() {
+    let mut watcher = connect("t08");
+    watcher.select("INBOX").unwrap();
+    let started = Instant::now();
+    assert_eq!(watcher.idle_wait(Duration::from_secs(2)).unwrap(), IdleEvent::Quiet);
+    assert!(started.elapsed() >= Duration::from_secs(2), "the wait was kept");
+    let mut other = connect("t08");
+    let letter = b"Message-ID: <idle@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ben <ben@example.net>\r\nTo: ada@example.org\r\nSubject: Told by IDLE\r\n\r\nHello.\r\n";
+    let started = Instant::now();
+    let seen = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            other.append("INBOX", letter, &[], None).expect("append");
+            other.logout();
+        });
+        watcher.idle_wait(Duration::from_secs(25)).unwrap()
+    });
+    assert_eq!(seen, IdleEvent::Changed);
+    assert!(started.elapsed() < Duration::from_secs(15), "told within seconds, not at the end of the wait: {:?}", started.elapsed());
+    watcher.logout();
+}
+
+/// The watch loop and the refresh it asks for: a message another program files is told, and the
+/// refresh brings it into the folder here.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn the_watch_tells_of_new_mail_and_a_refresh_brings_it() {
+    let dir = TempDir::new("real-watch");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t09");
+    sync_all(&mut source, &store);
+    let before = index(&store, "inbox").len();
+    let mut other = connect("t09");
+    let letter = b"Message-ID: <watched@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ben <ben@example.net>\r\nTo: ada@example.org\r\nSubject: Seen by the watch\r\n\r\nHello.\r\n";
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut told = 0;
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            other.append("INBOX", letter, &[], None).expect("append");
+            other.logout();
+        });
+        imap_watch::watch(
+            &mut source,
+            "INBOX",
+            Duration::from_secs(5),
+            &mut || Instant::now() > deadline,
+            &mut || {
+                told += 1;
+                false
+            },
+        )
+    });
+    assert_eq!(ended, Ok(imap_watch::Ended::Stopped));
+    assert!(told >= 1, "the watch told of the new message");
+    let fetched = imap_actions::run(
+        &mut source,
+        &store,
+        &ImapAction::Refresh {
+            folder: String::from("inbox"),
+        },
+        now(),
+    )
+    .expect("refresh");
+    assert_eq!(fetched, 1);
+    assert_eq!(index(&store, "inbox").len(), before + 1);
+    source.logout();
+}
+
+/// Folders on the server: made (a name that needs modified UTF-7, inside a folder that is not there yet),
+/// copied into, renamed, emptied into the Trash and deleted.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn folders_are_made_copied_into_renamed_emptied_and_deleted_on_the_server() {
+    let dir = TempDir::new("real-folders");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t10");
+    sync_all(&mut source, &store);
+    let act = |source: &mut ImapSource, action: ImapAction| imap_actions::run(source, &store, &action, now());
+    act(&mut source, ImapAction::CreateFolder { name: String::from("Neu/Ordner ä") }).expect("create");
+    assert!(store.size_of(&index_key("Neu.Ordner ä")).is_some(), "the new folder is listed here");
+    let uid = entry(&store, "inbox", "Garden plan for Saturday").uid;
+    let copied = act(
+        &mut source,
+        ImapAction::CopyTo {
+            from: String::from("inbox"),
+            uids: vec![uid],
+            to: String::from("Neu.Ordner ä"),
+        },
+    )
+    .expect("copy");
+    assert_eq!(copied, 1);
+    assert_eq!(index(&store, "Neu.Ordner ä").len(), 1);
+    assert!(index(&store, "inbox").iter().any(|e| e.uid == uid), "a copy leaves the original");
+    act(
+        &mut source,
+        ImapAction::RenameFolder {
+            folder: String::from("Neu.Ordner ä"),
+            name: String::from("Neu/Ordner ö"),
+        },
+    )
+    .expect("rename");
+    assert_eq!(index(&store, "Neu.Ordner ö").len(), 1, "the messages went with the name");
+    assert!(store.size_of(&index_key("Neu.Ordner ä")).is_none());
+    // The server has it under the new name: a store of its own, synced from nothing.
+    let other_dir = TempDir::new("real-folders-other");
+    let other = MailStore::new(other_dir.folder());
+    let report = sync_all(&mut source, &other);
+    assert!(report.folders.iter().any(|f| f.key == "Neu.Ordner ö" && f.messages == 1));
+    assert!(!report.folders.iter().any(|f| f.key == "Neu.Ordner ä"));
+    // Delete All: into the Trash.
+    let all: Vec<u32> = index(&store, "Neu.Ordner ö").iter().map(|e| e.uid).collect();
+    act(
+        &mut source,
+        ImapAction::Delete {
+            folder: String::from("Neu.Ordner ö"),
+            uids: all,
+        },
+    )
+    .expect("delete all");
+    assert!(index(&store, "Neu.Ordner ö").is_empty());
+    assert!(index(&store, "trash").iter().any(|e| e.subject == "Garden plan for Saturday"));
+    // Delete the folder: gone on the server, held here.
+    act(&mut source, ImapAction::DeleteFolder { folder: String::from("Neu.Ordner ö") }).expect("delete folder");
+    let third_dir = TempDir::new("real-folders-third");
+    let third = MailStore::new(third_dir.folder());
+    let report = sync_all(&mut source, &third);
+    assert!(!report.folders.iter().any(|f| f.key == "Neu.Ordner ö"), "{:?}", report.folders.iter().map(|f| &f.key).collect::<Vec<_>>());
+    source.logout();
+}
+
+/// The first Send/Receive of a folder downloads recent mail only; "Load older mail" brings the rest.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn the_first_sync_downloads_the_newest_and_load_older_brings_the_rest() {
+    let dir = TempDir::new("real-window");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t11");
+    // The server's own date search: the fixture's mail is of September 2026.
+    source.select("INBOX").unwrap();
+    assert_eq!(source.search_since("1-Sep-2026").unwrap().expect("SEARCH SINCE").len(), 14);
+    assert!(source.search_since("1-Jan-2027").unwrap().expect("SEARCH SINCE").is_empty());
+    let windowed = SyncOptions {
+        window: Some(sync::Window {
+            months: 0,
+            max_messages: 5,
+        }),
+        ..options()
+    };
+    let report = sync::sync_account(&mut source, &store, &windowed, &mut |_| true).expect("sync");
+    let inbox = report.folders.iter().find(|f| f.key == "inbox").unwrap();
+    assert_eq!((inbox.messages, inbox.not_downloaded), (5, 9));
+    let answer = |count: usize| {
+        imap_actions::run_with(
+            &mut connect("t11"),
+            &store,
+            &ImapAction::LoadOlder {
+                folder: String::from("inbox"),
+                count,
+            },
+            &windowed,
+        )
+        .expect("load older")
+    };
+    assert_eq!(answer(4), 4);
+    assert_eq!(index(&store, "inbox").len(), 9);
+    assert_eq!(answer(100), 5);
+    assert_eq!(index(&store, "inbox").len(), 14, "all of the folder is here");
+    assert_eq!(answer(100), 0);
+    // Mail that arrives later is fetched as usual, windowed or not.
+    let mut other = connect("t11");
+    let letter = b"Message-ID: <later@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\n\
+                   From: Ben <ben@example.net>\r\nTo: ada@example.org\r\nSubject: Later\r\n\r\nHello.\r\n";
+    other.append("INBOX", letter, &[], None).unwrap();
+    other.logout();
+    assert_eq!(sync::sync_account(&mut source, &store, &windowed, &mut |_| true).unwrap().fetched(), 1);
+    source.logout();
+}
+
+/// The server's own search over header and text, with a word that needs UTF-8.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn the_server_searches_header_and_text_and_a_folder_with_older_mail_asks_it() {
+    let mut source = connect("t12");
+    source.select("INBOX").unwrap();
+    let in_text = source.search_text(&["greenhouse"]).unwrap().expect("SEARCH TEXT");
+    assert_eq!(in_text.len(), 2, "the text of two messages: {in_text:?}");
+    let both = source.search_text(&["greenhouse", "saturday"]).unwrap().unwrap();
+    assert_eq!(both.len(), 2, "every word, any place: the subject says Saturday");
+    assert!(source.search_text(&["greenhouse", "elephant"]).unwrap().unwrap().is_empty());
+    let umlaut = source.search_text(&["Tübingen"]).unwrap().expect("a UTF-8 word");
+    assert_eq!(umlaut.len(), 1, "{umlaut:?}");
+    assert_eq!(source.search_text(&["he said \"hi\""]).unwrap().unwrap().len(), 0, "a quote is quoted, not a command");
+    // A folder with older mail left on the server: its server search names what the files here lack.
+    let dir = TempDir::new("real-search");
+    let store = MailStore::new(dir.folder());
+    let windowed = SyncOptions {
+        window: Some(sync::Window {
+            months: 0,
+            max_messages: 4,
+        }),
+        ..options()
+    };
+    sync::sync_account(&mut source, &store, &windowed, &mut |_| true).expect("sync");
+    let left_out = imap_actions::server_search(&mut source, &store, "inbox", "greenhouse").unwrap();
+    let here: Vec<u32> = index(&store, "inbox").iter().map(|e| e.uid).collect();
+    assert!(left_out.iter().all(|uid| !here.contains(uid)), "{left_out:?} not in {here:?}");
+    source.logout();
+}
+
+/// A draft is filed in the server's Drafts folder, replaced by a later save, and deleted when it is sent.
+#[test]
+#[cfg_attr(
+    not(feature = "real-server"),
+    ignore = "needs the Dovecot and aiosmtpd of scripts/ci/mail_server_job.sh: cargo test --features real-server"
+)]
+fn a_draft_is_filed_on_the_server_replaced_by_the_next_save_and_gone_when_sent() {
+    let dir = TempDir::new("real-drafts");
+    let store = MailStore::new(dir.folder());
+    let mut source = connect("t08");
+    sync_all(&mut source, &store);
+    let before = index(&store, "drafts").len();
+    let flags = [String::from("\\Seen"), String::from("\\Draft")];
+    let letter = |n: u32| format!("Message-ID: <draft-{n}@example.org>\r\nDate: Sat, 12 Sep 2026 10:00:00 +0200\r\nFrom: Ada <ada@example.org>\r\nTo: ben@example.net\r\nSubject: Draft version {n}\r\n\r\nText {n}\r\n").into_bytes();
+    crate::send::file_message(&dir.folder(), "drafts", &letter(1), &flags, now()).unwrap();
+    assert_eq!(imap_actions::upload_local_drafts(&mut source, &store).unwrap(), 1);
+    sync_all(&mut source, &store);
+    assert_eq!(index(&store, "drafts").len(), before + 1);
+    let first = entry(&store, "drafts", "Draft version 1");
+    assert!(first.uid < crate::send::LOCAL_UID_FLOOR && has(&first.flags, "\\Draft"), "the server's copy, flagged: {first:?}");
+    // The next save: a new draft here, the old one noted for deletion; the next Send/Receive does both.
+    crate::send::file_message(&dir.folder(), "drafts", &letter(2), &flags, now()).unwrap();
+    imap_actions::note_server_delete(&store, first.uid).unwrap();
+    assert_eq!(imap_actions::apply_draft_deletes(&mut source, &store).unwrap(), 1);
+    assert_eq!(imap_actions::upload_local_drafts(&mut source, &store).unwrap(), 1);
+    sync_all(&mut source, &store);
+    let now_drafts = index(&store, "drafts");
+    assert_eq!(now_drafts.len(), before + 1, "one draft, not two: {:?}", now_drafts.iter().map(|e| &e.subject).collect::<Vec<_>>());
+    assert!(now_drafts.iter().any(|e| e.subject == "Draft version 2"));
+    assert!(!now_drafts.iter().any(|e| e.subject == "Draft version 1"));
+    // Sent: the draft is not a draft any more.
+    let second = entry(&store, "drafts", "Draft version 2");
+    imap_actions::note_server_delete(&store, second.uid).unwrap();
+    imap_actions::apply_draft_deletes(&mut source, &store).unwrap();
+    sync_all(&mut source, &store);
+    assert_eq!(index(&store, "drafts").len(), before, "gone from the server's Drafts folder and from here");
+    source.logout();
 }
 
 #[test]

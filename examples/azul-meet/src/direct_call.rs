@@ -91,7 +91,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
             && out
                 .id
                 .as_deref()
-                .map_or(true, |want| want.eq_ignore_ascii_case(node_id));
+                .is_none_or(|want| want.eq_ignore_ascii_case(node_id));
         if ours {
             out.handle = Some(handle);
             out.id = Some(node_id.to_string());
@@ -143,7 +143,7 @@ pub(crate) fn end_if_alone(s: &mut MeetState) -> bool {
         return false;
     }
     let _ = leave_meeting(s);
-    s.notice = t("azmeet-direct-ended");
+    s.notice = Text::key("azmeet-direct-ended");
     true
 }
 
@@ -270,7 +270,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         if let Some(room) = s.room.as_mut() {
             room.enter_direct();
         }
-        s.notice = t_args("azmeet-direct-in-call", &[("words", Arg::from(words.as_str()))]);
+        s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(words.as_str()))]);
         s.link_status = String::from("in a direct call");
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);

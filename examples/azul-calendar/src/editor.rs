@@ -625,7 +625,7 @@ pub fn reminder_index(minutes: Option<u32>) -> usize {
         .enumerate()
         .filter(|(_, (m, _))| m.is_some_and(|m| m <= minutes))
         .map(|(i, _)| i)
-        .last()
+        .next_back()
         .unwrap_or(1)
 }
 

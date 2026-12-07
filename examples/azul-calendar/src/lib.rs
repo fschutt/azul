@@ -1,14 +1,16 @@
 //! AzCalendar: a calendar like Outlook 2010's, on the public azul API, that makes AzMeet links
 //! online or not.
 //!
-//! The window is the Office scaffold (`OfficeShell`, the same frame AzMail and the other azul
-//! apps use): the title row, the ribbon (FILE opens the backstage: Info, Open & Export, Print,
-//! Calendars, Options, About; HOME: New Appointment, New Meeting (with an AzMeet link), Go To
-//! Today / Next 7 Days, Arrange Day / Work Week / Week / Month / Schedule View, Manage
-//! Calendars, Share; VIEW: the list, the navigation pane, the To-Do bar, flat / flora, light /
-//! dark), the navigation pane (the date navigator, "My calendars" with their colours, the
-//! module switcher), the calendar's view, the To-Do bar (appointments and tasks) and the
-//! status bar (how many items, whether the meeting links reached their server).
+//! The window is azul's app frame (`ui_frame.rs`, the one AzMail, AzChat and the other heavy
+//! apps share): the sidebar with the calendars as coloured check rows (`ui_sidebar.rs`, `nav.rs`),
+//! the tab strip as the title bar - FILE is the location, the year and the month big and bold with
+//! a pen that goes to a date (`ui_location.rs`), HOME: New Appointment, New Meeting (with an AzMeet
+//! link), Go To Today / Next 7 Days, Arrange Day / Work Week / Week / Month / Schedule View, the
+//! calendars and Print; VIEW: the list, the sidebar, the Preview, flat / flora, light / dark - the
+//! calendar's view, the Preview with the selected event (`ui_preview.rs`) and the status bar (how
+//! many items, whether the meeting links reached their server). FILE's old pages (Info, Open &
+//! Export, Print, Calendars, Options, About) are dialogs (`ui_dialogs.rs`); a phone's long press on
+//! an event and the location's `...` open action sheets (`ui_sheet.rs`).
 //!
 //! The views (`views.rs`): Day, Work Week and Week are hours down the page (`timegrid.rs`, CAL2's
 //! week: the whole day, scrolling, zooming around the pointer, a click or a drag makes a draft
@@ -21,7 +23,20 @@
 //!
 //! An event is edited in a window of its own (`editor_ui.rs`, `editor.rs`): title, location,
 //! start and end (date and time), all day, repeat (an RRULE subset, `rrule.rs`), reminder,
-//! calendar, attendees, notes and "Add AzMeet link".
+//! calendar, attendees, notes and "Add AzMeet link". On a phone that window is the engine's
+//! full-screen pushed view: one column (each label over its controls) with Save & Close, Cancel
+//! and Delete at its foot instead of the ribbon.
+//!
+//! One window for a desktop and a phone: the form is `AZCAL_FORM` (`phone` or `desktop`), else the
+//! window's (a touch platform under 600 dp is a phone). The system's BACK reaches the app as Escape
+//! (`ui_frame::back_step`): the drawer folds, the pen's field shuts, the selected event is let go.
+//! What leaves the app as a file and what comes in as one (`share.rs`): an Export's .ics and a
+//! Print's PDF are written into `<data dir>/exports` and handed to the share sheet once the write
+//! landed (a platform without a sheet leaves the file there and the notice says where); an .ics
+//! the system asks the app to open (the manifest declares the type) comes in through the same
+//! import as the Open page, at most 8 MiB and 5000 events of it. The scenario ops of the debug server
+//! (`e2e_ops.rs`) load a sample, switch the view, select an event and open the sheets and pages, so
+//! one scenario file runs on a desktop and on a phone.
 //!
 //! Save writes the event as one JSON file, `<data dir>/events/<uuid>.json` (see `event.rs`), at
 //! once. With "Add AzMeet link" the link is made HERE (a room id drawn like the meeting server's
@@ -43,6 +58,8 @@
 //! panes shown (`settings.rs`).
 //!
 //! Environment:
+//! - `AZCAL_FORM`: `phone` or `desktop` asks for that layout whatever the window is (the phone
+//!   preset of a scenario run on a desktop; a phone's window is 411 x 760 then).
 //! - `AZCAL_DATA`: the data folder (default: `calendar` in the Azlin apps' data root,
 //!   `AZLIN_DATA`, else `Azlin` in the user's data folder; the `AzCalendar` folder of before
 //!   moves there once).
@@ -52,12 +69,12 @@
 //! - `AZLIN_CONFIG`: another shared Azlin config file (the local stack's profile).
 //! - `AZCAL_SYNC_SECONDS`: how often pending links are sent again (default 30).
 //! - `AZMEET_BIN`: the AzMeet program "Join meeting" starts (default: `AzMeet` next to AzCalendar).
-//! - `AZMAIL_BIN`: the AzMail program the module switcher's Mail starts (default: next to it).
 //!
 //! On stdout, for scripts: `AZCAL_VIEW <view> <first day> <last day>` when the view changes,
 //! `AZCAL_SAVED <file>` and `AZCAL_LINK <link>` when an event is saved, `AZCAL_DELETED <id>`,
 //! `AZCAL_SYNCED <link>` when a link's room is registered, `AZCAL_EDITOR <open|closed>`,
 //! `AZCAL_IMPORTED <count> <file>`, `AZCAL_EXPORTED <count> <file>`, `AZCAL_REMINDER <title>`,
+//! `AZCAL_SHEET <chosen|dismissed> <row tag>` when a phone's action sheet answered,
 //! `AZCAL_JOIN_PID <pid>` when "Join meeting" started AzMeet, `AZCAL_PRINT_PREVIEW <style>
 //! <pages>` when FILE > Print's preview was made, `AZCAL_PRINTED <style> <bytes>` when a
 //! printout was saved.
@@ -82,10 +99,19 @@ pub mod views;
 pub mod week;
 
 mod chrome;
+mod e2e_ops;
 mod editor_ui;
 mod ids;
+mod nav;
 mod print_ui;
+mod share;
 mod timegrid;
+mod ui_dialogs;
+mod ui_frame;
+mod ui_location;
+mod ui_preview;
+mod ui_sheet;
+mod ui_sidebar;
 mod views_ui;
 mod writes;
 mod l10n;
@@ -98,7 +124,7 @@ mod l10n_tests;
 pub mod meet_invite;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Instant,
@@ -170,16 +196,16 @@ pub(crate) const UNTITLED: &str = "azcalendar-untitled";
 // (#2F4A85 / #1E3260 / #E0E4EE / #7A93C6: a spin recuts them) and the clay stone for danger;
 // the hand is flora's Garamond (the `system:ui` role under flora).
 pub(crate) const BODY: &str = "display: flex; flex-direction: column; height: 100%; margin: 0; \
-                               font-family: sans-serif; font-size: 14px; color: system:text; \
+                               font-family: sans-serif; font-size: 0.875rem; color: system:text; \
                                background: system:window-background; \
                                @theme(flora) { font-family: system:ui; }";
-pub(crate) const NOTICE: &str = "padding: 6px 16px; font-size: 13px; color: #2c4a7a; background: \
+pub(crate) const NOTICE: &str = "padding: 6px 16px; font-size: 0.8125rem; color: #2c4a7a; background: \
                                  #e6eefc; @media (prefers-color-scheme: dark) { color: #c4d7ff; \
                                  background: #1f2d45; } @theme(flora) { color: \
                                  system:selection-text; background: system:selection-background; }";
 pub(crate) const LINE: &str = "system:separator";
-pub(crate) const LABEL: &str = "font-size: 12px; color: system:secondary-text; margin-top: 12px; \
-                                margin-bottom: 4px; @theme(flora) { font-size: 11px; font-weight: \
+pub(crate) const LABEL: &str = "font-size: 0.75rem; color: system:secondary-text; margin-top: 12px; \
+                                margin-bottom: 4px; @theme(flora) { font-size: 0.6875rem; font-weight: \
                                 bold; text-transform: uppercase; letter-spacing: 0.1em; }";
 /// A day's surface; today's is tinted with the accent.
 pub(crate) const DAY_PAINT: &str = "background: system:control-background;";
@@ -214,7 +240,7 @@ pub(crate) const NOW_LINE: &str = "background: system:danger;";
 /// Secondary lines: an event's time, what a form line means.
 pub(crate) const SECONDARY: &str = "color: system:secondary-text;";
 /// A form's error line.
-pub(crate) const ERROR: &str = "font-size: 13px; color: system:danger; margin-top: 12px;";
+pub(crate) const ERROR: &str = "font-size: 0.8125rem; color: system:danger; margin-top: 12px;";
 /// A block's title: one line, cut with an ellipsis at the block's edge.
 pub(crate) const CLIPPED_TITLE: &str = "font-weight: bold; white-space: nowrap; overflow: \
                                         hidden; text-overflow: ellipsis; flex-shrink: 0;";
@@ -225,7 +251,7 @@ pub(crate) const CLIPPED_LINE: &str = "color: system:secondary-text; white-space
 pub(crate) const POPOVER: &str = "display: flex; flex-direction: column; width: 320px; padding: \
                                   16px; box-sizing: border-box; background: \
                                   system:window-background; border: 1px solid system:separator; \
-                                  border-radius: 8px; font-family: sans-serif; font-size: 14px; \
+                                  border-radius: 8px; font-family: sans-serif; font-size: 0.875rem; \
                                   color: system:text; @theme(flora) { border-radius: 5px; \
                                   font-family: system:ui; }";
 /// A page of the backstage, and the editor window's body: padded, scrolling.
@@ -245,12 +271,8 @@ pub(crate) struct CalState {
     /// The calendars "My calendars" does not show, by id.
     pub(crate) hidden: BTreeSet<String>,
     pub(crate) tasks: Vec<Task>,
-    /// The folder of the task store the To-Do bar reads and writes (`tasks::tasks_root`).
+    /// The folder of the task store the sidebar's tasks section reads and writes (`tasks::tasks_root`).
     pub(crate) tasks_root: PathBuf,
-    /// The list a task typed into the To-Do bar goes to (the store's default list).
-    pub(crate) task_list: String,
-    /// The To-Do bar's new-task line as typed.
-    pub(crate) task_text: String,
     pub(crate) today: NaiveDate,
     // ---- what the window shows ----
     pub(crate) view: ViewKind,
@@ -260,8 +282,29 @@ pub(crate) struct CalState {
     pub(crate) nav_month: (i32, u32),
     /// The selected occurrence: the event's id and the day.
     pub(crate) selected: Option<(String, NaiveDate)>,
-    pub(crate) todo_bar: bool,
+    // ---- the frame (azul's sidebar family) ----
+    /// Desktop or phone: `AZCAL_FORM`, else asked of the window.
+    pub(crate) form: azul::widgets::FormFactor,
+    /// The sidebar's state: the 18 px rail, the expanded sidebar (a phone's drawer), or the 16 px
+    /// handle.
+    pub(crate) sidebar: azul::widgets::SidebarState,
+    /// The sidebar was left folded to its rail on a desktop (the View tab's Navigation Pane and the
+    /// sidebar's own toggle remember it across restarts).
     pub(crate) nav_folded: bool,
+    /// The window's width at the last layout: what an event handler asks whether the window is a
+    /// phone's (`ui_frame::phone_now`).
+    pub(crate) window_width: f32,
+    /// The Preview is shown (the View tab); its size as a drag left it (0: the widget's default).
+    pub(crate) show_preview: bool,
+    pub(crate) preview_size: f32,
+    /// The phone's action sheet that is open, and for what.
+    pub(crate) sheet: Option<ui_sheet::SheetFor>,
+    /// The pen of the location is a field now, and what it holds.
+    pub(crate) goto_editing: bool,
+    pub(crate) goto_text: String,
+    /// The event the last delete took (or the series before an occurrence was skipped): Undo puts
+    /// it back.
+    pub(crate) undo: Option<Event>,
     /// The language of the words (`--language`, else Options', else the system's).
     pub(crate) language: LanguagePref,
     pub(crate) ribbon_tab: usize,
@@ -300,8 +343,6 @@ pub(crate) struct CalState {
     // ---- FILE > Options ----
     pub(crate) server_text: String,
     pub(crate) server_error: String,
-    /// The category of the Options page shown.
-    pub(crate) options_category: usize,
     // ---- the editor window ----
     pub(crate) editor: Option<EditorForm>,
     /// The day of the occurrence the editor was opened on (a repeating event's).
@@ -329,8 +370,15 @@ pub(crate) struct CalState {
     pub(crate) close_hold: CloseHold,
     /// Lines for stdout once the write of their key landed (`AZCAL_SAVED <path>`, ...).
     pub(crate) on_landing: Vec<(String, String)>,
+    /// Files to hand to the system's share sheet once the write of their key landed: (key, title).
+    pub(crate) shares: Vec<(String, String)>,
     /// The import file being read.
     pub(crate) import_pending: Option<PathBuf>,
+    /// Files the system asked the app to open (`share::on_open`) that wait for the one being read.
+    pub(crate) open_queue: VecDeque<PathBuf>,
+    /// The import being read was asked for by the system, not typed on the Open page: its outcome is
+    /// said in the window's notice, where the person who tapped the file will look.
+    pub(crate) import_notify: bool,
     // ---- FILE > Open & Export ----
     pub(crate) import_path: String,
     /// The calendar an import goes into: its index in `calendars`.
@@ -465,6 +513,19 @@ impl CalState {
         if !self.on_landing.iter().any(|(k, l)| k == key && *l == line) {
             self.on_landing.push((key.to_string(), line));
         }
+    }
+
+    /// Asks for the file of `key` to go to the share sheet, as `title`, once its write landed (a newer
+    /// request of the key replaces the waiting one).
+    pub(crate) fn share_on_landing(&mut self, key: &str, title: String) {
+        self.shares.retain(|(k, _)| k != key);
+        self.shares.push((key.to_string(), title));
+    }
+
+    /// The title the file of `key` is to be shared as, when it is waiting for that (taken: said once).
+    pub(crate) fn take_share(&mut self, key: &str) -> Option<String> {
+        let at = self.shares.iter().position(|(k, _)| k == key)?;
+        Some(self.shares.remove(at).1)
     }
 
     /// The writes that did not land and wait for a retry.
@@ -640,6 +701,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
     azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
+    // The width the window is laid out in: what an event handler asks whether it is a phone's.
+    if let Some(mut s) = data.downcast_mut::<CalState>() {
+        s.window_width = info.get_window_width();
+    }
     let Some(guard) = data.downcast_ref::<CalState>() else {
         return Dom::create_body();
     };
@@ -652,10 +717,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app.clone(),
             on_app_mounted,
         )
-        .with_child(chrome::office_shell(s, &app, info.get_window_height()));
-    Dom::create_body()
-        .with_css(BODY)
-        .with_menu_bar(menu_bar(&app))
+        .with_child(ui_frame::window(s, &app, &info));
+    // A phone has no menu bar (the commands are the tabs, the sheets and the rail): the window-drawn
+    // fallback of a platform without a native one would stand over the tab row.
+    let phone = ui_frame::is_phone(s.form, info.get_window_width(), ui_frame::touch_platform());
+    let body = Dom::create_body().with_css(BODY);
+    let body = if phone { body } else { body.with_menu_bar(menu_bar(&app)) };
+    body
         .with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app.clone(),
@@ -758,6 +826,18 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     let Some(key) = key else {
         return Update::DoNothing;
     };
+    // the system's BACK on a phone arrives as Escape: a step back, when there is one
+    if key == VirtualKeyCode::Escape && !command && !m.alt {
+        let Some(mut s) = data.downcast_mut::<CalState>() else {
+            return Update::DoNothing;
+        };
+        let Some(step) = ui_frame::back_step(&s) else {
+            return Update::DoNothing;
+        };
+        ui_frame::take_back_step(&mut s, step);
+        info.prevent_default();
+        return Update::RefreshDom;
+    }
     if command && m.alt {
         let view = match key {
             VirtualKeyCode::Key1 => ViewKind::Day,
@@ -826,6 +906,10 @@ extern "C" fn on_app_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update
     if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
         info.set_locale(language.tag());
     }
+    // The files the system asks the app to open ("Open with AzCalendar", an invitation in a mail):
+    // `share::on_open`. Installed with no borrow of the state held, a request that started the app is
+    // delivered to it; installing it again is the same handler.
+    info.set_open_handler(data.clone(), share::on_open);
     start_syncing(&mut data, &mut info);
     let open_editor = data.downcast_mut::<CalState>().is_some_and(|mut s| {
         let open = s.editor_at_start;
@@ -1219,6 +1303,24 @@ pub(crate) extern "C" fn on_join_meeting(mut data: RefAny, mut info: CallbackInf
     else {
         return Update::DoNothing;
     };
+    join_meeting(&mut app, &mut info, &id)
+}
+
+/// Puts `text` on the clipboard (a link the user is to paste).
+pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
+    info.set_clipboard_content(ClipboardContent {
+        plain_text: AzString::from(text),
+        styled_runs: StyledTextRunVec::create(),
+        html: azul::option::OptionString::None,
+        files: azul::vec::StringVec::create(),
+        image: azul::option::OptionU8Vec::None,
+        link: azul::option::OptionString::None,
+        concealed: false,
+    });
+}
+
+/// Starts AzMeet on the event `id`'s meeting (its link is copied where AzMeet cannot be started).
+pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) -> Update {
     let Some(mut guard) = app.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
@@ -1226,11 +1328,34 @@ pub(crate) extern "C" fn on_join_meeting(mut data: RefAny, mut info: CallbackInf
     let Some((title, meet)) = s
         .events
         .iter()
-        .find(|e| e.id == id)
+        .find(|e| e.id == *id)
         .and_then(|e| Some((e.title.clone(), e.meeting.clone()?)))
     else {
         return Update::DoNothing;
     };
+    // A phone starts no program: the system opens the room's link, and AzMeet (which the manifest names the owner of
+    // azlin://meet links) opens the room.
+    if ui_frame::phone_now(s) {
+        let opened = azul::url::Url::parse(meet.link.as_str()).into_result().is_ok_and(|url| url.open());
+        if opened {
+            eprintln!("[azcalendar] the system opens {}", meet.link);
+            s.notice = azul_appkit::l10n::t_args(
+                "azcalendar-opening-azmeet",
+                &[("title", azul_appkit::l10n::Arg::from(&title))],
+            );
+        } else {
+            copy_text(info, &meet.link);
+            eprintln!("[azcalendar] no app opened {}; link copied", meet.link);
+            s.notice = azul_appkit::l10n::t_args(
+                "azcalendar-azmeet-not-started",
+                &[
+                    ("why", azul_appkit::l10n::Arg::from(azul_appkit::l10n::t("azcalendar-azmeet-no-handler"))),
+                    ("link", azul_appkit::l10n::Arg::from(&meet.link)),
+                ],
+            );
+        }
+        return Update::RefreshDom;
+    }
     // Forget the AzMeet windows that were closed.
     s.launched
         .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
@@ -1260,15 +1385,7 @@ pub(crate) extern "C" fn on_join_meeting(mut data: RefAny, mut info: CallbackInf
             s.launched.push(child);
         }
         Err(e) => {
-            info.set_clipboard_content(ClipboardContent {
-                plain_text: AzString::from(meet.link.as_str()),
-                styled_runs: StyledTextRunVec::create(),
-                html: azul::option::OptionString::None,
-                files: azul::vec::StringVec::create(),
-                image: azul::option::OptionU8Vec::None,
-                link: azul::option::OptionString::None,
-                concealed: false,
-            });
+            copy_text(info, &meet.link);
             eprintln!("[azcalendar] AzMeet not started ({e}); link copied");
             s.notice = azul_appkit::l10n::t_args(
                 "azcalendar-azmeet-not-started",
@@ -1321,9 +1438,13 @@ fn shared_meeting_server() -> Option<String> {
     };
     let resolved = azlin_config::resolve_endpoints(file, &env, &EndpointFlags::default());
     let meet = resolved.get(Endpoint::Meet);
+    // the built-in server is set at build time (`AZMEET_DEFAULT_WORKER`): empty in a build without it,
+    // which is the constant's value here and not the answer of every build
+    #[allow(clippy::const_is_empty)]
+    let none_built_in = meeting::BUILT_IN_WORKER.is_empty();
     match meet.source {
         Source::File(_) => meet.value.clone(),
-        Source::Profile(_) | Source::BuiltIn if meeting::BUILT_IN_WORKER.is_empty() => {
+        Source::Profile(_) | Source::BuiltIn if none_built_in => {
             meet.value.clone()
         }
         _ => None,
@@ -1430,10 +1551,15 @@ pub fn start() {
     let hidden = settings::value(text, settings::HIDDEN_CALENDARS_KEY)
         .map(calendars::hidden_of)
         .unwrap_or_default();
+    // The phone's layout asked for on a desktop (`AZCAL_FORM=phone`: the scenarios and the pictures)
+    // is a phone's window; a phone starts on one day, a desktop on the week.
+    let form = ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref());
+    let phone_start = ui_frame::is_phone(form, 0.0, ui_frame::touch_platform())
+        || (form == azul::widgets::FormFactor::Auto && ui_frame::touch_platform());
     let mut view = settings::value(text, settings::VIEW_KEY)
         .and_then(ViewKind::from_name)
-        .unwrap_or_else(views::default_view);
-    let todo_bar = settings::flag(text, settings::TODO_BAR_KEY).unwrap_or(true);
+        .unwrap_or_else(|| ui_frame::default_view_for(phone_start));
+    let show_preview = settings::flag(text, settings::PREVIEW_KEY).unwrap_or(true);
     let nav_folded = settings::flag(text, settings::NAVIGATION_FOLDED_KEY).unwrap_or(false);
     let language = args.language.unwrap_or_else(|| settings::language(text));
     let mut backstage = None;
@@ -1466,16 +1592,23 @@ pub fn start() {
         hidden,
         tasks: todo.tasks,
         tasks_root,
-        task_list: todo.new_task_list,
-        task_text: String::new(),
         today,
         view,
         anchor,
         nav_month: (anchor.year(), anchor.month()),
         selected: None,
-        todo_bar,
+        form,
+        sidebar: ui_frame::initial_sidebar(form, ui_frame::touch_platform(), nav_folded),
         nav_folded,
+        window_width: 0.0,
+        show_preview,
+        preview_size: 0.0,
+        sheet: None,
+        goto_editing: false,
+        goto_text: String::new(),
+        undo: None,
         language,
+        // File, the location, is the first tab and the one the window starts on
         ribbon_tab: 0,
         backstage,
         notice: String::new(),
@@ -1493,7 +1626,6 @@ pub fn start() {
         sync_every_ms: sync_seconds.saturating_mul(1000),
         timers_started: false,
         server_error: String::new(),
-        options_category: 0,
         editor: None,
         editor_occurrence: None,
         editors_opened: 0,
@@ -1507,7 +1639,10 @@ pub fn start() {
         settings_text: text.to_string(),
         close_hold: CloseHold::default(),
         on_landing: Vec::new(),
+        shares: Vec::new(),
         import_pending: None,
+        open_queue: VecDeque::new(),
+        import_notify: false,
         import_path: String::new(),
         import_calendar: 0,
         export_path: String::new(),
@@ -1539,9 +1674,17 @@ pub fn start() {
     azul_appkit::ui::add_kit_icons(&mut config);
     // AzCalendar's words and appkit's, the engine's locale deciding.
     l10n::register(&mut config);
+    // The data a phone cannot be started with (it has no command line for `--sample`): the scenario
+    // files and the debug server load it through an op.
+    e2e_ops::register_ops(&mut config);
     let app = App::create(RefAny::new(state), config);
     let mut window = WindowCreateOptions::create(layout);
-    window.window_state.size.dimensions = LogicalSize::create(1280.0, 900.0);
+    let size = if form == azul::widgets::FormFactor::Phone {
+        ui_frame::PHONE_WINDOW
+    } else {
+        (1280.0, 900.0)
+    };
+    window.window_state.size.dimensions = LogicalSize::create(size.0, size.1);
     window.window_state.title = AzString::from("AzCalendar");
     window.window_state.window_id = AzString::from(MAIN_WINDOW_ID);
     window.window_state.flags.decorations = WindowDecorations::NoTitle;

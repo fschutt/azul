@@ -32,6 +32,10 @@ pub const IMPORT: AzString = AzString::from_const_str("__azwriter_import");
 pub const SAVE: AzString = AzString::from_const_str("__azwriter_save");
 /// The backstage's "Export as PDF" button.
 pub const EXPORT_PDF: AzString = AzString::from_const_str("__azwriter_export-pdf");
+/// The backstage's "Export as Word" button.
+pub const EXPORT_DOCX: AzString = AzString::from_const_str("__azwriter_export-docx");
+/// The backstage's "Save a Word file..." button (the system's save dialog).
+pub const SAVE_COPY_DOCX: AzString = AzString::from_const_str("__azwriter_save-copy-docx");
 /// The backstage's "Export as Markdown" button.
 pub const EXPORT_MD: AzString = AzString::from_const_str("__azwriter_export-md");
 /// The backstage's "Delete" button (the open document's file).

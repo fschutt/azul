@@ -335,6 +335,8 @@ pub enum Export {
     Pdf,
     /// The text as Markdown.
     Markdown,
+    /// The document as a Word file.
+    Word,
 }
 
 /// What a button, a key, a menu or the sidebar asks of the app.
@@ -362,6 +364,9 @@ pub enum Command {
     Save,
     ExportPdf,
     ExportMarkdown,
+    ExportWord,
+    /// Asks where to put a Word copy of the shown document (the system's save dialog).
+    SaveCopyWord,
     /// Exports open document `index` (the document's row of the sidebar: it is shown first, the pages are laid out for the shown one).
     ExportOf(usize, Export),
     /// Deletes the shown document's file (the document closes).

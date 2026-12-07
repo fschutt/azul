@@ -6981,6 +6981,83 @@
                     "- Status: planned. Save as Word (.docx).",
                     "- Status: planned. Spell checking and comments."
                 ],
+                "sections": [
+                    {
+                        "title": "Text that flows",
+                        "text": [
+                            "The text flows like in a Markdown editor. Headings, lists and tables are part of the text."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "document",
+                                "device": "mobile",
+                                "alt": "A trip plan on a phone: a title, an introduction and a table of the itinerary."
+                            },
+                            {
+                                "scene": "document",
+                                "device": "desktop",
+                                "alt": "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Styles, lists and check lists",
+                        "text": [
+                            "Pick a heading, a list or a check list from the styles. The Home tab holds the fonts, the alignment and the clipboard."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "home",
+                                "device": "desktop",
+                                "alt": "The Home tab of the ribbon with the styles gallery above the trip plan."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A4 pages when you need them",
+                        "text": [
+                            "Switch to the page layout in the View tab. Page breaks and a count of pages are there too."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "pages",
+                                "device": "desktop",
+                                "alt": "The trip plan laid out as a page."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "An outline and several documents",
+                        "text": [
+                            "The sidebar lists the open documents, the outline of the shown one and its styles."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sidebar",
+                                "device": "mobile",
+                                "alt": "The sidebar on a phone, with the open documents, the outline and the styles."
+                            },
+                            {
+                                "scene": "sidebar",
+                                "device": "desktop",
+                                "alt": "Two documents in the sidebar, with the outline of the shown document below them."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Import and export",
+                        "text": [
+                            "Import Markdown and Word files in File, New. Export as PDF or as Markdown. The PDF keeps the A4 layout."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "export",
+                                "device": "desktop",
+                                "alt": "The Export page of the File tab, with the buttons for PDF and Markdown."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7112,6 +7189,83 @@
                     "- Import and export CSV. Export a sheet or a chart as PDF.",
                     "- Status: planned. Charts placed in the sheet. The engine has no charts yet."
                 ],
+                "sections": [
+                    {
+                        "title": "A grid with formulas",
+                        "text": [
+                            "Type a formula and the result shows at once. A list of functions completes what you type."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "workbook",
+                                "device": "mobile",
+                                "alt": "A budget workbook on a phone: a table of numbers with totals."
+                            },
+                            {
+                                "scene": "workbook",
+                                "device": "desktop",
+                                "alt": "A budget workbook with the sheets in the sidebar and the formula band above the grid."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Number formats and styling",
+                        "text": [
+                            "Set number formats, fonts, fills, borders and alignment on the Home tab. Press Ctrl+1 for the Format Cells dialog."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "home",
+                                "device": "desktop",
+                                "alt": "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Charts of a selection",
+                        "text": [
+                            "Select a range and the chart pane previews it. Choose line, area, column, stacked column, scatter, pie or donut. Export the chart as PDF."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "chart",
+                                "device": "desktop",
+                                "alt": "The chart pane beside the workbook, with the chart types and a preview of the selected range."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Sheets and workbooks",
+                        "text": [
+                            "The sidebar lists the open workbooks, their sheets and the names you defined. The sheet tabs sit below the grid."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sidebar",
+                                "device": "mobile",
+                                "alt": "The sidebar on a phone, with the open workbooks, the sheets and the names."
+                            },
+                            {
+                                "scene": "sidebar",
+                                "device": "desktop",
+                                "alt": "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Conditional formatting",
+                        "text": [
+                            "Color cells by a rule: greater than, less than, between, equal, text that contains, duplicates, above or below average."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "rules",
+                                "device": "desktop",
+                                "alt": "The conditional formatting panel beside a budget sheet, with the cells that match a rule colored."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7241,6 +7395,65 @@
                     "- Export a deck as a .show file, as a PDF with one slide per page, and a slide as a PNG.",
                     "- Status: planned. Open and save PowerPoint (.pptx) files."
                 ],
+                "sections": [
+                    {
+                        "title": "Edit slides with thumbnails",
+                        "text": [
+                            "The slide list sits beside the slide. Drag slides to put them in another order, and group them in sections."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "title",
+                                "device": "desktop",
+                                "alt": "A slide deck with the slide list at the left and the title slide in the middle."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Speaker notes",
+                        "text": [
+                            "Write notes under the slide. The presenter view shows them with the next slide and a timer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "notes",
+                                "device": "mobile",
+                                "alt": "The speaker notes on a phone, in a pane under the slide."
+                            },
+                            {
+                                "scene": "notes",
+                                "device": "desktop",
+                                "alt": "The speaker notes beside a slide, with the slide list at the left."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "The slide sorter",
+                        "text": [
+                            "See every slide as a thumbnail, and change the order."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sorter",
+                                "device": "desktop",
+                                "alt": "The slides of the deck as a grid of thumbnails."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Shapes, pictures and tables",
+                        "text": [
+                            "Insert text boxes, shapes, pictures, tables and charts. Move, resize, rotate and group them, with guides that snap."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "insert",
+                                "device": "desktop",
+                                "alt": "The Insert tab above a slide with a shape, a picture and a table."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7366,6 +7579,65 @@
                     "- A To-Do bar that shares its tasks with AzTasks.",
                     "- Status: planned. Deleting, moving and filing mail of an IMAP account.",
                     "- Status: planned. An address book."
+                ],
+                "sections": [
+                    {
+                        "title": "Folders, messages and a reading pane",
+                        "text": [
+                            "A folder tree with unread counts, a message list grouped by date and a reading pane. Each message is a file on your computer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "inbox",
+                                "device": "mobile",
+                                "alt": "The message list of an inbox on a phone."
+                            },
+                            {
+                                "scene": "inbox",
+                                "device": "desktop",
+                                "alt": "The mail window with the folder tree, the message list grouped by date and the reading pane."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "HTML mail without surprises",
+                        "text": [
+                            "HTML mail is cleaned first. Pictures wait until you click Download pictures."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "html-mail",
+                                "device": "desktop",
+                                "alt": "A mail with a picture that waits, and the bar above it with the button Download pictures."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "An Outbox that tries again",
+                        "text": [
+                            "A mail that cannot go out stays in the Outbox. It says why, and when the next try is."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "outbox",
+                                "device": "desktop",
+                                "alt": "The Outbox folder with a waiting mail and the reason and time of the next try."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A To-Do bar",
+                        "text": [
+                            "The To-Do bar takes a new task. The task is shared with AzTasks and AzCalendar."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "todo",
+                                "device": "desktop",
+                                "alt": "The mail window with the To-Do bar at the right, holding three tasks."
+                            }
+                        ]
+                    }
                 ],
                 "docs": [
                     "## Getting started",
@@ -7495,6 +7767,65 @@
                     "- A To-Do bar with the coming appointments and your tasks.",
                     "- Status: planned. Sharing a calendar with other people."
                 ],
+                "sections": [
+                    {
+                        "title": "A week at a glance",
+                        "text": [
+                            "Day, work week, week, month, schedule and list views. Click a time or drag over a span to make an event."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "week",
+                                "device": "mobile",
+                                "alt": "A week on a phone, with events in colors."
+                            },
+                            {
+                                "scene": "week",
+                                "device": "desktop",
+                                "alt": "The week view with the date navigator and the calendars at the left, and events in colors."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Month view",
+                        "text": [
+                            "The month shows plus N more where a day is full. Calendars have colors, and you show or hide each one."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "month",
+                                "device": "desktop",
+                                "alt": "The month view with two calendars in two colors and a day marked with a plus N more."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A meeting with a link",
+                        "text": [
+                            "Click a time and choose Add AzMeet link. The link is made on your computer. Join meeting starts AzMeet."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "meeting",
+                                "device": "desktop",
+                                "alt": "The small form for a new event over the week view, with a title and the button Add AzMeet link."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Print a day, week or month",
+                        "text": [
+                            "File, Print has the styles Daily, Weekly Agenda and Monthly. A preview shows the first page, and you can save a PDF."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "print",
+                                "device": "desktop",
+                                "alt": "The Print page of the File tab with a preview of a weekly agenda."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7620,6 +7951,70 @@
                     "- A direct call to one computer by its address.",
                     "- Status: planned. Recording, a transcript made on your computer, and a summary sent by mail."
                 ],
+                "sections": [
+                    {
+                        "title": "Start or join a meeting",
+                        "text": [
+                            "Start a meeting, schedule one or open a chat room. Join with a link or a code."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "start",
+                                "device": "mobile",
+                                "alt": "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
+                            },
+                            {
+                                "scene": "start",
+                                "device": "desktop",
+                                "alt": "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A waiting room",
+                        "text": [
+                            "Check your camera, your microphone and your name before you join. A sound check is there too."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "waiting",
+                                "device": "mobile",
+                                "alt": "The waiting room on a phone with the switches for the microphone and the camera."
+                            },
+                            {
+                                "scene": "waiting",
+                                "device": "desktop",
+                                "alt": "The waiting room with the preview of the camera, the switches, the name and the button Start meeting."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Chat rooms",
+                        "text": [
+                            "A room keeps its chat between calls. It lists the members and has a button to join the call."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "room",
+                                "device": "desktop",
+                                "alt": "A room with a chat of three messages, the members at the side and the button Join call."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Audio and video settings",
+                        "text": [
+                            "Choose the camera, mirror your video and set the video quality: Automatic, Data saver or Low."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "settings",
+                                "device": "desktop",
+                                "alt": "The settings page Audio and Video with the camera, the mirror switch and the video quality."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7731,6 +8126,60 @@
                     "- Export a note as PDF or as Markdown.",
                     "- Edit the files in any editor. AzNotes reads them again."
                 ],
+                "sections": [
+                    {
+                        "title": "Notes in folders",
+                        "text": [
+                            "Folders can nest. Pinned notes come first. The tags are the words with a hash sign in your text."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "folders",
+                                "device": "desktop",
+                                "alt": "The notes window with folders and tags at the left, a list of notes and an open note."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A rich-text editor",
+                        "text": [
+                            "A formatting bar and Markdown shortcuts: type a hash sign or a dash at the start of a line for a heading or a list."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "editor",
+                                "device": "desktop",
+                                "alt": "An open note with a heading, a list and a check list, and the formatting bar above it."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Search as you type",
+                        "text": [
+                            "The search box looks through the title, the text, the tags and the folder as you type."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "search",
+                                "device": "desktop",
+                                "alt": "The note list narrowed by a word in the search box."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Version history",
+                        "text": [
+                            "Each save keeps a version. See what changed since a version, and restore it."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "history",
+                                "device": "desktop",
+                                "alt": "The version history of a note with a list of versions and the changes since the chosen one."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7838,6 +8287,47 @@
                     "- A finder for possible duplicates, and a screen to merge two contacts.",
                     "- Copy a contact as vCard."
                 ],
+                "sections": [
+                    {
+                        "title": "Groups, search and favorites",
+                        "text": [
+                            "Groups and favorites sit in the left pane. The search looks through every field and ignores case and accents."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "book",
+                                "device": "desktop",
+                                "alt": "The address book with groups at the left, a list with an A to Z bar and a contact card."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Import with a preview",
+                        "text": [
+                            "Import vCard and CSV files. The preview marks each card as new, an update or a possible duplicate before anything is imported."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "import",
+                                "device": "desktop",
+                                "alt": "The import preview of a CSV file with the columns, and each card marked as new or update."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Merge duplicates",
+                        "text": [
+                            "AzContacts finds contacts that share a name, an email address or a phone number. The merge screen shows both side by side."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "merge",
+                                "device": "desktop",
+                                "alt": "The merge screen with two contacts side by side and a choice of value for each field."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
@@ -7943,6 +8433,60 @@
                     "- Select several tasks, drag them to reorder, or drop them on a list or a smart list.",
                     "- A command palette on Ctrl+K.",
                     "- Import and export of iCalendar files."
+                ],
+                "sections": [
+                    {
+                        "title": "Type a task as a sentence",
+                        "text": [
+                            "Write `Pay rent tomorrow 9am #home !high`. AzTasks reads the day, the time, the tag and the priority, and shows them as chips."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "sentence",
+                                "device": "desktop",
+                                "alt": "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Smart lists",
+                        "text": [
+                            "Today, Upcoming, Scheduled, Flagged, All and Completed show a count. Your own lists sit below them, in groups."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "lists",
+                                "device": "desktop",
+                                "alt": "The smart lists and the lists at the left, and the tasks of Today in sections."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "A board for a list",
+                        "text": [
+                            "A list can be a board with the columns To do, Doing and Done. Drag a card to start, complete or reopen it."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "board",
+                                "device": "desktop",
+                                "alt": "A list as a board with three columns and cards in them."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Steps, repeats and reminders",
+                        "text": [
+                            "The right pane holds the steps, the due date, the repeat, the reminder and the notes of a task."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "details",
+                                "device": "desktop",
+                                "alt": "A task selected, with its steps, due date, repeat and reminder in the pane at the right."
+                            }
+                        ]
+                    }
                 ],
                 "docs": [
                     "## Getting started",
@@ -8052,6 +8596,60 @@
                     "- A git branch chip for folders in a repository.",
                     "- Connect S3-compatible storage, other cloud and network services, and databases shown as tables.",
                     "- Sync an S3 drive with a folder on your computer."
+                ],
+                "sections": [
+                    {
+                        "title": "Eight layouts and a preview",
+                        "text": [
+                            "Choose a layout from extra large icons to details. The preview docks at the right and shows the item itself."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "layouts",
+                                "device": "desktop",
+                                "alt": "A folder in the details layout with the preview of a picture docked at the right."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Search names and contents",
+                        "text": [
+                            "The search lists names first, then files whose text holds your words, grouped by folder."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "search",
+                                "device": "desktop",
+                                "alt": "The Search tab with results grouped by folder, each with a line of text around the match."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Tabs and a command line",
+                        "text": [
+                            "Open folders in tabs. The command line at the foot runs a command in the open folder."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "tabs",
+                                "device": "desktop",
+                                "alt": "Two folder tabs and the command line at the foot with the output of a command."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Cloud drives and sync",
+                        "text": [
+                            "Connect a cloud drive from Add drive. Sync pairs a drive with a folder on your computer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "connect",
+                                "device": "desktop",
+                                "alt": "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
+                            }
+                        ]
+                    }
                 ],
                 "docs": [
                     "## Getting started",
@@ -275619,7 +276217,9 @@
                                 "doc": [
                                     "Opens a platform-native video decoder (H.265 when `h265` is `true`, otherwise H.264) on a background thread (`decode` queues chunks for `recv_frame`).",
                                     "",
-                                    "Returns an invalid handle (`is_open() == false`) when no decoder backend is compiled in, no hardware decoder can be opened, or `h265` is requested without backend support."
+                                    "Returns an invalid handle (`is_open() == false`) when no decoder backend is compiled in, no hardware decoder can be opened, or `h265` is requested without backend support.",
+                                    "",
+                                    "On Android a decoder opens only once the app has a window: from the library's constructor it returns an invalid handle, so open it from the window's create callback."
                                 ],
                                 "fn_args": [
                                     {
@@ -275824,7 +276424,7 @@
                         "constructors": {
                             "open": {
                                 "doc": [
-                                    "Opens a hardware or platform video encoder (`width` x `height`, H.265 if `h265` else H.264, at `bitrate_kbps`). Returns a closed handle (`is_open() == false`) if unavailable."
+                                    "Opens a hardware or platform video encoder (`width` x `height`, H.265 if `h265` else H.264, at `bitrate_kbps`). Returns a closed handle (`is_open() == false`) if unavailable. On Android it opens only once the app has a window: from the library's constructor it returns a closed handle, so open it from the window's create callback."
                                 ],
                                 "fn_args": [
                                     {

@@ -182,6 +182,8 @@ pub mod l10n;
 #[cfg(feature = "look")]
 pub mod look;
 #[cfg(feature = "look")]
+pub mod office;
+#[cfg(feature = "look")]
 pub mod pieces;
 #[cfg(feature = "azul")]
 pub mod ribbon;

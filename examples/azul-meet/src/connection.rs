@@ -307,7 +307,7 @@ pub(crate) fn ensure_endpoint(s: &mut MeetState, lan: bool) -> bool {
             s.link_status = String::from("starting the network");
         } else {
             eprintln!("[azmeet] {}: no iroh endpoint: {reason}", s.name);
-            s.notice = t_args("azmeet-no-network", &[("why", Arg::from(reason.as_str()))]);
+            s.notice = say("azmeet-no-network", &[("why", Arg::from(reason.as_str()))]);
             s.link_status = reason;
         }
         return s.endpoint.is_some();

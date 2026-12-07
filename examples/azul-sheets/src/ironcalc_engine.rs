@@ -71,6 +71,9 @@ impl IronCalcEngine {
 
     /// The model of an `.xlsx` file, evaluated.
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Self, EngineError> {
+        // IronCalc's importer panics on a style sheet that leaves out an optional collection: those are added first (`azoffice::xlsx`)
+        let repaired = azoffice::xlsx::repair(bytes);
+        let bytes = repaired.as_deref().unwrap_or(bytes);
         let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, LOCALE, TIMEZONE)
             .map_err(|e| keyed_error("azsheets-read-workbook-failed", &e.to_string()))?;
         let model = Model::from_workbook(workbook, LANGUAGE)

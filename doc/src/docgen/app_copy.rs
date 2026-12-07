@@ -12,11 +12,17 @@
 //! [`problems`] holds the rules that keep the copy honest. `azul-doc check` runs it and a test
 //! runs it on the `api.json` of the repository.
 
-use indexmap::IndexMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::site_map::SiteMap;
+use indexmap::IndexMap;
+use serde_derive::Deserialize;
+
+use super::{
+    apps::{placeholder_screens, Screen},
+    site_map::SiteMap,
+};
 use crate::{
-    api::{AppCopy, ChangelogEntry},
+    api::{AppCopy, AppSection, ChangelogEntry, Device, SectionShot},
     dllgen::demo_apps::Manifest,
 };
 
@@ -29,25 +35,41 @@ pub const DESCRIPTION_WORDS: std::ops::RangeInclusive<usize> = 30..=180;
 /// The most words one sentence may have.
 pub const SENTENCE_MAX_WORDS: usize = 40;
 
-/// Words that must not reach a public page: addresses, and planning that is private.
+/// The scenes of the screenshot job: `scripts/site_screens.toml`, compiled into the binary.
+static SCREENS_TOML: &str = include_str!("../../../scripts/site_screens.toml");
+
+/// The scenes the pages want and the job does not have yet: `scripts/site_scenes_wanted.toml`.
+static WANTED_TOML: &str = include_str!("../../../scripts/site_scenes_wanted.toml");
+
+/// The most sections of an app.
+pub const SECTIONS_MAX: usize = 6;
+
+/// The fewest sections of an app on the front page.
+pub const FRONT_SECTIONS_MIN: usize = 3;
+
+/// The most words of a section heading.
+pub const TITLE_MAX_WORDS: usize = 6;
+
+/// The most characters of a section heading.
+pub const TITLE_MAX_CHARS: usize = 40;
+
+/// The most words of the text of a section.
+pub const SECTION_TEXT_MAX_WORDS: usize = 60;
+
+/// The most words of a sentence of the text of a section.
+pub const SECTION_SENTENCE_MAX_WORDS: usize = 25;
+
+/// The most characters of the alt text of a picture.
+pub const ALT_MAX_CHARS: usize = 160;
+
+/// Strings that must not reach a public page: web addresses, mail addresses, the header of a key
+/// and notes to self. What a product is, how it works and what is built or planned may be public.
 static PRIVATE: &[&str] = &[
     "http://",
     "https://",
     "www.",
     "@",
-    ".io",
-    ".com",
-    "azul-apps",
-    "planning",
-    "threat",
-    "ticket",
-    "pricing",
-    "per month",
-    "per year",
-    "per user",
-    "euro",
-    "subscription plan",
-    "partner",
+    "-----begin",
     "todo",
     "fixme",
 ];
@@ -109,6 +131,275 @@ pub fn description_html(copy: Option<&AppCopy>) -> String {
 pub fn docs_html(copy: Option<&AppCopy>) -> String {
     copy.map(|c| block("app-copy app-docs", &c.docs))
         .unwrap_or_default()
+}
+
+// ---- the sections ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct ScreensFile {
+    #[serde(default)]
+    app: Vec<ScreensApp>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScreensApp {
+    package: String,
+    #[serde(default)]
+    scene: Vec<ScreensScene>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScreensScene {
+    platform: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// A scene that a section wants and the screenshot job does not have yet.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    pub package: String,
+    pub device: Device,
+    /// One lowercase word for the feature. A section that shows a phone picture and a desktop
+    /// picture side by side gives both scenes the same key.
+    pub key: String,
+    /// What the picture must show: the state of the app, in words.
+    pub shows: String,
+    /// What the document, workbook, deck or mailbox must hold for the picture.
+    pub sample: String,
+    /// What the picture shows, in one plain sentence. The section that shows the scene uses the
+    /// same words as its alt text.
+    pub alt: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WantedFile {
+    #[serde(default)]
+    #[allow(dead_code)]
+    schema: u32,
+    #[serde(default)]
+    scene: Vec<Wanted>,
+}
+
+/// The key of a scene name: lower case, the other characters as hyphens (`Find and replace` is
+/// `find-and-replace`).
+pub fn key_of_name(name: &str) -> String {
+    let mut key = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            key.push(c.to_ascii_lowercase());
+        } else if !key.is_empty() && !key.ends_with('-') {
+            key.push('-');
+        }
+    }
+    key.trim_end_matches('-').to_string()
+}
+
+/// Whether `key` is a key: lower case letters, digits and hyphens, at most 24 characters.
+fn is_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.chars().count() <= 24
+        && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The scenes the sections may name: those of `scripts/site_screens.toml`, and those of
+/// `scripts/site_scenes_wanted.toml`. A scene has a device and a key. The key is the `key` of the
+/// scene in the file, else its `name` in lower case. Keys are unique for a device in an app.
+#[derive(Debug, Clone, Default)]
+pub struct Scenes {
+    /// The (device, key) pairs the job has, by package.
+    pub taken: BTreeMap<String, BTreeSet<(String, String)>>,
+    /// The scenes that are asked for.
+    pub wanted: Vec<Wanted>,
+}
+
+impl Scenes {
+    /// The files compiled into this binary. A test parses them.
+    pub fn embedded() -> Scenes {
+        Scenes::parse(SCREENS_TOML, WANTED_TOML)
+            .unwrap_or_else(|e| panic!("the scene lists do not parse: {e}"))
+    }
+
+    pub fn parse(screens: &str, wanted: &str) -> Result<Scenes, String> {
+        let screens: ScreensFile = toml::from_str(screens)
+            .map_err(|e| format!("scripts/site_screens.toml is not readable: {e}"))?;
+        let wanted: WantedFile = toml::from_str(wanted)
+            .map_err(|e| format!("scripts/site_scenes_wanted.toml is not readable: {e}"))?;
+        let mut taken: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+        for app in screens.app {
+            let keys = taken.entry(app.package).or_default();
+            for scene in app.scene {
+                let key = scene.key.unwrap_or_else(|| key_of_name(&scene.name));
+                keys.insert((scene.platform, key));
+            }
+        }
+        Ok(Scenes {
+            taken,
+            wanted: wanted.scene,
+        })
+    }
+
+    /// Whether the job has the scene.
+    pub fn has(&self, package: &str, device: Device, key: &str) -> bool {
+        self.taken
+            .get(package)
+            .is_some_and(|keys| keys.contains(&(device.name().to_string(), key.to_string())))
+    }
+
+    fn wanted_scene(&self, package: &str, device: Device, key: &str) -> Option<&Wanted> {
+        self.wanted
+            .iter()
+            .find(|w| w.package == package && w.device == device && w.key == key)
+    }
+
+    /// Whether the job has the scene, or the pages ask for it.
+    pub fn knows(&self, package: &str, device: Device, key: &str) -> bool {
+        self.has(package, device, key) || self.wanted_scene(package, device, key).is_some()
+    }
+}
+
+/// What is wrong with the list of wanted scenes: it must ask for what the job does not have, once.
+pub fn wanted_problems(scenes: &Scenes, manifest: &Manifest) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<(String, Device, String)> = BTreeSet::new();
+    for w in &scenes.wanted {
+        let at = format!(
+            "scripts/site_scenes_wanted.toml, {} {} {}",
+            w.package,
+            w.device.name(),
+            w.key
+        );
+        let Some(app) = manifest.app(&w.package) else {
+            out.push(format!("{at}: not an app of the demo list"));
+            continue;
+        };
+        if w.device == Device::Mobile
+            && !app
+                .platforms
+                .iter()
+                .any(|p| matches!(p.id(), "android" | "ios"))
+        {
+            out.push(format!("{at}: the app has no phone build"));
+        }
+        if !is_key(&w.key) {
+            out.push(format!(
+                "{at}: the key is one lowercase word, at most 24 characters"
+            ));
+        }
+        if scenes.has(&w.package, w.device, &w.key) {
+            out.push(format!(
+                "{at}: the job has the scene already, take it off the list"
+            ));
+        }
+        if !seen.insert((w.package.clone(), w.device, w.key.clone())) {
+            out.push(format!("{at}: asked for twice"));
+        }
+        if w.shows.trim().is_empty() || w.shows.split_whitespace().count() > 80 {
+            out.push(format!("{at}: `shows` is one to 80 words"));
+        }
+        if w.sample.trim().is_empty() || w.sample.split_whitespace().count() > 60 {
+            out.push(format!("{at}: `sample` is one to 60 words"));
+        }
+        if w.alt.trim().is_empty() || w.alt.chars().count() > ALT_MAX_CHARS || !is_plain(&w.alt) {
+            out.push(format!(
+                "{at}: `alt` is plain words, at most {ALT_MAX_CHARS} characters"
+            ));
+        }
+        if !(w.shows.is_ascii() && w.sample.is_ascii()) {
+            out.push(format!("{at}: use ASCII only"));
+        }
+    }
+    out
+}
+
+/// The picture of a shot: the screen of the job with the same platform and key, else the flat
+/// placeholder of the device, at the size of the pictures of the job.
+fn shot_html(slug: &str, shot: &SectionShot, screens: &[Screen]) -> String {
+    let platform = shot.device.name();
+    let found = screens.iter().find(|s| {
+        s.platform == platform
+            && !s.file.starts_with('/')
+            && s.scene_key() == shot.scene
+    });
+    let fallback;
+    let (src, width, height, alt) = match found {
+        Some(s) => (format!("/apps/{slug}/{}", s.file), s.width, s.height, shot.alt.as_str()),
+        None => {
+            fallback = placeholder_screens();
+            let p = fallback
+                .iter()
+                .find(|p| p.platform == platform)
+                .unwrap_or(&fallback[0]);
+            (p.file.clone(), p.width, p.height, "")
+        }
+    };
+    format!(
+        "<img class=\"app-feature-shot app-feature-shot-{platform}\" src=\"{}\" alt=\"{}\" \
+         width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
+        esc(&src),
+        esc(alt),
+        width,
+        height
+    )
+}
+
+/// The heading and the text of a section: an `<h2>` and the Markdown of the lines.
+pub fn section_text_html(section: &AppSection) -> String {
+    format!(
+        "<h2>{}</h2>\n{}",
+        esc(&section.title),
+        markdown_html(&section.text)
+    )
+}
+
+fn section_html(slug: &str, index: usize, section: &AppSection, screens: &[Screen]) -> String {
+    let side = if index % 2 == 0 { "left" } else { "right" };
+    let mut out = format!(
+        "<section class=\"app-feature app-feature-text-{side}\" aria-label=\"{}\">\n\
+         <div class=\"app-feature-text\">\n{}",
+        esc(&section.title),
+        section_text_html(section)
+    );
+    if let Some(cta) = &section.cta {
+        out.push_str(&format!(
+            "<p class=\"app-feature-cta\"><a class=\"btn btn-secondary\" href=\"{}\">{}</a></p>\n",
+            esc(&cta.href),
+            esc(&cta.label)
+        ));
+    }
+    out.push_str("</div>\n");
+    let pair = if section.shots.len() > 1 {
+        " app-feature-shots-pair"
+    } else {
+        ""
+    };
+    out.push_str(&format!("<div class=\"app-feature-shots{pair}\">\n"));
+    for shot in &section.shots {
+        out.push_str(&shot_html(slug, shot, screens));
+    }
+    out.push_str("</div>\n</section>\n");
+    out
+}
+
+/// The feature blocks of the page of an app: a heading and a text next to one or two pictures.
+/// The first block has the text at the left and the picture at the right, the next one is
+/// mirrored, and so on: the classes `app-feature-text-left` and `app-feature-text-right` say
+/// which. `slug` is the address of the app under `/apps`, and `screens` are its screens from the
+/// screenshot job (or the placeholders). A scene the job has not made yet shows the placeholder.
+pub fn sections_html(copy: Option<&AppCopy>, slug: &str, screens: &[Screen]) -> String {
+    let Some(copy) = copy.filter(|c| !c.sections.is_empty()) else {
+        return String::new();
+    };
+    let mut out = String::from("<div class=\"app-features\">\n");
+    for (index, section) in copy.sections.iter().enumerate() {
+        out.push_str(&section_html(slug, index, section, screens));
+    }
+    out.push_str("</div>\n");
+    out
 }
 
 /// The date a changelog entry shows: its own, else the date of the release it belongs to.
@@ -214,6 +505,132 @@ fn line_problems(what: &str, lines: &[String], out: &mut Vec<String>) {
     }
 }
 
+/// A text that is plain: no Markdown marks, no HTML, no `Status:` label.
+fn is_plain(text: &str) -> bool {
+    text.is_ascii()
+        && !text.contains(&['*', '_', '`', '#', '<', '>', '[', ']', '|', '\t'][..])
+        && text == text.trim()
+}
+
+/// What is wrong with the sections of one app.
+fn section_problems(
+    package: &str,
+    copy: &AppCopy,
+    front: bool,
+    scenes: &Scenes,
+    out: &mut Vec<String>,
+) {
+    let sections = &copy.sections;
+    if sections.len() > SECTIONS_MAX {
+        out.push(format!(
+            "{package} sections: {} sections, at most {SECTIONS_MAX}",
+            sections.len()
+        ));
+    }
+    if front && sections.len() < FRONT_SECTIONS_MIN {
+        out.push(format!(
+            "{package} sections: an app of the front page needs at least {FRONT_SECTIONS_MIN} sections"
+        ));
+    }
+    let mut titles = BTreeSet::new();
+    for (i, section) in sections.iter().enumerate() {
+        let what = format!("{package} section {}", i + 1);
+        let title = &section.title;
+        if title.trim().is_empty()
+            || title.chars().count() > TITLE_MAX_CHARS
+            || title.split_whitespace().count() > TITLE_MAX_WORDS
+            || title.ends_with('.')
+            || !is_plain(title)
+        {
+            out.push(format!(
+                "{what}: the title is plain, at most {TITLE_MAX_WORDS} words and {TITLE_MAX_CHARS} \
+                 characters, with no full stop"
+            ));
+        }
+        if !titles.insert(title.to_lowercase()) {
+            out.push(format!("{what}: the title `{title}` is used twice"));
+        }
+        if section.text.iter().all(|l| l.trim().is_empty()) {
+            out.push(format!("{what}: the text is empty"));
+        }
+        if words(&section.text) > SECTION_TEXT_MAX_WORDS {
+            out.push(format!(
+                "{what}: the text has more than {SECTION_TEXT_MAX_WORDS} words, one to three short sentences"
+            ));
+        }
+        for line in &section.text {
+            let plain = outside_code(line);
+            for sentence in plain.split(". ") {
+                if sentence.split_whitespace().count() > SECTION_SENTENCE_MAX_WORDS {
+                    out.push(format!(
+                        "{what}: a sentence of more than {SECTION_SENTENCE_MAX_WORDS} words, split it"
+                    ));
+                }
+            }
+        }
+        line_problems(&what, &section.text, out);
+        // the pictures
+        let shots = &section.shots;
+        let devices: Vec<Device> = shots.iter().map(|s| s.device).collect();
+        let shape_ok = matches!(
+            devices.as_slice(),
+            [Device::Desktop] | [Device::Mobile, Device::Desktop]
+        );
+        if !shape_ok {
+            out.push(format!(
+                "{what}: the pictures are one desktop picture, or a phone picture and then a desktop picture"
+            ));
+        }
+        for shot in shots {
+            let scene = &shot.scene;
+            if !is_key(scene) {
+                out.push(format!(
+                    "{what}: `{scene}` is not a key of a scene (lower case letters, digits and hyphens)"
+                ));
+            } else if !scenes.knows(package, shot.device, scene) {
+                out.push(format!(
+                    "{what}: the app has no {} scene `{scene}` in scripts/site_screens.toml, and none is asked for in scripts/site_scenes_wanted.toml",
+                    shot.device.name()
+                ));
+            }
+            if shot.alt.trim().is_empty() || shot.alt.chars().count() > ALT_MAX_CHARS || !is_plain(&shot.alt)
+            {
+                out.push(format!(
+                    "{what}: the alt text of `{scene}` is plain words, at most {ALT_MAX_CHARS} characters"
+                ));
+            }
+            line_problems(&what, std::slice::from_ref(&shot.alt), out);
+            if let Some(w) = scenes.wanted_scene(package, shot.device, scene) {
+                if w.alt != shot.alt {
+                    out.push(format!(
+                        "{what}: the alt text of `{scene}` differs from the one in scripts/site_scenes_wanted.toml"
+                    ));
+                }
+            }
+        }
+        if shots.len() == 2 && shots[0].scene != shots[1].scene {
+            out.push(format!(
+                "{what}: a phone picture and a desktop picture side by side have the same key"
+            ));
+        }
+        if let Some(cta) = &section.cta {
+            let ok_href = cta.href.starts_with('/')
+                && !cta.href.starts_with("//")
+                && cta.href.is_ascii()
+                && !cta.href.contains(&[' ', '<', '>', '"', '\t'][..]);
+            if cta.label.trim().is_empty()
+                || cta.label.split_whitespace().count() > 4
+                || !is_plain(&cta.label)
+            {
+                out.push(format!("{what}: the link has a plain label of at most four words"));
+            }
+            if !ok_href {
+                out.push(format!("{what}: the link goes to an address that starts at the root of the site"));
+            }
+        }
+    }
+}
+
 /// What is wrong with the copy of the apps: the keys against the demo list, a card for each app
 /// of the front page, and the rules for the lines. An empty list means the copy can ship.
 pub fn problems(
@@ -231,7 +648,18 @@ pub fn problems_with_pending(
     map: &SiteMap,
     pending: &[&str],
 ) -> Vec<String> {
-    let mut out = Vec::new();
+    problems_with(apps, manifest, map, pending, &Scenes::embedded())
+}
+
+/// [`problems`] with the pending apps and the scenes named by the caller.
+pub fn problems_with(
+    apps: &IndexMap<String, AppCopy>,
+    manifest: &Manifest,
+    map: &SiteMap,
+    pending: &[&str],
+    scenes: &Scenes,
+) -> Vec<String> {
+    let mut out = wanted_problems(scenes, manifest);
     for app in &manifest.apps {
         if !apps.contains_key(&app.package) && !pending.contains(&app.package.as_str()) {
             out.push(format!(
@@ -282,6 +710,8 @@ pub fn problems_with_pending(
         if copy.changelog.is_empty() {
             out.push(format!("{}: needs an entry", what("changelog")));
         }
+        let front = map.front_apps.iter().any(|f| f.package == *package);
+        section_problems(package, copy, front, scenes, &mut out);
         line_problems(&what("card"), &copy.card, &mut out);
         line_problems(&what("description"), &copy.description, &mut out);
         line_problems(&what("docs"), &copy.docs, &mut out);
