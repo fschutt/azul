@@ -110,20 +110,30 @@ def bar_free_luma(sig):
     return [0.299 * inner[i] + 0.587 * inner[i + 1] + 0.114 * inner[i + 2] for i in range(0, len(inner) - 2, 3)]
 
 
+ICON_BOX = (0.25, 0.75, 0.30, 0.70)   # (columns, rows) as shares of the area between the system bars: where the starting window's icon sits
+
+
+def outside_icon_box(luma):
+    """The samples of `bar_free_luma` that lie outside the box where the starting window's icon sits."""
+    rows = len(luma) // q.COLS
+    c0, c1 = int(q.COLS * ICON_BOX[0]), int(q.COLS * ICON_BOX[1])
+    r0, r1 = int(rows * ICON_BOX[2]), int(rows * ICON_BOX[3])
+    return [v for i, v in enumerate(luma) if not (r0 <= i // q.COLS < r1 and c0 <= i % q.COLS < c1)]
+
+
 def dark_kind(sig):
     """S, B or None for a frame of a night-mode recording: a dark window with an icon on it (the starting window), a dark window with nothing on it (black),
-    or neither (a picture, or the launcher). A dark starting window is no more one flat colour than a light one is: the icon is a few percent of it."""
+    or neither (a picture, or the launcher). A dark starting window is no more one flat colour than a light one is: the icon is a few percent of it on
+    Android 14 and about a tenth on Android 16, so the test is made on the samples OUTSIDE the icon's box, as `window_flat` does for the light mode."""
     luma = bar_free_luma(sig)
-    if not luma:
+    outside = outside_icon_box(luma)
+    if not luma or not outside:
         return None
-    mean = sum(luma) / len(luma)
-    bright = sum(1 for v in luma if v > DARK_MEAN) / len(luma)
+    mean = sum(outside) / len(outside)
+    bright = sum(1 for v in outside if v > DARK_MEAN) / len(outside)
     if mean < DARK_MEAN and bright <= DARK_BRIGHT_SHARE:
         return "S" if max(luma) > ICON_PEAK else "B"
     return None
-
-
-ICON_BOX = (0.25, 0.75, 0.30, 0.70)   # (columns, rows) as shares of the area between the system bars: where the starting window's icon sits
 
 
 def window_flat(sig):
