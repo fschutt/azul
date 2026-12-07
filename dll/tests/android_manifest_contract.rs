@@ -81,6 +81,43 @@ fn the_activity_window_is_the_engines_colour_in_both_modes() {
     );
 }
 
+/// A start by anything but the launcher (a tap on a notification, "Open with", a task started again) gets the system's SOLID COLOUR splash screen: the
+/// window colour with no icon. In the night mode that colour is black, so the window the person looks at while the first layout runs is empty and black
+/// (ledger WPS-2: 1.1 to 1.4 s). `windowSplashScreenBehavior` = `icon_preferred` (API 33) is the platform's switch for an app that never wants an empty
+/// splash screen. The night qualifier wins over the API level in the system's choice of resources, so the night folder needs its own copy.
+#[test]
+fn the_splash_screen_shows_the_icon_for_every_start_on_android_13() {
+    for (file, parent, v31) in [
+        (
+            "scripts/android/res/values-v33/azul_theme.xml",
+            "android:Theme.Material.Light.NoActionBar",
+            "scripts/android/res/values-v31/azul_theme.xml",
+        ),
+        (
+            "scripts/android/res/values-night-v33/azul_theme.xml",
+            "android:Theme.Material.NoActionBar",
+            "scripts/android/res/values-night-v31/azul_theme.xml",
+        ),
+    ] {
+        let xml = xml_code(file);
+        assert!(xml.contains(&format!("<style name=\"AzulTheme\" parent=\"{parent}\">")), "{file}: the theme");
+        for item in [
+            "<item name=\"android:windowBackground\">@color/azul_window_background</item>",
+            "<item name=\"android:colorBackground\">@color/azul_window_background</item>",
+            "<item name=\"android:windowSplashScreenBackground\">@color/azul_window_background</item>",
+            "<item name=\"android:windowSplashScreenBehavior\">icon_preferred</item>",
+        ] {
+            assert!(xml.contains(item), "{file} lacks {item}");
+        }
+        // the API 31 folder of the same mode has everything but the behaviour: the two themes differ in nothing else
+        let older = xml_code(v31);
+        assert!(!older.contains("windowSplashScreenBehavior"), "{v31}: the attribute is API 33, an older platform has no such attribute");
+        for item in older.lines().filter(|l| l.contains("<item ")) {
+            assert!(xml.contains(item.trim()), "{file} does not carry the item of {v31}: {item}");
+        }
+    }
+}
+
 /// Theme resources are compiled and linked into every APK, even without a generated icon.
 #[test]
 fn the_theme_is_compiled_into_every_apk() {
