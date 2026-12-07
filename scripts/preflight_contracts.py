@@ -202,17 +202,6 @@ def check_widget_wiring() -> None:
 # --------------------------------------------------------------------------
 def check_sparse_checkout() -> None:
     wf = (ROOT / ".github/workflows/rust.yml").read_text()
-    at = wf.find("sparse-checkout: |")
-    if at == -1:
-        fail("sparse-checkout", "deploy_pages declares no sparse-checkout block")
-        return
-    end = wf.find("sparse-checkout-cone-mode:", at)
-    listed = {
-        l.strip()
-        for l in wf[at:end].splitlines()[1:]
-        if l.strip() and not l.strip().startswith("#")
-    }
-
     start = wf.find("\n  deploy_pages:")
     if start == -1:
         fail("sparse-checkout", "no deploy_pages job found")
@@ -220,6 +209,18 @@ def check_sparse_checkout() -> None:
     body = wf[start + 1 :]
     nxt = re.search(r"\n  (?!-)(?!#)[A-Za-z0-9_]+:\n", body)
     region = body[: nxt.start()] if nxt else body
+
+    # the block of deploy_pages itself: another job (release_gate) has one of its own
+    at = region.find("sparse-checkout: |")
+    if at == -1:
+        fail("sparse-checkout", "deploy_pages declares no sparse-checkout block")
+        return
+    end = region.find("sparse-checkout-cone-mode:", at)
+    listed = {
+        l.strip()
+        for l in region[at:end].splitlines()[1:]
+        if l.strip() and not l.strip().startswith("#")
+    }
 
     invoked = set()
     for line in region.splitlines():
