@@ -1,0 +1,214 @@
+[
+  {
+    "name": "azcontacts_desktop_the_more_button_of_the_location_opens_files_old_items_and_the_settings_page_opens",
+    "description": "On the File tab the ... beside the location's name opens File's old items (Import contacts, Export list, Print list, Settings, Keyboard shortcuts, About, Close) as a menu under it; the settings page replaces the window (Mod+, opens it, Escape closes it).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "File"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-location-more"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "list_popups"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The ... of the location pressed: File's old items are the system's menu on a desktop (a headless host draws none, so the picture shows the window under it)"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "comma",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "comma",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.settings",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT The settings page (Mod+,) replaces the window"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.settings",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Escape: the window again"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

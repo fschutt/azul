@@ -1,0 +1,161 @@
+[
+  {
+    "name": "azcontacts_phone_the_a_to_z_strip_is_a_finger_wide_and_a_drag_along_it_scrolls_the_list",
+    "description": "On a phone the A-Z index is a strip 48 dp wide (a touch target), not a column of narrow letters: a finger put on it lights the letter under it, shows a bubble with the letter beside the strip and scrolls the list to that letter's section (the next letter that has contacts where it has none); dragging along the strip does the same for every letter it passes, lifting the finger takes the bubble away. The window is 411 x 760; the strip stands at its right edge (the mouse stands in for the finger).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-jump"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azcontacts_contacts-jump",
+        "property": "width",
+        "expected": 48,
+        "tolerance": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT The A-Z strip on a phone: a finger wide (48 dp), the letters narrow and dimmed where no contact starts with them"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "mouse_down",
+        "x": 387,
+        "y": 420
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A finger down on the strip: the letter under it is lit, a bubble beside the strip names it, the list shows that letter's section"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "mouse_move",
+        "x": 387,
+        "y": 600
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Dragged down the strip: the bubble follows the finger, the list follows the letter"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "mouse_up",
+        "x": 387,
+        "y": 600
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The finger lifted: the bubble is gone, the list stays at the letter"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

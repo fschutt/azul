@@ -89,6 +89,7 @@ dependencies = [
  "azul-dll",
  "azul-pim",
  "azul-storage",
+ "ctor",
 ]
 
 [[package]]

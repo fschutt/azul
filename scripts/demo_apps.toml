@@ -446,8 +446,21 @@ group = "Workspace"
 status = "demo"
 dir = "examples/azul-contacts"
 description = "an address book, one vCard file per contact"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
+mobile_lib = "mobile"
+e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
+
+# What AzContacts opens (a viewer: a vCard opens as the import preview - the people in it are added only when Import is pressed, the file is never
+# written back): the system's "Open with" and "Share to" lists offer the app for vCards, and its open handler (`set_open_handler`,
+# examples/azul-contacts/src/ui.rs) opens the preview. A CSV is NOT declared: it is a generic type every spreadsheet shares, and claiming it would put
+# the address book into the list of every table the person opens; a CSV comes in through File's Import (the picker) and a drop on the desktop.
+[[app.documents]]
+name = "vCard contact file"
+role = "viewer"
+extensions = ["vcf", "vcard"]
+mime = ["text/vcard", "text/x-vcard"]
+uti = "public.vcard"
 
 [[app]]
 package = "AzDashboard"
