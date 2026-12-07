@@ -2118,8 +2118,8 @@ reviewed = ["1.0.229:2cf914245209ad1ba415d9f28e7dca5a877f8f521a1e55e345bebf828bc
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs selects 32/64-bit limb width cfg for the float parser from target arch"
-reviewed = ["1.0.151:299064d15d127affcd8d2452afe1fa77462ed8183207b6b6fbe4c390be305066"]
+reason = "build.rs selects 32/64-bit limb width cfg for the float parser from target arch, and writes two small generated modules (private.rs, private_test.rs) into OUT_DIR; it reads only OUT_DIR, CARGO_PKG_VERSION_PATCH and CARGO_CFG_*"
+reviewed = ["1.0.157:370d8875a6e6b18e1d868f5620d69a83214013f2c45da8a6dc87dc2027fb4d32"]
 
 [crate."serde_repr"]  # proc-macro
 allow = true
