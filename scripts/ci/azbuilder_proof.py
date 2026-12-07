@@ -41,6 +41,7 @@ ADDRESS = re.compile(r"AzBuilder editor: (http://127\.0\.0\.1:(\d+)/\?key=([0-9a
 CHECKS = []
 SKIPPED = []
 NOTES = []
+WHO = {}    # {package, leg}: what the verdict is for, written into proof.json
 
 
 def say(text):
@@ -243,7 +244,7 @@ def chrome(work, url, shot=None, dump=None, budget=25000):
 def ocr(path):
     """The text of the window in a screenshot of the display: cut out the middle (the windows are centred on the 1500x950 display),
     enlarged three times, read as one block."""
-    small = pathlib.Path(str(path) + ".ocr.png")
+    small = pathlib.Path(tempfile.gettempdir()) / (pathlib.Path(path).name + ".ocr.png")
     tool = shutil.which("convert") or shutil.which("magick")
     source = str(path)
     if tool:
@@ -266,7 +267,7 @@ def native_shot(display, path):
     """The X server's root window as a PNG (xwd + ImageMagick); False when the tools are not there."""
     if not (shutil.which("xwd") and (shutil.which("convert") or shutil.which("magick"))):
         return None
-    xwd = str(path) + ".xwd"
+    xwd = str(pathlib.Path(tempfile.gettempdir()) / (pathlib.Path(path).name + ".xwd"))
     subprocess.run(["xwd", "-root", "-display", display, "-silent", "-out", xwd], check=False, timeout=60)
     tool = [shutil.which("convert") or shutil.which("magick")]
     subprocess.run(tool + [xwd, str(path)], check=False, timeout=60)
@@ -306,9 +307,12 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--app", required=True, help="the AzBuilder executable")
     ap.add_argument("--out", required=True, help="where the log, the pictures and proof.json go")
+    ap.add_argument("--package", default="", help="the app's package name, for the status table (proof.json)")
+    ap.add_argument("--leg", default="", help="the column of the status table the executable is for, e.g. linux")
     ap.add_argument("--no-chrome", action="store_true", help="skip the browser (a runner without Chrome)")
     ap.add_argument("--wait", type=int, default=60, help="seconds to wait for the editor address")
     args = ap.parse_args(argv)
+    WHO.update(package=args.package, leg=args.leg)
     work = pathlib.Path(args.out).resolve()
     work.mkdir(parents=True, exist_ok=True)
     if not pathlib.Path(args.app).is_file():
@@ -424,7 +428,7 @@ def main(argv):
 def finish(work, code):
     failed = [c for c in CHECKS if not c["ok"]]
     (work / "proof.json").write_text(json.dumps({"pass": not failed and bool(CHECKS), "checks": CHECKS, "skipped": SKIPPED,
-                                                 "notes": NOTES}, indent=2), encoding="utf-8")
+                                                 "notes": NOTES, **WHO}, indent=2), encoding="utf-8")
     lines = ["| check | result |", "|---|---|"] + [f"| {c['name']} | {'pass' if c['ok'] else 'FAIL: ' + c['detail'][:120]} |" for c in CHECKS]
     lines += [f"| {s['name']} | skipped: {s['why']} |" for s in SKIPPED] + [f"| note | {n} |" for n in NOTES]
     (work / "proof.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

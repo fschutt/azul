@@ -521,9 +521,10 @@ jobs:
       - name: Start ${{ matrix.app }} with nothing set and prove its editor
         env:
           DEMO_STAGED: ${{ matrix.staged }}
+          DEMO_APP: ${{ matrix.app }}
         run: |
           chmod +x "proof-app/$DEMO_STAGED"
-          python3 scripts/ci/azbuilder_proof.py --app "proof-app/$DEMO_STAGED" --out azbuilder-proof
+          python3 scripts/ci/azbuilder_proof.py --app "proof-app/$DEMO_STAGED" --out azbuilder-proof --package "$DEMO_APP" --leg linux
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

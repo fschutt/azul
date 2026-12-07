@@ -755,12 +755,15 @@ def read_proofs(dirs):
     found = {}
     for d in dirs:
         for f in sorted(pathlib.Path(d).rglob("proof.json")):
-            stem = f.parent.name
-            if not stem.startswith("demoproof-"):
-                continue
-            package, _, leg = stem[len("demoproof-"):].rpartition("-")
             try:
                 r = json.loads(f.read_text(encoding="utf-8"))
+                # who it is for: named in the file; else by the directory (a download of several artifacts has one per artifact,
+                # a download of one artifact has none)
+                package, leg = r.get("package") or "", r.get("leg") or ""
+                if not (package and leg) and f.parent.name.startswith("demoproof-"):
+                    package, _, leg = f.parent.name[len("demoproof-"):].rpartition("-")
+                if not (package and leg):
+                    continue
                 found[(package, leg)] = {"pass": bool(r.get("pass")), "checks": len(r.get("checks", [])), "skipped": len(r.get("skipped", [])),
                                          "failed": [c["name"] for c in r.get("checks", []) if not c.get("ok")]}
             except (ValueError, TypeError, AttributeError):
@@ -788,21 +791,28 @@ def read_symbols(dirs):
     return found
 
 
+def lib_label(lib):
+    """Which library: its target, and for the host target (Linux, arm64 macOS and Windows all build it) the system it was built on."""
+    target = lib.get("target") or "host"
+    return f"host, {lib['host_os']}" if target == "host" and lib.get("host_os") else target
+
+
 def lib_deltas(libs):
-    """What each library adds to the closest smaller one built for the same target (the one whose cargo features it contains, with the most
-    of them): [{target, kind, added, size, seconds, base_size, base_seconds}]. `seconds` is the wall clock of the library job's build."""
+    """What each library adds to the closest smaller one built for the same target and system (the one whose cargo features it contains,
+    with the most of them): [{target, kind, added, size, seconds, base_size, base_seconds}]. `seconds` is the wall clock of the library
+    job's build. `target` is lib_label: "host" alone would pair the Linux library with the Windows one."""
     deltas = []
     for lib in libs:
         features = set(str(lib.get("features", "")).split(","))
         base = None
         for other in libs:
-            if other is lib or (other.get("kind"), other.get("target")) != (lib.get("kind"), lib.get("target")):
+            if other is lib or (other.get("kind"), other.get("target"), other.get("host_os")) != (lib.get("kind"), lib.get("target"), lib.get("host_os")):
                 continue
             theirs = set(str(other.get("features", "")).split(","))
             if theirs < features and (base is None or len(theirs) > len(base[0])):
                 base = (theirs, other)
         if base:
-            deltas.append({"target": lib.get("target"), "kind": lib.get("kind"), "added": sorted(features - base[0]),
+            deltas.append({"target": lib_label(lib), "kind": lib.get("kind"), "added": sorted(features - base[0]),
                            "size": int(lib.get("size") or 0) - int(base[1].get("size") or 0),
                            "seconds": int(lib.get("seconds") or 0) - int(base[1].get("seconds") or 0),
                            "base_size": int(base[1].get("size") or 0), "base_seconds": int(base[1].get("seconds") or 0)})
@@ -1075,9 +1085,9 @@ def render_markdown(data):
     if s["libs"]:
         lines += ["", "### The libazul every app of a target links (built once)", "",
                   "| target | features | seconds | size | checks |", "|---|---|---|---|---|"]
-        for l in sorted(s["libs"], key=lambda l: (l.get("kind", ""), l.get("target", ""), l.get("features", ""))):
+        for l in sorted(s["libs"], key=lambda l: (l.get("kind", ""), l.get("target", ""), l.get("host_os", ""), l.get("features", ""))):
             checks = "16 KiB pages aligned" if l.get("page_aligned") else "-"
-            lines.append(f"| {l.get('target') or 'host'} ({l.get('kind')}) | {l.get('features')} | {l.get('seconds')} | {human(l.get('size'))} | {checks} |")
+            lines.append(f"| {lib_label(l)} ({l.get('kind')}) | {l.get('features')} | {l.get('seconds')} | {human(l.get('size'))} | {checks} |")
     if s.get("lib_deltas"):
         lines += ["", "### What a library adds to the one without it (same target; seconds are the library job's wall clock)", "",
                   "| target | adds | size | build time |", "|---|---|---|---|"]
@@ -1086,7 +1096,7 @@ def render_markdown(data):
                 return ("+" if n >= 0 else "-") + human(abs(n))
             pct = lambda n, base: f" ({'+' if n >= 0 else '-'}{abs(n) * 100 / base:.0f} %)" if base else ""
             seconds = f"{'+' if d['seconds'] >= 0 else '-'}{abs(d['seconds'])} s{pct(d['seconds'], d['base_seconds'])}"
-            lines.append(f"| {d['target'] or 'host'} ({d['kind']}) | {', '.join(d['added'])} | {signed(d['size'])}{pct(d['size'], d['base_size'])} | {seconds} |")
+            lines.append(f"| {d['target']} ({d['kind']}) | {', '.join(d['added'])} | {signed(d['size'])}{pct(d['size'], d['base_size'])} | {seconds} |")
     if s["smoke"]:
         lines += ["", "### Boot tests", ""] + [f"- {k}: {v}" for k, v in sorted(s["smoke"].items())]
     if s["boot_failures"]:
