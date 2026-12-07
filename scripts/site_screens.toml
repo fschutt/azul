@@ -363,7 +363,7 @@ args = ["--screen", "duplicates"]
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMail"
-slug = "mail"
+slug = "azmail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
