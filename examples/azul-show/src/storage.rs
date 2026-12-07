@@ -201,6 +201,8 @@ pub struct OfficeImport {
     pub lost: azoffice::report::Report,
     /// Slides past the deck limit that were left out.
     pub slides_cut: usize,
+    /// The file is an old binary file, read through a conversion.
+    pub legacy: bool,
 }
 
 fn why(e: DriveError) -> String {
@@ -226,11 +228,43 @@ fn import_deck(drive: &dyn Drive, path: &Path, id: String) -> Result<LoadedDeck,
     Ok((Box::new(deck), pictures))
 }
 
-/// The deck as a `.pptx` file: its pictures read from the deck's folder, the deck mapped (`office::to_office`), the file written.
+/// The PowerPoint file a deck was made from, kept in the deck's folder (`show/<id>/original.pptx`), and the deck's JSON as it was made
+/// (`show/<id>/imported.json`). A deck that is the same as it was made is saved as the file it came from, with everything the app does not
+/// show (masters, animations, charts, notes pages, themes). So is a deck whose only change is the text of runs: the text is changed in the
+/// file, on its slides ([`crate::text_edit`]).
+const ORIGINAL_PPTX: &str = "original.pptx";
+const IMPORTED_JSON: &str = "imported.json";
+
+/// The file `deck` was made from, with the changes of the deck made in it when the deck is the same as it was made or only its text has
+/// changed.
+fn kept_original(drive: &dyn Drive, deck: &Deck) -> Option<Vec<u8>> {
+    let original = drive.get(&media_key(&deck.id, ORIGINAL_PPTX)).ok()?;
+    let imported = drive.get(&media_key(&deck.id, IMPORTED_JSON)).ok()?;
+    if imported == deck.to_json().as_bytes() {
+        return Some(original);
+    }
+    let before = Deck::from_json(std::str::from_utf8(&imported).ok()?).ok()?;
+    crate::text_edit::patched(&original, &before, deck)
+}
+
+/// Whether `deck` was made from a PowerPoint file that the folder still has, and is changed so that a save is written from the deck and
+/// leaves out what the app does not show: `Some(true)` for that, `Some(false)` when the save is the file itself (with the text changes made
+/// in it), `None` when the deck has no such file.
+#[must_use]
+pub fn rewritten_from_deck(drive: &dyn Drive, deck: &Deck) -> Option<bool> {
+    drive.get(&media_key(&deck.id, ORIGINAL_PPTX)).ok()?;
+    Some(kept_original(drive, deck).is_none())
+}
+
+/// The deck as a `.pptx` file: its pictures read from the deck's folder, the deck mapped (`office::to_office`), the file written. A deck
+/// that is as it was when it was made from a PowerPoint file is that file, and one with only its text changed is that file with the text changed.
 ///
 /// # Errors
 /// The words of the failure, English (a worker has no language).
 pub fn pptx_file(drive: &dyn Drive, deck: &Deck) -> Result<Vec<u8>, String> {
+    if let Some(original) = kept_original(drive, deck) {
+        return Ok(original);
+    }
     let mut pictures = std::collections::HashMap::new();
     for key in media_of(deck) {
         if let Ok(bytes) = drive.get(&media_key(&deck.id, &key)) {
@@ -241,10 +275,13 @@ pub fn pptx_file(drive: &dyn Drive, deck: &Deck) -> Result<Vec<u8>, String> {
     azoffice::pptx::write(&crate::office::to_office(deck, now, &|key| pictures.get(key).cloned()))
 }
 
+/// The extensions of the PowerPoint files the app opens: presentations, macro-enabled files, slide shows, templates, and the old binary form.
+const POWERPOINT_EXTENSIONS: [&str; 9] = ["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot"];
+
 /// Whether `path` names a PowerPoint file (by its extension).
 #[must_use]
 pub fn is_pptx(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pptx"))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| POWERPOINT_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// A PowerPoint file read as a deck of its own with the id `id`: the file is checked (`azoffice::package`), read, mapped (`office::from_office`),
@@ -252,7 +289,13 @@ pub fn is_pptx(path: &Path) -> bool {
 fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImport, azul_appkit::phrase::Text> {
     use azul_appkit::phrase::Text;
     let bytes = azul_appkit::files::read_outside(path).map_err(Text::plain)?;
-    let read = azoffice::pptx_read::read(&bytes, &azoffice::package::STANDARD).map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
+    let phrase = |refusal: &azoffice::package::Refusal| Text::from(azul_appkit::office::refusal_phrase(refusal));
+    let opened = azoffice::open::open(&bytes, &azoffice::package::STANDARD, None).map_err(|r| phrase(&r))?;
+    if opened.family != azoffice::open::Family::PowerPoint {
+        return Err(phrase(&azoffice::package::Refusal::WrongKind { found: opened.family.kind() }));
+    }
+    let legacy = opened.origin == azoffice::open::Origin::Legacy;
+    let read = azoffice::pptx_read::read(&opened.package, &azoffice::package::STANDARD).map_err(|r| phrase(&r))?;
     let mut deck_in = read.deck;
     deck_in.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let imported = crate::office::from_office(&deck_in, &id, &mut azul_storage::ids::new_uuid);
@@ -260,7 +303,12 @@ fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImpor
         drive.put(&media_key(&id, key), bytes).map_err(|e| Text::plain(why(e)))?;
     }
     drive.put(&deck_key(&id), imported.deck.to_json().as_bytes()).map_err(|e| Text::plain(why(e)))?;
-    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost: read.report, slides_cut: imported.slides_cut })
+    // the file itself, for a save that loses nothing (an old binary file was written again as a package: it is not the file to give back)
+    if !legacy {
+        drive.put(&media_key(&id, ORIGINAL_PPTX), &bytes).map_err(|e| Text::plain(why(e)))?;
+        drive.put(&media_key(&id, IMPORTED_JSON), imported.deck.to_json().as_bytes()).map_err(|e| Text::plain(why(e)))?;
+    }
+    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost: read.report, slides_cut: imported.slides_cut, legacy })
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).
@@ -421,6 +469,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("azshow-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temp folder");
         dir
+    }
+
+    #[test]
+    fn a_deck_made_from_a_powerpoint_file_is_saved_as_that_file_until_it_changes() {
+        crate::l10n::in_english();
+        let bytes = include_bytes!("../e2e_files/marlow_pitch.pptx");
+        let root = temp_root("pptx-identity");
+        let drive = local_drive(root.clone());
+        let file = root.join("pitch.pptx");
+        std::fs::write(&file, bytes).expect("the file is written");
+        let made = import_pptx(&drive, &file, String::from("deck-pptx")).expect("the deck is made");
+        let (mut deck, _) = made.loaded;
+        assert_eq!(pptx_file(&drive, &deck).expect("the deck is saved"), bytes.to_vec(), "unchanged: the file it came from");
+        // the name of the deck is not in the file: a rename leaves the file as it was
+        deck.title = String::from("Another title");
+        assert_eq!(pptx_file(&drive, &deck).expect("the deck is saved"), bytes.to_vec(), "renamed: still the file it came from");
+        // a moved shape is not text: the file is written from the deck
+        deck.slides.iter_mut().flat_map(|slide| slide.elements.iter_mut()).next().expect("a shape").frame.x += 10.0;
+        let changed = pptx_file(&drive, &deck).expect("the deck is saved");
+        assert_ne!(changed, bytes.to_vec(), "changed: written from the deck");
+        assert!(changed.starts_with(b"PK"));
     }
 
     #[test]

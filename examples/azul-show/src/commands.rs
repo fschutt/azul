@@ -607,7 +607,7 @@ fn picture_filter() -> OptionFileTypeList {
 fn show_filter() -> OptionFileTypeList {
     use azul::file::FileTypeList;
     OptionFileTypeList::Some(FileTypeList {
-        document_types: vec![AzString::from("*.show"), AzString::from("*.pptx")].into(),
+        document_types: ["*.show", "*.pptx", "*.pptm", "*.ppsx", "*.ppsm", "*.potx", "*.potm", "*.ppt", "*.pps", "*.pot"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
         document_descriptor: AzString::from(t("azshow-show-files")),
     })
 }
@@ -682,6 +682,10 @@ pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -
     };
     let name = export_name(&ed.deck.title, "pptx");
     let deck = ed.deck.clone();
+    // the person is told before the dialog: a deck that changed is written again, and what the app does not show is not in the new file
+    if crate::storage::rewritten_from_deck(&*s.drive, &deck) == Some(true) {
+        s.message = t("azshow-pptx-rewritten");
+    }
     match crate::storage::pptx_file(&*s.drive, &deck) {
         Ok(bytes) => azul_appkit::share::save_copy(&name, PPTX_MIME, bytes, app.clone(), on_copy_saved),
         Err(why) => s.message = t_args("azshow-pptx-failed", &[("why", Arg::from(why))]),

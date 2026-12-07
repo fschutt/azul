@@ -50,6 +50,7 @@ mod ribbon;
 mod show;
 pub mod storage;
 pub mod text;
+mod text_edit;
 pub mod themes;
 mod ui_frame;
 mod ui_location;
@@ -507,6 +508,9 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 if import.slides_cut > 0 {
                     let cut = t_args("azshow-slides-cut", &[("count", Arg::from(import.slides_cut)), ("max", Arg::from(limits::MAX_SLIDES))]);
                     st.message = format!("{} {cut}", st.message);
+                }
+                if import.legacy {
+                    st.message = format!("{} {}", st.message, azul_appkit::office::legacy_note());
                 }
                 println!("AZSHOW_IMPORTED {id}");
             }

@@ -734,6 +734,48 @@ extensions = ["pptx"]
 mime = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
 uti = "org.openxmlformats.presentationml.presentation"
 
+[[app.documents]]
+name = "PowerPoint 97 presentation"
+role = "viewer"
+extensions = ["ppt", "pps", "pot"]
+mime = ["application/vnd.ms-powerpoint"]
+uti = "com.microsoft.powerpoint.ppt"
+
+[[app.documents]]
+name = "PowerPoint presentation with macros"
+role = "viewer"
+extensions = ["pptm"]
+mime = ["application/vnd.ms-powerpoint.presentation.macroEnabled.12"]
+uti = "org.openxmlformats.presentationml.presentation.macroenabled"
+
+[[app.documents]]
+name = "PowerPoint slide show"
+role = "viewer"
+extensions = ["ppsx"]
+mime = ["application/vnd.openxmlformats-officedocument.presentationml.slideshow"]
+uti = "org.openxmlformats.presentationml.slideshow"
+
+[[app.documents]]
+name = "PowerPoint slide show with macros"
+role = "viewer"
+extensions = ["ppsm"]
+mime = ["application/vnd.ms-powerpoint.slideshow.macroEnabled.12"]
+uti = "org.openxmlformats.presentationml.slideshow.macroenabled"
+
+[[app.documents]]
+name = "PowerPoint template"
+role = "viewer"
+extensions = ["potx"]
+mime = ["application/vnd.openxmlformats-officedocument.presentationml.template"]
+uti = "org.openxmlformats.presentationml.template"
+
+[[app.documents]]
+name = "PowerPoint template with macros"
+role = "viewer"
+extensions = ["potm"]
+mime = ["application/vnd.ms-powerpoint.template.macroEnabled.12"]
+uti = "org.openxmlformats.presentationml.template.macroenabled"
+
 [[app]]
 package = "AzTasks"
 group = "Workspace"
