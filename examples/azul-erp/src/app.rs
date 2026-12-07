@@ -840,6 +840,7 @@ mod tests {
 
     #[test]
     fn the_new_asset_path_opens_a_form_over_the_register_with_its_defaults() {
+        crate::l10n::in_english();
         let mut s = State::new(today());
         s.load(&[]);
         assert_eq!(s.page, HOME);
@@ -857,6 +858,7 @@ mod tests {
 
     #[test]
     fn saving_a_new_asset_queues_its_file_and_opens_it() {
+        crate::l10n::in_english();
         let mut s = State::new(today());
         s.load(&[]);
         s.open("/accounting/assets/new");
@@ -884,6 +886,7 @@ mod tests {
 
     #[test]
     fn a_wrong_form_stays_open_with_its_problems_and_writes_nothing() {
+        crate::l10n::in_english();
         let mut s = sampled();
         s.open("/accounting/assets/new");
         fill(
@@ -920,6 +923,7 @@ mod tests {
 
     #[test]
     fn editing_an_asset_starts_from_its_values_and_rewrites_its_file() {
+        crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0005").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}"));
@@ -945,6 +949,7 @@ mod tests {
 
     #[test]
     fn checking_an_asset_out_and_in_writes_the_checkout_and_the_asset() {
+        crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0004").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}/checkout"));
@@ -994,6 +999,7 @@ mod tests {
 
     #[test]
     fn logging_maintenance_and_disposing_change_the_asset_they_were_opened_on() {
+        crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0008").unwrap().id.clone();
         let before = s.book.maintenance_of(&id).len();
@@ -1032,6 +1038,7 @@ mod tests {
 
     #[test]
     fn categories_and_locations_are_made_and_edited_through_their_forms() {
+        crate::l10n::in_english();
         let mut s = sampled();
         s.open("/assets/categories");
         s.open("/assets/categories/new");
@@ -1062,6 +1069,7 @@ mod tests {
 
     #[test]
     fn deleting_an_asset_deletes_its_files_and_returns_to_the_register() {
+        crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0001").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}"));
@@ -1079,6 +1087,7 @@ mod tests {
 
     #[test]
     fn delete_asks_first_and_queues_no_file_deletion_until_it_is_confirmed() {
+        crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0001").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}"));
@@ -1106,6 +1115,7 @@ mod tests {
 
     #[test]
     fn exports_and_the_depreciation_run_go_into_the_data_tree() {
+        crate::l10n::in_english();
         let mut s = sampled();
         assert_eq!(s.export_register(), "erp/exports/assets-2026-10-03.csv");
         let id = s.book.asset_by_number("A-0001").unwrap().id.clone();
@@ -1149,6 +1159,7 @@ mod tests {
 
     #[test]
     fn the_sample_goes_into_an_empty_register_only() {
+        crate::l10n::in_english();
         let mut s = State::new(today());
         s.load(&[]);
         let mut mint = ids();
@@ -1176,6 +1187,7 @@ mod tests {
 
     #[test]
     fn an_import_previews_with_the_guessed_mapping_then_writes() {
+        crate::l10n::in_english();
         let mut s = sampled();
         let before = s.book.assets.len();
         s.start_import(
@@ -1205,6 +1217,7 @@ mod tests {
 
     #[test]
     fn a_table_row_opens_its_record_or_the_asset_of_a_log_entry() {
+        crate::l10n::in_english();
         let s = sampled();
         let list = s.views.view("assets_fixed_asset_list").unwrap();
         let a = &s.book.assets[0];
@@ -1234,6 +1247,7 @@ mod tests {
 
     #[test]
     fn back_returns_to_the_page_before() {
+        crate::l10n::in_english();
         let mut s = sampled();
         s.open("/assets/categories");
         s.open("/assets/locations");

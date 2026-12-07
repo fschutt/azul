@@ -399,6 +399,7 @@ mod tests {
 
     #[test]
     fn a_table_view_becomes_columns_with_titles_types_and_widths() {
+        crate::l10n::in_english();
         let file = ViewFile::assets();
         let cols = columns(file.view("assets_fixed_asset_list").unwrap(), &Labels::en());
         let fields: Vec<&str> = cols.iter().map(|c| c.field.as_str()).collect();
@@ -429,6 +430,7 @@ mod tests {
 
     #[test]
     fn a_form_view_becomes_typed_fields_with_the_columns_the_erp_left_out() {
+        crate::l10n::in_english();
         let file = ViewFile::assets();
         let form = fields(
             &file.view("assets_fixed_asset_form").unwrap().fields,
@@ -511,6 +513,7 @@ mod tests {
 
     #[test]
     fn hidden_fields_follow_their_condition() {
+        crate::l10n::in_english();
         let file = ViewFile::assets();
         let form = fields(
             &file.view("assets_fixed_asset_form").unwrap().fields,
@@ -584,6 +587,7 @@ mod tests {
 
     #[test]
     fn the_detail_view_has_its_tabs_and_header_buttons() {
+        crate::l10n::in_english();
         let file = ViewFile::assets();
         let detail = file.view("assets_fixed_asset_detail").unwrap();
         let t = tabs(detail, &Labels::en());

@@ -563,6 +563,7 @@ mod tests {
 
     #[test]
     fn an_asset_gives_its_fields_by_the_erp_names_with_the_computed_ones() {
+        crate::l10n::in_english();
         let b = book();
         let ctx = Ctx {
             book: &b,
@@ -609,6 +610,7 @@ mod tests {
 
     #[test]
     fn a_form_round_trips_a_record_through_its_texts() {
+        crate::l10n::in_english();
         let b = book();
         let ctx = Ctx {
             book: &b,
@@ -638,6 +640,7 @@ mod tests {
 
     #[test]
     fn a_wrong_form_changes_nothing_and_says_why() {
+        crate::l10n::in_english();
         let b = book();
         let file = ViewFile::assets();
         let form = fields(
@@ -661,6 +664,7 @@ mod tests {
 
     #[test]
     fn a_grid_shows_formatted_cells_and_an_embedded_one_its_parents_rows() {
+        crate::l10n::in_english();
         let b = book();
         let ctx = Ctx {
             book: &b,
@@ -703,6 +707,7 @@ mod tests {
 
     #[test]
     fn a_reference_field_offers_the_records_by_name_after_none() {
+        crate::l10n::in_english();
         let mut b = book();
         b.put(Category {
             id: "c-auto".into(),
@@ -737,6 +742,7 @@ mod tests {
 
     #[test]
     fn categories_locations_maintenance_and_checkouts_take_their_forms() {
+        crate::l10n::in_english();
         let file = ViewFile::assets();
         let labels = Labels::en();
         let b = Book::default();
