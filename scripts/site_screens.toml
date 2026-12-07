@@ -351,6 +351,9 @@ platform = "desktop"
 name = "Inbox"
 key = "inbox"
 alt = "The mail window: folders at the left, the search line above the list, the first message at the right."
+steps = [
+  { op = "click", text = "Offer for Q4" },
+]
 
 [[app.scene]]
 platform = "desktop"
