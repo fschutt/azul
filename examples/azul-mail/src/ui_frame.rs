@@ -10,7 +10,7 @@
 //! |bar | date groups)         | itself     |      |i+------------------------+
 //! |    |                      | (?) banner |      |l| Preview (bottom pane)  |
 //! |    +----------------------+------------+      +-+------------------------+
-//! |    | status bar: items, unread, sync   |      | status bar               |
+//! |    | status bar: items, unread, sync   |      | (no footer)              |
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
@@ -24,122 +24,72 @@
 //!   (headers, attachments and the people are behind (?) buttons, held-back pictures are the
 //!   banner), docked at the right of the list, on a phone as a bottom pane that follows the
 //!   message at the TOP EDGE of the list while it scrolls.
-//! - The footer is the status bar. A phone's quick-action sheet (`ui_sheet`) lies over it all.
+//! - The search is row 3 of the Home band (`ui_home`), on a phone and on a desktop.
+//! - The footer is the status bar on a desktop; a phone has none (the sync and the unread mail are
+//!   the rail's status slot). A phone's quick-action sheet (`ui_sheet`) lies over it all.
 //! - File's old pages (Info, Print, Help, Options, Exit) are the backstage: `...` of the location
 //!   opens it under the tab strip ([`backstage_frame`]).
 
 use azul::{
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
-    widgets::{AppFrame, FormFactor, SidebarState, TabsInTitlebar},
+    widgets::{AppFrame, SidebarState},
 };
 
-use azul_appkit::l10n::label;
+use azul_appkit::{
+    command_bar,
+    l10n::label,
+    shell::{self, Shell, Strip},
+};
 
-use crate::{ids, ui_backstage, ui_main, ui_preview, ui_sheet, ui_sidebar, MailApp};
+use crate::{ids, ui_backstage, ui_home, ui_main, ui_preview, ui_sheet, ui_sidebar, MailApp};
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's
-/// (`desktop`) whatever the window is: what the scenarios and the pictures of a desktop window
-/// use for the phone preset.
+/// (`desktop`) whatever the window is (`azul_appkit::form::form_from_env`): what the scenarios and
+/// the pictures of a desktop window use for the phone preset.
 pub(crate) const FORM_VAR: &str = "AZMAIL_FORM";
-
-/// The widest a window is that is a phone's, px: the line the widgets draw (`Auto`'s).
-pub(crate) const PHONE_MAX_WIDTH: f32 = 600.0;
 
 /// The width of a To-Do bar beside the list on a desktop, px.
 pub(crate) const TODO_WIDTH: f32 = 252.0;
 
-/// The form `AZMAIL_FORM` asks for: `phone`, `desktop` (any case), else the window decides.
+/// The narrowest window that has room for the To-Do bar beside the list and the Preview, px: a
+/// phone held sideways (915 pt) has not, and the list is what it is for.
+pub(crate) const TODO_MIN_WINDOW: f32 = 1_000.0;
+
+/// Whether the To-Do bar stands beside the list: it is switched on (View > To-Do Bar), the mail is
+/// shown, the window is no phone's and is wide enough for it.
 #[must_use]
-pub(crate) fn form_of(value: Option<&str>) -> FormFactor {
-    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("phone") => FormFactor::Phone,
-        Some("desktop") => FormFactor::Desktop,
-        _ => FormFactor::Auto,
+pub(crate) fn shows_todo(on: bool, module: usize, phone: bool, window_width: f32) -> bool {
+    on && module == 0 && !phone && window_width >= TODO_MIN_WINDOW
+}
+
+/// Whether the window is a phone's now, for an event handler.
+///
+/// It is the answer of the last layout, which `layout_main` records in the app's state.
+/// `azul_appkit::form::phone_of` asks the engine while a layout is built.
+#[must_use]
+pub(crate) const fn phone_now(s: &MailApp) -> bool {
+    s.phone
+}
+
+/// Decides the sidebar for the layout being built.
+///
+/// The kit's `shell::follow_form_factor` decides it at the first layout and whenever the form
+/// changes, so a drawer left open on a desktop does not push a phone's list aside. A widened window
+/// gets the rail when the person had collapsed the sidebar or the device is a touch one: a wide
+/// window there is a landscape phone or a tablet. Inside one form the person's own choice stays.
+/// Returns whether it decided anew.
+pub(crate) fn follow_form(
+    seen: &mut Option<bool>,
+    sidebar: &mut SidebarState,
+    phone: bool,
+    rail_by_choice: bool,
+) -> bool {
+    let decided = shell::follow_form_factor(seen, sidebar, phone);
+    if decided && !phone && rail_by_choice {
+        *sidebar = SidebarState::Rail;
     }
-}
-
-/// Whether this build runs on a touch platform.
-#[must_use]
-pub(crate) const fn touch_platform() -> bool {
-    cfg!(any(target_os = "android", target_os = "ios"))
-}
-
-/// Whether a window `width` wide is built as a phone's: `Phone` always, `Desktop` never, `Auto`
-/// where the platform is a touch one and the window is narrower than [`PHONE_MAX_WIDTH`] (a
-/// desktop window narrowed stays a desktop's, a tablet at 600 dp and more is a desktop's).
-#[must_use]
-pub(crate) fn is_phone(form: FormFactor, width: f32, touch: bool) -> bool {
-    match form {
-        FormFactor::Phone => true,
-        FormFactor::Desktop => false,
-        FormFactor::Auto => touch && width > 0.0 && width < PHONE_MAX_WIDTH,
-    }
-}
-
-/// Whether the window is a phone's now (what an event handler asks: the width is the last
-/// layout's).
-#[must_use]
-pub(crate) fn phone_now(s: &MailApp) -> bool {
-    is_phone(s.form, s.window_width, touch_platform())
-}
-
-/// The sidebar's state at the start: a phone starts with the drawer shut (the rail), a desktop as
-/// it was left (`nav_collapsed`: the rail), the widget's default being the rail for an app that
-/// remembers nothing. A touch platform whose width is not known yet starts as a phone does.
-#[must_use]
-pub(crate) fn initial_sidebar(form: FormFactor, touch: bool, nav_collapsed: bool) -> SidebarState {
-    match form {
-        FormFactor::Phone => SidebarState::Rail,
-        FormFactor::Desktop => {
-            if nav_collapsed {
-                SidebarState::Rail
-            } else {
-                SidebarState::Expanded
-            }
-        }
-        FormFactor::Auto => {
-            if touch || nav_collapsed {
-                SidebarState::Rail
-            } else {
-                SidebarState::Expanded
-            }
-        }
-    }
-}
-
-/// The sidebar's state after a choice on a phone: choosing a folder closes the drawer.
-#[must_use]
-pub(crate) const fn after_choice(state: SidebarState, phone: bool) -> SidebarState {
-    match (state, phone) {
-        (SidebarState::Expanded, true) => SidebarState::Rail,
-        (other, _) => other,
-    }
-}
-
-/// The room the tab strip keeps at the window's edges for the OS's window controls the sidebar
-/// does not cover, and the width it is laid out in.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Strip {
-    /// Room before the first tab (macOS's traffic lights, as far as the sidebar leaves them).
-    pub left: f32,
-    /// Room after the last tab (Linux's and Windows's controls over the strip).
-    pub right: f32,
-    /// The width the ribbon is laid out in, px.
-    pub width: f32,
-    /// Whether the window is a phone's: the tabs are icon squares.
-    pub phone: bool,
-    /// How far the ribbon's content band keeps from the window's left edge: the phone's rail
-    /// stands beside it, below the tab row (`Sidebar::phone_content_inset`); 0 elsewhere.
-    pub content_inset: f32,
-}
-
-/// The tab strip's offsets: the platform's row of tab buttons that IS the title bar, with the room
-/// before the first tab the sidebar leaves of the window's controls.
-#[must_use]
-pub(crate) fn strip_offsets(strip: &Strip) -> TabsInTitlebar {
-    let platform = azul_appkit::ui::tabs_in_titlebar();
-    TabsInTitlebar::create(platform.top, strip.left.max(0.0), strip.right.max(platform.right))
+    decided
 }
 
 /// The main window's DOM below the body element: the frame of the mail view, or File's backstage
@@ -163,22 +113,17 @@ pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         .dom()
 }
 
-/// The frame of the mail view.
+/// The frame of the mail view: the kit's `Shell` lays out the sidebar, the strip the ribbon stands
+/// in (on a phone that draws under its bars: the status bar's band, round the camera) and what the
+/// window keeps clear of (the cutout, the gesture bar, the keyboard), and puts the pieces into the
+/// family's `AppFrame`.
 fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
-    let width = info.get_window_width();
-    let insets = azul_appkit::ui::title_insets(info);
-    let phone = is_phone(s.form, width, touch_platform());
+    let phone = s.phone;
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
     // window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
-    let strip = Strip {
-        left: azul_appkit::frame::tab_row_left_pad(&sidebar),
-        right: insets.right,
-        width: (width - sidebar.column().in_frame(width)).max(1.0),
-        phone,
-        content_inset: sidebar.phone_content_inset(),
-    };
-    let header = ui_main::ribbon(s, app, false, &strip);
+    let shell = Shell::new(info, sidebar, phone);
+    let header = ui_main::ribbon(s, app, false, &shell.strip);
 
     // the body: the message list (the ban banner over it), and on a desktop the To-Do bar beside it
     let mut list = Dom::create_div()
@@ -190,7 +135,7 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
                 .with_accessibility_name(label("azmail-message-list"))
                 .with_child(ui_main::message_list(s, app)),
         );
-    if s.show_todo && !phone && s.module == 0 {
+    if shows_todo(s.show_todo, s.module, phone, info.get_window_width()) {
         list.add_child(
             Dom::create_div()
                 .with_css(format!(
@@ -205,24 +150,27 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     if let Some(bar) = ui_main::ban_bar(s) {
         body.add_child(bar);
     }
+    // a phone has no status bar: what the last command had to say is one quiet line over the list
+    if let Some(line) = phone.then(|| ui_home::notice(s)).flatten() {
+        body.add_child(line);
+    }
     body.add_child(list);
 
-    let mut frame = AppFrame::create(header, body)
-        .with_sidebar(sidebar)
-        .with_footer(ui_main::status_bar(s, app, phone))
-        .with_dom_id(ids::FRAME)
-        .with_form(s.form);
-    if let Some(preview) = ui_preview::preview(s, app) {
-        frame = frame.with_preview(preview);
-    }
-    if let Some(sheet) = ui_sheet::sheet(s, app, phone) {
-        frame = frame.with_sheet(sheet);
-    }
-    frame.dom()
+    let framed = shell.frame(
+        header,
+        body,
+        ui_main::status_bar(s, app, phone),
+        ui_preview::preview(s, app),
+        ui_sheet::sheet(s, app, phone),
+        ids::FRAME,
+    );
+    // Ctrl/Cmd+F brings the bar of the Home band forward
+    command_bar::attach_shortcut::<MailApp>(framed, app)
 }
 
 /// File's backstage: the tab strip stays on top (File lit, its band hidden), the page under it
-/// fills the window. No sidebar: the strip is what the window is moved by.
+/// fills the window. No sidebar: the strip is what the window is moved by. On a phone that draws
+/// under its bars the whole page keeps clear of them.
 fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: usize) -> Dom {
     let width = info.get_window_width();
     let insets = azul_appkit::ui::title_insets(info);
@@ -230,8 +178,9 @@ fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: u
         left: insets.left,
         right: insets.right,
         width: width.max(1.0),
-        phone: is_phone(s.form, width, touch_platform()),
+        phone: s.phone,
         content_inset: 0.0,
+        band: None,
     };
     let header = ui_main::ribbon(s, app, true, &strip);
     // the container the office shell gave the backstage: the page fills what the strip leaves
@@ -240,7 +189,7 @@ fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: u
         .with_class("__azul-native-office-shell-backstage")
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(ui_backstage::backstage(s, app, page));
-    AppFrame::create(header, body).with_form(s.form).dom()
+    shell::clear_of_bars(AppFrame::create(header, body).with_form(s.form).dom(), info)
 }
 
 #[cfg(test)]

@@ -439,6 +439,26 @@ pub(crate) fn follow(
     }
 }
 
+/// The row and the uid of the first message of the list: the one at its top edge before it is
+/// scrolled (a date group's strip holds no message).
+#[must_use]
+pub(crate) fn first_message(rows: &[listing::ListRow]) -> Option<(usize, u32)> {
+    nth_message(rows, 0)
+}
+
+/// The row and the uid of the `n`-th message of the list, counted from 0 (the strips of the date
+/// groups are no messages).
+#[must_use]
+pub(crate) fn nth_message(rows: &[listing::ListRow], n: usize) -> Option<(usize, u32)> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row, entry)| match entry {
+            listing::ListRow::Message(uid) => Some((row, *uid)),
+            listing::ListRow::Group(_) => None,
+        })
+        .nth(n)
+}
+
 /// What the app keeps of the list's scroll: the rows in view as the list last reported them, the
 /// choice that holds the selection, and whether the next scroll report is the selection's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

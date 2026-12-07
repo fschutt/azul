@@ -51,7 +51,9 @@
 //! On stdout, for scripts: `AZMAIL_ACCOUNT_SAVED <file>`, `AZMAIL_SYNC_START <mail folder>`,
 //! `AZMAIL_SYNC_DONE fetched=<n> reused=<n> folders=<n> pushed=<n> removed=<n>`,
 //! `AZMAIL_SYNC_FAILED <why>`,
-//! `AZMAIL_KEYRING <outcome>`, `AZMAIL_OPEN <folder> <uid>`, `AZMAIL_COMPOSE_OPEN <window id>
+//! `AZMAIL_KEYRING <outcome>`, `AZMAIL_OPEN <folder> <uid>`,
+//! `AZMAIL_LIST_SCROLL <first row> <end row> follow|keep` (the list stopped scrolling: the Preview
+//! follows the row at its top edge or keeps its message), `AZMAIL_COMPOSE_OPEN <window id>
 //! <kind>`, `AZMAIL_DRAFT_SAVED <window id> <uid>`, `AZMAIL_SEND_START <window id>`,
 //! `AZMAIL_SEND_DONE <window id> sent|queued|failed <message id or reason>`,
 //! `AZMAIL_COMPOSE_CLOSED <window id>`, `AZMAIL_PRINT_PDF <folder> <uid> <bytes>`,
@@ -80,6 +82,8 @@ pub mod imap_actions;
 pub mod imap_client;
 pub mod imap_watch;
 pub mod listing;
+mod mail_commands;
+mod ui_bar;
 pub mod pictures;
 pub mod sample;
 pub mod sending;
@@ -108,6 +112,7 @@ mod ui_backstage;
 mod ui_bridge;
 mod ui_compose;
 mod ui_frame;
+mod ui_home;
 mod ui_location;
 mod ui_main;
 mod ui_open;
@@ -231,9 +236,17 @@ pub(crate) struct MailApp {
     /// The sidebar's state: the 18 px rail, the expanded sidebar (a phone's drawer), or the 16 px
     /// handle.
     pub(crate) sidebar: azul::widgets::SidebarState,
-    /// The window's width at the last layout: what an event handler asks whether the window is
-    /// a phone's (`ui_frame::phone_now`).
-    pub(crate) window_width: f32,
+    /// Whether the last layout was a phone's (the engine's rule, or `AZMAIL_FORM`): what an event
+    /// handler asks (`ui_frame::phone_now`).
+    pub(crate) phone: bool,
+    /// The form the sidebar's state was last decided for (`ui_frame::follow_form`); `None` before
+    /// the first layout.
+    pub(crate) form_seen: Option<bool>,
+    /// Whether a message has been shown in the reading pane yet. A phone starts with the first one
+    /// (`ui_main::on_start_peek`) unless a message was shown before.
+    pub(crate) peeked: bool,
+    /// Whether the timer of that start peek is running.
+    pub(crate) peek_armed: bool,
     /// The Preview's size as a drag left it (0: the widget's default).
     pub(crate) preview_size: f32,
     /// The list's scroll: the rows in view as the list last reported them, the choice that holds
@@ -291,6 +304,9 @@ pub(crate) struct MailApp {
     pub(crate) sync: SyncState,
     /// A line for the user in the status bar (a saved setting, a refused action).
     pub(crate) notice: String,
+    /// The shared search and command bar of the Home band (`ui_bar`): what it holds as typed, its
+    /// popup and its history. `search` is the part of the text that filters the list.
+    pub(crate) bar: azul_appkit::command_bar::BarState,
     /// The Azlin accounts on a banned drive (ban contract v1), by account id: the banner over
     /// the account, and no sending from it.
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
@@ -515,9 +531,12 @@ impl MailApp {
             nav_collapsed: false,
             module: 0,
             closed_folders: std::collections::BTreeSet::new(),
-            form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
+            form: azul_appkit::form::form_from_env(ui_frame::FORM_VAR),
             sidebar: azul::widgets::SidebarState::Rail,
-            window_width: 0.0,
+            phone: false,
+            form_seen: None,
+            peeked: false,
+            peek_armed: false,
             preview_size: 0.0,
             scroll: nav::ListScroll::new(),
             sheet: None,
@@ -545,6 +564,7 @@ impl MailApp {
             editor: None,
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
+            bar: azul_appkit::command_bar::BarState::default(),
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
             watching: ui_watch::Watching::default(),
@@ -569,7 +589,7 @@ impl MailApp {
         // settings.json (File > Options' Cancel reads them again the same way).
         ui_main::read_view_settings(&mut app, &settings);
         // a phone starts with the drawer shut (the rail); a desktop as it was left
-        app.sidebar = ui_frame::initial_sidebar(app.form, ui_frame::touch_platform(), app.nav_collapsed);
+        app.sidebar = azul_appkit::form::initial_sidebar(app.form, azul_appkit::form::touch_platform(), app.nav_collapsed);
         if n > nav::MAX_MAILBOXES {
             eprintln!(
                 "[azmail] the sidebar lists {} mailboxes: {} more are left out",
@@ -861,6 +881,7 @@ impl MailApp {
     /// [`Self::open_message`] / [`Self::peek_message`]: `mark_read` says whether the message is
     /// marked read.
     fn open_message_as(&mut self, uid: u32, mark_read: bool) -> Option<LocalFlags> {
+        self.peeked = true;
         let folder = self.folder.clone()?;
         let entry = self.entries.iter().find(|e| e.uid == uid).cloned()?;
         let store = self.message_store(&folder);
@@ -2939,6 +2960,9 @@ pub fn start() {
         ui_main::on_main_window_created,
     );
     window.window_state.window_id = AzString::from(MAIN_WINDOW_ID);
+    // On a phone the window draws under the system bars and the tab strip takes the status bar's band,
+    // round the camera (a desktop's window is returned as it is).
+    let window = azul_appkit::shell::for_the_phone(window);
     App::create(RefAny::new(state), config).run(window);
 }
 

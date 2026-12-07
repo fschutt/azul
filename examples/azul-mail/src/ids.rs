@@ -12,6 +12,8 @@ use azul::str::String as AzString;
 
 /// The ribbon (in the mail view; with File open, its tab row over the backstage).
 pub const RIBBON: AzString = AzString::from_const_str("__azmail_ribbon");
+/// The band of the Home tab: the context, the subject, the bar and the four buttons.
+pub const HOME_BAND: AzString = AzString::from_const_str("__azmail_home_band");
 /// The folder pane: azul's Sidebar (every account's folder tree, Mail / Calendar / Contacts / Tasks).
 pub const FOLDER_PANE: AzString = AzString::from_const_str("__azmail_folder_pane");
 /// The Preview: the message in the right dock (a phone's bottom pane).
