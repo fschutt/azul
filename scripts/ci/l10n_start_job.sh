@@ -118,6 +118,13 @@ photo_start() {
 }
 run photo_start photo_start
 
+# strict mode (a `t()` with no words panics in a debug build and a test): the unit tests of every app that says words through the kit
+all_apps() {
+  L10N_LIB_READY=1 bash scripts/ci/l10n_strict_job.sh 2>&1 | tee "$OUT/all-apps.txt"
+  return "${PIPESTATUS[0]}"
+}
+run all_apps all_apps
+
 echo
 bad=0
 for i in "${!names[@]}"; do
