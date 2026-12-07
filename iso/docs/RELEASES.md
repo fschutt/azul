@@ -204,7 +204,8 @@ for the page. They are the artifacts of a release, and `storage-publish.yml` cop
 | `StorageServer-x86_64.iso` | the boot image of one storage server (x86-64 only: arm64 has no ISO) | `iso-image.yml`, image `generic-x86-v1` |
 | `AzCtl-macos-arm64.tar.gz` | AzCtl for macOS on Apple silicon | `azctl-standalone.yml` |
 | `AzCtl-linux-x86_64.tar.gz` | AzCtl for Linux on x86-64 | `azctl-standalone.yml` |
-| `SHA256SUMS` | the SHA-256 of the three files | the publish job |
+| `StorageServer-x86_64.kernel.config`, `SOURCES.txt` | the kernel configuration of the ISO and the pinned upstream inputs it was built from (the kernel is GPL-2.0, so the ISO is never published without them) | `iso-image.yml`, the manifest |
+| `SHA256SUMS` | the SHA-256 of every file above | the publish job |
 
 The public place is a repository that holds nothing but these files (`fschutt/azlin-storage-downloads`, or the one the
 repository variable `STORAGE_DOWNLOADS_REPO` names). Each publish makes the release `storage-<tag>` there once, and never
