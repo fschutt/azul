@@ -1,0 +1,276 @@
+//! The snippets against the toolchains of the machine.
+//!
+//! Every snippet of every widget is written to a file and handed to the syntax check of its
+//! language, where the machine has that language. A snippet that does not parse fails the test;
+//! a language without a tool on the machine is listed as skipped, never as passed.
+//!
+//! `AZ_WIDGET_SNIPPETS_DIR=<dir>` also keeps the files, for a look at what the printers print.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use super::{
+    catalog::{self, Catalog},
+    def, snippets,
+};
+use crate::api::ApiData;
+
+fn catalog() -> Catalog {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("api.json");
+    let api = ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses");
+    let version = api
+        .get_version(api.get_latest_version_str().expect("a version"))
+        .expect("version");
+    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
+    catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// `true` if `tool` starts here (whatever its exit status says of the probe).
+fn has(tool: &str, arg: &str) -> bool {
+    Command::new(tool).arg(arg).output().is_ok()
+}
+
+/// How one language is checked: the file extension and the command; `{file}` is the path.
+struct Check {
+    lang: &'static str,
+    extension: &'static str,
+    tool: &'static str,
+    probe: &'static str,
+    args: &'static [&'static str],
+    /// A generated file of `target/codegen` the check needs (`{codegen}` in `args` is that
+    /// directory); without it the language is skipped.
+    needs: Option<&'static str>,
+    /// Compile all the snippets of the language as one file: a header with a thousand
+    /// declarations is parsed once, not once per widget.
+    combine: bool,
+}
+
+const fn check(
+    lang: &'static str,
+    extension: &'static str,
+    tool: &'static str,
+    probe: &'static str,
+    args: &'static [&'static str],
+    needs: Option<&'static str>,
+) -> Check {
+    Check {
+        lang,
+        extension,
+        tool,
+        probe,
+        args,
+        needs,
+        combine: needs.is_some(),
+    }
+}
+
+const CHECKS: &[Check] = &[
+    check(
+        "rust",
+        "rs",
+        "rustfmt",
+        "--version",
+        &["--edition", "2021", "--emit", "stdout", "{file}"],
+        None,
+    ),
+    check(
+        "python",
+        "py",
+        "python3",
+        "--version",
+        &["-m", "py_compile", "{file}"],
+        None,
+    ),
+    check(
+        "node",
+        "js",
+        "node",
+        "--version",
+        &["--check", "{file}"],
+        None,
+    ),
+    check("ruby", "rb", "ruby", "--version", &["-c", "{file}"], None),
+    check("php", "php", "php", "--version", &["-l", "{file}"], None),
+    check("lua", "lua", "luac", "-v", &["-p", "{file}"], None),
+    check("go", "go", "gofmt", "-h", &["-e", "{file}"], None),
+    check(
+        "c",
+        "h",
+        "gcc",
+        "--version",
+        &[
+            "-x",
+            "c",
+            "-fsyntax-only",
+            "-Wno-unused-function",
+            "-I",
+            "{codegen}",
+            "{file}",
+        ],
+        Some("azul.h"),
+    ),
+    check(
+        "cpp",
+        "hpp",
+        "g++",
+        "--version",
+        &[
+            "-x",
+            "c++",
+            "-std=c++17",
+            "-fsyntax-only",
+            "-Wno-unused-function",
+            "-I",
+            "{codegen}",
+            "{file}",
+        ],
+        Some("azul17.hpp"),
+    ),
+];
+
+fn file_of(dir: &Path, lang: &str, class: &str, extension: &str) -> PathBuf {
+    dir.join(lang)
+        .join(format!("{}.{extension}", catalog::file_stem(class)))
+}
+
+#[test]
+fn every_snippet_parses_where_the_language_has_a_tool_here() {
+    let catalog = catalog();
+    let keep = std::env::var_os("AZ_WIDGET_SNIPPETS_DIR").map(PathBuf::from);
+    let scratch = keep.clone().unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("azul-widget-snippets-{}", std::process::id()))
+    });
+    let backends = snippets::backends();
+    let mut report = Vec::new();
+    let mut failures = Vec::new();
+
+    // Write everything once.
+    for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+        let module = catalog.module(w, false).expect("lowers");
+        for b in &backends {
+            if let snippets::Snippet::Code(code) = snippets::print(b.as_ref(), &module) {
+                let file = file_of(&scratch, b.lang(), &w.class, b.extension());
+                std::fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+                std::fs::write(&file, code).expect("write");
+            }
+        }
+    }
+
+    let codegen = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("target")
+        .join("codegen");
+    for check in CHECKS {
+        if !has(check.tool, check.probe) {
+            report.push(format!(
+                "{}: skipped, no `{}` on this machine",
+                check.lang, check.tool
+            ));
+            continue;
+        }
+        if let Some(needed) = check.needs {
+            if !codegen.join(needed).is_file() {
+                report.push(format!(
+                    "{}: skipped, no {needed} in {} (run `azul-doc codegen all`)",
+                    check.lang,
+                    codegen.display()
+                ));
+                continue;
+            }
+        }
+        let mut checked = 0usize;
+        let args_of = |file: &Path| -> Vec<String> {
+            check
+                .args
+                .iter()
+                .map(|a| {
+                    a.replace("{file}", &file.to_string_lossy())
+                        .replace("{codegen}", &codegen.to_string_lossy())
+                })
+                .collect()
+        };
+        if check.combine {
+            // One translation unit of every snippet: the includes once, the functions after.
+            let mut includes: Vec<String> = Vec::new();
+            let mut bodies = String::new();
+            let mut files = 0usize;
+            for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+                let file = file_of(&scratch, check.lang, &w.class, check.extension);
+                let Ok(text) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
+                files += 1;
+                for line in text.lines() {
+                    if line.starts_with("#include") || line.starts_with("#pragma") {
+                        if !includes.iter().any(|i| i == line) {
+                            includes.push(line.to_string());
+                        }
+                    } else if !line.contains("Generated by azul-css codegen") {
+                        bodies.push_str(line);
+                        bodies.push('\n');
+                    }
+                }
+            }
+            let all = scratch
+                .join(check.lang)
+                .join(format!("all.{}", check.extension));
+            std::fs::write(&all, format!("{}\n{bodies}", includes.join("\n"))).expect("write");
+            let out = Command::new(check.tool)
+                .args(args_of(&all))
+                .output()
+                .expect("runs");
+            if out.status.success() {
+                report.push(format!(
+                    "{}: {files} snippets compile with `{}`, in one file",
+                    check.lang, check.tool
+                ));
+                continue;
+            }
+            // Say which snippets fail: one by one below.
+        }
+        for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+            let file = file_of(&scratch, check.lang, &w.class, check.extension);
+            if !file.exists() {
+                continue;
+            }
+            let out = Command::new(check.tool)
+                .args(args_of(&file))
+                .output()
+                .expect("runs");
+            checked += 1;
+            if !out.status.success() {
+                failures.push(format!(
+                    "{} snippet of {}: {}\n{}",
+                    check.lang,
+                    w.class,
+                    String::from_utf8_lossy(&out.stderr).trim(),
+                    String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .take(5)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ));
+            }
+        }
+        report.push(format!(
+            "{}: {checked} snippets parse with `{}`",
+            check.lang, check.tool
+        ));
+    }
+    for line in &report {
+        println!("[snippets] {line}");
+    }
+    if keep.is_none() {
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+    assert!(
+        failures.is_empty(),
+        "{} snippets do not parse:\n{}",
+        failures.len(),
+        failures.join("\n---\n")
+    );
+}

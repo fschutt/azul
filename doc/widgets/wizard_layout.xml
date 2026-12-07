@@ -1,0 +1,18 @@
+<widget class="WizardLayout">
+  <field name="title" value="AzOffice Setup"/>
+  <field name="steps" value="License|Folder|Install"/>
+  <field name="current_step" value="1"/>
+  <field name="can_go_next"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="can_go_back"/>
+  <field name="validation"/>
+  <field name="subtitle" value="Where should AzOffice be installed?"/>
+  <field name="icon"/>
+  <field name="style" value="Banner"/>
+  <field name="size" value="Compact"/>
+  <field name="page">
+    <p>AzOffice will be installed in the following folder.</p>
+    <p>C:/Program Files/AzOffice</p>
+    <p>Space required: 412 MB. Space available: 128 GB.</p>
+  </field>
+</widget>

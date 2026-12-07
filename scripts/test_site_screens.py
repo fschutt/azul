@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -52,14 +53,17 @@ SMALL = textwrap.dedent("""
     [[app.scene]]
     platform = "mobile"
     name = "Document"
+    key = "document"
     alt = "A document on a phone."
     [[app.scene]]
     platform = "desktop"
     name = "Document"
+    key = "document"
     alt = "A document."
     [[app.scene]]
     platform = "desktop"
     name = "Insert"
+    key = "insert-tab"
     alt = "The Insert tab."
     steps = [ { op = "click", text = "INSERT" } ]
     args = ["--screen", "normal"]
@@ -116,6 +120,29 @@ class Data(unittest.TestCase):
         self.assertEqual((scenes[0]["pixel_width"], scenes[0]["pixel_height"]), (80, 156))
         self.assertEqual((scenes[1]["pixel_width"], scenes[1]["pixel_height"]), (120, 70))
 
+    def test_a_filter_names_apps_platforms_and_scenes(self):
+        m = small()
+        self.assertIsNone(ss.parse_only(m, ""))
+        self.assertEqual(ss.parse_only(m, "docs"), {("docs", "mobile-1"), ("docs", "desktop-1"), ("docs", "desktop-2")})
+        self.assertEqual(ss.parse_only(m, "docs/desktop"), {("docs", "desktop-1"), ("docs", "desktop-2")})
+        self.assertEqual(ss.parse_only(m, "docs/mobile-1, docs/desktop-2"), {("docs", "mobile-1"), ("docs", "desktop-2")})
+        self.assertEqual([s["id"] for _, s in ss.scenes_of(m, ss.parse_only(m, "docs/desktop-2"))], ["desktop-2"])
+
+    def test_a_filter_that_names_nothing_is_refused(self):
+        m = small()
+        for text, message in (("sheets", "no app has the slug 'sheets'"), ("docs/mobile-9", "'docs/mobile-9' names no scene")):
+            with self.assertRaises(ss.DataError) as raised:
+                ss.parse_only(m, text)
+            self.assertIn(message, str(raised.exception))
+
+    def test_an_option_is_taken_from_the_arguments_or_the_environment(self):
+        argv = ["site_screens.py", "run", "--jobs", "3", "a"]
+        self.assertEqual(ss.take_option(argv, "--jobs"), "3")
+        self.assertEqual(argv, ["site_screens.py", "run", "a"])
+        with unittest.mock.patch.dict(os.environ, {"SITE_SCREENS_ONLY": "docs"}):
+            self.assertEqual(ss.take_option(argv, "--only", "SITE_SCREENS_ONLY"), "docs")
+        self.assertIsNone(ss.take_option(argv, "--only"))
+
     def assert_refused(self, text, message):
         with self.assertRaises(ss.DataError) as raised:
             small(text)
@@ -128,11 +155,25 @@ class Data(unittest.TestCase):
         text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_mobile = [ { op = "take_screenshot" } ]')
         self.assert_refused(text, "the scenario takes the picture")
 
+    def test_a_key_is_needed_lowercase_and_unique_on_its_platform(self):
+        self.assert_refused(broken('key = "insert-tab"', 'key = "Chart Pane"'), "needs a key of lowercase words")
+        self.assert_refused(broken('key = "insert-tab"\n', ""), "needs a key of lowercase words joined by dashes, not None")
+        self.assert_refused(broken('key = "insert-tab"', 'key = "document"'), "the key document is used twice on desktop")
+
+    def test_the_same_key_stands_on_both_platforms(self):
+        m = small()
+        self.assertEqual([s["key"] for s in m["app"][0]["scene"]], ["document", "document", "insert-tab"])
+
+    def test_strip_is_true_unless_the_scene_says_otherwise(self):
+        m = small(broken('name = "Insert"', 'name = "Insert"\nstrip = false'))
+        self.assertEqual([s["strip"] for s in m["app"][0]["scene"]], [True, True, False])
+        self.assert_refused(broken('name = "Insert"', 'name = "Insert"\nstrip = "no"'), "strip is true or false")
+
     def test_a_scene_may_not_take_its_own_picture(self):
         self.assert_refused(broken('{ op = "click", text = "INSERT" }', '{ op = "take_screenshot" }'), "the scenario's own")
 
     def test_an_app_needs_both_platforms(self):
-        text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nalt = "A document on a phone."\n', "")
+        text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nkey = "document"\nalt = "A document on a phone."\n', "")
         self.assert_refused(text, "has no mobile scene")
 
     def test_a_slug_is_lowercase_words(self):
@@ -165,12 +206,141 @@ class Data(unittest.TestCase):
     def test_more_than_2x_is_refused(self):
         self.assert_refused(broken("scale = 2", "scale = 3"), "at most 2x")
 
+    def test_the_budget_of_an_app_is_a_positive_number(self):
+        self.assert_refused(broken('name = "Azlin Docs"', 'name = "Azlin Docs"\napp_bytes = 0'), "app_bytes is a positive whole number")
+
     def test_an_unknown_key_is_refused(self):
         self.assert_refused(broken('name = "Insert"', 'name = "Insert"\n    colour = "x"'), "unknown key colour")
 
     def test_an_app_that_is_not_in_the_demo_list_is_named(self):
         m = small(broken('package = "AzWriter"', 'package = "AzNothing"'))
         self.assertEqual(ss.check_data(m), ["AzNothing is not in scripts/demo_apps.toml"])
+
+
+RUNNER = textwrap.dedent("""\
+    pub enum DebugEvent {
+        /// A click
+        Click {
+            #[serde(default)]
+            x: Option<f32>,
+            #[serde(default)]
+            y: Option<f32>,
+            #[serde(default)]
+            selector: Option<String>,
+            #[serde(default)]
+            text: Option<String>,
+        },
+        KeyDown {
+            key: String,
+            #[serde(default)]
+            modifiers: Option<Modifiers>,
+        },
+        WaitFrame,
+        TakeScreenshot,
+        SetDisplayPreset {
+            preset: String,
+        },
+        Resize {
+            width: f32,
+            height: f32,
+        },
+        DpiChanged {
+            dpi: u32,
+        },
+        SetMode {
+            mode: String,
+        },
+        SetTheme {
+            theme: String,
+        },
+        WaitSettled {
+            #[serde(default)]
+            timeout_ms: Option<u64>,
+        },
+    }
+    fn assertions(op: &str) { match op { "assert_exists" => (), _ => () } }
+""")
+
+
+class Lint(unittest.TestCase):
+    def schema(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "full.rs"
+            path.write_text(RUNNER, encoding="utf-8")
+            return ss.op_schema(path)
+
+    def test_the_ops_and_their_fields_are_read_from_the_runner(self):
+        ops, quoted = self.schema()
+        self.assertEqual(ops["click"], {"x": True, "y": True, "selector": True, "text": True})
+        self.assertEqual(ops["key_down"], {"key": False, "modifiers": True})
+        self.assertEqual(ops["wait_frame"], {})
+        self.assertIn("assert_exists", quoted)
+
+    def test_a_good_step_has_no_problem(self):
+        schema = self.schema()
+        for step in ({"op": "click", "selector": "#a"}, {"op": "click", "x": 1.0, "y": 2.0}, {"op": "key_down", "key": "n"},
+                     {"op": "wait_frame"}, {"op": "assert_exists", "selector": "#a"}):
+            self.assertEqual(ss.lint_step(step, schema), [], step)
+
+    def test_a_typo_in_an_op_or_a_field_is_named(self):
+        schema = self.schema()
+        self.assertEqual(ss.lint_step({"op": "clik", "selector": "#a"}, schema), ["the op 'clik' is not one of the runner's"])
+        self.assertIn("takes no field 'selecter'", ss.lint_step({"op": "click", "selecter": "#a"}, schema)[0])
+        self.assertIn("the op key_down needs the field 'key'", ss.lint_step({"op": "key_down"}, schema))
+
+    def test_a_click_needs_a_target(self):
+        self.assertEqual(ss.lint_step({"op": "click"}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
+        self.assertEqual(ss.lint_step({"op": "click", "x": 1.0}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
+
+    def test_the_steps_of_a_scene_are_linted_with_their_place(self):
+        m = small(broken('{ op = "click", text = "INSERT" }', '{ op = "clik", text = "INSERT" }'))
+        errors = ss.lint_steps(m, self.schema())
+        self.assertEqual(errors, ["docs desktop-2: step 1: the op 'clik' is not one of the runner's"])
+
+    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
+    def test_the_scenes_of_the_repository_and_the_script_use_ops_the_runner_has(self):
+        schema = ss.op_schema()
+        self.assertIsNotNone(schema)
+        self.assertEqual(ss.lint_steps(ss.load(), schema), [])
+
+
+class Explore(unittest.TestCase):
+    def explore(self, packages):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            m = small()
+            code = ss.cmd_explore(m, d, packages)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text()) if code == 0 else None
+            files = {p["scenario"]: json.loads((pathlib.Path(d) / p["scenario"]).read_text()) for p in plan or []}
+        return code, plan, files
+
+    def test_an_app_with_a_phone_build_gets_a_scenario_for_each_platform(self):
+        code, plan, files = self.explore(["AzMail"])
+        self.assertEqual(code, 0)
+        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("azmail", "mobile"), ("azmail", "desktop")])
+        ops = [s["op"] for s in files["azmail/mobile.json"][0]["steps"]]
+        self.assertEqual(ops[-5:], ["get_html_string", "print_response", "get_accessibility_tree", "print_response", "take_screenshot"])
+        self.assertEqual(plan[0]["args"][:3], ["--sample", "--size", "40x88"])
+
+    def test_an_app_without_a_phone_build_gets_a_desktop_scenario_only(self):
+        code, plan, _ = self.explore(["AzTerm"])
+        self.assertEqual(code, 0)
+        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("azterm", "desktop")])
+
+    def test_an_app_that_is_not_built_for_linux_or_not_listed_is_named(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ss.cmd_explore(small(), d, ["AzNothing", "AzSelfTest"]), 1)
+        self.assertIn("AzNothing is not in scripts/demo_apps.toml", err.getvalue())
+        self.assertIn("AzSelfTest is not built for linux", err.getvalue())
+
+    def test_the_exploring_steps_are_ops_of_the_runner(self):
+        schema = ss.op_schema()
+        if schema is None:
+            self.skipTest("the runner's source is not in this tree")
+        _, _, files = self.explore(["AzMail"])
+        for scenario in files.values():
+            for step in scenario[0]["steps"]:
+                self.assertEqual(ss.lint_step(step, schema), [], step)
 
 
 class Scenarios(unittest.TestCase):
@@ -208,6 +378,14 @@ class Scenarios(unittest.TestCase):
         app = m["app"][0]
         self.assertEqual(ss.app_args(m, app, app["scene"][0]), ["--sample", "--size", "40x88", "--theme", "flora", "--mode", "light"])
         self.assertEqual(ss.app_args(m, app, app["scene"][2])[-2:], ["--screen", "normal"])
+
+    def test_only_the_named_scenes_get_a_scenario(self):
+        m = small()
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(m, d, ss.parse_only(m, "docs/desktop-2"))
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+            self.assertEqual([p["scene"] for p in plan], ["desktop-2"])
+            self.assertEqual(sorted(p.name for p in (pathlib.Path(d) / "docs").iterdir()), ["desktop-2.json"])
 
     def test_the_scenario_files_and_the_plan_are_written(self):
         m = small()
@@ -313,7 +491,47 @@ class Pictures(unittest.TestCase):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("docs: ", err)
-        self.assertIn("the budget of an app is 100", err)
+        self.assertIn("the budget of this app is 100", err)
+
+    def test_a_packed_folder_keeps_the_other_pictures_and_gets_its_manifest_when_complete(self):
+        self.put_all()
+        only = ss.parse_only(self.m, "docs/desktop")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ss.cmd_pack(self.m, self.shots, self.out, only), 0)
+        self.assertTrue((self.out / "docs" / "desktop-1.webp").is_file())
+        self.assertFalse((self.out / "docs" / "mobile-1.webp").exists())
+        self.assertFalse((self.out / "docs" / "screens.json").exists(), "no manifest while a picture is missing")
+        only = ss.parse_only(self.m, "docs/mobile-1")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ss.cmd_pack(self.m, self.shots, self.out, only), 0)
+        manifest = json.loads((self.out / "docs" / "screens.json").read_text())
+        self.assertEqual([e["id"] for e in manifest["screens"]], ["mobile-1", "desktop-1", "desktop-2"])
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_partial_check_holds_only_the_named_scenes(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        (self.out / "docs" / "desktop-2.webp").write_bytes(b"not a picture")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(ss.cmd_check(self.m, self.out, ss.parse_only(self.m, "docs/mobile")), 0)
+            self.assertEqual(ss.cmd_check(self.m, self.out, ss.parse_only(self.m, "docs/desktop-2")), 1)
+        self.assertIn("docs desktop-2 (Insert)", err.getvalue())
+
+    def test_the_manifest_carries_the_key_and_the_strip_flag(self):
+        self.m = small(broken('name = "Insert"', 'name = "Insert"\nstrip = false'))
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        screens = json.loads((self.out / "docs" / "screens.json").read_text())["screens"]
+        self.assertEqual([e["strip"] for e in screens], [True, True, False])
+        self.assertEqual([e["key"] for e in screens], ["document", "document", "insert-tab"])
+        screens[2]["key"] = "other"
+        screens[0]["key"] = "extra"
+        (self.out / "docs" / "screens.json").write_text(json.dumps({**json.loads((self.out / "docs" / "screens.json").read_text()), "screens": screens}))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("docs desktop-2 (Insert): screens.json says key = 'other', the data says 'insert-tab'", err)
+        self.assertIn("docs mobile-1 (Document): screens.json says key = 'extra', the data says 'document'", err)
 
     def test_the_gate_names_what_the_manifest_gets_wrong(self):
         self.put_all()
@@ -327,6 +545,14 @@ class Pictures(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("docs desktop-1 (Document): screens.json says", err)
         self.assertIn("docs desktop-2 (Insert): screens.json says alt = 'Something else.'", err)
+
+    def test_an_app_may_have_a_budget_of_its_own(self):
+        self.put_all()
+        self.assertEqual(self.pack()[0], 0)
+        self.m["budget"]["app_bytes"] = 100
+        self.assertEqual(self.check()[0], 1)
+        self.m["app"][0]["app_bytes"] = 100000
+        self.assertEqual(self.check()[0], 0)
 
     def test_the_gate_names_a_file_no_scene_owns_and_a_folder_no_app_owns(self):
         self.put_all()
@@ -428,6 +654,29 @@ class Runs(unittest.TestCase):
         # the pictures have the declared size, so they pack
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ss.cmd_pack(self.m, self.shots, self.tmp / "packed"), 0)
+
+    def test_scenes_run_at_the_same_time_and_report_in_the_order_of_the_plan(self):
+        self.app()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_run(self.m, self.bins, self.out, self.shots, jobs=3)
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertIn("3 scene(s)", out.getvalue())
+        self.assertIn("with 3 job(s)", out.getvalue())
+        for scene in ("mobile-1", "desktop-1", "desktop-2"):
+            self.assertEqual(len(list((self.shots / "docs" / scene).glob("*.png"))), 1)
+
+    def test_a_failing_scene_of_a_parallel_run_is_named(self):
+        self.m["app"][0]["scene"][1]["args"] = ["--fail"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        self.app()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_run(self.m, self.bins, self.out, self.shots, jobs=3)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue().count("FAIL docs"), 1)
+        self.assertIn("FAIL docs desktop-1: exit 3, 0 picture(s)", err.getvalue())
 
     def test_a_failing_scene_is_named_and_the_others_still_run(self):
         self.m["app"][0]["scene"][0]["args"] = ["--fail"]

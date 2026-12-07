@@ -36,17 +36,21 @@ name = "Azlin Docs"
 [[app.scene]]
 platform = "mobile"
 name = "Document"
+key = "document"
 alt = "A document on a phone."
 
 [[app.scene]]
 platform = "desktop"
 name = "Document"
+key = "document"
 alt = "A document with its sidebar."
 
 [[app.scene]]
 platform = "desktop"
 name = "Insert"
 alt = "The Insert tab."
+key = "insert-tab"
+strip = false
 "#;
 
 /// A lossy WebP of 16 x 8 pixels, made by cwebp.
@@ -72,11 +76,11 @@ fn manifest() -> String {
     r#"{
  "schema": 1, "slug": "docs", "name": "Azlin Docs", "package": "AzWriter",
  "screens": [
-  {"id": "mobile-1", "platform": "mobile", "name": "Document", "alt": "A document on a phone.", "file": "mobile-1.webp",
+  {"id": "mobile-1", "platform": "mobile", "name": "Document", "alt": "A document on a phone.", "key": "document", "file": "mobile-1.webp",
    "width": 412, "height": 843, "scale": 2, "pixel_width": 824, "pixel_height": 1686, "bytes": 800},
-  {"id": "desktop-1", "platform": "desktop", "name": "Document", "alt": "A document with its sidebar.", "file": "desktop-1.webp",
+  {"id": "desktop-1", "platform": "desktop", "name": "Document", "alt": "A document with its sidebar.", "key": "document", "file": "desktop-1.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 900},
-  {"id": "desktop-2", "platform": "desktop", "name": "Insert", "alt": "The Insert tab.", "file": "desktop-2.webp",
+  {"id": "desktop-2", "platform": "desktop", "name": "Insert", "alt": "The Insert tab.", "key": "insert-tab", "strip": false, "file": "desktop-2.webp",
    "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 700}
  ]
 }"#
@@ -149,6 +153,19 @@ fn the_scene_data_of_the_repository_reads() {
         }
         for scene in &app.scenes {
             assert!(!scene.name.trim().is_empty() && !scene.alt.trim().is_empty(), "{}: a scene has no name or no alt", app.slug);
+            assert!(
+                !scene.key.is_empty() && scene.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{}: the key {:?} is not lowercase words",
+                app.slug,
+                scene.key
+            );
+        }
+        for platform in [Platform::Mobile, Platform::Desktop] {
+            let mut keys: Vec<&str> = app.scenes.iter().filter(|s| s.platform == platform).map(|s| s.key.as_str()).collect();
+            keys.sort_unstable();
+            let before = keys.len();
+            keys.dedup();
+            assert_eq!(keys.len(), before, "{}: a key is used twice on {}", app.slug, platform.word());
         }
     }
     for p in ["mobile", "desktop"] {
@@ -174,6 +191,32 @@ fn a_fit_folder_loads_in_the_order_of_the_manifest() {
 
 fn problems_of(dir: &Path) -> String {
     check_against(SMALL, dir).expect_err("not fit").join("\n")
+}
+
+#[test]
+fn the_strip_leaves_out_a_picture_made_for_a_feature_section() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(root.path());
+    let app = check_against(SMALL, &dir).expect("fit");
+    let strip: Vec<&str> = app.strip_screens().map(|s| s.id.as_str()).collect();
+    assert_eq!(strip, ["mobile-1", "desktop-1"]);
+    assert_eq!(app.by_key(Platform::Desktop, "insert-tab").map(|s| s.id.as_str()), Some("desktop-2"));
+    assert_eq!(app.by_key(Platform::Mobile, "insert-tab"), None, "a key belongs to its platform");
+    assert_eq!(app.by_key(Platform::Mobile, "document").map(|s| s.id.as_str()), Some("mobile-1"));
+    assert_eq!(app.by_key(Platform::Desktop, "document").map(|s| s.id.as_str()), Some("desktop-1"));
+    assert_eq!(app.by_key(Platform::Desktop, "nothing"), None);
+}
+
+#[test]
+fn a_key_or_a_strip_flag_that_differs_from_the_data_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(root.path());
+    fs::write(dir.join("screens.json"), manifest().replace("\"key\": \"insert-tab\"", "\"key\": \"other\"")).unwrap();
+    let p = problems_of(&dir);
+    assert!(p.contains("docs desktop-2 (Insert): the key or the strip flag differs from the data"), "{p}");
+    fs::write(dir.join("screens.json"), manifest().replace("\"strip\": false", "\"strip\": true")).unwrap();
+    let p = problems_of(&dir);
+    assert!(p.contains("docs desktop-2 (Insert): the key or the strip flag differs from the data"), "{p}");
 }
 
 #[test]
@@ -227,7 +270,23 @@ fn the_bytes_of_all_pictures_of_an_app_have_a_budget() {
         .replace("\"bytes\": 700", "\"bytes\": 1000");
     fs::write(dir.join("screens.json"), manifest).unwrap();
     let p = problems_of(&dir);
-    assert!(p.contains("docs: 3000 bytes of pictures, the budget of an app is 2500"), "{p}");
+    assert!(p.contains("docs: 3000 bytes of pictures, the budget of this app is 2500"), "{p}");
+}
+
+#[test]
+fn an_app_may_have_a_budget_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(root.path());
+    for (file, len) in [("mobile-1.webp", 1000), ("desktop-1.webp", 1000), ("desktop-2.webp", 1000)] {
+        let (w, h) = if file.starts_with("mobile") { (824, 1686) } else { (1280, 800) };
+        fs::write(dir.join(file), lossy_file(w, h, len)).unwrap();
+    }
+    let manifest = manifest().replace("\"bytes\": 800", "\"bytes\": 1000").replace("\"bytes\": 900", "\"bytes\": 1000").replace("\"bytes\": 700", "\"bytes\": 1000");
+    fs::write(dir.join("screens.json"), manifest).unwrap();
+    let bigger = SMALL.replace("name = \"Azlin Docs\"", "name = \"Azlin Docs\"\napp_bytes = 3000");
+    assert!(check_against(&bigger, &dir).is_ok(), "the app's own budget lets it through");
+    let p = problems_of(&dir);
+    assert!(p.contains("the budget of this app is 2500"), "{p}");
 }
 
 #[test]
@@ -292,8 +351,8 @@ fn publishing_copies_the_images_to_the_apps_folder() {
             let (pw, ph) = (width * spec.scale, height * spec.scale);
             fs::write(dir.join(&file), lossy_file(pw as u16, ph as u16, 400)).unwrap();
             screens.push(format!(
-                r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
-                scene.platform.word(), scene.name, scene.alt, width, height, spec.scale
+                r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"key":{:?},"strip":{},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
+                scene.platform.word(), scene.name, scene.alt, scene.key, scene.strip, width, height, spec.scale
             ));
         }
         fs::write(
@@ -306,7 +365,7 @@ fn publishing_copies_the_images_to_the_apps_folder() {
         .unwrap();
     }
     let site = tempfile::tempdir().unwrap();
-    let copied = publish(project.path(), site.path()).expect("publishes");
+    let copied = publish(project.path(), site.path(), false).expect("publishes");
     let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
     assert_eq!(copied, total);
     for app in &d.apps {
@@ -330,15 +389,13 @@ fn a_folder_of_a_listed_app_that_is_missing_fails_the_load() {
 fn without_an_input_folder_nothing_is_published_unless_it_is_required() {
     let project = tempfile::tempdir().unwrap();
     let site = tempfile::tempdir().unwrap();
-    assert!(!required_value(None));
-    assert!(!required_value(Some("")));
-    assert!(!required_value(Some("0")));
-    assert!(required_value(Some("1")));
-    assert_eq!(load_input_with(project.path(), false).unwrap(), None);
-    let err = load_input_with(project.path(), true).expect_err("required");
-    assert!(err[0].contains("AZ_REQUIRE_SITE_SCREENS"), "{err:?}");
-    assert_eq!(publish_with(project.path(), site.path(), false).unwrap(), 0);
+    assert_eq!(load_input(project.path(), false).unwrap(), None);
+    let err = load_input(project.path(), true).expect_err("required");
+    assert!(err[0].contains("the build requires the screenshots"), "{err:?}");
+    assert_eq!(publish(project.path(), site.path(), false).unwrap(), 0);
     assert!(!site.path().join("apps").exists());
+    let err = publish(project.path(), site.path(), true).expect_err("required");
+    assert!(err.to_string().contains("the build requires the screenshots"), "{err}");
 }
 
 fn site_with(files: &[(&str, &str)]) -> tempfile::TempDir {

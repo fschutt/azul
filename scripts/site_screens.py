@@ -8,6 +8,22 @@
     site_screens.py pack <shots> <out>            the pictures of a run into <out>/<slug>/<platform>-<n>.webp and screens.json
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
     site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
+    site_screens.py explore <dir> <packages>      scenarios that look at apps with no scenes yet (AzMail,AzNotes): the first picture of each
+                                                  platform, and the HTML and the accessibility tree of the window in the log. Run them with
+                                                  `run`. The log names the ids, classes and texts a scene can click.
+
+A scene has a `key`: a stable word that a feature section of a page names. The key is unique on its platform and goes
+into screens.json. The file names are positional and can change when scenes are inserted, so a page uses the key.
+A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
+
+Options of scenarios, run, pack and check:
+    --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
+                       for example docs,sheets/desktop,present/mobile-2. SITE_SCREENS_ONLY is the same.
+                       A packed folder keeps the pictures of the other scenes. Its screens.json is written when
+                       the folder holds a picture of every scene.
+Option of run:
+    --jobs <n>         run n scenes at the same time (SITE_SCREENS_JOBS). The default is 1. A loaded machine may
+                       settle a frame later, so a picture of a busy run can differ from one of a quiet run.
 
 A scene is one picture of one real app. `scenarios` writes the steps that set the window up, then the steps of the
 scene, then one take_screenshot. The window steps are the size, the scale, the preset and the look.
@@ -18,6 +34,7 @@ It never lets a blank or an oversized picture through.
 
 Python 3.11 or later (tomllib), or the tomli package. `pack` and `check` need Pillow.
 """
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -38,6 +55,8 @@ except ImportError:  # pragma: no cover  (a runner's Python 3.10; the backport h
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCENES = ROOT / "scripts" / "site_screens.toml"
 DEMO_APPS = ROOT / "scripts" / "demo_apps.toml"
+# The runner's list of ops: the steps of a scene are held to it, so that a typo fails here and not after a run.
+E2E_SOURCE = ROOT / "layout" / "src" / "e2e" / "full.rs"
 
 SCHEMA = 1
 PLATFORMS = ("mobile", "desktop")
@@ -56,8 +75,8 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "steps", "args", "open", "theme", "mode"}
-APP_KEYS = {"package", "slug", "name", "sample", "prelude_mobile", "prelude_desktop", "scene"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "theme", "mode"}
+APP_KEYS = {"package", "slug", "name", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
@@ -130,6 +149,8 @@ def load(path=SCENES):
             errors.append("%s needs a name" % where)
         if not isinstance(app.get("sample", True), bool):
             errors.append("%s: sample is true or false" % where)
+        if "app_bytes" in app and (not isinstance(app["app_bytes"], int) or app["app_bytes"] <= 0):
+            errors.append("%s: app_bytes is a positive whole number" % where)
         for key in ("prelude_mobile", "prelude_desktop"):
             for step in app.get(key, []):
                 if not isinstance(step, dict) or "op" not in step:
@@ -137,6 +158,7 @@ def load(path=SCENES):
                 elif step["op"] in FORBIDDEN_OPS:
                     errors.append("%s: %s has the step %s, the scenario takes the picture" % (where, key, step["op"]))
         counts = {p: 0 for p in PLATFORMS}
+        seen_keys = set()
         for scene in app.get("scene", []):
             platform = scene.get("platform")
             if platform not in PLATFORMS:
@@ -151,6 +173,14 @@ def load(path=SCENES):
             for key in ("name", "alt"):
                 if not scene.get(key):
                     errors.append("%s needs a %s" % (at, key))
+            if not isinstance(scene.get("key"), str) or not SLUG.match(scene["key"]):
+                errors.append("%s: needs a key of lowercase words joined by dashes, not %r" % (at, scene.get("key")))
+            elif (platform, scene["key"]) in seen_keys:
+                errors.append("%s: the key %s is used twice on %s" % (at, scene["key"], platform))
+            else:
+                seen_keys.add((platform, scene["key"]))
+            if not isinstance(scene.get("strip", True), bool):
+                errors.append("%s: strip is true or false" % at)
             for step in scene.get("steps", []):
                 if not isinstance(step, dict) or "op" not in step:
                     errors.append("%s: a step is a table with an op" % at)
@@ -165,6 +195,7 @@ def load(path=SCENES):
             spec = platforms.get(platform, {})
             scene["id"] = sid
             scene["file"] = sid + ".webp"
+            scene["strip"] = scene.get("strip", True)
             # The window, and the picture: the window without the bands of its preset (the status bar and the gesture bar
             # are the system's, the engine leaves them empty). The page shows the picture at its size in points.
             scene["scale"] = spec.get("scale", 1)
@@ -202,12 +233,124 @@ def check_data(m):
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
         elif "linux" not in entry.get("platforms", []):
             errors.append("%s is not built for linux, where the pictures are taken" % app["package"])
+    schema = op_schema()
+    if schema is not None:
+        errors += lint_steps(m, schema)
     return errors
 
 
-def scenes_of(m):
-    """Every scene as (app, scene), in the order of the data."""
-    return [(app, scene) for app in m["app"] for scene in app.get("scene", [])]
+def parse_only(m, text):
+    """The scenes a filter names, as a set of (slug, id). `None` for no filter."""
+    tokens = [t.strip() for t in (text or "").split(",") if t.strip()]
+    if not tokens:
+        return None
+    apps = {app["slug"]: app for app in m["app"]}
+    wanted, errors = set(), []
+    for token in tokens:
+        slug, _, rest = token.partition("/")
+        app = apps.get(slug)
+        if app is None:
+            errors.append("--only: no app has the slug %r" % slug)
+            continue
+        if rest == "":
+            picked = app["scene"]
+        elif rest in PLATFORMS:
+            picked = [s for s in app["scene"] if s["platform"] == rest]
+        else:
+            picked = [s for s in app["scene"] if s["id"] == rest]
+        if not picked:
+            errors.append("--only: %r names no scene" % token)
+        wanted |= {(slug, s["id"]) for s in picked}
+    if errors:
+        raise DataError("\n".join(errors))
+    return wanted
+
+
+def op_schema(path=E2E_SOURCE):
+    """What the runner takes as a step: {op: {field: optional}} for the ops that have named fields, and the set of
+    every word the source quotes (the assertions are dispatched by name there). `None` without the source."""
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    lines = text.split("\n")
+    start = next((i for i, l in enumerate(lines) if l.startswith("pub enum DebugEvent")), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start, len(lines)) if lines[i] == "}"), len(lines))
+    body = lines[start + 1:end]
+    snake = lambda name: re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+    ops, i = {}, 0
+    while i < len(body):
+        m = re.match(r"^    ([A-Z][A-Za-z0-9]*)\s*(\{|\(|,)", body[i])
+        if not m:
+            i += 1
+            continue
+        name, kind = m.group(1), m.group(2)
+        if kind == "{":
+            fields, optional, j = {}, False, i + 1
+            while j < len(body) and not re.match(r"^    \}", body[j]):
+                if re.match(r"^        #\[serde", body[j]) and "default" in body[j]:
+                    optional = True
+                f = re.match(r"^        (?:pub )?([a-z_][a-z0-9_]*)\s*:\s*(.+?),?\s*$", body[j])
+                if f:
+                    fields[f.group(1)] = optional or f.group(2).startswith("Option<")
+                    optional = False
+                j += 1
+            ops[snake(name)] = fields
+            i = j + 1
+        else:
+            ops[snake(name)] = {} if kind == "," else None
+            i += 1
+    quoted = set(re.findall(r'"([a-z][a-z0-9_]*)"', text))
+    return ops, quoted
+
+
+def lint_step(step, schema):
+    """The problems of one step: an op the runner does not know, a field it does not take, a field it needs."""
+    ops, quoted = schema
+    op = step.get("op")
+    if op not in ops and op not in quoted:
+        return ["the op %r is not one of the runner's" % op]
+    fields = ops.get(op)
+    if fields is None:
+        return []
+    problems = []
+    for key in sorted(set(step) - {"op"} - set(fields)):
+        problems.append("the op %s takes no field %r (it takes %s)" % (op, key, ", ".join(sorted(fields)) or "none"))
+    for key, optional in fields.items():
+        if not optional and key not in step:
+            problems.append("the op %s needs the field %r" % (op, key))
+    if op == "click" and not (step.get("selector") or step.get("text") or "node_id" in step or ("x" in step and "y" in step)):
+        problems.append("the op click needs a selector, a text, a node_id or x and y")
+    return problems
+
+
+def lint_steps(m, schema):
+    """The problems of every step and prelude of the data, with the scene they are in."""
+    errors = []
+    for app in m["app"]:
+        for key in ("prelude_mobile", "prelude_desktop"):
+            for n, step in enumerate(app.get(key, []), 1):
+                errors += ["%s: step %d of %s: %s" % (app["slug"], n, key, p) for p in lint_step(step, schema)]
+        for scene in app["scene"]:
+            for n, step in enumerate(scene.get("steps", []), 1):
+                errors += ["%s %s: step %d: %s" % (app["slug"], scene["id"], n, p) for p in lint_step(step, schema)]
+            # the steps the script adds itself: the scenario of the scene without the steps of the data
+            bare_app = {k: v for k, v in app.items() if not k.startswith("prelude_")}
+            for step in scenario(m, bare_app, dict(scene, steps=[]))[0]["steps"]:
+                errors += ["%s %s: a step of the script: %s" % (app["slug"], scene["id"], p) for p in lint_step(step, schema)]
+    return errors
+
+
+def scenes_of(m, only=None):
+    """Every scene as (app, scene), in the order of the data. `only` is the set of (slug, id) a filter names."""
+    return [
+        (app, scene)
+        for app in m["app"]
+        for scene in app.get("scene", [])
+        if only is None or (app["slug"], scene["id"]) in only
+    ]
 
 
 def scenario(m, app, scene):
@@ -251,10 +394,10 @@ def app_args(m, app, scene):
     ] + list(scene.get("args", []))
 
 
-def cmd_scenarios(m, out):
+def cmd_scenarios(m, out, only=None):
     out = pathlib.Path(out)
     plan = []
-    for app, scene in scenes_of(m):
+    for app, scene in scenes_of(m, only):
         folder = out / app["slug"]
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (scene["id"] + ".json")
@@ -270,46 +413,135 @@ def cmd_scenarios(m, out):
     print("%d scenarios in %s" % (len(plan), out))
 
 
-def cmd_run(m, bins, out, shots):
-    """Runs every scenario in its app. Each scene gets its own process and a fresh data folder, so scenes share no state.
-    A failed scene does not stop the others. Returns 1 when any failed and names each."""
-    bins, out, shots = pathlib.Path(bins), pathlib.Path(out), pathlib.Path(shots)
-    failures = []
-    by_app = {}
-    for item in json.loads((out / "plan.json").read_text(encoding="utf-8")):
-        who = "%s %s" % (item["slug"], item["scene"])
-        binary = bins / item["package"]
-        if not binary.is_file():
-            failures.append("%s: no binary %s" % (who, binary))
+def cmd_explore(m, out, packages, platforms=PLATFORMS):
+    """Scenarios that look at apps: the window as a scene of each platform would have it, a picture, and the HTML and the
+    accessibility tree of the window printed into the log of the run. The slug of an app is its package in lowercase and
+    the scene id is the platform. An app without a phone build gets no phone scenario."""
+    out = pathlib.Path(out)
+    listed = demo_apps()
+    plan, errors = [], []
+    for package in packages:
+        entry = listed.get(package)
+        if entry is None:
+            errors.append("%s is not in scripts/demo_apps.toml" % package)
             continue
-        folder = shots / item["slug"] / item["scene"]
-        folder.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        env.update({
-            "AZ_E2E": str((out / item["scenario"]).resolve()),
-            "AZ_E2E_SHOT_DIR": str(folder.resolve()),
-            "AZ_BACKEND": "headless",
-            "AZ_LOG": "off",
-            "AZLIN_CONFIG": "off",
-        })
-        started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="site-screens-data-") as data:
-            cmd = [str(binary.resolve()), "--data-dir", data] + item["args"]
-            try:
-                done = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SCENE_TIMEOUT, check=False)
-                code, text = done.returncode, done.stdout.decode("utf-8", "replace")
-            except subprocess.TimeoutExpired as e:
-                code, text = -1, (e.stdout or b"").decode("utf-8", "replace") + "\ntimed out after %d seconds" % SCENE_TIMEOUT
-        seconds = time.monotonic() - started
-        by_app[item["slug"]] = by_app.get(item["slug"], 0.0) + seconds
-        (shots / item["slug"] / (item["scene"] + ".log")).write_text(text, encoding="utf-8")
-        pictures = len(list(folder.rglob("*.png")))
-        print("scene %s: exit %d, %d picture(s), %.1f s" % (who, code, pictures, seconds), flush=True)
-        if code != 0 or pictures != 1:
-            failures.append("%s: exit %d, %d picture(s)" % (who, code, pictures))
-            print("\n".join("    | " + line for line in text.splitlines()[-40:]), flush=True)
+        if "linux" not in entry.get("platforms", []):
+            errors.append("%s is not built for linux, where the pictures are taken" % package)
+            continue
+        slug = package.lower()
+        has_phone = any(p in entry.get("platforms", []) for p in ("android", "ios"))
+        for platform in platforms:
+            if platform == "mobile" and not has_phone:
+                continue
+            spec = m["platform"][platform]
+            scene = {
+                "platform": platform,
+                "id": platform,
+                "name": "explore",
+                "preset": spec.get("preset", "off"),
+                "window_width": spec["width"],
+                "window_height": spec["height"],
+                "scale": spec["scale"],
+            }
+            app = {"slug": slug, "name": package, "package": package}
+            steps = scenario(m, app, dict(scene, steps=[]))[0]["steps"]
+            # the picture ends the scenario: the dumps come before it
+            steps[-1:-1] = [
+                {"op": "get_html_string"}, {"op": "print_response"},
+                {"op": "get_accessibility_tree"}, {"op": "print_response"},
+            ]
+            folder = out / slug
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / (platform + ".json")
+            path.write_text(json.dumps([{"name": "explore_%s_%s" % (slug, platform), "description": "look at %s on a %s" % (package, platform), "steps": steps}], indent=1) + "\n", encoding="utf-8")
+            plan.append({
+                "package": package,
+                "slug": slug,
+                "scene": platform,
+                "scenario": str(path.relative_to(out)),
+                "args": ["--sample", "--size", "%dx%d" % (spec["width"], spec["height"]), "--theme", m["look"]["theme"], "--mode", m["look"]["mode"]],
+            })
+    if errors:
+        print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
+        return 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    print("%d exploring scenarios in %s" % (len(plan), out))
+    return 0
+
+
+def run_one(item, bins, out, shots):
+    """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
+    binary = bins / item["package"]
+    if not binary.is_file():
+        return {"item": item, "code": None, "problem": "no binary %s" % binary, "text": "", "seconds": 0.0, "pictures": 0}
+    folder = shots / item["slug"] / item["scene"]
+    folder.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.update({
+        "AZ_E2E": str((out / item["scenario"]).resolve()),
+        "AZ_E2E_SHOT_DIR": str(folder.resolve()),
+        "AZ_BACKEND": "headless",
+        "AZ_LOG": "off",
+        "AZLIN_CONFIG": "off",
+    })
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="site-screens-data-") as data:
+        cmd = [str(binary.resolve()), "--data-dir", data] + item["args"]
+        try:
+            done = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SCENE_TIMEOUT, check=False)
+            code, text = done.returncode, done.stdout.decode("utf-8", "replace")
+        except subprocess.TimeoutExpired as e:
+            code, text = -1, (e.stdout or b"").decode("utf-8", "replace") + "\ntimed out after %d seconds" % SCENE_TIMEOUT
+    seconds = time.monotonic() - started
+    (shots / item["slug"] / (item["scene"] + ".log")).write_text(text, encoding="utf-8")
+    return {"item": item, "code": code, "problem": None, "text": text, "seconds": seconds, "pictures": len(list(folder.rglob("*.png")))}
+
+
+def report_one(result):
+    """The line of one scene, the tail of its log when it failed. Returns the failure text or None."""
+    item = result["item"]
+    who = "%s %s" % (item["slug"], item["scene"])
+    if result["problem"]:
+        print("scene %s: %s" % (who, result["problem"]), flush=True)
+        return "%s: %s" % (who, result["problem"])
+    lines = ["scene %s: exit %d, %d picture(s), %.1f s" % (who, result["code"], result["pictures"], result["seconds"])]
+    failure = None
+    if result["code"] != 0 or result["pictures"] != 1:
+        failure = "%s: exit %d, %d picture(s)" % (who, result["code"], result["pictures"])
+        lines += ["    | " + line for line in result["text"].splitlines()[-40:]]
+    print("\n".join(lines), flush=True)
+    return failure
+
+
+def cmd_run(m, bins, out, shots, jobs=1):
+    """Runs every scenario of the plan in its app. Each scene gets its own process and a fresh data folder, so scenes
+    share no state. `jobs` scenes run at the same time. A failed scene does not stop the others.
+    Returns 1 when any failed and names each."""
+    bins, out, shots = pathlib.Path(bins), pathlib.Path(out), pathlib.Path(shots)
+    plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+    started = time.monotonic()
+    results = []
+    if jobs <= 1:
+        results = [run_one(item, bins, out, shots) for item in plan]
+        for result in results:
+            result["failure"] = report_one(result)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = {pool.submit(run_one, item, bins, out, shots): i for i, item in enumerate(plan)}
+            slots = [None] * len(plan)
+            for future in concurrent.futures.as_completed(futures):
+                result = future.result()
+                result["failure"] = report_one(result)
+                slots[futures[future]] = result
+        results = slots
+    by_app = {}
+    for result in results:
+        by_app[result["item"]["slug"]] = by_app.get(result["item"]["slug"], 0.0) + result["seconds"]
     for slug, seconds in by_app.items():
         print("app %s: %.1f s for its scenes" % (slug, seconds))
+    print("%d scene(s) in %.1f s with %d job(s)" % (len(results), time.monotonic() - started, max(jobs, 1)))
+    failures = [r["failure"] for r in results if r["failure"]]
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         return 1
@@ -379,130 +611,170 @@ def shots_of(shots, app, scene):
     return sorted(folder.rglob("*.png")) if folder.is_dir() else []
 
 
-def cmd_pack(m, shots, out):
+def manifest_entry(scene, size):
+    """The line of screens.json for one scene and the bytes of its picture."""
+    entry = {
+        "id": scene["id"],
+        "platform": scene["platform"],
+        "name": scene["name"],
+        "key": scene["key"],
+        "alt": scene["alt"],
+        "strip": scene["strip"],
+        "file": scene["file"],
+        "width": scene["width"],
+        "height": scene["height"],
+        "scale": scene["scale"],
+        "pixel_width": scene["pixel_width"],
+        "pixel_height": scene["pixel_height"],
+        "bytes": size,
+    }
+    return entry
+
+
+def write_manifest(app, folder):
+    """screens.json of an app from the data and the pictures in its folder. `False` when a picture is missing."""
+    entries = []
+    for scene in app["scene"]:
+        path = folder / scene["file"]
+        if not path.is_file():
+            return False
+        entries.append(manifest_entry(scene, path.stat().st_size))
+    manifest = {"schema": SCHEMA, "slug": app["slug"], "name": app["name"], "package": app["package"], "screens": entries}
+    (folder / "screens.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    return True
+
+
+def cmd_pack(m, shots, out, only=None):
     Image = need_pillow()
     out = pathlib.Path(out)
     failures = []
-    for app in m["app"]:
+    touched = set()
+    for app, scene in scenes_of(m, only):
         folder = out / app["slug"]
         folder.mkdir(parents=True, exist_ok=True)
-        entries = []
-        for scene in app["scene"]:
-            who = "%s %s (%s)" % (app["slug"], scene["id"], scene["name"])
-            found = shots_of(shots, app, scene)
-            if len(found) != 1:
-                failures.append("%s: %d pictures in the run, one expected" % (who, len(found)))
-                continue
-            with Image.open(found[0]) as raw:
-                img = flat_rgb(raw)
-            cropped = crop_bands(img, scene)
-            if cropped is None:
-                failures.append("%s: the picture is %dx%d pixels, the window of the scene is %dx%d" % ((who,) + img.size + window_size(scene)))
-                continue
-            img = cropped
-            problems = check_picture(img, scene)
-            if problems:
-                failures += ["%s: the picture %s" % (who, p) for p in problems]
-                continue
-            spec = m["platform"][scene["platform"]]
-            target = folder / scene["file"]
-            img.save(target, "WEBP", quality=spec["quality"], method=6)
-            size = target.stat().st_size
-            if size > spec["max_bytes"]:
-                failures.append("%s: %d bytes, the budget of a %s picture is %d" % (who, size, scene["platform"], spec["max_bytes"]))
-            entries.append({
-                "id": scene["id"],
-                "platform": scene["platform"],
-                "name": scene["name"],
-                "alt": scene["alt"],
-                "file": scene["file"],
-                "width": scene["width"],
-                "height": scene["height"],
-                "scale": scene["scale"],
-                "pixel_width": scene["pixel_width"],
-                "pixel_height": scene["pixel_height"],
-                "bytes": size,
-            })
-        manifest = {"schema": SCHEMA, "slug": app["slug"], "name": app["name"], "package": app["package"], "screens": entries}
-        (folder / "screens.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+        touched.add(app["slug"])
+        who = "%s %s (%s)" % (app["slug"], scene["id"], scene["name"])
+        found = shots_of(shots, app, scene)
+        if len(found) != 1:
+            failures.append("%s: %d pictures in the run, one expected" % (who, len(found)))
+            continue
+        with Image.open(found[0]) as raw:
+            img = flat_rgb(raw)
+        cropped = crop_bands(img, scene)
+        if cropped is None:
+            failures.append("%s: the picture is %dx%d pixels, the window of the scene is %dx%d" % ((who,) + img.size + window_size(scene)))
+            continue
+        img = cropped
+        problems = check_picture(img, scene)
+        if problems:
+            failures += ["%s: the picture %s" % (who, p) for p in problems]
+            continue
+        spec = m["platform"][scene["platform"]]
+        target = folder / scene["file"]
+        img.save(target, "WEBP", quality=spec["quality"], method=6)
+        size = target.stat().st_size
+        if size > spec["max_bytes"]:
+            failures.append("%s: %d bytes, the budget of a %s picture is %d" % (who, size, scene["platform"], spec["max_bytes"]))
+    for app in m["app"]:
+        if app["slug"] not in touched:
+            continue
+        write_manifest(app, out / app["slug"])
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         return 1
-    print(report(m, out))
-    return cmd_check(m, out)
+    print(report(m, out, only))
+    return cmd_check(m, out, only)
 
 
-def report(m, out):
+def report(m, out, only=None):
+    """The bytes of every picture, of every app and of all."""
     out = pathlib.Path(out)
     lines, total = [], 0
     for app in m["app"]:
-        size = 0
+        size, shown = 0, 0
         for scene in app["scene"]:
+            if only is not None and (app["slug"], scene["id"]) not in only:
+                continue
             path = out / app["slug"] / scene["file"]
             n = path.stat().st_size if path.exists() else 0
             size += n
+            shown += 1
             lines.append("%8d bytes  %s/%s" % (n, app["slug"], scene["file"]))
-        lines.append("%8d bytes  %s in all" % (size, app["slug"]))
+        if shown:
+            lines.append("%8d bytes  %s in all" % (size, app["slug"]))
         total += size
     lines.append("%8d bytes  all apps" % total)
     return "\n".join(lines)
 
 
-def cmd_check(m, out):
-    """The packed tree against the data. Every scene has its picture. The manifest tells the truth. Nothing else is there."""
+def cmd_check(m, out, only=None):
+    """The packed tree against the data. Every scene has its picture. The manifest tells the truth. Nothing else is there.
+    With `only` the check holds the named scenes to their pictures and leaves the folders alone."""
     Image = need_pillow()
     out = pathlib.Path(out)
     errors = []
     expected_dirs = {app["slug"] for app in m["app"]}
-    if out.is_dir():
+    if out.is_dir() and only is None:
         for extra in sorted(p.name for p in out.iterdir() if p.is_dir() and p.name not in expected_dirs):
             errors.append("%s/ is in the tree but in no [[app]]" % extra)
     for app in m["app"]:
+        chosen = [s for s in app["scene"] if only is None or (app["slug"], s["id"]) in only]
+        if not chosen:
+            continue
         folder = out / app["slug"]
         manifest_path = folder / "screens.json"
-        if not manifest_path.is_file():
+        listed = {}
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest.get("schema") != SCHEMA or manifest.get("slug") != app["slug"] or manifest.get("name") != app["name"]:
+                errors.append("%s: screens.json names another app or schema" % app["slug"])
+            listed = {e.get("id"): e for e in manifest.get("screens", [])}
+            if only is None and [e.get("id") for e in manifest.get("screens", [])] != [s["id"] for s in app["scene"]]:
+                errors.append("%s: screens.json lists %s, the data has %s" % (
+                    app["slug"], [e.get("id") for e in manifest.get("screens", [])], [s["id"] for s in app["scene"]]))
+        elif only is None:
             errors.append("%s: screens.json is missing" % app["slug"])
             continue
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("schema") != SCHEMA or manifest.get("slug") != app["slug"] or manifest.get("name") != app["name"]:
-            errors.append("%s: screens.json names another app or schema" % app["slug"])
-        listed = {e.get("id"): e for e in manifest.get("screens", [])}
-        if [e.get("id") for e in manifest.get("screens", [])] != [s["id"] for s in app["scene"]]:
-            errors.append("%s: screens.json lists %s, the data has %s" % (
-                app["slug"], [e.get("id") for e in manifest.get("screens", [])], [s["id"] for s in app["scene"]]))
-        files = {p.name for p in folder.iterdir() if p.is_file()}
-        wanted = {s["file"] for s in app["scene"]} | {"screens.json"}
-        for extra in sorted(files - wanted):
-            errors.append("%s/%s is in the tree but in no scene" % (app["slug"], extra))
+        if only is None:
+            files = {p.name for p in folder.iterdir() if p.is_file()}
+            wanted = {s["file"] for s in app["scene"]} | {"screens.json"}
+            for extra in sorted(files - wanted):
+                errors.append("%s/%s is in the tree but in no scene" % (app["slug"], extra))
         app_bytes = 0
-        for scene in app["scene"]:
+        for scene in chosen:
             who = "%s %s (%s)" % (app["slug"], scene["id"], scene["name"])
             entry = listed.get(scene["id"])
             path = folder / scene["file"]
-            if entry is None or not path.is_file():
+            if not path.is_file() or (entry is None and manifest_path.is_file()):
                 errors.append("%s: no picture" % who)
                 continue
-            for key in ("platform", "name", "alt", "file", "width", "height", "scale", "pixel_width", "pixel_height"):
-                if entry.get(key) != scene[key]:
-                    errors.append("%s: screens.json says %s = %r, the data says %r" % (who, key, entry.get(key), scene[key]))
             size = path.stat().st_size
             app_bytes += size
-            if entry.get("bytes") != size:
-                errors.append("%s: screens.json says %s bytes, the file has %d" % (who, entry.get("bytes"), size))
+            if entry is not None:
+                for key, want in manifest_entry(scene, size).items():
+                    if key == "bytes":
+                        if entry.get(key) != size:
+                            errors.append("%s: screens.json says %s bytes, the file has %d" % (who, entry.get(key), size))
+                    elif entry.get(key) != want:
+                        errors.append("%s: screens.json says %s = %r, the data says %r" % (who, key, entry.get(key), want))
             spec = m["platform"][scene["platform"]]
             if size > spec["max_bytes"]:
                 errors.append("%s: %d bytes, the budget of a %s picture is %d" % (who, size, scene["platform"], spec["max_bytes"]))
-            with Image.open(path) as img:
-                img.load()
-                if img.format != "WEBP":
-                    errors.append("%s: the file is %s, not WebP" % (who, img.format))
-                errors += ["%s: the picture %s" % (who, p) for p in check_picture(img, scene)]
-        if app_bytes > m["budget"]["app_bytes"]:
-            errors.append("%s: %d bytes of pictures, the budget of an app is %d" % (app["slug"], app_bytes, m["budget"]["app_bytes"]))
+            try:
+                with Image.open(path) as img:
+                    img.load()
+                    if img.format != "WEBP":
+                        errors.append("%s: the file is %s, not WebP" % (who, img.format))
+                    errors += ["%s: the picture %s" % (who, p) for p in check_picture(img, scene)]
+            except (OSError, ValueError) as e:
+                errors.append("%s: %s is not a picture (%s)" % (who, scene["file"], e))
+        budget = app.get("app_bytes", m["budget"]["app_bytes"])
+        if only is None and app_bytes > budget:
+            errors.append("%s: %d bytes of pictures, the budget of this app is %d" % (app["slug"], app_bytes, budget))
     if errors:
         print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
         return 1
-    print("site screens ok: %d scenes of %d apps" % (len(scenes_of(m)), len(m["app"])))
+    print("site screens ok: %d scenes of %d apps" % (len(scenes_of(m, only)), len({a["slug"] for a, _ in scenes_of(m, only)})))
     return 0
 
 
@@ -515,7 +787,11 @@ def cmd_contact(m, out, dest):
     dest.mkdir(parents=True, exist_ok=True)
     gap, height = 24, 900
     for app in m["app"]:
-        manifest = json.loads((out / app["slug"] / "screens.json").read_text(encoding="utf-8"))
+        manifest_path = out / app["slug"] / "screens.json"
+        if not manifest_path.is_file():
+            print("%s: no screens.json, no contact sheet" % app["slug"])
+            continue
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         tiles = []
         for entry in manifest["screens"]:
             with Image.open(out / app["slug"] / entry["file"]) as img:
@@ -531,18 +807,40 @@ def cmd_contact(m, out, dest):
     return 0
 
 
+def take_option(argv, name, env=None):
+    """Removes `name <value>` from argv and returns the value, else the environment's, else None."""
+    if name in argv:
+        i = argv.index(name)
+        if i + 1 >= len(argv):
+            sys.exit("%s needs a value" % name)
+        value = argv[i + 1]
+        del argv[i:i + 2]
+        return value
+    return os.environ.get(env) if env else None
+
+
 def main(argv):
+    argv = list(argv)
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0
     cmd = argv[1]
+    only_text = take_option(argv, "--only", "SITE_SCREENS_ONLY")
+    jobs_text = take_option(argv, "--jobs", "SITE_SCREENS_JOBS")
     try:
         m = load()
+        only = parse_only(m, only_text)
     except DataError as e:
         print("FAIL scripts/site_screens.toml:\n" + str(e), file=sys.stderr)
         return 1
+    try:
+        jobs = int(jobs_text) if jobs_text else 1
+    except ValueError:
+        sys.exit("--jobs takes a whole number")
+    if jobs < 1:
+        sys.exit("--jobs takes a number of 1 or more")
     if cmd == "list":
-        for app, scene in scenes_of(m):
+        for app, scene in scenes_of(m, only):
             print("%s\t%s\t%s\t%dx%d@%dx\t%s" % (app["package"], app["slug"], scene["id"], scene["width"], scene["height"], scene["scale"], scene["name"]))
         return 0
     if cmd == "check-data":
@@ -553,14 +851,16 @@ def main(argv):
         print("site screens data ok: %d scenes of %d apps" % (len(scenes_of(m)), len(m["app"])))
         return 0
     if cmd == "scenarios" and len(argv) == 3:
-        cmd_scenarios(m, argv[2])
+        cmd_scenarios(m, argv[2], only)
         return 0
     if cmd == "run" and len(argv) == 5:
-        return cmd_run(m, argv[2], argv[3], argv[4])
+        return cmd_run(m, argv[2], argv[3], argv[4], jobs)
     if cmd == "pack" and len(argv) == 4:
-        return cmd_pack(m, argv[2], argv[3])
+        return cmd_pack(m, argv[2], argv[3], only)
     if cmd == "check" and len(argv) == 3:
-        return cmd_check(m, argv[2])
+        return cmd_check(m, argv[2], only)
+    if cmd == "explore" and len(argv) == 4:
+        return cmd_explore(m, argv[2], [p for p in argv[3].split(",") if p])
     if cmd == "contact" and len(argv) == 4:
         return cmd_contact(m, argv[2], argv[3])
     print(__doc__, file=sys.stderr)

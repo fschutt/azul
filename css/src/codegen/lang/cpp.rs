@@ -132,7 +132,7 @@ impl ExprSyntax for Cpp {
                 "(",
                 vec![
                     Doc::cat(vec![
-                        Doc::text(format!("std::vector<Az{elem}>")),
+                        Doc::text(format!("std::vector<{}>", super::c_element_type(elem))),
                         Doc::list("{", items, ", ", "}", true, broken, true),
                         Doc::text(".data()"),
                     ]),

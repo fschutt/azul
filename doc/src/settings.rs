@@ -77,6 +77,8 @@ const DOC_TG_TOKEN: &str = "AZ_DOC_TG_TOKEN";
 const TELEGRAM_BOT_TOKEN: &str = "TELEGRAM_BOT_TOKEN";
 const DOC_TG_CHAT_ID: &str = "AZ_DOC_TG_CHAT_ID";
 const TELEGRAM_CHAT_ID: &str = "TELEGRAM_CHAT_ID";
+/// CI sets it for the website job: the app screenshots must be there and fit.
+const REQUIRE_SITE_SCREENS: &str = "AZ_REQUIRE_SITE_SCREENS";
 
 /// What the tool takes from the environment, read once.
 ///
@@ -144,6 +146,9 @@ pub struct ToolSettings {
     pub telegram_token: Option<String>,
     /// `AZ_DOC_TG_CHAT_ID`, else `TELEGRAM_CHAT_ID`, as written.
     pub telegram_chat_id: Option<String>,
+    /// `AZ_REQUIRE_SITE_SCREENS` is set to a value other than `""` and `0`: the build needs the app
+    /// screenshots, and a missing or unfit folder fails it (`docgen::site_screens::publish`).
+    pub require_site_screens: bool,
 }
 
 impl ToolSettings {
@@ -177,6 +182,9 @@ impl ToolSettings {
             anthropic_api_key_set: env.var(ANTHROPIC_API_KEY).is_some(),
             telegram_token: env.var(DOC_TG_TOKEN).or_else(|| env.var(TELEGRAM_BOT_TOKEN)),
             telegram_chat_id: env.var(DOC_TG_CHAT_ID).or_else(|| env.var(TELEGRAM_CHAT_ID)),
+            require_site_screens: env
+                .var(REQUIRE_SITE_SCREENS)
+                .is_some_and(|v| !v.is_empty() && v != "0"),
         }
     }
 
@@ -247,6 +255,7 @@ impl fmt::Debug for ToolSettings {
                 &self.telegram_token.as_ref().map(|_| "<set>"),
             )
             .field("telegram_chat_id", &self.telegram_chat_id)
+            .field("require_site_screens", &self.require_site_screens)
             .finish()
     }
 }

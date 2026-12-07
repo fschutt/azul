@@ -1,0 +1,18 @@
+<widget class="ReferencePicker">
+  <field name="items">
+    <widgets:reference-picker-item id="1042" label="ACME GmbH" detail="Customer 1042, Berlin"/>
+    <widgets:reference-picker-item id="1077" label="Acme Corp" detail="Supplier 77, Ohio"/>
+    <widgets:reference-picker-item id="1103" label="Brandt Logistik" detail="Customer 1103, Hamburg"/>
+    <widgets:reference-picker-item id="1210" label="Nordlicht Studio" detail="Customer 1210, Kiel"/>
+  </field>
+  <field name="accessibility_name" value="Customer"/>
+  <field name="create_label"/>
+  <field name="debounce_ms"/>
+  <field name="filter"/>
+  <field name="loading"/>
+  <field name="max_rows"/>
+  <field name="placeholder" value="Find a customer"/>
+  <field name="query"/>
+  <field name="selected"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>
