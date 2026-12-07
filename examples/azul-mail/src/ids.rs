@@ -45,6 +45,8 @@ pub const ACCOUNT_SETTINGS: AzString = AzString::from_const_str("__azmail_accoun
 pub const INFO_MOVE_MAIL: AzString = AzString::from_const_str("__azmail_info_move_mail");
 /// Info's "Rules" button.
 pub const INFO_RULES: AzString = AzString::from_const_str("__azmail_info_rules");
+/// Info's "Spam check" button.
+pub const INFO_SPAM: AzString = AzString::from_const_str("__azmail_info_spam");
 /// Info's "Send/Receive" button.
 pub const INFO_SEND_RECEIVE: AzString = AzString::from_const_str("__azmail_info_send_receive");
 /// Print's "Print" button (to a PDF file).
@@ -97,6 +99,11 @@ pub const RULES_ACTION: AzString = AzString::from_const_str("__azmail_rules_acti
 pub const RULES_FOLDER: AzString = AzString::from_const_str("__azmail_rules_folder");
 /// The "Add rule" button.
 pub const RULES_ADD: AzString = AzString::from_const_str("__azmail_rules_add");
+
+// ==== File > Info > Spam check ====
+
+/// The "Look again" button.
+pub const SPAM_AGAIN: AzString = AzString::from_const_str("__azmail_spam_again");
 
 // ==== File > Info > Add Account / Account Settings ====
 

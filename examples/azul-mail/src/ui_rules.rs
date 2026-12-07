@@ -4,11 +4,9 @@
 //! read, star it or delete it". The page lists the rules of the account (each can be switched off or deleted) and makes
 //! a new one from a short form. A rule is for the mail that arrives from now on ([`crate::rules_run`]): after each
 //! Send / Receive the new mail of the Inbox is looked at and the actions are carried out. Every change is written at
-//! once, one write of an account at a time ([`Writes`]).
+//! once, one write of an account at a time ([`crate::writes::Writes`]).
 //!
 //! A file that cannot be read is left as it is: the page says why and writes nothing until the file is mended.
-
-use std::collections::{BTreeMap, BTreeSet};
 
 use azul::{
     callbacks::{
@@ -67,38 +65,6 @@ pub(crate) struct Page {
     pub(crate) notice: String,
 }
 
-/// The writes of the rules files: an account's file is written by one Thread at a time, so that an older change never
-/// lands after a newer one. A change that comes while a write runs waits and replaces what waited before it.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Writes {
-    busy: BTreeSet<String>,
-    queued: BTreeMap<String, String>,
-}
-
-impl Writes {
-    /// `json` is to be the file of `account`: it comes back when it can be written now (and the account is busy
-    /// then), `None` when a write is running and this waits for it.
-    pub(crate) fn offer(&mut self, account: &str, json: String) -> Option<String> {
-        if self.busy.contains(account) {
-            self.queued.insert(account.to_string(), json);
-            None
-        } else {
-            self.busy.insert(account.to_string());
-            Some(json)
-        }
-    }
-
-    /// The write of `account` is over: what waited for it, to be written now (the account stays busy), or `None`
-    /// (and the account is free).
-    pub(crate) fn done(&mut self, account: &str) -> Option<String> {
-        let next = self.queued.remove(account);
-        if next.is_none() {
-            self.busy.remove(account);
-        }
-        next
-    }
-}
-
 /// Whether the rules run for this account: its mail is on a server (IMAP, JMAP) that has folders to file in.
 pub(crate) fn applies_to(account: &Account) -> bool {
     !account.is_azlin() && crate::sources::has_server_folders(account)
@@ -119,14 +85,18 @@ fn read_page(s: &MailApp, account_id: &str) -> Page {
     }
 }
 
-/// Opens the page for the account shown, or for the first account that has rules to run.
-pub(crate) fn open(s: &mut MailApp) {
-    let chosen = s
-        .current_account()
+/// The account a page about the mail on a server is for: the account shown, or else the first one that has folders on
+/// a server. `None` when there is none.
+pub(crate) fn account_with_server(s: &MailApp) -> Option<String> {
+    s.current_account()
         .filter(|a| applies_to(a))
         .or_else(|| s.accounts.iter().find(|a| applies_to(a)))
-        .map(|a| a.id.clone());
-    s.rules_page = chosen.map(|id| read_page(s, &id));
+        .map(|a| a.id.clone())
+}
+
+/// Opens the page for the account shown, or for the first account that has rules to run.
+pub(crate) fn open(s: &mut MailApp) {
+    s.rules_page = account_with_server(s).map(|id| read_page(s, &id));
     s.editor = None;
     s.backstage = Some(ui_backstage::PAGE_RULES);
 }

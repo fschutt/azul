@@ -50,7 +50,7 @@ use azul_appkit::{
 use crate::{
     ids, message,
     message::MessageView,
-    ui_account, ui_migrate, ui_rules,
+    ui_account, ui_migrate, ui_rules, ui_spam,
     ui_main::{self, action_ref, on_action, Action},
     with_app, IoJob, MailApp, SyncState,
 };
@@ -70,6 +70,8 @@ pub(crate) const PAGE_SETTINGS: usize = 6;
 pub(crate) const PAGE_MIGRATE: usize = 7;
 /// File > Info > Rules.
 pub(crate) const PAGE_RULES: usize = 8;
+/// File > Info > Spam check.
+pub(crate) const PAGE_SPAM: usize = 9;
 
 /// The navigation column (Outlook 2010: Info, Open, Print, Help, then Options and Exit): keys of
 /// the resources.
@@ -84,7 +86,7 @@ const NAV: [&str; 5] = [
 /// The nav item lit for `page`: Add Account and Account Settings are Info's.
 fn nav_item(page: usize) -> usize {
     match page {
-        PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES => PAGE_INFO,
+        PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES | PAGE_SPAM => PAGE_INFO,
         page => page.min(NAV.len() - 1),
     }
 }
@@ -108,6 +110,7 @@ pub(crate) fn backstage(s: &MailApp, app: &RefAny, page: usize) -> Dom {
         PAGE_SETTINGS => editor_page(ui_account::settings_page(s, app)),
         PAGE_MIGRATE => editor_page(ui_migrate::page(s, app)),
         PAGE_RULES => editor_page(ui_rules::page(s, app)),
+        PAGE_SPAM => editor_page(ui_spam::page(s, app)),
         PAGE_PRINT => print_page(s, app).with_id(ids::PAGE_PRINT),
         PAGE_HELP => help_page(s, app).with_id(ids::PAGE_HELP),
         _ => info_page(s, app).with_id(ids::PAGE_INFO),
@@ -323,6 +326,17 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
                 ),
                 "azmail-info-rules",
                 "azmail-info-rules-what",
+            ));
+            children.push(command(
+                command_button(
+                    "azmail-info-spam",
+                    "report",
+                    ids::INFO_SPAM,
+                    action_ref(app, Action::SpamCheck),
+                    on_action as ButtonOnClickCallbackType,
+                ),
+                "azmail-info-spam",
+                "azmail-info-spam-what",
             ));
         }
         let status = match &s.sync {
@@ -857,6 +871,7 @@ mod tests {
         assert_eq!(nav_item(PAGE_SETTINGS), PAGE_INFO);
         assert_eq!(nav_item(PAGE_MIGRATE), PAGE_INFO);
         assert_eq!(nav_item(PAGE_RULES), PAGE_INFO);
+        assert_eq!(nav_item(PAGE_SPAM), PAGE_INFO);
         assert_eq!(nav_item(PAGE_PRINT), PAGE_PRINT);
         assert_eq!(nav_item(PAGE_HELP), PAGE_HELP);
         assert_eq!(nav_item(PAGE_EXIT), PAGE_EXIT);

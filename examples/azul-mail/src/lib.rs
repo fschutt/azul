@@ -95,6 +95,7 @@ mod mail_commands;
 pub mod pop3_source;
 pub mod rules_run;
 mod sources;
+pub mod spam_run;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
@@ -137,11 +138,13 @@ mod ui_open;
 mod ui_options;
 mod ui_preview;
 mod ui_rules;
+mod ui_spam;
 mod ui_sheet;
 mod ui_share;
 mod ui_sidebar;
 mod ui_tick;
 mod ui_watch;
+mod writes;
 
 // The tests' helpers (a temporary folder, the SMTP sink) are azul-mail-core's `testing` ones.
 #[cfg(test)]
@@ -328,7 +331,10 @@ pub(crate) struct MailApp {
     pub(crate) migration_method: migrate::Method,
     /// File > Info > Rules: the rules of the account being looked at, and the writes of the rules files.
     pub(crate) rules_page: Option<ui_rules::Page>,
-    pub(crate) rules_writes: ui_rules::Writes,
+    pub(crate) rules_writes: writes::Writes,
+    /// File > Info > Spam check: the suggestions of the account being looked at, and the writes of its list of senders.
+    pub(crate) spam_page: Option<ui_spam::Page>,
+    pub(crate) spam_writes: writes::Writes,
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
@@ -602,7 +608,9 @@ impl MailApp {
             migration: None,
             migration_method: migrate::Method::default(),
             rules_page: None,
-            rules_writes: ui_rules::Writes::default(),
+            rules_writes: writes::Writes::default(),
+            spam_page: None,
+            spam_writes: writes::Writes::default(),
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
@@ -2609,6 +2617,14 @@ pub(crate) enum IoJob {
         account_id: String,
         json: String,
     },
+    /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
+    SpamLook { root: DriveFolder, account: Account },
+    /// File > Info > Spam check: the account's `spam.json` (the senders the person decided about).
+    SaveSpam {
+        root: DriveFolder,
+        account_id: String,
+        json: String,
+    },
 }
 
 /// What a write did.
@@ -2654,6 +2670,16 @@ pub(crate) enum IoDone {
     },
     /// The rules file of an account is written (or why not).
     RulesSaved {
+        account_id: String,
+        result: Result<(), String>,
+    },
+    /// What the spam check found in an account's mail.
+    SpamLooked {
+        account_id: String,
+        found: spam_run::Looked,
+    },
+    /// The list of senders of an account is written (or why not).
+    SpamSaved {
         account_id: String,
         result: Result<(), String>,
     },
@@ -2805,6 +2831,21 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             let result = rules_run::write_rules(&root, &account_id, &json);
             IoDone::RulesSaved { account_id, result }
         }
+        IoJob::SpamLook { root, account } => {
+            let found = spam_run::look(&root, &account);
+            IoDone::SpamLooked {
+                account_id: account.id,
+                found,
+            }
+        }
+        IoJob::SaveSpam {
+            root,
+            account_id,
+            json,
+        } => {
+            let result = spam_run::write_learned(&root, &account_id, &json);
+            IoDone::SpamSaved { account_id, result }
+        }
     };
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(done),
@@ -2932,6 +2973,14 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::RulesSaved { account_id, result } => {
             ui_rules::written(s, &mut info, app, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::SpamLooked { account_id, found } => {
+            ui_spam::looked(s, &account_id, found);
+            Update::RefreshDom
+        }
+        IoDone::SpamSaved { account_id, result } => {
+            ui_spam::written(s, &mut info, app, &account_id, result);
             Update::RefreshDom
         }
     })
