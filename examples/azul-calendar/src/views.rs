@@ -436,6 +436,7 @@ mod tests {
 
     #[test]
     fn each_view_has_its_title() {
+        crate::l10n::in_english();
         assert_eq!(title(ViewKind::Day, wed()), "Wednesday, 30 September 2026");
         assert_eq!(
             title(ViewKind::Week, wed()),
