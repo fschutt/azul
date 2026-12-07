@@ -1,4 +1,4 @@
-use azul_appkit::command_bar::check;
+use azul_appkit::command_bar_rules::check;
 use chrono::NaiveDate;
 
 use super::*;

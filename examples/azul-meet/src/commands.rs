@@ -6,6 +6,7 @@
 //!
 //! The bar's search has nothing to search in a room yet: it finds no match.
 
+use azul::callbacks::ButtonOnClickCallbackType;
 use azul_appkit::command_bar::{Args, BarHost, BarState, Command, Reply, SearchStatus};
 
 use super::*;
@@ -59,10 +60,11 @@ pub(crate) const HOME_TAB: usize = 1;
 /// The bar for the Home tab, built from the window's state; an empty DOM when the state cannot be read.
 pub(crate) fn bar_dom(app: &RefAny, width: f32) -> Dom {
     let mut app_ref = app.clone();
-    match app_ref.downcast_ref::<MeetState>() {
+    let dom = match app_ref.downcast_ref::<MeetState>() {
         Some(state) => azul_appkit::command_bar::command_bar::<MeetState>(app, &state, width),
         None => Dom::create_div(),
-    }
+    };
+    dom
 }
 
 /// What a command needs to run: a call, a room, or nothing.

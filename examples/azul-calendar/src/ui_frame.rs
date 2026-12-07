@@ -238,7 +238,7 @@ pub(crate) fn window(s: &CalState, app: &RefAny, info: &LayoutCallbackInfo) -> D
     if let Some(sheet) = ui_sheet::sheet(s, app, phone) {
         frame = frame.with_sheet(sheet);
     }
-    let mut column = Dom::create_div()
+    let column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(frame.dom());
     // Ctrl / Cmd + F, the one key of the search and command bar, from anywhere in the window.

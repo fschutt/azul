@@ -180,10 +180,11 @@ extern "C" fn on_queued(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallb
 /// The bar for the Home tab, built from the window's state; an empty DOM when the state cannot be read.
 pub(crate) fn bar_dom(app: &RefAny, width: f32) -> Dom {
     let mut app_ref = app.clone();
-    match app_ref.downcast_ref::<CalState>() {
+    let dom = match app_ref.downcast_ref::<CalState>() {
         Some(state) => azul_appkit::command_bar::command_bar::<CalState>(app, &state, width),
         None => Dom::create_div(),
-    }
+    };
+    dom
 }
 
 impl CalState {
