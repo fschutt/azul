@@ -648,6 +648,16 @@ def e2e_session(args):
             s.check(f"the debug server answers again after {what}", took is not None, f"after {took:.1f} s" if took is not None else str(answer))
             return took is not None
 
+        # The two trees are compared node by node, so both come from the same state. The German tree comes from a cold start.
+        # The English tree gets one too. The steps before this one leave rooms, a pushed view or a draft in the app.
+        # A cold start has none of them, and the two trees would not be the same page.
+        dev.sh(f"am force-stop {pkg}")
+        dev.home()
+        time.sleep(2.0)
+        dev.launch(cold=True)
+        dev.wait_for_front(timeout=args.first_frame_timeout)
+        wait_server("a cold start in English before the comparison")
+        dev.settle(2.0)
         base, pid0 = tree(), dev.pid()
         dev.sh(f"cmd locale set-app-locales {pkg} --locales de-DE")
         dev.settle(4.0)
