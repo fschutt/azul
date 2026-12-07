@@ -1623,7 +1623,7 @@ pub fn copy_go_package(version_dir: &Path, codegen_dir: &Path) -> Result<usize> 
 ///
 /// The archive holds the example sources, the C and C++ headers and the shared library to build them
 /// against. It does NOT hold the compiled demo apps: each of them is a separate download on the
-/// release page (the Demos table), one self-contained binary linked statically against the prebuilt
+/// release page (the Demos section), one self-contained binary linked statically against the prebuilt
 /// libazul.a, which needs no library next to it.
 pub(crate) fn examples_readme(version: &str) -> String {
     format!(
@@ -1925,7 +1925,7 @@ fn is_binding_archive(basename: &str) -> bool {
 /// the `LICENSE-*.txt` files, `statistics/`, `coverage/`.
 ///
 /// `demos/<file>` and `mobile-apps/<file>` are LARGE as well, but nothing is stored under those
-/// paths any more: they are only the NAMES the Demos table of the release page builds its links
+/// paths any more: they are only the NAMES the Demos section of the release page builds its links
 /// from (`demo_apps::asset_path`). They route to the release asset `<release_name>` that the publish
 /// job of demos.yml uploads (scripts/demo_publish.py), so the collector of rust.yml does not handle
 /// them.
@@ -2387,16 +2387,13 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
         .join("\n                ");
 
     // ---- Demos — download & run -----------------------------------------
-    // One table of every demo app, generated from scripts/demo_apps.toml (compiled in: the ONE
-    // list of the apps, the same one rust.yml builds from): a row per app, a column per built
-    // file, a link per file that CI builds, a dash where the app is not built for the platform and
-    // "not available" with the reason where the manifest lists the build as failing. The demos
-    // are separate release assets (the publish job of demos.yml uploads them under the names of
-    // scripts/demo_apps.py: <Name>-linux.tar.gz, <Name>-android-arm64.apk, <Name>-ios-device.app.zip,
-    // ...). Every link is written whether or not the file has been published yet (the skeleton build
-    // does not have it): scripts/prune_dead_release_links.py turns the ones whose asset is missing
-    // into a visible "not available" at deploy time. Each desktop demo is statically linked
-    // against the prebuilt libazul.a, so it is one self-contained binary.
+    // The columns of the demo apps, generated from scripts/demo_apps.toml (compiled in: the ONE list
+    // of the apps, the same one rust.yml builds from): a column per kind of file and a link per app
+    // that is built as that file. The demos are separate release assets (the publish job of demos.yml
+    // uploads them under the names of scripts/demo_apps.py: <Name>-linux.tar.gz,
+    // <Name>-android-arm64.apk, <Name>-ios-device.app.zip, ...). Every link is written whether or not
+    // the file has been published yet (the skeleton build does not have it):
+    // scripts/prune_dead_release_links.py drops the ones whose asset is missing at deploy time.
     let demos_section =
         demo_apps::demos_section_html(version, &demo_apps::Manifest::embedded(), asset_url);
 
@@ -2440,14 +2437,6 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
               </nav>
 
               <h2 id='demos'>Demos</h2>
-              <div class='release-builder'>
-                <img src='{UI_PATH}/guide/images/debugger-initial.png' alt='AzBuilder in the browser: the DOM explorer with the component palette, the inspector and the terminal' loading='lazy'>
-                <div>
-                  <h3>AzBuilder - the visual GUI builder</h3>
-                  <p>Download AzBuilder for your OS below and run it: it opens a native window and, in your browser, a drag-and-drop editor for it - a palette of components with live native previews, a document tree with undo, convert-to-component, a project folder with a file tree and an editor, and export to code.</p>
-                  <p><a href='{UI_PATH}/guide/architecture/gui-builder'>GUI builder guide</a></p>
-                </div>
-              </div>
               {demos_section}
 
               <h2 id='native-libraries'>Native libraries</h2>
