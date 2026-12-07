@@ -362,8 +362,11 @@ impl App {
         settings.layout.e2e.install();
         settings.layout.services.install();
         // `AZ_DEBUG=<port>` names the port of the debug server where the app's own config names
-        // none (`RemoteControlConfig::debug_port`).
-        if app_config.remote_control.debug_port.is_none() {
+        // none or asks for any free one (`RemoteControlConfig::debug_port` of 0): a developer's override.
+        if matches!(
+            app_config.remote_control.debug_port,
+            azul_css::OptionU16::None | azul_css::OptionU16::Some(0)
+        ) {
             if let Some(port) = settings.layout.e2e.debug_port {
                 app_config.remote_control.debug_port = azul_css::OptionU16::Some(port);
             }

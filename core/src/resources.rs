@@ -5461,7 +5461,7 @@ mod resources_brush_test;
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 pub struct RemoteControlConfig {
-    /// Port for the debug server. If None, it will try to parse `AZ_DEBUG`.
+    /// Port for the debug server (0: a free port the system picks). If None or 0, `AZ_DEBUG` names the port when it is set.
     pub debug_port: azul_css::OptionU16,
     /// Whether the debug server is allowed to remotely control the application (default: true).
     pub allow_remote_control: bool,
@@ -5469,6 +5469,10 @@ pub struct RemoteControlConfig {
     pub allow_e2e_tests: bool,
     /// Whether the debug server is allowed to serialize/deserialize `RefAny` state (default: true).
     pub allow_introspection: bool,
+    /// Whether the debug server answers only requests that carry a key made for this run (default: false).
+    /// The key is in the address `RemoteControlConfig::running_address` returns; the first visit to that
+    /// address hands it to the browser as a cookie. A `debug_port` of 0 asks for a free port.
+    pub require_key: bool,
 }
 
 impl Default for RemoteControlConfig {
@@ -5478,6 +5482,7 @@ impl Default for RemoteControlConfig {
             allow_remote_control: true,
             allow_e2e_tests: true,
             allow_introspection: true,
+            require_key: false,
         }
     }
 }

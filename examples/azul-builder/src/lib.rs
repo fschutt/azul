@@ -9,8 +9,27 @@
 //! user never asked for). The white canvas in dark mode is the design's own
 //! page colour, not the app's chrome. Do not "fix" it with
 //! `ShellThemeScope::body()` like the other apps (wave-6 LOOK, 2026-10-03).
+//!
+//! The download works with a double click: no environment variable, no flag, no terminal. The app
+//! asks the engine for its debug server in its own config (`RemoteControlConfig`: a free port on
+//! 127.0.0.1, a key made for this run), asks the system to open the address the engine gives
+//! (`RemoteControlConfig::running_address`), and says what is missing in a window of its own
+//! (`editor`) when the address cannot be opened or the library it links has no server. That
+//! library is the static archive with the debug server that the demos pipeline builds for this one
+//! app (scripts/demo_apps.toml, `[lib.desktop-debug]`), linked into the executable.
 
-use azul::prelude::*;
+use azul::{prelude::*, widgets::Button};
+
+mod editor;
+
+use editor::Notice;
+
+/// What the app's windows share: the window that tells the user something shows this.
+#[derive(Default)]
+struct Builder {
+    /// What the start has to say (`editor::Outcome::notice`); `None` while nothing does.
+    notice: Option<Notice>,
+}
 
 /// The canvas: an empty body (see the module documentation).
 extern "C" fn layout(_: RefAny, _: LayoutCallbackInfo) -> Dom {
@@ -38,48 +57,122 @@ fn headless_in(hooks: bool, backend: Option<&str>) -> bool {
     hooks && backend == Some("headless")
 }
 
-/// The debug server's port: the caller's `AZ_DEBUG`, else [`DEFAULT_PORT`].
-fn debug_port() -> String {
-    port_from(std::env::var("AZ_DEBUG").ok().as_deref())
+/// Whether this run is a TEST build run headless: only such a build looks at `AZ_BACKEND`, a shipped one never reads it.
+fn headless() -> bool {
+    cfg!(feature = "test-hooks")
+        && headless_in(true, std::env::var("AZ_BACKEND").ok().as_deref())
 }
 
-/// The debug server's port without `AZ_DEBUG`: one the local stack leaves free (its sqld is on
-/// 8080, the token server on 8081, S3 on 9000, the meeting server on 8790).
-const DEFAULT_PORT: &str = "8765";
-
-/// [`debug_port`] from `AZ_DEBUG`'s value.
-fn port_from(var: Option<&str>) -> String {
-    var.filter(|p| !p.trim().is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| DEFAULT_PORT.to_string())
+/// The text on the clipboard: plain, nothing secret about a link that only works on this machine.
+fn plain_text(text: &str) -> azul::dom::ClipboardContent {
+    azul::dom::ClipboardContent {
+        plain_text: azul::str::String::from(text),
+        styled_runs: azul::vec::StyledTextRunVec::create(),
+        html: azul::option::OptionString::None,
+        files: azul::vec::StringVec::create(),
+        image: azul::option::OptionU8Vec::None,
+        link: azul::option::OptionString::None,
+        concealed: false,
+    }
 }
 
-extern "C" fn on_start(_data: RefAny, _info: CallbackInfo) -> Update {
-    // A headless run has nobody to show the builder page to.
-    let headless = headless_in(
-        cfg!(feature = "test-hooks"),
-        std::env::var("AZ_BACKEND").ok().as_deref(),
-    );
-    if !scripted() && !headless {
-        azul::dll::AzUrl::parse(format!("http://localhost:{}", debug_port()).as_str())
-            .into_result()
-            .unwrap()
-            .open();
+/// Asks the system's browser to show `address`; whether it could be launched.
+fn open_in_browser(address: &str) -> bool {
+    azul::url::Url::parse(address)
+        .into_result()
+        .map(|url| url.open())
+        .unwrap_or(false)
+}
+
+/// The window that tells the user what the start found (`editor::Outcome::notice`): a few lines, the
+/// address to copy when there is one, and the button that copies it.
+extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
+    let Some(notice) = data.downcast_ref::<Builder>().and_then(|b| b.notice.clone()) else {
+        return Dom::create_body();
+    };
+    let mut body = Dom::create_body()
+        .with_css("padding: 20px;")
+        .with_child(Dom::create_p_with_text(notice.title).with_css("font-size: 18px; font-weight: bold; margin: 0 0 12px 0;"))
+        .with_child(Dom::create_p_with_text(notice.text).with_css("margin: 0 0 12px 0;"));
+    if let Some(address) = &notice.address {
+        body = body.with_child(
+            Dom::create_p_with_text(address.as_str()).with_css("font-family: monospace; margin: 0 0 12px 0;"),
+        );
+    }
+    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row;");
+    if notice.address.is_some() {
+        let mut copy = Button::create("Copy link");
+        copy.set_on_click(data.clone(), on_copy);
+        buttons = buttons.with_child(copy.dom().with_css("margin-right: 8px;"));
+    }
+    let mut close = Button::create("Close");
+    close.set_on_click(data.clone(), on_close);
+    body.with_child(buttons.with_child(close.dom()))
+}
+
+/// The copy button: the address on the clipboard.
+extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let address = data
+        .downcast_ref::<Builder>()
+        .and_then(|b| b.notice.as_ref().and_then(|n| n.address.clone()));
+    if let Some(address) = address {
+        info.set_clipboard_content(plain_text(&address));
+    }
+    Update::DoNothing
+}
+
+/// The close button: this window goes, the canvas stays.
+extern "C" fn on_close(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.close_window();
+    Update::DoNothing
+}
+
+/// The window of the notice: small, and above the canvas (which is itself always on top).
+fn notice_window() -> WindowCreateOptions {
+    let mut window = WindowCreateOptions::create(notice_layout);
+    window.window_state.size.dimensions = LogicalSize::create(560.0, 260.0);
+    window.window_state.title = azul::str::String::from("AzBuilder");
+    window.window_state.flags.is_always_on_top = true;
+    window
+}
+
+extern "C" fn on_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    // A scripted or headless run of a test build has nobody to show the builder page to.
+    if scripted() || headless() {
+        return Update::DoNothing;
+    }
+    // The engine says where the editor is (a free port, this run's key); the system's browser is asked for it.
+    let address = azul::image::RemoteControlConfig::running_address()
+        .into_option()
+        .map(|address| address.as_str().to_string());
+    let outcome = editor::start(address, &open_in_browser);
+    if let Some(line) = outcome.line() {
+        eprintln!("{line}");
+    }
+    if let Some(notice) = outcome.notice() {
+        if let Some(mut builder) = data.downcast_mut::<Builder>() {
+            builder.notice = Some(notice);
+        }
+        info.create_window(notice_window());
     }
     Update::DoNothing
 }
 
 pub fn run_app() {
-    if !scripted() {
-        std::env::set_var("AZ_DEBUG", debug_port());
-    }
     // Every Az app starts in flora.
-    let config = AppConfig::create().with_theme("flora");
-    let app = App::create(RefAny::new(()), config);
+    let mut config = AppConfig::create().with_theme("flora");
+    if !scripted() {
+        // The editor's server, asked for here and not by the environment: a free port on this computer
+        // (`AZ_DEBUG=<port>` still names one for a developer) and a key made for this run, so that no
+        // other program or web page can drive the window. A test build run headless is driven by a
+        // harness that has no link to be handed: it gets the server without the key.
+        config.remote_control.debug_port = azul::option::OptionU16::Some(0);
+        config.remote_control.require_key = !headless();
+    }
+    let app = App::create(RefAny::new(Builder::default()), config);
     let mut options = WindowCreateOptions::create(layout);
     options.window_state.flags.is_always_on_top = true;
-    options.create_callback =
-        azul::dll::AzOptionCallback::Some(azul::dll::AzCallback::create(on_start));
+    options.create_callback = Some(Callback::create(on_start)).into();
     app.run(options);
 }
 
@@ -96,18 +189,7 @@ fn azul_android_init() {
 
 #[cfg(test)]
 mod tests {
-    use super::{headless_in, port_from, scripted_in};
-
-    #[test]
-    fn the_debug_port_is_az_debug_else_one_the_local_stack_leaves_free() {
-        assert_eq!(port_from(Some("9123")), "9123");
-        assert_eq!(port_from(Some("  ")), port_from(None), "blank is unset");
-        assert_ne!(
-            port_from(None),
-            "8080",
-            "8080 is the local stack's sqld (iso/docs/GETTING-STARTED.md)"
-        );
-    }
+    use super::{headless_in, scripted_in};
 
     /// RF38: a script variable makes a run "scripted" (no debug page, no `AZ_DEBUG`) in a TEST
     /// build only; a shipped AzBuilder is the builder whatever its environment holds.

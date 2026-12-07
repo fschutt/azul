@@ -6518,6 +6518,9 @@ pub struct DebugServerHandle {
     pub shutdown_tx: mpsc::Sender<()>,
     pub thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub port: u16,
+    /// The key of this run that every request must carry (`RemoteControlConfig::require_key`);
+    /// empty when the server answers every request that reaches it.
+    pub key: String,
     /// The sender side of the spmc channel.
     /// HTTP thread and `queue_e2e_tests` use this to push `DebugRequest`s.
     pub request_tx: Arc<Mutex<spmc::Sender<DebugRequest>>>,
@@ -6748,6 +6751,7 @@ pub fn create_debug_channel() -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRe
         shutdown_tx,
         thread_handle: Mutex::new(None),
         port: 0,
+        key: String::new(),
         request_tx,
     });
     if let Ok(mut guard) = DEBUG_SERVER.lock() {
