@@ -46,8 +46,16 @@
         "op": "assert_layout",
         "selector": "#__azsheets_formula-row",
         "property": "height",
-        "expected": 106.0,
+        "expected": 102.0,
         "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
+        "property": "y",
+        "expected": 0.0,
+        "tolerance": 0.5,
+        "within": "#__azsheets_formula-row_buttons"
       },
       {
         "op": "assert_not_exists",

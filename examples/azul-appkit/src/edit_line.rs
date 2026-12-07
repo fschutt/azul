@@ -350,10 +350,11 @@ fn band_button_css(phone: bool) -> String {
 }
 
 /// Four buttons of the band in a grid of two by two, the way the band shows them beside its two rows of text. The two columns are as wide as
-/// the widest button and the rows as tall as the tallest, so the buttons stand apart at every text size.
+/// the widest button and the rows as tall as the tallest, so the buttons stand apart at every text size. With `one_row` (`band_in_one_row`:
+/// a phone, a touch platform, where a button is 48 dp or 44 pt tall at the least) the four stand in one row.
 #[must_use]
-pub fn button_grid(id: &str, cells: Vec<Dom>) -> Dom {
-    let mut grid = Dom::create_div().with_id(AzString::from(button_grid_id(id))).with_css(button_grid_css());
+pub fn button_grid(id: &str, cells: Vec<Dom>, one_row: bool) -> Dom {
+    let mut grid = Dom::create_div().with_id(AzString::from(button_grid_id(id))).with_css(button_grid_css(one_row));
     for cell in cells {
         grid.add_child(cell);
     }
@@ -366,10 +367,11 @@ pub fn button_grid_id(band: &str) -> String {
     format!("{band}_buttons")
 }
 
-/// The style of the grid of [`button_grid`].
+/// The style of the grid of [`button_grid`]: two columns, or four in one row.
 #[must_use]
-fn button_grid_css() -> &'static str {
-    "display: grid; grid-template-columns: auto auto; flex-grow: 0; flex-shrink: 0; margin-left: 6px;"
+fn button_grid_css(one_row: bool) -> String {
+    let columns = if one_row { "auto auto auto auto" } else { "auto auto" };
+    format!("display: grid; grid-template-columns: {columns}; flex-grow: 0; flex-shrink: 0; margin-left: 6px;")
 }
 
 #[cfg(test)]

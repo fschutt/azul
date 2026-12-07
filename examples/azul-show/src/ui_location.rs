@@ -7,8 +7,8 @@
 //! The Home tab shows the band, the same three rows as in the other document apps:
 //!
 //! - where the person is: "Slide 3 of 11";
-//! - the title of the shown deck, big and editable with a pencil (Enter or leaving the line gives the deck the title typed, one undo step,
-//!   and the sidebar's row follows; Escape gives it up);
+//! - the title of the shown deck, big and editable with a pencil, which a phone and a touch platform leave out (a tap on the title edits
+//!   it; Enter or leaving the line gives the deck the title typed, one undo step, and the sidebar's row follows; Escape gives it up);
 //! - the search bar, which also takes `/commands` (`ui_search`).
 //!
 //! At the side of the two rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo). On a desktop the

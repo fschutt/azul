@@ -20,7 +20,8 @@ use azul::{
 
 use crate::{
     edit_line::{button_grid, headline, home_band, where_line, EditLine},
-    edit_line_rules::{grid_cells, EditLineSize},
+    edit_line_rules::{band_in_one_row, grid_cells, EditLineSize},
+    form::touch_platform,
 };
 
 /// The width of the band beside the groups of a desktop's Home tab, in pixels. A phone's band is the whole tab and has no width of its own.
@@ -81,13 +82,13 @@ impl Binding {
     }
 
     /// The line of this binding in `size`.
-    fn line(self, size: EditLineSize, monospace: bool, accent: bool, weight: u32) -> EditLine {
+    fn line(self, size: EditLineSize, monospace: bool, accent: bool, weight: u32, one_row: bool) -> EditLine {
         let mut line = EditLine::create(&self.id, &self.text, &self.name)
             .with_size(size)
             .with_monospace(monospace)
             .with_accent(accent)
             .with_weight(weight)
-            .with_pencil(self.pencil);
+            .with_pencil(self.pencil && !one_row);
         if let Some((data, callback)) = self.on_text {
             line = line.with_on_text(data, callback);
         }
@@ -166,15 +167,16 @@ impl HomeBand {
     #[must_use]
     pub fn dom(self) -> Dom {
         let phone = self.phone;
+        let one_row = band_in_one_row(phone, touch_platform());
         let rows = match self.top {
             Top::Rows(context, thing) => {
                 let context = match context {
                     Row::Text(text) => where_line(&text, phone),
-                    Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600).dom(phone),
+                    Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600, one_row).dom(phone),
                 };
                 let thing = match thing {
                     Row::Text(text) => headline(&text, phone),
-                    Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700).dom(phone),
+                    Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700, one_row).dom(phone),
                 };
                 vec![context, thing]
             }
@@ -182,7 +184,7 @@ impl HomeBand {
         };
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
-        let band = home_band(&self.id, rows, button_grid(&self.id, cells), self.search);
+        let band = home_band(&self.id, rows, button_grid(&self.id, cells, one_row), self.search);
         // A phone's band has no room to spare: its rows, its buttons and the 40 px bar fill the 106 px, so the band keeps no padding
         // above and below (the tab strip spaces it already).
         let band = if phone { band.with_css("padding: 0px 12px;") } else { band };

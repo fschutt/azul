@@ -2107,7 +2107,8 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
 ///
 /// - The selected range, small, in a fixed-width face, with a pencil.
 /// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
-///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages.
+///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages. On a phone and on a
+///   touch platform the four stand in one row and the pencils are left out (a button is 48 dp tall there, and a tap on the text edits it).
 /// - A search bar for the sheet. A line that starts with a slash is a command.
 ///
 /// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.

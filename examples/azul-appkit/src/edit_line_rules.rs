@@ -50,6 +50,15 @@ pub fn container_css(m: Metrics, monospace: bool, accent: bool, weight: u32) -> 
 /// How many buttons the grid of a band holds: two by two.
 pub const GRID_BUTTONS: usize = 4;
 
+/// Whether a band keeps its four buttons in ONE row and leaves out the pencils of its lines: on a phone's form and on a touch platform. A
+/// button is 48 dp (Android) or 44 pt (iOS) tall at the least there, and two rows of buttons or two lines with a pencil, with the search
+/// bar under them, are more than the 106 px of the band hold (on the Pixel 8 emulator the second row lay over the bar). A tap on the text
+/// of a line puts the caret in it, as in any field: the pencil is for a pointer.
+#[must_use]
+pub const fn band_in_one_row(phone: bool, touch_platform: bool) -> bool {
+    phone || touch_platform
+}
+
 /// How many of `n` buttons the grid shows. The rest is left out, whatever an app hands in.
 #[must_use]
 pub const fn grid_cells(n: usize) -> usize {

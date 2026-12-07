@@ -22,7 +22,7 @@ fn a_phones_band_button_is_44_by_30_and_a_desktops_36_by_28_at_the_normal_text_s
 
 #[test]
 fn the_grid_has_two_columns_that_follow_the_buttons_and_no_width_of_its_own() {
-    let css = button_grid_css();
+    let css = button_grid_css(false);
     assert!(css.contains("display: grid; grid-template-columns: auto auto;"), "{css}");
     let fixed = css.split(';').map(str::trim).any(|declaration| declaration.starts_with("width:") || declaration.starts_with("height:"));
     assert!(!fixed, "{css}");
@@ -31,4 +31,12 @@ fn the_grid_has_two_columns_that_follow_the_buttons_and_no_width_of_its_own() {
 #[test]
 fn the_grid_of_a_band_has_the_id_of_the_band_and_buttons() {
     assert_eq!(button_grid_id("__azwriter_band"), "__azwriter_band_buttons");
+}
+
+#[test]
+fn in_one_row_the_grid_has_four_columns_and_otherwise_two() {
+    let one = button_grid_css(true);
+    assert!(one.contains("grid-template-columns: auto auto auto auto;"), "{one}");
+    let two = button_grid_css(false);
+    assert!(two.contains("grid-template-columns: auto auto;"), "{two}");
 }
