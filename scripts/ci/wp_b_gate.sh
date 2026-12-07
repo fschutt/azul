@@ -13,7 +13,7 @@
 #   apps         the three apps over the bindings: cargo check --lib --tests, their unit tests and azul-appkit's own (feature azul)
 #                with the zero-test guard
 #   apps_clippy  clippy -D warnings (--no-deps: the path dependencies are not these apps' to lint) of the three apps; of azul-appkit: this work's modules (arrive, follow, form, list) must have no finding, the lints of the rest of the kit are listed only
-#   layout       the widget family's tests in azul-layout that the apps lean on (location_bar, preview, sidebar, app_frame, ribbon)
+#   layout       the widget family's tests in azul-layout that the apps lean on (location_bar, preview, sidebar, app_frame, action_sheet) and the wait_settled tests
 #   autofix      api.json through azul-doc for the functions this work added (LocationBar's (?) buttons), a second round that must change
 #                nothing: upload api.json and api.diff
 #   doc_check    azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
@@ -197,7 +197,7 @@ run apps_clippy apps_clippy
 
 layout() {
   AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$features" --no-fail-fast -- \
-    location_bar preview sidebar app_frame action_sheet 2>&1 | tee layout-tests.txt
+    location_bar preview sidebar app_frame action_sheet wait_settled 2>&1 | tee layout-tests.txt
   return "${PIPESTATUS[0]}"
 }
 run layout layout
