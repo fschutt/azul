@@ -37,6 +37,8 @@ phase() {
 }
 
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  # The components of rust-toolchain.toml come before the first cargo call, with a retry: rustup sometimes rolls them back on a conflict.
+  bash scripts/ci/rustup_components.sh
   sudo apt-get update -qq || true
   sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev fonts-dejavu-core fonts-liberation fonts-noto-core
   # The libwebp inside Pillow decides the bytes of a picture. The version is pinned because the budgets are measured with it.
