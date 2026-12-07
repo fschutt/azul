@@ -15982,6 +15982,8 @@ impl LayoutWindow {
         // on a scroll-driven render outside the window's rebuild.
         let callback_return = {
             let _theme = azul_core::app_theme::ThemeScope::enter(self.app_theme.clone());
+            // ...and the words it says are this window's, also on a scroll.
+            let _words = azul_core::host_invoker::enter_words(self.callback_words(None));
             virtual_view_node.callback.invoke(callback_data, callback_info)
         };
         #[cfg(feature = "std")]
@@ -27496,6 +27498,39 @@ impl LayoutWindow {
         self.system_style
             .as_ref()
             .map_or_default(|style| style.language.clone())
+    }
+
+    /// The words a callback of this window says: its language and its Fluent localizer.
+    /// `<Wrapper>::invoke` sets them for the whole call (`HostCtxCarrier::words` of
+    /// `CallbackInfo`), so the callback needs no layout pass behind it to say a word in the
+    /// window's language.
+    ///
+    /// The language is the app's choice, else the system's. `current_style` is the system style
+    /// the shell hands the callback: the window keeps its own copy only from its first layout
+    /// pass on, and a callback that runs before it (the window's create callback, the answer of
+    /// a first job) has to find the system's language in the shell's. `None` says the window's
+    /// own, as [`Self::active_language`] does.
+    #[must_use]
+    pub fn callback_words(
+        &self,
+        current_style: Option<&azul_css::system::SystemStyle>,
+    ) -> azul_core::host_invoker::CallbackWords {
+        let locale = match (self.locale_override.as_ref(), current_style) {
+            (Some(chosen), _) => chosen.id.clone(),
+            (None, Some(style)) => style.language.id.clone(),
+            (None, None) => self.active_language().id,
+        };
+        azul_core::host_invoker::CallbackWords {
+            locale,
+            #[cfg(feature = "fluent")]
+            localizer: self.fluent_localizer.clone().map(
+                |localizer| -> alloc::sync::Arc<dyn core::any::Any + Send + Sync> {
+                    alloc::sync::Arc::new(localizer)
+                },
+            ),
+            #[cfg(not(feature = "fluent"))]
+            localizer: None,
+        }
     }
 
     /// Make `locale` this window's language (`CallbackInfo::set_locale`),

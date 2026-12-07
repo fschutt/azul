@@ -1536,6 +1536,12 @@ impl azul_core::host_invoker::HostCtxCarrier for CallbackInfo {
         // `RefCell`, so this is an ordinary interior-mutable write.
         unsafe { *(*self.ref_data).ctx.borrow_mut() = ctx.clone() };
     }
+
+    /// The window's language and localizer: what `translate` says its words with, for a callback
+    /// that has no `CallbackInfo` in reach (`FluentLocalizerHandle::of_running_callback`).
+    fn words(&self) -> Option<azul_core::host_invoker::CallbackWords> {
+        Some(self.callback_words())
+    }
 }
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
@@ -2237,7 +2243,7 @@ impl CallbackInfo {
         #[cfg(feature = "fluent")]
         {
             let window = self.get_layout_window();
-            let locale = window.active_language().id;
+            let locale = self.callback_words().locale;
             if let Some(localizer) = window.fluent_localizer.as_ref() {
                 let args = crate::fluent::extract_fluent_args(Some(&args));
                 return crate::fluent::translate_or_engine_word(
@@ -5457,6 +5463,16 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_system_style(&self) -> Arc<SystemStyle> {
         unsafe { (*self.ref_data).system_style.clone() }
+    }
+
+    /// The words this callback says: its window's language and Fluent localizer
+    /// ([`LayoutWindow::callback_words`]), the system's language from the style the shell
+    /// handed this callback.
+    fn callback_words(&self) -> azul_core::host_invoker::CallbackWords {
+        // SAFETY: `ref_data` points at the dispatcher's per-callback stack record, alive
+        // for the whole invocation.
+        let style = unsafe { &(*self.ref_data).system_style };
+        self.get_layout_window().callback_words(Some(&**style))
     }
 
     /// Returns a snapshot of all monitors cloned from the cached monitor list without making OS calls.

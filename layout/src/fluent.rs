@@ -56,7 +56,7 @@ use std::{
 };
 
 use azul_css::{
-    impl_option, impl_vec, impl_vec_clone, impl_vec_debug, AzString,
+    corety::OptionString, impl_option, impl_vec, impl_vec_clone, impl_vec_debug, AzString,
     OptionStringVec, StringVec, U8Vec,
 };
 use fluent::{concurrent::FluentBundle, FluentArgs, FluentResource, FluentValue};
@@ -448,6 +448,45 @@ impl FluentLocalizerHandle {
             })),
             copies: Box::into_raw(Box::new(AtomicUsize::new(1))),
             run_destructor: true,
+        }
+    }
+
+    /// The Fluent localizer of the window the callback running on this thread belongs to.
+    ///
+    /// - Says a callback's words with [`Self::locale_of_running_callback`]: the engine sets both for the whole call, from the window the callback was dispatched for (an event, a timer, a thread's answer, the window's create callback), so they are right on any thread and before the first layout pass.
+    /// - `None` outside a callback (a layout pass has `LayoutCallbackInfo::get_fluent_localizer`; a worker thread has what it was handed) and when the app registered no translations.
+    ///
+    /// # Returns
+    ///
+    /// `OptionFluentLocalizerHandle::Some(FluentLocalizerHandle)` when available, or `OptionFluentLocalizerHandle::None` if absent.
+    #[must_use]
+    pub fn of_running_callback() -> OptionFluentLocalizerHandle {
+        match azul_core::host_invoker::running_words() {
+            Some(words) => match words
+                .localizer
+                .as_ref()
+                .and_then(|opaque| opaque.downcast_ref::<Self>())
+            {
+                Some(handle) => OptionFluentLocalizerHandle::Some(handle.clone()),
+                None => OptionFluentLocalizerHandle::None,
+            },
+            None => OptionFluentLocalizerHandle::None,
+        }
+    }
+
+    /// The language of the window the callback running on this thread belongs to, a BCP 47 tag (`de-DE`): the app's `set_locale` choice, else the system's.
+    ///
+    /// - A language this callback switches with `CallbackInfo::set_locale` is in force after the callback returns, not in it.
+    /// - `None` outside a callback.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
+    #[must_use]
+    pub fn locale_of_running_callback() -> OptionString {
+        match azul_core::host_invoker::running_words() {
+            Some(words) => OptionString::Some(words.locale.clone()),
+            None => OptionString::None,
         }
     }
 
