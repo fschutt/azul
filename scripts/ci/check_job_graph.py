@@ -50,6 +50,7 @@ ALLOW = {
 # owner named.
 MUST_GATE = (
     "supply_chain_preflight",
+    "docs_lock",
     "publish_safety",
     "feature_matrix_check",
     "autofix_check",

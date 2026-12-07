@@ -125,6 +125,32 @@ jobs:
           toolchain: 1.100.1
       - uses: ./.github/actions/supply-chain-preflight
 
+  # The owner's wording is locked: the guide, the blog, the release notes and the text of the page templates (scripts/docs_lock.py). The job compares
+  # one combined hash with the repository secret DOCS_LOCK_HASH, which only the owner sets. It prints no hash. release_gate needs it, so a change
+  # to a locked file turns a website or deploy run red. Nobody edits this job or the script to get around a failure.
+  docs_lock:
+    name: Docs lock (the owner's wording is unchanged)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            api.json
+            doc/guide
+            doc/blog
+            doc/templates
+            doc/DOCS_LOCK.toml
+            scripts/docs_lock.py
+          sparse-checkout-cone-mode: false
+      - name: The combined hash of the locked wording matches the secret
+        env:
+          DOCS_LOCK_HASH: ${{ secrets.DOCS_LOCK_HASH }}
+        run: python3 scripts/docs_lock.py ci
+
   content_state_lint:
     # Checks architecture and release contracts. Backends must not touch content state directly,
     # must not hand-write event-diff baselines, and must not block the UI thread.
@@ -162,6 +188,7 @@ jobs:
           python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_preflight_contracts.py
           && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
+          && python3 scripts/test_docs_lock.py
 
       # A new job cannot be forgotten: it is in the needs of release_gate, behind the gate, or on the allow-list, or this step is red.
       # Every job that publishes needs the gate. The test runs the same rules on small workflows.
@@ -5324,6 +5351,7 @@ jobs:
     needs:
       - demos
       - supply_chain_preflight
+      - docs_lock
       - content_state_lint
       - documentation_paths
       - codegen_linux
