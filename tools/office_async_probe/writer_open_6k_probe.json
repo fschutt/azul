@@ -1,0 +1,134 @@
+[
+  {
+    "name": "azwriter_open_big_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzWriter opens a Word file of 6,000 paragraphs (the first page needs a file of 256 KiB, and the engine lays out the whole document when it is whole: 50,000 paragraphs are the cancel scenario's file): the first page and its outline are on the screen at once as a read-only document, the status says 'Opening ...' with Cancel and why the page is read-only, the window draws frames from the first picture to the whole file and placed, and when it is whole the status says 'Imported big_6k.docx'.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "reset_frame_counters"
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "tools/office_async_probe/big_6k.docx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opening big_6k.docx"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Cancel\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Read only until the whole file is open."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Part 1"
+      },
+      {
+        "op": "assert_response",
+        "contains": "Paragraph 1 of 6000"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "wait",
+        "ms": 12000,
+        "real": true
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "get_frame_report"
+      },
+      {
+        "op": "assert_response",
+        "path": "frames_since_reset",
+        "at_least": 3
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Imported big_6k.docx"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Paragraph 1 of 6000"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

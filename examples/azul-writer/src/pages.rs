@@ -214,6 +214,17 @@ fn block_rect(info: &CallbackInfo, block: usize) -> Option<azul::svg::LogicalRec
 /// The document area for the app's state.
 #[must_use]
 pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
+    // PROBE (office-async, not for master): how long the document area takes to build for a document of many blocks
+    let started = std::time::Instant::now();
+    let dom = document_area_untimed(app, st, area);
+    let blocks = st.doc().map_or(0, |d| d.doc().block_count());
+    if blocks > 5_000 {
+        eprintln!("AZWRITER_TRACE document_area blocks={blocks} took {} ms", started.elapsed().as_millis());
+    }
+    dom
+}
+
+fn document_area_untimed(app: &RefAny, st: &AppState, area: Area) -> Dom {
     let Some(doc) = st.doc() else {
         return empty_state(app);
     };
