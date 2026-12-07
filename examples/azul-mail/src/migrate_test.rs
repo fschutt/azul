@@ -1,0 +1,241 @@
+//! Copying a mailbox to a new account, between two servers in memory.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::{
+    folders::ServerMailbox,
+    sync::{MessageMeta, Selected},
+    testutil::{MailFolder, TempDir},
+};
+
+fn message(n: u32, with_id: bool) -> Vec<u8> {
+    let id = if with_id { format!("Message-ID: <m{n}@example.org>\r\n") } else { String::new() };
+    format!(
+        "{id}Date: Wed, 30 Sep 2026 10:42:00 +0200\r\nFrom: Ada <ada@example.org>\r\nTo: ben@example.org\r\n\
+         Subject: Message {n}\r\n\r\nBody {n}\r\n"
+    )
+    .into_bytes()
+}
+
+/// A message of the server in memory: its flags, its date, its bytes.
+type Held = (Vec<String>, i64, Vec<u8>);
+/// A folder of it: the attributes, and the messages by UID.
+type Folder = (Vec<String>, BTreeMap<u32, Held>);
+
+#[derive(Default)]
+struct Mem {
+    /// Server name to folder.
+    folders: BTreeMap<String, Folder>,
+    open: String,
+    /// Refuse to file a message whose body holds this.
+    refuse: Option<String>,
+    /// How many messages were filed.
+    filed: usize,
+}
+
+impl Mem {
+    fn with(mut self, name: &str, attributes: &[&str], messages: &[(u32, bool)]) -> Mem {
+        let items = messages
+            .iter()
+            .map(|(n, with_id)| (*n, (vec![String::from("\\Seen")], 1_790_000_000 + i64::from(*n), message(*n, *with_id))))
+            .collect();
+        self.folders.insert(name.to_string(), (attributes.iter().map(|a| a.to_string()).collect(), items));
+        self
+    }
+
+    fn subjects(&self, name: &str) -> Vec<String> {
+        self.folders[name]
+            .1
+            .values()
+            .filter_map(|(_, _, bytes)| crate::message::parse_view(bytes).map(|v| v.subject))
+            .collect()
+    }
+}
+
+impl MailSource for Mem {
+    fn list(&mut self) -> Result<Vec<ServerMailbox>, SyncError> {
+        Ok(self
+            .folders
+            .iter()
+            .map(|(name, (attributes, _))| ServerMailbox {
+                name: name.clone(),
+                delimiter: Some(String::from("/")),
+                attributes: attributes.clone(),
+            })
+            .collect())
+    }
+
+    fn select(&mut self, name: &str) -> Result<Selected, SyncError> {
+        let folder = self.folders.get(name).ok_or_else(|| SyncError::Protocol(format!("no folder {name}")))?;
+        self.open = name.to_string();
+        Ok(Selected { uidvalidity: 1, uid_next: None, exists: folder.1.len() as u32 })
+    }
+
+    fn search_from(&mut self, first: u32) -> Result<Vec<u32>, SyncError> {
+        Ok(self.folders[&self.open].1.keys().copied().filter(|u| *u >= first).collect())
+    }
+
+    fn fetch_meta(&mut self, uids: &[u32]) -> Result<Vec<MessageMeta>, SyncError> {
+        Ok(uids
+            .iter()
+            .filter_map(|u| {
+                let (flags, date, bytes) = self.folders[&self.open].1.get(u)?;
+                Some(MessageMeta { uid: *u, size: Some(bytes.len() as u64), flags: flags.clone(), internal_date: Some(*date) })
+            })
+            .collect())
+    }
+
+    fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError> {
+        Ok(uids
+            .iter()
+            .filter_map(|u| self.folders[&self.open].1.get(u).map(|(_, _, bytes)| (*u, bytes.clone())))
+            .collect())
+    }
+
+    fn create_folder(&mut self, name: &str) -> Result<(), SyncError> {
+        self.folders.entry(name.to_string()).or_default();
+        Ok(())
+    }
+
+    fn append(&mut self, name: &str, bytes: &[u8], flags: &[&str], date: Option<i64>) -> Result<(), SyncError> {
+        if let Some(word) = &self.refuse {
+            if String::from_utf8_lossy(bytes).contains(word.as_str()) {
+                return Err(SyncError::Protocol(String::from("over quota")));
+            }
+        }
+        let folder = self.folders.get_mut(name).ok_or_else(|| SyncError::Protocol(format!("no folder {name}")))?;
+        let uid = folder.1.keys().max().map_or(1, |u| u + 1);
+        folder.1.insert(uid, (flags.iter().map(|f| f.to_string()).collect(), date.unwrap_or(0), bytes.to_vec()));
+        self.filed += 1;
+        Ok(())
+    }
+}
+
+fn no_progress() -> impl FnMut(&str, u64) -> bool {
+    |_, _| true
+}
+
+fn journal_store(name: &str) -> (TempDir, MailStore) {
+    let dir = TempDir::new(name);
+    let store = MailStore::new(dir.folder());
+    (dir, store)
+}
+
+#[test]
+fn every_folder_is_copied_by_its_task_with_its_flags_and_dates() {
+    let (_dir, store) = journal_store("migrate-all");
+    let mut old = Mem::default()
+        .with("INBOX", &[], &[(1, true), (2, true)])
+        .with("Sent Items", &["\\Sent"], &[(1, true)])
+        .with("Receipts", &[], &[(1, true)]);
+    let mut new = Mem::default().with("INBOX", &[], &[]).with("Sent", &["\\Sent"], &[]);
+    let report = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress()).unwrap();
+    assert_eq!((report.copied, report.skipped), (4, 0), "{report:?}");
+    assert_eq!(report.folders_made, vec![String::from("Receipts")]);
+    assert_eq!(new.subjects("INBOX"), vec![String::from("Message 1"), String::from("Message 2")]);
+    assert_eq!(new.subjects("Sent"), vec![String::from("Message 1")], "Sent Items is the new Sent by its task");
+    assert_eq!(new.subjects("Receipts"), vec![String::from("Message 1")], "a folder the new account lacked is made");
+    let (flags, date, _) = &new.folders["INBOX"].1[&1];
+    assert_eq!((flags.as_slice(), *date), ([String::from("\\Seen")].as_slice(), 1_790_000_001));
+}
+
+#[test]
+fn a_run_that_is_made_again_copies_nothing_twice() {
+    let (_dir, store) = journal_store("migrate-twice");
+    let mut old = Mem::default().with("INBOX", &[], &[(1, true), (2, true), (3, false)]);
+    let mut new = Mem::default().with("INBOX", &[], &[]);
+    let first = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress()).unwrap();
+    assert_eq!(first.copied, 3);
+    let second = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress()).unwrap();
+    assert_eq!((second.copied, second.skipped), (0, 3), "{second:?}");
+    assert_eq!(new.filed, 3);
+}
+
+#[test]
+fn mail_the_new_folder_has_already_is_not_copied() {
+    let (_dir, store) = journal_store("migrate-existing");
+    let mut old = Mem::default().with("INBOX", &[], &[(1, true), (2, true)]);
+    let mut new = Mem::default().with("INBOX", &[], &[]);
+    let mut existing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    existing.entry(String::from("inbox")).or_default().insert(message_key(&message(1, true)));
+    let report = copy_all(&mut old, &mut new, &store, &existing, &mut no_progress()).unwrap();
+    assert_eq!((report.copied, report.skipped), (1, 1));
+    assert_eq!(new.subjects("INBOX"), vec![String::from("Message 2")]);
+}
+
+#[test]
+fn a_run_that_is_stopped_is_picked_up_where_it_ended() {
+    let (_dir, store) = journal_store("migrate-stop");
+    let many: Vec<(u32, bool)> = (1..=60).map(|n| (n, true)).collect();
+    let mut old = Mem::default().with("INBOX", &[], &many);
+    let mut new = Mem::default().with("INBOX", &[], &[]);
+    // Stop after the first batch of 25.
+    let mut stop = |_: &str, done: u64| done < 25;
+    let first = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut stop).unwrap();
+    assert_eq!(first.copied, 25);
+    // The journal is on disk: another process, the same result.
+    let again = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress()).unwrap();
+    assert_eq!((again.copied, again.skipped), (35, 25), "{again:?}");
+    assert_eq!(new.subjects("INBOX").len(), 60);
+}
+
+#[test]
+fn a_message_the_new_account_refuses_is_reported_and_the_rest_goes_on() {
+    let (_dir, store) = journal_store("migrate-refused");
+    let mut old = Mem::default().with("INBOX", &[], &[(1, true), (2, true), (3, true)]);
+    let mut new = Mem::default().with("INBOX", &[], &[]);
+    new.refuse = Some(String::from("Body 2"));
+    let report = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress()).unwrap();
+    assert_eq!(report.copied, 2);
+    assert_eq!(report.failed.len(), 1);
+    assert!(report.failed[0].contains("over quota"), "{report:?}");
+    // The refused one is tried again by the next run, once the new account takes it.
+    new.refuse = None;
+    let again = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress()).unwrap();
+    assert_eq!((again.copied, again.skipped), (1, 2), "{again:?}");
+}
+
+#[test]
+fn a_journal_that_cannot_be_read_is_an_error_and_is_left_alone() {
+    let (_dir, store) = journal_store("migrate-bad-journal");
+    store.put(JOURNAL_FILE, b"{ nope").unwrap();
+    let mut old = Mem::default().with("INBOX", &[], &[(1, true)]);
+    let mut new = Mem::default().with("INBOX", &[], &[]);
+    let refused = copy_all(&mut old, &mut new, &store, &BTreeMap::new(), &mut no_progress());
+    assert!(matches!(refused, Err(SyncError::Storage(_))), "{refused:?}");
+    assert_eq!(store.get(JOURNAL_FILE).unwrap(), b"{ nope");
+    assert_eq!(new.filed, 0);
+}
+
+#[test]
+fn a_message_is_the_same_message_by_its_id_else_by_what_tells_it_from_another() {
+    assert_eq!(message_key(&message(1, true)), "id:m1@example.org");
+    let a = message_key(&message(1, false));
+    assert!(a.contains("Ada") && a.contains("Message 1"), "{a}");
+    assert_ne!(message_key(&message(1, false)), message_key(&message(2, false)));
+}
+
+#[test]
+fn pull_is_the_default_and_every_method_has_its_word() {
+    assert_eq!(Method::default(), Method::Pull);
+    for method in Method::ALL {
+        assert_eq!(Method::of_word(method.word()), Some(method));
+        assert!(method.beta());
+    }
+    assert_eq!(Method::of_word(" pull "), Some(Method::Pull));
+    assert_eq!(Method::of_word("carrier-pigeon"), None);
+    assert_eq!(Method::GmailForwarding.needs_app(), Some(Provider::Google));
+    assert_eq!(Method::GraphForwarding.needs_app(), Some(Provider::Microsoft));
+    assert_eq!(Method::Pull.needs_app(), None);
+}
+
+#[test]
+fn the_workspace_apps_id_comes_first_then_the_one_the_person_pasted() {
+    let pasted = AppIds { google: Some(String::from(" pasted-google ")), microsoft: None };
+    let workspace = |p: Provider| (p == Provider::Microsoft).then(|| String::from("ws-microsoft"));
+    assert_eq!(app_id(Provider::Microsoft, &workspace, &pasted).as_deref(), Some("ws-microsoft"));
+    assert_eq!(app_id(Provider::Google, &workspace, &pasted).as_deref(), Some("pasted-google"));
+    assert_eq!(app_id(Provider::Microsoft, &|_| None, &AppIds::default()), None);
+    assert_eq!(app_id(Provider::Google, &|_| Some(String::from("  ")), &AppIds::default()), None, "an empty id is none");
+}

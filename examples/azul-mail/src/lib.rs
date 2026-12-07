@@ -83,6 +83,7 @@ pub mod imap_client;
 pub mod imap_watch;
 pub mod jmap_source;
 pub mod listing;
+pub mod migrate;
 pub mod local_actions;
 mod mail_commands;
 pub mod pop3_source;
