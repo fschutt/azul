@@ -1,0 +1,183 @@
+[
+  {
+    "name": "azshow_open_cancel_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzShow opens a PowerPoint file of 2,000 slides, which takes longer to read than the steps before the first look: the first three slides are on the screen at once as a read-only deck, the slide list says that 1,997 more are loading, and the status says 'Opening ...' with Cancel. The person cancels: the first slides go, the window says 'Cancelled.' at once, and a small PowerPoint file opened right after it opens as a whole.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-show/e2e_files/big_2000.pptx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 150,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opening big_2000.pptx"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Cancel\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "Read only until the whole file is open."
+      },
+      {
+        "op": "assert_response",
+        "contains": "Loading 1997 more slides..."
+      },
+      {
+        "op": "assert_response",
+        "contains": "Slide 1 of 2000"
+      },
+      {
+        "op": "click",
+        "text": "Cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Cancelled."
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "\"name\":\"Opening big_2000.pptx"
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "Slide 1 of 2000"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-show/e2e_files/marlow_pitch.pptx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 20000
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opened marlow_pitch\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"1 Marlow Coffee Roasters"
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "\"name\":\"Opening "
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

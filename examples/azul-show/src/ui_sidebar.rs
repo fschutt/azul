@@ -47,7 +47,7 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
         .with_dom_id(ids::SIDEBAR)
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
     if let Some(ed) = st.editor() {
-        sidebar = sidebar.with_section(slides_section(ed));
+        sidebar = sidebar.with_section(slides_section(ed, still_loading(st, ed)));
         for status in statuses(st, ed) {
             sidebar = sidebar.with_status(status);
         }
@@ -117,9 +117,15 @@ pub(crate) fn quick_command(quick: Quick) -> Command {
     }
 }
 
+/// How many slides of the file the shown deck is made from the first slides of are still loading (`crate::opening`); 0 for any other deck.
+fn still_loading(st: &AppState, ed: &Editor) -> usize {
+    let opening = st.deck().and_then(|d| d.opening).and_then(|id| st.opening.iter().find(|o| o.id == id));
+    opening.map_or(0, |o| crate::opening::loading_more(o.total, ed.deck.slides.len()))
+}
+
 /// The SLIDES section: "1 Title", "2 Agenda" ..., the shown slide selected; at most
-/// [`nav::MAX_SLIDE_ROWS`] of them, and a row that says how many the list leaves out.
-fn slides_section(ed: &Editor) -> SidebarSection {
+/// [`nav::MAX_SLIDE_ROWS`] of them, and a row that says how many the list leaves out, and a row that says how many are still loading.
+fn slides_section(ed: &Editor, loading: usize) -> SidebarSection {
     let (shown, hidden) = nav::rows_for(ed.deck.slides.len());
     let untitled = t("azshow-slide-untitled");
     let mut rows: Vec<SidebarRow> = ed
@@ -148,6 +154,10 @@ fn slides_section(ed: &Editor) -> SidebarSection {
     if hidden > 0 {
         // the cap left some out: say how many (a row nobody can choose)
         rows.push(SidebarRow::create(t_args("azshow-slides-more", &[("count", Arg::from(hidden))])));
+    }
+    if loading > 0 {
+        // the first slides of a file that is still opening: the rest are on their way (a row nobody can choose)
+        rows.push(SidebarRow::create(t_args("azshow-slides-loading", &[("count", Arg::from(loading))])));
     }
     SidebarSection::create(label("azshow-slides")).with_rows(rows)
 }

@@ -92,6 +92,10 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
         return Update::DoNothing;
     };
     let st = &mut *guard;
+    // the first slides of a file that is still opening are read-only: a slide can be chosen, not moved or deleted (`crate::opening`)
+    if st.is_frozen() && matches!(event.kind, ThumbnailStripEventKind::Move | ThumbnailStripEventKind::Delete) {
+        return Update::DoNothing;
+    }
     commands::sync_editing(st, &mut info);
     let sorter = st.view == View::Sorter;
     let Some(ed) = st.open.get_mut(st.active).map(|d| &mut d.editor) else {
@@ -152,7 +156,8 @@ pub fn canvas(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, phone: bool
         step: None,
         playing: None,
         media: &d.media,
-        hooks: Some(app),
+        // the first slides of a file that is still opening are read-only (`crate::opening`): nothing on them takes typing or a drag
+        hooks: if d.is_loading() { None } else { Some(app) },
         element_ids: false,
     };
     let content = match st.preview.as_ref().filter(|p| p.slide == ed.current) {
@@ -182,8 +187,10 @@ pub fn canvas(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, phone: bool
         .with_accessibility_name(s(&t_args(
             "azshow-slide-of",
             &[("n", Arg::from((ed.current + 1).to_string())), ("count", Arg::from(deck.slides.len().to_string()))],
-        )))
-        .with_on_event(app.clone(), on_adorner_event as SelectionAdornerOnEventCallbackType);
+        )));
+    if !d.is_loading() {
+        adorner = adorner.with_on_event(app.clone(), on_adorner_event as SelectionAdornerOnEventCallbackType);
+    }
     if let Some(m) = st.marquee {
         adorner = adorner.with_marquee(m);
     }
@@ -406,6 +413,10 @@ extern "C" fn on_cell_text(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     if let Some(mut st) = app.downcast_mut::<AppState>() {
+        // read-only while the file opens (`crate::opening`): the field is built again from the deck
+        if st.is_frozen() {
+            return Update::RefreshDom;
+        }
         if let Some(ed) = st.editor_mut() {
             if ed.set_cell(element, row, col, &text) {
                 println!("AZSHOW_CELL {element} {row} {col}");
@@ -517,9 +528,13 @@ pub fn notes_field(app: &RefAny, notes: &str) -> Dom {
 /// keeps what it had) and the status bar says why.
 extern "C" fn on_notes_input(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let text = state.get_text().to_string();
-    let too_long = limits::over(&text, limits::MAX_NOTES_CHARS).is_some();
+    let mut too_long = limits::over(&text, limits::MAX_NOTES_CHARS).is_some();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
-        if too_long {
+        if st.is_frozen() {
+            // read-only while the file opens (`crate::opening`): the field keeps what it had
+            st.message = t("azshow-read-only-opening");
+            too_long = true;
+        } else if too_long {
             st.message = t_args("azshow-notes-too-long", &[("count", Arg::from(limits::MAX_NOTES_CHARS))]);
         } else if let Some(ed) = st.editor_mut() {
             ed.set_notes(&text);
@@ -535,6 +550,9 @@ extern "C" fn on_notes_done(mut data: RefAny, _info: CallbackInfo, state: TextAr
     let typed = state.get_text().to_string();
     let text = limits::over(&typed, limits::MAX_NOTES_CHARS).unwrap_or(typed.as_str());
     if let Some(mut st) = data.downcast_mut::<AppState>() {
+        if st.is_frozen() {
+            return Update::RefreshDom;
+        }
         if let Some(ed) = st.editor_mut() {
             ed.set_notes(text);
         }
@@ -559,6 +577,10 @@ extern "C" fn on_outline_title(mut data: RefAny, _info: CallbackInfo, state: Tex
     let typed = state.get_text().to_string();
     let text = limits::over(&typed, limits::MAX_OUTLINE_CHARS).unwrap_or(typed.as_str());
     if let Some(mut st) = app.downcast_mut::<AppState>() {
+        // read-only while the file opens (`crate::opening`): the field is built again from the deck
+        if st.is_frozen() {
+            return Update::RefreshDom;
+        }
         if let Some(ed) = st.editor_mut() {
             ed.set_placeholder_text(slide, role, text);
         }
@@ -574,6 +596,10 @@ extern "C" fn on_outline_body(mut data: RefAny, _info: CallbackInfo, state: Text
     let typed = state.get_text().to_string();
     let text = limits::over(&typed, limits::MAX_OUTLINE_CHARS).unwrap_or(typed.as_str());
     if let Some(mut st) = app.downcast_mut::<AppState>() {
+        // read-only while the file opens (`crate::opening`): the field is built again from the deck
+        if st.is_frozen() {
+            return Update::RefreshDom;
+        }
         if let Some(ed) = st.editor_mut() {
             ed.set_placeholder_text(slide, role, text);
         }
@@ -696,6 +722,10 @@ extern "C" fn on_frame_field(mut data: RefAny, _info: CallbackInfo, state: Numbe
     let Some(mut st) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
+    // read-only while the file opens (`crate::opening`): the field is built again from the deck
+    if st.is_frozen() {
+        return Update::RefreshDom;
+    }
     let Some(ed) = st.editor_mut() else {
         return Update::DoNothing;
     };
@@ -790,14 +820,15 @@ pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool, m
             t_args("azshow-status-slide", &n)
         },
     );
-    // A phone has no status bar to keep up: where the person is stands in the File band. What the app has to say (a message) is still
-    // said, in a bar that exists only while there is something to say.
+    // A phone has no status bar to keep up: where the person is stands in the File band. What the app has to say (a message, a job that
+    // runs) is still said, in a bar that exists only while there is something to say.
     if phone {
-        return if st.message.is_empty() {
-            Dom::create_div()
-        } else {
-            StatusBar::create(vec![StatusBarSegment::create(s(&st.message))]).dom()
-        };
+        // the line of a job that runs (with Cancel) and the message
+        let mut segments = crate::opening::job_segments(app, st);
+        if !st.message.is_empty() {
+            segments.push(StatusBarSegment::create(s(&st.message)));
+        }
+        return if segments.is_empty() { Dom::create_div() } else { StatusBar::create(segments).dom() };
     }
     let mut segments = vec![StatusBarSegment::create(s(&slide_label))];
     if pane::status_shows_language(main_width) {
@@ -811,6 +842,7 @@ pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool, m
     if st.is_saving() {
         segments.push(StatusBarSegment::create(s("azshow-status-saving")).with_icon(s("cloud_upload")));
     }
+    segments.extend(crate::opening::job_segments(app, st));
     if !st.message.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.message)));
     }

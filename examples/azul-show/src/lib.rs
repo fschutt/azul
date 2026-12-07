@@ -43,6 +43,7 @@ pub mod limits;
 pub mod model;
 pub mod nav;
 pub mod office;
+pub mod opening;
 pub mod pane;
 pub mod quick;
 pub mod render;
