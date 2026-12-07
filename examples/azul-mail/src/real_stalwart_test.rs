@@ -15,12 +15,14 @@ use azmail_core::testutil::LoopbackHttp;
 
 use crate::{
     account::{self, Account, AuthKind, Protocol, Secret, Security, Server},
+    folders,
     imap_actions::ImapAction,
     imap_client::ImapSource,
     jmap_source::JmapSource,
     listing::{flags_key, LocalFlags},
     message,
     pop3_source::Pop3Source,
+    rules::{Action, Condition, Match, Rule, RuleSet},
     search::{self, Scope},
     send::{self, JmapLink, OutgoingMail, SendRoute, SendSettings, SendStatus, TlsPolicy},
     sources,
@@ -109,7 +111,7 @@ fn options() -> SyncOptions {
 /// Send / Receive, as the program runs it.
 fn sync(account: &Account, store: &MailStore) -> SyncReport {
     let mut source = open(account, store).unwrap_or_else(|e| panic!("{} cannot sign in: {e}", account.id));
-    sources::sync(&mut *source, account, store, &options(), &mut |_| true)
+    sources::sync(&mut *source, account, store, &options(), &Ok(crate::rules::RuleSet::default()), &mut |_| true)
         .unwrap_or_else(|e| panic!("the sync of {} failed: {e}", account.id))
 }
 
@@ -457,6 +459,115 @@ fn mail_is_moved_from_an_imap_account_into_another_imap_account() {
 #[test]
 fn mail_is_moved_from_an_imap_account_into_a_jmap_account() {
     moves_mail(Kind::Imap, 13, Kind::Jmap, 14);
+}
+
+/// A message for the rules to look at.
+fn rule_letter(n: u32, from: &str, subject: &str) -> Vec<u8> {
+    format!(
+        "Message-ID: <rules-{n}@rules.example.org>\r\nDate: Wed, 30 Sep 2026 11:{n:02}:00 +0200\r\n\
+         From: {from}\r\nTo: tester@example.org\r\nSubject: {subject}\r\n\r\nBody {n}\r\n"
+    )
+    .into_bytes()
+}
+
+fn rule(id: &str, condition: Condition, actions: Vec<Action>) -> Rule {
+    Rule {
+        id: id.to_string(),
+        name: id.to_string(),
+        enabled: true,
+        all: true,
+        conditions: vec![condition],
+        actions,
+        stop: false,
+    }
+}
+
+/// Send / Receive with the account's rules (`Err`: a rules file that cannot be used).
+fn sync_with_rules(account: &Account, store: &MailStore, rules: &Result<RuleSet, String>) -> SyncReport {
+    let mut source = open(account, store).unwrap_or_else(|e| panic!("{} cannot sign in: {e}", account.id));
+    sources::sync(&mut *source, account, store, &options(), rules, &mut |_| true)
+        .unwrap_or_else(|e| panic!("the sync of {} failed: {e}", account.id))
+}
+
+/// The rules of an account at work: mail that arrives after the rules are there is filed in a folder, marked read and
+/// starred, the mail that was in the Inbox before is left alone, and the next Send / Receive looks at nothing twice.
+fn rules_file_the_new_mail(kind: Kind, n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-rules-{kind:?}"));
+    let root = root_dir.folder();
+    let me = account(kind, n);
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    let ok = |rules: &RuleSet| Ok::<RuleSet, String>(rules.clone());
+    // The Inbox the account has when the rules start.
+    sync_with_rules(&me, &store, &ok(&RuleSet::default()));
+    let before = index(&store, "inbox").len();
+    assert!(before > 0, "{kind:?}: the fixture's Inbox");
+    // A folder for the invoices, and two messages that come after.
+    {
+        let mut source = open(&me, &store).unwrap();
+        let inbox = folders::local_mailboxes(&source.list().unwrap())
+            .into_iter()
+            .find(|m| m.key == "inbox")
+            .expect("an Inbox")
+            .server_name;
+        source.create_folder("Receipts").unwrap();
+        for (n, from, subject) in [(1, "Shop <billing@shop.example>", "Invoice 1"), (2, "Ada <ada@example.net>", "Hello from Ada")] {
+            source.append(&inbox, &rule_letter(n, from, subject), &[], Some(1_790_000_000 + i64::from(n))).unwrap();
+        }
+        source.close();
+    }
+    let rules = RuleSet {
+        rules: vec![
+            rule(
+                "r1",
+                Condition::From { how: Match::Contains, value: String::from("billing@shop.example") },
+                vec![Action::MoveTo { folder: String::from("Receipts") }],
+            ),
+            rule(
+                "r2",
+                Condition::Subject { how: Match::Contains, value: String::from("Hello") },
+                vec![Action::MarkRead, Action::Flag],
+            ),
+            // The mail of the Inbox from before the rules is nobody's.
+            rule("r3", Condition::Subject { how: Match::Contains, value: String::from("Garden") }, vec![Action::Delete]),
+        ],
+        ..RuleSet::default()
+    };
+    let report = sync_with_rules(&me, &store, &ok(&rules));
+    assert!(report.rules_problem.is_none(), "{kind:?}: {report:?}");
+    let outcome = report.rules.clone().unwrap_or_else(|| panic!("{kind:?}: the rules did not run: {report:?}"));
+    assert_eq!((outcome.looked_at, outcome.moved, outcome.deleted), (2, 1, 0), "{kind:?}: {outcome:?}");
+    assert!(outcome.marked >= 1, "{kind:?}: {outcome:?}");
+    // The server agrees: the next Send / Receive changes nothing and looks at nothing.
+    let again = sync_with_rules(&me, &store, &ok(&rules));
+    assert_eq!(again.rules.as_ref().map(|o| o.looked_at), Some(0), "{kind:?}: {again:?}");
+    let inbox = index(&store, "inbox");
+    assert_eq!(inbox.len(), before + 1, "{kind:?}: the invoice left, the greeting and the old mail stayed");
+    assert!(inbox.iter().any(|e| e.subject.starts_with("Garden")), "{kind:?}: the old mail is still there");
+    let hello = entry(&store, "inbox", "Hello from Ada");
+    assert!(has(&hello, "\\Seen") && has(&hello, "\\Flagged"), "{kind:?}: {hello:?}");
+    let receipts = store
+        .folders()
+        .into_iter()
+        .find(|f| index(&store, f).iter().any(|e| e.subject == "Invoice 1"))
+        .unwrap_or_else(|| panic!("{kind:?}: the invoice is in no folder: {:?}", store.folders()));
+    assert_ne!(receipts, "inbox", "{kind:?}");
+    // A rules file that cannot be used stops the rules, not the sync.
+    let broken = sync_with_rules(&me, &store, &Err(String::from("not a rules file")));
+    assert!(broken.rules.is_none(), "{kind:?}: {broken:?}");
+    assert_eq!(broken.rules_problem.as_deref(), Some("not a rules file"), "{kind:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn rules_file_the_new_mail_of_an_imap_account() {
+    rules_file_the_new_mail(Kind::Imap, 15);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn rules_file_the_new_mail_of_a_jmap_account() {
+    rules_file_the_new_mail(Kind::Jmap, 16);
 }
 
 #[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]

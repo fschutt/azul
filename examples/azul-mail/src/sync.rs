@@ -290,6 +290,12 @@ pub struct SyncReport {
     /// last Send/Receive and the drive), when some folder had mail the drive no longer lists
     /// ([`FolderReport::kept_undated`]). `None`: it was not needed, or the clock dated the hold.
     pub hold_refused: Option<String>,
+    /// An IMAP or JMAP account's: what the account's rules did with the new mail of the Inbox
+    /// ([`crate::rules_run`]). `None`: they did not run.
+    pub rules: Option<crate::rules_run::Outcome>,
+    /// Why the rules did not run, or stopped, this time: the rules file cannot be used, or the server refused a command.
+    /// The next Send / Receive tries again. `None`: they ran, or there are none.
+    pub rules_problem: Option<String>,
 }
 
 impl SyncReport {

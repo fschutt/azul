@@ -54,7 +54,8 @@
 //!
 //! On stdout, for scripts: `AZMAIL_ACCOUNT_SAVED <file>`, `AZMAIL_SYNC_START <mail folder>`,
 //! `AZMAIL_SYNC_DONE fetched=<n> reused=<n> folders=<n> pushed=<n> removed=<n>`,
-//! `AZMAIL_SYNC_FAILED <why>`,
+//! `AZMAIL_SYNC_FAILED <why>`, `AZMAIL_RULES_DONE looked=<n> moved=<n> marked=<n> deleted=<n>` (the account's rules
+//! looked at new mail of the Inbox),
 //! `AZMAIL_KEYRING <outcome>`, `AZMAIL_OPEN <folder> <uid>`,
 //! `AZMAIL_LIST_SCROLL <first row> <end row> follow|keep` (the list stopped scrolling: the Preview
 //! follows the row at its top edge or keeps its message), `AZMAIL_COMPOSE_OPEN <window id>
@@ -92,6 +93,7 @@ pub mod migrate;
 pub mod local_actions;
 mod mail_commands;
 pub mod pop3_source;
+pub mod rules_run;
 mod sources;
 mod ui_bar;
 pub mod pictures;
@@ -134,6 +136,7 @@ mod ui_migrate;
 mod ui_open;
 mod ui_options;
 mod ui_preview;
+mod ui_rules;
 mod ui_sheet;
 mod ui_share;
 mod ui_sidebar;
@@ -323,6 +326,9 @@ pub(crate) struct MailApp {
     pub(crate) migration: Option<ui_migrate::Page>,
     /// How mail is moved to a new account (File > Options > Mail; Pull unless the settings say another).
     pub(crate) migration_method: migrate::Method,
+    /// File > Info > Rules: the rules of the account being looked at, and the writes of the rules files.
+    pub(crate) rules_page: Option<ui_rules::Page>,
+    pub(crate) rules_writes: ui_rules::Writes,
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
@@ -595,6 +601,8 @@ impl MailApp {
             editor: None,
             migration: None,
             migration_method: migrate::Method::default(),
+            rules_page: None,
+            rules_writes: ui_rules::Writes::default(),
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
@@ -1972,7 +1980,8 @@ fn run_sync(
         }
         delivered && !stop
     };
-    sources::sync(&mut *source, &job.account, &store, &options, &mut on_progress)
+    let rules = rules_run::read_rules(&job.azmail_root, &job.account.id);
+    sources::sync(&mut *source, &job.account, &store, &options, &rules, &mut on_progress)
 }
 
 fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncEvent) -> bool {
@@ -2080,6 +2089,15 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
                 report.folders.len(),
                 report.fetched()
             );
+            if let Some(rules) = report.rules.as_ref().filter(|r| r.looked_at > 0) {
+                println!(
+                    "AZMAIL_RULES_DONE looked={} moved={} marked={} deleted={}",
+                    rules.looked_at, rules.moved, rules.marked, rules.deleted
+                );
+                for note in &rules.notes {
+                    eprintln!("[azmail] rules: {note}");
+                }
+            }
             // The mail held 90 days after the drive stopped listing it is swept at the end of a
             // Send/Receive; a sweep that could not read its list deleted nothing (X-DELTA-APPS3-3).
             if let Some(why) = &report.sweep_failed {
@@ -2585,6 +2603,12 @@ pub(crate) enum IoJob {
         key: String,
         bytes: Vec<u8>,
     },
+    /// File > Info > Rules: the account's `rules.json`.
+    SaveRules {
+        root: DriveFolder,
+        account_id: String,
+        json: String,
+    },
 }
 
 /// What a write did.
@@ -2627,6 +2651,11 @@ pub(crate) enum IoDone {
     PdfSaved {
         key: String,
         path: PathBuf,
+    },
+    /// The rules file of an account is written (or why not).
+    RulesSaved {
+        account_id: String,
+        result: Result<(), String>,
     },
 }
 
@@ -2768,6 +2797,14 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
                 ),
             }
         }
+        IoJob::SaveRules {
+            root,
+            account_id,
+            json,
+        } => {
+            let result = rules_run::write_rules(&root, &account_id, &json);
+            IoDone::RulesSaved { account_id, result }
+        }
     };
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(done),
@@ -2891,6 +2928,10 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::PdfSaved { key, path } => {
             ui_backstage::printed(s, &key, path);
+            Update::RefreshDom
+        }
+        IoDone::RulesSaved { account_id, result } => {
+            ui_rules::written(s, &mut info, app, &account_id, result);
             Update::RefreshDom
         }
     })

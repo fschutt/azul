@@ -7,6 +7,8 @@ use azul_storage::{azul_transport::AzulTransport, Transport};
 
 use crate::{
     account::{Account, Protocol, Secret},
+    rules::RuleSet,
+    rules_run,
     imap_actions::{self, ImapAction},
     imap_client::ImapSource,
     jmap_source::JmapSource,
@@ -53,17 +55,20 @@ pub(crate) fn jmap_link() -> crate::send::JmapLink {
 }
 
 /// Send / Receive of an account over a connection that is open: what is waiting here goes to the server first
-/// (drafts, sent copies), then every folder is synced, then the connection is closed. A POP3 account has no folders
-/// on the server: its standard folders are made here, and nothing is sent to a server.
+/// (drafts, sent copies), then every folder is synced, then the rules look at the new mail of the Inbox, then the
+/// connection is closed. A POP3 account has no folders on the server: its standard folders are made here, and nothing
+/// is sent to a server. `rules` is what the account's rules file says (an `Err` is a file that cannot be used: no rule
+/// runs, and the report says why).
 ///
 /// # Errors
 ///
-/// As [`crate::sync::sync_account`].
+/// As [`crate::sync::sync_account`]. A rule that could not be carried out is no error of the sync: the report says it.
 pub(crate) fn sync(
     source: &mut dyn MailSource,
     account: &Account,
     store: &MailStore,
     options: &SyncOptions,
+    rules: &Result<RuleSet, String>,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
     let server_folders = has_server_folders(account);
@@ -85,7 +90,16 @@ pub(crate) fn sync(
     } else if let Err(e) = local_actions::ensure_folders(store) {
         eprintln!("[azmail] the folders of this computer could not be made: {e}");
     }
-    let result = sync::sync_account(source, store, options, progress);
+    let mut result = sync::sync_account(source, store, options, progress);
+    if let (Ok(report), true) = (result.as_mut(), server_folders) {
+        match rules {
+            Ok(set) => match rules_run::after_sync(source, store, Some(set), options) {
+                Ok(outcome) => report.rules = Some(outcome),
+                Err(e) => report.rules_problem = Some(e.to_string()),
+            },
+            Err(why) => report.rules_problem = Some(why.clone()),
+        }
+    }
     source.close();
     // The copy of a sent mail that the server has now as well is taken out of the folder here.
     if result.is_ok() && server_folders {

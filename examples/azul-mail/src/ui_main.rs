@@ -591,6 +591,8 @@ pub(crate) enum Action {
     AccountSettings,
     /// File > Info > Move Mail: copy an old account's mail into a new one.
     MoveMail,
+    /// File > Info > Rules: file, mark or delete the new mail of the Inbox by rules.
+    Rules,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -1358,6 +1360,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::AddAccount => ui_account::open_wizard(s, None),
         Action::AccountSettings => ui_account::open_settings(s),
         Action::MoveMail => crate::ui_migrate::open(s),
+        Action::Rules => crate::ui_rules::open(s),
         Action::Back => back(s),
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {

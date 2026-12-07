@@ -302,6 +302,19 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
             ));
         }
     }
+    if let Some(outcome) = report.rules.as_ref().filter(|o| o.moved + o.marked + o.deleted > 0) {
+        sentences.push(t_args(
+            "azmail-rules-done",
+            &[
+                ("moved", Arg::from(outcome.moved)),
+                ("marked", Arg::from(outcome.marked)),
+                ("deleted", Arg::from(outcome.deleted)),
+            ],
+        ));
+    }
+    if let Some(why) = report.rules_problem.as_deref() {
+        sentences.push(t_args("azmail-rules-problem", &[("why", Arg::from(why))]));
+    }
     sentences
 }
 

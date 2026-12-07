@@ -43,6 +43,8 @@ pub const ADD_ACCOUNT: AzString = AzString::from_const_str("__azmail_add_account
 pub const ACCOUNT_SETTINGS: AzString = AzString::from_const_str("__azmail_account_settings");
 /// Info's "Move Mail" button.
 pub const INFO_MOVE_MAIL: AzString = AzString::from_const_str("__azmail_info_move_mail");
+/// Info's "Rules" button.
+pub const INFO_RULES: AzString = AzString::from_const_str("__azmail_info_rules");
 /// Info's "Send/Receive" button.
 pub const INFO_SEND_RECEIVE: AzString = AzString::from_const_str("__azmail_info_send_receive");
 /// Print's "Print" button (to a PDF file).
@@ -82,6 +84,19 @@ pub const MIGRATE_TO: AzString = AzString::from_const_str("__azmail_migrate_to")
 pub const MIGRATE_START: AzString = AzString::from_const_str("__azmail_migrate_start");
 /// The "Stop" button.
 pub const MIGRATE_STOP: AzString = AzString::from_const_str("__azmail_migrate_stop");
+
+// ==== File > Info > Rules ====
+
+/// The text input of the address a rule looks for.
+pub const RULES_FROM: AzString = AzString::from_const_str("__azmail_rules_from");
+/// The text input of the word of the subject a rule looks for.
+pub const RULES_SUBJECT: AzString = AzString::from_const_str("__azmail_rules_subject");
+/// The drop-down of what the rule does.
+pub const RULES_ACTION: AzString = AzString::from_const_str("__azmail_rules_action");
+/// The drop-down of the folder a rule files in.
+pub const RULES_FOLDER: AzString = AzString::from_const_str("__azmail_rules_folder");
+/// The "Add rule" button.
+pub const RULES_ADD: AzString = AzString::from_const_str("__azmail_rules_add");
 
 // ==== File > Info > Add Account / Account Settings ====
 
