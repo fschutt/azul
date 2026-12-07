@@ -268,6 +268,7 @@ fn the_line_under_the_switch_says_the_phones_and_why_a_start_failed() {
 
 #[test]
 fn the_key_on_the_first_screen_is_there_until_the_companion_is_on() {
+    crate::l10n::in_english();
     let s = app_with_file();
     assert!(first_run_shown(&s));
     if let Ok(mut g) = s.companion.try_borrow_mut() {
