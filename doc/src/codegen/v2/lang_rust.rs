@@ -1566,6 +1566,12 @@ impl RustGenerator {
                 ok_ty, err_ty
             ));
             builder.line("#[inline]");
+            // The error is the FFI enum api.json names, as large as its largest variant (`AzRenderDomError` is 200
+            // bytes), and `into_result` hands it back by value. Its layout is the C ABI's, so the generator has no
+            // freedom to box it (the same reason as `variant_size_differences` in the header), and a box would change
+            // the type every caller matches on. Only this method says so: another generated function that returns a
+            // large error keeps reporting.
+            builder.line("#[allow(clippy::result_large_err)]");
             builder.line(&format!(
                 "pub fn into_result(self) -> Result<{}, {}> {{",
                 ok_ty, err_ty
