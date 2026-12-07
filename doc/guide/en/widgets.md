@@ -71,10 +71,6 @@ Every widget follows the same builder pattern.
 - Construct with `Widget::create(...)` (or `new`).
 - Set callbacks with `with_on_*(data, fn)` or `set_on_*(...)`.
 - Override styles with `with_*_style(css)` or `set_*_style(...)`.
-- Change where a widget sits and how big it is with your own css on its root: `widget.dom().with_css("width: 100%")`
-  or a rule of your stylesheet. The `width`, `height`, `min-` and `max-` sizes, `flex-grow`, `flex-shrink`,
-  `flex-basis` and `align-self` of a widget's root are defaults below your css (a switch is 36 px wide until you
-  say otherwise); its colours, borders and states stay the widget's, change them with the style methods.
 - Convert to a DOM with `widget.dom()`.
 
 Callbacks are `extern "C" fn(RefAny, CallbackInfo, ...) -> Update`. The `RefAny`
