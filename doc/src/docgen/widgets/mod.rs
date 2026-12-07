@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod def;
 pub mod definition;
 pub mod eval;
+pub mod groups;
 pub mod images;
 pub mod page;
 pub mod render;
@@ -56,6 +57,15 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
     // The programming languages of the site, then the two formats of the definition.
     let mut languages = snippets::languages();
     languages.extend(definition::languages());
+    let groups = groups::load(&groups::path())?;
+    groups::check(
+        &groups,
+        &catalog
+            .widgets
+            .iter()
+            .map(|w| w.class.clone())
+            .collect::<Vec<_>>(),
+    )?;
     let renderer = render::Renderer::new(settings)?;
 
     let mut site = Site::default();
@@ -82,7 +92,7 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    let html = page::page(&cards, &languages, latest);
+    let html = page::page(&cards, &groups, &languages, latest);
     println!(
         "  [widgets] {} widgets, {} languages, {} pictures ({} bytes), snippets {} bytes, page {} bytes",
         cards.len(),

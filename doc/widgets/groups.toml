@@ -1,0 +1,159 @@
+# The groups of the widgets page, in the order of the page: from the basic controls to the
+# scaffolds and the wizard. A widget of api.json that is in no group fails the build.
+
+[[group]]
+title = "Basic controls"
+widgets = [
+    "Button",
+    "CheckBox",
+    "RadioGroup",
+    "Switch",
+    "Slider",
+    "DropDown",
+    "ComboBox",
+    "Segmented",
+    "Chip",
+    "Badge",
+    "Avatar",
+    "Divider",
+    "ProgressBar",
+    "Spinner",
+]
+
+[[group]]
+title = "Text and number input"
+widgets = [
+    "TextInput",
+    "TextArea",
+    "NumberInput",
+    "MoneyInput",
+    "PathInput",
+    "FileInput",
+    "TokenInput",
+    "ColorInput",
+    "ShortcutRecorder",
+    "ReferencePicker",
+    "HiddenInput",
+    "RichTextEditor",
+]
+
+[[group]]
+title = "Date and time"
+widgets = [
+    "DatePicker",
+    "DateRangePicker",
+    "DateRepeatPicker",
+    "DateTimeLocalPicker",
+    "TimePicker",
+]
+
+[[group]]
+title = "Lists and tables"
+widgets = [
+    "ListView",
+    "DataTable",
+    "CellGrid",
+    "TreeView",
+    "SummaryList",
+    "IconGrid",
+    "ThumbnailStrip",
+    "Timeline",
+]
+
+[[group]]
+title = "Charts and meters"
+widgets = [
+    "Chart",
+    "Gauge",
+    "LevelMeter",
+    "PieMarker",
+    "Waveform",
+    "SeekBar",
+]
+
+[[group]]
+title = "Navigation and menus"
+widgets = [
+    "Breadcrumb",
+    "Pagination",
+    "Stepper",
+    "TabHeader",
+    "TabContent",
+    "TabOverview",
+    "TabOverviewButton",
+    "Toolbar",
+    "Ribbon",
+    "RibbonFileMenu",
+    "QuickAccessBar",
+    "AddressBar",
+    "LocationBar",
+    "StatusBar",
+    "Titlebar",
+    "Accordion",
+    "Backstage",
+]
+
+[[group]]
+title = "Dialogs and overlays"
+widgets = [
+    "Dialog",
+    "Modal",
+    "Popover",
+    "Tooltip",
+    "Toast",
+    "ToastStack",
+    "Alert",
+    "InfoBar",
+    "MessageBox",
+    "AboutDialog",
+    "LoginDialog",
+    "FindReplaceDialog",
+    "ProgressDialog",
+    "CloseGuard",
+    "ActionSheet",
+    "BottomSheet",
+]
+
+[[group]]
+title = "Media and live views"
+widgets = [
+    "CameraWidget",
+    "ScreenCaptureWidget",
+    "VideoWidget",
+    "MicrophoneWidget",
+    "MediaControls",
+    "MapWidget",
+    "TerminalView",
+    "CodeView",
+    "SelectionAdorner",
+]
+
+[[group]]
+title = "Scaffolds"
+widgets = [
+    "AppFrame",
+    "Sidebar",
+    "SplitPane",
+    "Frame",
+    "Card",
+    "Tile",
+    "Form",
+    "Preview",
+    "DetailsPane",
+    "ReadingPane",
+    "ToDoBar",
+]
+
+[[group]]
+title = "Wizard controls"
+widgets = [
+    "WizardLayout",
+    "WizardWelcomePage",
+    "WizardLicensePage",
+    "WizardDestinationPage",
+    "WizardOptionsPage",
+    "WizardComponentsPage",
+    "WizardProgressPage",
+    "WizardFinishPage",
+    "WizardSummaryPage",
+]

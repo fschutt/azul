@@ -1,12 +1,16 @@
 //! The HTML of the widgets page.
 //!
-//! The page holds the cards with their pictures and their XML. The code of a card is not in the
-//! page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when the card comes near the
+//! The page holds the cards with their pictures, grouped as `doc/widgets/groups.toml` says, and a
+//! list of the groups to jump to. The code of a card is not in the page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when the card comes near the
 //! screen, so a page of 100 widgets in 30 languages stays small.
 
 use std::fmt::Write as _;
 
-use super::{render::Look, snippets::Language};
+use super::{
+    groups::{anchor, Group},
+    render::Look,
+    snippets::Language,
+};
 use crate::docgen::{azlin_page, get_language_picker_script, get_prism_script, AzlinPage, UI_PATH};
 
 /// A picture of a card.
@@ -89,7 +93,7 @@ fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
     format!(
         r##"    <article class="wg-card wg-gap" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
+        <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
       <p class="wg-note">No picture and no code: {reason}</p>
@@ -128,7 +132,7 @@ fn card_html(card: &Card, version: &str) -> String {
     format!(
         r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
+        <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
 {stage}      <section class="wg-code" aria-label="{class} code"></section>
@@ -178,14 +182,27 @@ fn json_str(s: &str) -> String {
 
 /// The whole page.
 #[must_use]
-pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
+pub fn page(cards: &[Card], groups: &[Group], langs: &[Language], version: &str) -> String {
+    let mut nav = String::new();
     let mut body = String::new();
-    // The widgets with a picture first, the ones that have none after them.
-    for c in cards.iter().filter(|c| c.gap.is_none()) {
-        body.push_str(&card_html(c, version));
-    }
-    for c in cards.iter().filter(|c| c.gap.is_some()) {
-        body.push_str(&card_html(c, version));
+    for g in groups {
+        let id = anchor(&g.title);
+        let _ = writeln!(
+            nav,
+            "          <li><a href=\"#{id}\">{}</a></li>",
+            esc(&g.title)
+        );
+        let _ = writeln!(
+            body,
+            "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">{}</h2>\n            <div class=\"wg-grid\">",
+            esc(&g.title)
+        );
+        for class in &g.widgets {
+            if let Some(card) = cards.iter().find(|c| &c.class == class) {
+                body.push_str(&card_html(card, version));
+            }
+        }
+        body.push_str("            </div>\n          </section>\n");
     }
     let css = crate::live_templates::get(
         "docs-widgets.css",
@@ -209,8 +226,14 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
             <button type="button" data-style="flat" aria-pressed="false">Flat</button>
           </div>
         </div>
-        <div class="wg-grid" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
-{body}        </div>
+        <div class="wg-layout">
+          <nav class="wg-nav" aria-label="Widget groups">
+            <ul>
+{nav}            </ul>
+          </nav>
+          <div class="wg-sections" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
+{body}          </div>
+        </div>
       </div>
     </section>
     <script type="application/json" id="wg-langs">{langs_json}</script>
