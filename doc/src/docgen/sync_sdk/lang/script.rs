@@ -76,7 +76,7 @@ pub fn python(_api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("except ValueError as err:");
     c.indent();
-    c.line("print(\"storage error:\", err)");
+    c.line("print(\"sync error:\", err)");
     c.finish()
 }
 
@@ -142,7 +142,7 @@ pub fn ruby(_api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("rescue StandardError => err");
     c.indent();
-    c.line("warn \"storage error: #{err.message}\"");
+    c.line("warn \"sync error: #{err.message}\"");
     c.dedent();
     c.line("end");
     c.finish()
@@ -204,7 +204,7 @@ pub fn lua(_api: &Api, case: &Case) -> String {
     c.line("end)");
     c.line("if not ok then");
     c.indent();
-    c.line("io.stderr:write('storage error: ' .. tostring(err) .. '\\n')");
+    c.line("io.stderr:write('sync error: ' .. tostring(err) .. '\\n')");
     c.dedent();
     c.line("end");
     c.finish()
@@ -269,7 +269,7 @@ pub fn node(_api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("} catch (err) {");
     c.indent();
-    c.line("console.error('storage error:', err.message);");
+    c.line("console.error('sync error:', err.message);");
     c.dedent();
     c.line("}");
     c.finish()

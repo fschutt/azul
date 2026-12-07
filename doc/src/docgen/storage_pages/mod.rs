@@ -6,6 +6,7 @@
 //! page gets one block for each feature of AzCtl, with its picture. Both use the blocks and the
 //! label "Status: planned" of the product page.
 
+pub mod downloads;
 pub mod sdk;
 pub mod server;
 
@@ -75,6 +76,7 @@ pub fn sdk_features(snippets: &Snippets) -> Vec<Feature> {
             status: Some("planned".to_string()),
             image: None,
             code: Some(b.code),
+            ..Feature::default()
         })
         .collect()
 }
@@ -105,9 +107,24 @@ pub fn sdk_page(
     ))
 }
 
-/// The page of the Storage Server.
+/// The page of the Storage Server: the title with the download buttons below it, then one block for
+/// each feature.
 pub fn server_page(product: &Product, content: &server::Content) -> String {
-    product_page::page_html(product, &content.features())
+    let blocks = format!(
+        "<section class=\"pf-section\" aria-label=\"Features\">\n<div class=\"container\">\n\
+         <ul class=\"pf-list\">\n{}</ul>\n</div>\n</section>\n",
+        product_page::feature_blocks_html(&content.features())
+    );
+    let hero = product_page::hero_html(
+        &product.name,
+        &downloads::hero_html(&content.downloads, &content.download),
+    );
+    product_page::shell(
+        &format!("{} - Azlin", product.name),
+        &product.accent,
+        &product.id,
+        &format!("{hero}{blocks}"),
+    )
 }
 
 /// Puts the two pages into the list of pages that `product_page::pages` made: a page that is
@@ -151,6 +168,13 @@ pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> 
     fs::write(root_dir.join("storage-pages.css"), CSS)?;
     fs::write(root_dir.join("storage-pages.js"), JS)?;
     let content = server::Content::parse(server::CONTENT).map_err(anyhow::Error::msg)?;
+    // the files the page links: the deploy marks the ones that are not published
+    if let Some(settings) = &content.downloads {
+        fs::write(
+            root_dir.join("storage-downloads.json"),
+            downloads::json(settings, &content.download),
+        )?;
+    }
     let from = project_root.join("doc").join("storage_pages").join("img");
     let to = root_dir.join(server::IMAGE_DIR);
     fs::create_dir_all(&to)?;

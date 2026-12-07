@@ -201,10 +201,10 @@ pub fn showcase(today: NaiveDate, calendars: &[Calendar], mut ids: impl FnMut() 
     // (title, weekday, from, to, calendar index or none = the default calendar, place, who, notes)
     let timed: [Timed; 13] = [
         ("Roadmap planning", Weekday::Mon, (10, 30), (12, 0), Some(1), "Room 2", &["anna.berger", "bernd.keller", "carla.novak"], "Q1 themes, the release train, what we drop."),
-        ("Design review", Weekday::Mon, (14, 0), (15, 0), Some(1), "Room 4", &["anna.berger", "dario.silva"], ""),
-        ("Interview: front-end role", Weekday::Mon, (14, 30), (15, 30), Some(0), "Room 1", &["carla.novak"], ""),
+        ("Design review", Weekday::Mon, (13, 0), (14, 0), Some(1), "Room 4", &["anna.berger", "dario.silva"], ""),
+        ("Interview: front-end role", Weekday::Mon, (13, 30), (14, 30), Some(0), "Room 1", &["carla.novak"], ""),
         ("1:1 with Carla", Weekday::Tue, (11, 0), (11, 30), Some(0), "", &["carla.novak"], ""),
-        ("Workshop: Q1 goals", Weekday::Wed, (9, 0), (12, 30), Some(2), "Studio B", &["anna.berger", "bernd.keller", "carla.novak", "dario.silva"], "Bring your top three goals."),
+        ("Workshop: Q1 goals", Weekday::Wed, (10, 0), (12, 30), Some(2), "Studio B", &["anna.berger", "bernd.keller", "carla.novak", "dario.silva"], "Bring your top three goals."),
         ("Lunch with Ana", Weekday::Wed, (12, 30), (13, 30), None, "Corner cafe", &[], ""),
         ("Release review", Weekday::Wed, (17, 30), (18, 30), Some(1), "Terminal 1", &["anna.berger", "bernd.keller"], ""),
         ("Sprint review", Weekday::Thu, (10, 0), (11, 0), Some(0), "Room 4", &["anna.berger", "bernd.keller", "carla.novak", "dario.silva"], ""),

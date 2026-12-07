@@ -298,7 +298,7 @@ pub enum Export {
 /// place, so the three agree.
 pub const NEW_SLIDE_LAYOUT: LayoutKind = LayoutKind::TitleAndContent;
 
-/// The ribbon's tabs (keys of the resources): File shows the location of the deck, the rest are bands.
+/// The ribbon's tabs (keys of the resources): File shows the location of the deck, Home the three rows, the rest are bands.
 pub static TABS: [&str; 5] = [
     "azshow-tab-file",
     "azshow-tab-home",
@@ -314,8 +314,8 @@ pub const FORMAT_TAB: &str = "azshow-tab-format";
 /// last.
 pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "palette", "slideshow", "format_shapes"];
 
-/// The tab the window starts on: File, the location of the deck.
-pub const START_TAB: usize = 0;
+/// The tab the window starts on: Home, the three rows of the band.
+pub const START_TAB: usize = 1;
 
 /// One open deck: its editing session and what the app keeps of it beside the deck itself.
 pub struct OpenDeck {
@@ -400,6 +400,10 @@ pub struct AppState {
     pub sheet_deck: Option<usize>,
     /// The name of the deck is a text field in the location now.
     pub renaming: bool,
+    /// What the band's search line holds and where its last find was (the find pane has its own, `find`).
+    pub search: crate::find::FindState,
+    /// The state of the band's search and command bar.
+    pub bar: azul_appkit::command_bar::BarState,
     /// What the field holds.
     pub rename_text: String,
     /// The snap guides of the drag in flight, handed back to the adorner.
@@ -466,6 +470,8 @@ impl AppState {
             phone: false,
             sheet_deck: None,
             renaming: false,
+            search: crate::find::FindState::default(),
+            bar: azul_appkit::command_bar::BarState::default(),
             rename_text: String::new(),
             guides: Vec::new(),
             marquee: None,

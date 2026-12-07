@@ -1,0 +1,226 @@
+# scripts/site_screens_docapps.toml: the scenes of AzWriter, AzSheets and AzShow for the website, in the schema of scripts/site_screens.toml.
+#
+# The three [[app]] blocks below are for scripts/site_screens.toml (copy them over its blocks of the same packages). Every app starts with
+# `--sample` (`sample = true`): the apps carry their own made-up content, so the scenes need no `open` and no `args` and no notice shows
+# in a status bar.
+#
+#   AzWriter   three documents, the first shown: "Lake Sorrel weekend" (a title, a lead, a table, lists, check items, a quote, a page break,
+#              two more sections) beside "Packing list" and "Notes from the planning call"
+#   AzSheets   "Household budget 2027": ten categories over three months, Q1 and a projection, totals; the columns fit a phone
+#   AzShow     "Harbor Lights Festival": a title slide, a bar chart drawn with shapes, a table, a closing slide
+#
+# Handles the scenes use, all stable:
+#   .__azul-native-ribbon-chevron                      folds and unfolds the band of the first tab
+#   .__azul-native-sidebar-toggle                      the sidebar, rail or drawer
+#   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the first button of the rail's quick group
+#   .__azul-native-sidebar-quick-button:last-child     the last quick button of the rail (AzSheets: the chart)
+#   #__azsheets_grid  #__azsheets_pane      the grid, the pane that opens on demand
+#   #__azbar_input                          the field of the search and command bar, in all three apps
+#   #__azwriter_canvas  #__azshow_slide  #__azshow_thumbs
+# The bar takes `/commands`: type a command and press Enter (for example `/chart` in AzSheets opens the chart pane).
+
+[[app]]
+package = "AzWriter"
+slug = "docs"
+name = "Azlin Docs"
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Document"
+alt = "A trip plan on a phone: a title, an introduction, a table of the itinerary and lists."
+steps = [
+  { op = "click", selector = ".__azul-native-ribbon-chevron" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Band"
+alt = "The first tab of a document on a phone: where the person is, the title, four buttons and a search line."
+
+[[app.scene]]
+platform = "mobile"
+name = "Pages"
+alt = "The same plan as a preview of pages, two sheets scaled to the width of the phone."
+steps = [
+  { op = "click", selector = ".__azul-native-ribbon-chevron" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:first-child" },
+  { op = "wait", ms = 1500, real = true },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar on a phone, with the open documents, the outline and the styles."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Document"
+alt = "A trip plan with the outline and the styles in the sidebar and the first tab above the page."
+
+[[app.scene]]
+platform = "desktop"
+name = "Home"
+alt = "The Home tab of the ribbon above the trip plan."
+steps = [
+  { op = "click", text = "HOME" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Pages"
+alt = "The trip plan laid out as pages."
+steps = [
+  { op = "click", x = 680.0, y = 14.0 },
+  { op = "click", text = "Page layout" },
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzSheets"
+slug = "sheets"
+name = "Azlin Sheets"
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Workbook"
+alt = "A budget workbook on a phone: a table of numbers with totals and the address of the selected cell at its corner."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Chart"
+alt = "The chart pane on a phone, with the chart of the selected range above its options."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sidebar"
+alt = "The sidebar on a phone, with the open workbooks, the sheets and the names."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Workbook"
+alt = "A budget workbook with the sheets in the sidebar and the first tab above the grid."
+
+[[app.scene]]
+platform = "desktop"
+name = "Home"
+alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
+steps = [
+  { op = "click", text = "HOME" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Chart"
+alt = "The chart pane beside the workbook, with the chart types and a preview of the selected range."
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzShow"
+slug = "present"
+name = "Azlin Present"
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Slide"
+alt = "A slide deck on a phone: the title slide of a festival plan with the thumbnails of the other slides under it."
+
+[[app.scene]]
+platform = "mobile"
+name = "Notes"
+alt = "The speaker notes of a slide in a pane under the slide on a phone."
+steps = [
+  { op = "key_down", key = "N", modifiers = { ctrl = true, shift = true } },
+  { op = "key_up", key = "N" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Sorter"
+alt = "The slides of a deck as a grid of thumbnails on a phone."
+args = ["--screen", "sorter"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Title"
+alt = "A slide deck with the slide list at the left and the title slide in the middle."
+
+[[app.scene]]
+platform = "desktop"
+name = "Slide"
+alt = "A slide with bullets and a bar chart, with the slide list at the left."
+steps = [
+  { op = "click", text = "Three days on the waterfront" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Notes"
+alt = "The speaker notes beside a slide, with the slide list at the left."
+steps = [
+  { op = "click", text = "Three days on the waterfront" },
+  { op = "click", text = "NOTES (HIDDEN)" },
+]

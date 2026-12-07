@@ -80,7 +80,7 @@ pub fn pascal(snake: &str) -> String {
     }
 }
 
-/// `StorageClient` as `storage_client`.
+/// `SyncClient` as `sync_client`.
 pub fn snake(pascal: &str) -> String {
     let mut out = String::new();
     for (i, c) in pascal.chars().enumerate() {

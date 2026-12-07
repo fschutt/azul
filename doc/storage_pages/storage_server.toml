@@ -3,6 +3,31 @@
 # today has no status. A picture is a crop of an AzCtl screen that was rendered with made-up data.
 # Keep out prices, security details, hardware numbers and internal names.
 
+# THE DOWNLOADS (the buttons below the title). The files are not in this repository. A job of the private
+# repository builds them and puts them into the public repository `repo`, as the assets of the release `tag`
+# (its .github/workflows/storage-publish.yml). The names of the files are the ones that job writes. A file
+# that is not published yet shows as a disabled button that says "Coming soon" (the deploy of the site,
+# scripts/prune_dead_release_links.py). The first file of a download is what its button downloads. The
+# `name` of a file is the words of its link. `text` is an optional line below the buttons.
+[downloads]
+repo = "fschutt/azlin-storage-downloads"
+tag = "storage-latest"
+more = "Other downloads:"
+checksums = { name = "SHA-256 checksums", file = "SHA256SUMS" }
+
+[[download]]
+label = "Download ISO"
+files = [
+    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso" },
+]
+
+[[download]]
+label = "Download AzCtl"
+files = [
+    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz" },
+    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz" },
+]
+
 [[feature]]
 name = "One image for every server"
 text = "Every server boots the same image for its processor type."

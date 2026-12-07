@@ -122,3 +122,10 @@ fn the_zoom_says_whole_percent() {
     assert!(near(percent_of(1.0), 100.0));
     assert!(near(percent_of(scale_of(250.0)), 250.0));
 }
+
+#[test]
+fn the_status_bar_shows_the_language_only_where_the_main_view_has_room_for_it() {
+    assert!(status_shows_language(1000.0), "a desktop window");
+    assert!(status_shows_language(STATUS_ROOM_FOR_LANGUAGE));
+    assert!(!status_shows_language(644.0), "a phone in landscape with the sidebar open");
+}

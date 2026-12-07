@@ -4,6 +4,10 @@
 //! line. A use case that calls something the API does not list fails the build.
 
 use super::model::*;
+use std::collections::BTreeMap;
+
+/// The constants of `use_cases.txt`: a name and the string it stands for.
+type Consts = BTreeMap<String, String>;
 
 /// Drops the comment lines and the blank lines, and keeps the number of every line that is left.
 fn lines(text: &str) -> Vec<(usize, &str)> {
@@ -216,10 +220,30 @@ fn parse_nodes<'a>(
     }
 }
 
-fn raw_cases(text: &str) -> Result<Vec<RawCase>, String> {
+fn raw_cases(text: &str) -> Result<(Vec<RawCase>, Consts), String> {
     let mut iter = lines(text).into_iter().peekable();
     let mut cases = Vec::new();
+    let mut consts = Consts::new();
     while let Some((no, line)) = iter.next() {
+        if let Some(rest) = line.strip_prefix("const ") {
+            if !cases.is_empty() {
+                return Err(format!("use_cases.txt line {no}: a constant comes before the first use case"));
+            }
+            let (name, value) = rest
+                .split_once('=')
+                .ok_or_else(|| format!("use_cases.txt line {no}: a constant is `const <name> = \"text\"`"))?;
+            let (name, value) = (name.trim(), value.trim());
+            if !is_ident(name) || is_type_name(name) {
+                return Err(format!("use_cases.txt line {no}: `{name}` is not a name for a constant"));
+            }
+            if !is_quoted(value) {
+                return Err(format!("use_cases.txt line {no}: the value of `{name}` is a quoted string"));
+            }
+            if consts.insert(name.to_string(), unquote(value)).is_some() {
+                return Err(format!("use_cases.txt line {no}: the constant `{name}` is set twice"));
+            }
+            continue;
+        }
         let Some(id) = line.strip_prefix("usecase ") else {
             return Err(format!("use_cases.txt line {no}: expected `usecase <id>`, found `{line}`"));
         };
@@ -243,7 +267,7 @@ fn raw_cases(text: &str) -> Result<Vec<RawCase>, String> {
             body,
         });
     }
-    Ok(cases)
+    Ok((cases, consts))
 }
 
 /// Splits `text` into words and quoted strings. A string keeps its quotes and its escapes.
@@ -312,9 +336,10 @@ fn is_quoted(tok: &str) -> bool {
 /// Reads and checks the use cases.
 pub fn parse_cases(text: &str, api: &Api) -> Result<Vec<Case>, String> {
     let mut cases = Vec::new();
-    for raw in raw_cases(text)? {
+    let (raws, consts) = raw_cases(text)?;
+    for raw in raws {
         let mut scope = Scope::new();
-        let steps = lower_nodes(api, &raw.body, &mut scope)
+        let steps = lower_nodes(api, &consts, &raw.body, &mut scope)
             .map_err(|e| format!("use case `{}`: {e}", raw.id))?;
         cases.push(Case {
             id: raw.id,
@@ -333,7 +358,7 @@ pub fn parse_cases(text: &str, api: &Api) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
-fn lower_nodes(api: &Api, nodes: &[Node], scope: &mut Scope) -> Result<Vec<Stmt>, String> {
+fn lower_nodes(api: &Api, consts: &Consts, nodes: &[Node], scope: &mut Scope) -> Result<Vec<Stmt>, String> {
     let mut out = Vec::new();
     for node in nodes {
         match node {
@@ -346,7 +371,7 @@ fn lower_nodes(api: &Api, nodes: &[Node], scope: &mut Scope) -> Result<Vec<Stmt>
                     return Err(format!("line {no}: `{list}` is not a list"));
                 };
                 scope.insert(item.to_string(), VarTy::Class(elem.clone()));
-                let body = lower_nodes(api, body, scope)?;
+                let body = lower_nodes(api, consts, body, scope)?;
                 scope.remove(*item);
                 out.push(Stmt::Each {
                     item: item.to_string(),
@@ -356,14 +381,14 @@ fn lower_nodes(api: &Api, nodes: &[Node], scope: &mut Scope) -> Result<Vec<Stmt>
                 });
             }
             Node::Line(no, line) => {
-                out.push(lower_line(api, *no, line, scope).map_err(|e| format!("line {no}: {e}"))?);
+                out.push(lower_line(api, consts, *no, line, scope).map_err(|e| format!("line {no}: {e}"))?);
             }
         }
     }
     Ok(out)
 }
 
-fn lower_line(api: &Api, _no: usize, line: &str, scope: &mut Scope) -> Result<Stmt, String> {
+fn lower_line(api: &Api, consts: &Consts, _no: usize, line: &str, scope: &mut Scope) -> Result<Stmt, String> {
     if let Some(rest) = line.strip_prefix("say ") {
         return lower_say(api, rest, scope);
     }
@@ -378,7 +403,7 @@ fn lower_line(api: &Api, _no: usize, line: &str, scope: &mut Scope) -> Result<St
         if scope.contains_key(var) {
             return Err(format!("the variable `{var}` is made twice"));
         }
-        let call = lower_call(api, call.trim(), scope)?;
+        let call = lower_call(api, consts, call.trim(), scope)?;
         match &call.ret {
             Ret::Unit => return Err(format!("`{var}` would hold nothing: the call returns unit")),
             Ret::Class(c) => scope.insert(var.to_string(), VarTy::Class(c.clone())),
@@ -389,7 +414,7 @@ fn lower_line(api: &Api, _no: usize, line: &str, scope: &mut Scope) -> Result<St
             call,
         });
     }
-    let call = lower_call(api, line, scope)?;
+    let call = lower_call(api, consts, line, scope)?;
     if call.ret != Ret::Unit {
         return Err("the result of this call is not used: write `let <var> = ...`".to_string());
     }
@@ -430,7 +455,7 @@ fn lower_say(api: &Api, rest: &str, scope: &Scope) -> Result<Stmt, String> {
     Ok(Stmt::Say { parts })
 }
 
-fn lower_call(api: &Api, text: &str, scope: &Scope) -> Result<Call, String> {
+fn lower_call(api: &Api, consts: &Consts, text: &str, scope: &Scope) -> Result<Call, String> {
     let open = text.find('(').ok_or("a call needs `(`")?;
     if !text.ends_with(')') {
         return Err("a call ends with `)`".to_string());
@@ -468,6 +493,7 @@ fn lower_call(api: &Api, text: &str, scope: &Scope) -> Result<Call, String> {
     for (tok, param) in arg_tokens.iter().zip(&m.params) {
         args.push(match &param.ty {
             Ty::Str if is_quoted(tok) => Arg::Str(unquote(tok)),
+            Ty::Str if consts.contains_key(tok.as_str()) => Arg::Str(consts[tok.as_str()].clone()),
             Ty::U64 if tok.chars().all(|c| c.is_ascii_digit()) && !tok.is_empty() => {
                 Arg::Int(tok.parse().map_err(|_| format!("`{tok}` is too large"))?)
             }

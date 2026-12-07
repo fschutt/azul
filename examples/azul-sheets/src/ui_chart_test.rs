@@ -69,3 +69,16 @@ fn with_numbers_selected_the_pane_draws_a_preview_and_not_the_missing_range_sent
     assert!(!said.iter().any(|t| t.starts_with("Select a range with numbers")), "{said:?}");
     assert!(said.iter().any(|t| t.starts_with("Data: A1 - A3")), "{said:?}");
 }
+
+#[test]
+fn a_phones_preview_takes_the_width_beside_the_rail_and_a_desktops_keeps_its_size() {
+    let mut s = state_with(Vec::new());
+    assert_eq!(preview_size(&s), (PREVIEW_WIDTH, PREVIEW_HEIGHT), "a desktop");
+    s.phone = true;
+    s.window = (383.0, 915.0);
+    assert_eq!(preview_size(&s), (367.0, 220.0), "the width less the pane's padding, at the proportions of a wide chart");
+    s.window = (100.0, 915.0);
+    assert_eq!(preview_size(&s).0, 240.0, "never narrower than a chart can be read");
+    s.window = (3000.0, 915.0);
+    assert_eq!(preview_size(&s).0, 520.0, "never wider than the pane is worth");
+}

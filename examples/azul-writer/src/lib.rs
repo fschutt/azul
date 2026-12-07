@@ -35,10 +35,12 @@ pub mod nav;
 pub mod office;
 pub mod pages;
 pub mod paginate;
+mod place;
 mod ribbon;
 pub mod storage;
 mod ui_frame;
 mod ui_location;
+mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
 
@@ -98,12 +100,13 @@ pub const ABOUT: AboutInfo = AboutInfo {
     app_folder: storage::APP_FOLDER,
 };
 
-pub const SHORTCUTS: [Shortcut; 15] = [
+pub static SHORTCUTS: [Shortcut; 16] = [
     Shortcut::new("azwriter-shortcut-document", "Mod+N", "azwriter-new-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+O", "azwriter-open-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+S", "azwriter-save"),
     Shortcut::new("azwriter-shortcut-document", "Mod+W", "azwriter-close-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+P", "azwriter-export-pdf"),
+    Shortcut::new("azwriter-shortcut-document", "Mod+F", "azwriter-shortcut-search"),
     Shortcut::new("azwriter-group-editing", "Mod+Z", "azwriter-undo"),
     Shortcut::new("azwriter-group-editing", "Mod+Shift+Z / Mod+Y", "azwriter-redo"),
     Shortcut::new("azwriter-group-editing", "Mod+B / Mod+I / Mod+U", "azwriter-shortcut-bold"),
@@ -187,14 +190,18 @@ pub fn start() {
         Some("settings") => kit::open_settings(&kit_ref, None),
         _ => {}
     }
-    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band.
-    let window = azul_appkit::shell::for_the_phone(kit::window_options(
-        &kit_ref,
-        layout,
-        (1280.0, 800.0),
-        (720.0, 480.0),
-        on_window_created,
-    ));
+    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band. A writing app's phone window starts with
+    // the band folded, so that the page has the whole window.
+    let window = azul_appkit::shell::start_folded(
+        azul_appkit::shell::for_the_phone(kit::window_options(
+            &kit_ref,
+            layout,
+            (1280.0, 800.0),
+            (720.0, 480.0),
+            on_window_created,
+        )),
+        azul_appkit::form::touch_platform(),
+    );
     App::create(RefAny::new(st), config).run(window);
 }
 
@@ -384,25 +391,33 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
-        paginate::ensure(&mut st, &mut info.callback_info, &app);
+        st.quiet_ticks = st.quiet_ticks.saturating_add(1);
+        paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
     }
     TimerCallbackReturn::continue_unchanged()
 }
 
-/// The sample document of `--sample`: made once, when the data folder has
-/// no document and the open one is the untouched blank one.
+/// Makes the sample documents of `--sample`, once, when the data folder has no document and the open one is the untouched blank one.
+/// The first is shown and the others stand beside it in the sidebar.
 fn make_sample(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if !st.sample || st.sample_done || !st.docs.is_empty() || st.is_dirty() {
         return;
     }
     st.sample_done = true;
-    let doc = DocumentModel::from_doc(
-        model::new_document_id(),
-        azul::widgets::RichTextDoc::create_from_markdown(storage::SAMPLE),
-        String::new(),
-    );
-    commands::show_document(st, doc);
-    commands::save(st, info, app, storage::tag::SAVE);
+    for (index, markdown) in storage::SAMPLES.iter().copied().enumerate() {
+        let doc = DocumentModel::from_doc(
+            model::new_document_id(),
+            azul::widgets::RichTextDoc::create_from_markdown(markdown),
+            String::new(),
+        );
+        if index == 0 {
+            commands::show_document(st, doc);
+        } else if st.can_open_more() {
+            st.open.push(doc);
+        }
+    }
+    st.active = 0;
+    commands::save_all(st, info, app, storage::tag::SAVE);
 }
 
 /// The answers of the file jobs (`storage::tag`).

@@ -1,0 +1,165 @@
+[
+  {
+    "name": "azshow_phone_layout",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzShow on a Pixel 8 and on a desktop: on the phone the slide fills the width beside the rail (its 12 px margins left), the thumbnails stand under it and take the rest of the height; on a desktop they are a column of 184 px beside the slide. The File and Home bands are 106 px tall.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-statusbar"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azshow_slide",
+        "property": "width",
+        "expected": 364.5,
+        "tolerance": 7.0
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azshow_thumbs"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azshow_thumbs"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azshow_desktop_layout",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzShow on a desktop (1280 x 800): the thumbnails are a column of 184 px beside the slide; the Home and File bands are 106 px tall.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-statusbar"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azshow_thumbs",
+        "property": "width",
+        "expected": 184.0,
+        "tolerance": 2.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "FILE"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-ribbon-content",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

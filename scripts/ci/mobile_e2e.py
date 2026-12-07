@@ -1613,7 +1613,9 @@ def e2e_session(args):
             if not page_scrolls:
                 s.note("the page has nothing to scroll (no scroller with more than 100 px of range): the swipe checks are informational")
                 short_sample = True
-            sx = w * 0.04
+            # AzCalendar: the left 4 % of the width is the sidebar rail (it does not scroll); its day grid starts right of it, so the finger goes down on the grid
+            on_calendar = str(getattr(args, "package", "") or "").endswith("AzCalendar")
+            sx = w * (0.6 if on_calendar else 0.04)
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
@@ -1828,6 +1830,17 @@ def e2e_session(args):
         return None
 
     def s_keyboard(s):
+        # AzCalendar and AzMeet have no field on a page of their own: the one of the search bar stands in the Home tab (tab 1), which the scenarios before may have left
+        package = str(getattr(args, "package", "") or "")
+        tab_op = "azcal_tab" if package.endswith("AzCalendar") else "azmeet_tab" if package.endswith("AzMeet") else None
+        if tab_op and not first_field_name():
+            try:
+                srv.op(tab_op, index=1)
+                srv.op("wait_frame")
+                dev.settle(1.0)
+                s.note("no text field on the page: the Home tab, which holds the search bar, is brought forward")
+            except Exception as e:  # noqa: BLE001
+                s.note(f"{tab_op}: {e}")
         # AzWidgets' field is named TextInput; any other app's own first field is used (AzMaps: 'Search places'): the step no longer fails for an app that has no field of that name
         field_name = "TextInput"
         if not (find_named("TextInput", "MultilineTextInput") or find_named("TextInput", "TextInput")):

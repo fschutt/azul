@@ -179,13 +179,23 @@ def why_failed(key, failed):
     return None
 
 
-def replacement(attrs, rest, inner, why=None):
-    """The inert stand-in for a dead link; `why` is the reason its build failed, if one is known."""
+def replacement(attrs, rest, inner, why=None, missing_label=None):
+    """The inert stand-in for a dead link; `why` is the reason its build failed, if one is known.
+    `missing_label` (--missing-label) says "Coming soon" or the like instead of "not available", and
+    turns a link that is a button (class `btn`) into a disabled button of the same look."""
     classes = ""
     m = CLASS_ATTR.search(attrs) or CLASS_ATTR.search(rest)
     if m:
         classes = m.group(2)
-    text = "not available"
+    if missing_label and "btn" in classes.split():
+        # The button of the Storage Server page: the same label and stone, disabled (flora.css
+        # `.btn.is-disabled`), and the plain word below the label.
+        label = html.escape(missing_label, quote=True)
+        return (
+            f"<span class='{html.escape(classes, quote=True)} is-disabled' role='link' aria-disabled='true'>"
+            f"{inner}<small class='btn-note'>{label}</small></span>"
+        )
+    text = missing_label or "not available"
     title = ""
     if why:
         text += ": build failed: " + html.escape(why, quote=True)
@@ -223,6 +233,11 @@ def main():
     ap.add_argument(
         "--demo-status",
         help="demo-status.json of scripts/demo_apps.py status: a dead link of a build that failed says why",
+    )
+    ap.add_argument(
+        "--missing-label",
+        help="what a link that was never published says instead of \"not available\" (the Storage Server "
+             "page: \"Coming soon\"); a link that is a button (class btn) becomes a disabled button",
     )
     ap.add_argument(
         "--fail-on-missing",
@@ -272,7 +287,7 @@ def main():
                 return m.group(0)
             why = why_failed(key, failed)
             removed_here.append((kind, key, label_of(m.group("inner")), why))
-            return replacement(m.group("attrs"), m.group("rest"), m.group("inner"), why)
+            return replacement(m.group("attrs"), m.group("rest"), m.group("inner"), why, args.missing_label)
 
         out, n = ANCHOR.subn(sub, src)
         total_links += n
@@ -290,6 +305,10 @@ def main():
     for (kind, key), (label, why) in sorted(pruned.items()):
         print(f"    [{kind}] {key}  ({label})" + (f"  build failed: {why}" if why else ""))
 
+    if pruned and args.missing_label and not args.fail_on_missing:
+        # A page that says "Coming soon" is the plan, not a defect: nothing is published yet.
+        print(f"  {len(pruned)} link(s) say \"{args.missing_label}\": " + ", ".join(k for _, k in sorted(pruned)))
+        return 0
     if pruned:
         # A warning, not an error: the page is now HONEST, which is the point.
         # The producer job that shipped nothing is where the red belongs, and

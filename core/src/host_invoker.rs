@@ -474,10 +474,11 @@ impl core::fmt::Debug for Running {
     }
 }
 
-/// Records that `callee` - the wrapper's `cb`, as a function address - is
-/// being invoked with the wrapper's `ctx` and the `words` of its window, until
-/// the returned guard drops. A callback with no words of its own (its info has no window,
-/// or it is a kind without an info) says the words of the callback it runs inside, if any.
+/// Records that `callee` is being invoked, until the returned guard drops.
+///
+/// `callee` is the wrapper's `cb`, as a function address. The invocation has the wrapper's
+/// `ctx` and the `words` of its window. A callback with no words of its own (its info has no
+/// window, or it is a kind without an info) says the words of the callback it runs inside, if any.
 pub fn enter_invocation(
     callee: usize,
     ctx: &crate::refany::OptionRefAny,
@@ -507,9 +508,10 @@ pub fn enter_invocation(
     }
 }
 
-/// Says `words` for what runs on this thread until the returned guard drops: for a call that is
-/// made without an info of a window (a `VirtualView` callback's info has none, and the view is
-/// rendered on a scroll too, outside any pass of its window's `layout()`).
+/// Says `words` for what runs on this thread, until the returned guard drops.
+///
+/// This is for a call that is made without an info of a window. A `VirtualView` callback's info
+/// has none, and the view is rendered on a scroll too, outside any pass of its window's `layout()`.
 pub fn enter_words(words: CallbackWords) -> Invocation {
     enter_invocation(0, &crate::refany::OptionRefAny::None, Some(words))
 }

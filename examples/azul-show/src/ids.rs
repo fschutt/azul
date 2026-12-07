@@ -4,6 +4,10 @@
 
 use azul::str::String as AzString;
 
+/// The band's deck title line.
+pub const TITLE: AzString = AzString::from_const_str("__azshow_title");
+/// The band of the File tab: where the person is, the title, the buttons, the search line.
+pub const BAND: AzString = AzString::from_const_str("__azshow_band");
 /// The slide on the canvas (File > Export takes its picture).
 pub const SLIDE: AzString = AzString::from_const_str("__azshow_slide");
 /// The canvas's scroll box.

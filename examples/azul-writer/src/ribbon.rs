@@ -483,17 +483,23 @@ fn view_tab(app: &RefAny, st: &AppState) -> RibbonTab {
     RibbonTab::create(s(TABS[5])).with_icon(TAB_ICONS[5]).with_group(views).with_group(zoom).with_group(help)
 }
 
-/// The ribbon for the app's state: File (the location) and the five bands, the active tab the
-/// app's.
+/// The ribbon for the app's state: File (the location), Home (the three rows of the band, and on a desktop the groups after them)
+/// and the four bands, the active tab the app's.
 #[must_use]
 pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
     let editor = st.doc().map(|d| &d.editor);
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
         .with_location(ui_location::location(app, st));
+    // A phone's Home is the band alone: the formatting is the rail's and the search bar's `/commands`.
+    let home = if strip.phone {
+        RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])
+    } else {
+        home_tab(app, editor)
+    };
     let tabs = vec![
         file,
-        home_tab(app, editor),
+        home.with_location(ui_location::band(app, st, strip.phone, strip.width)),
         insert_tab(app),
         layout_tab(app),
         review_tab(app),

@@ -47,6 +47,19 @@ pub fn container_css(m: Metrics, monospace: bool, accent: bool, weight: u32) -> 
     )
 }
 
+/// How many buttons the grid of a band holds: two by two.
+pub const GRID_BUTTONS: usize = 4;
+
+/// How many of `n` buttons the grid shows. The rest is left out, whatever an app hands in.
+#[must_use]
+pub const fn grid_cells(n: usize) -> usize {
+    if n < GRID_BUTTONS {
+        n
+    } else {
+        GRID_BUTTONS
+    }
+}
+
 /// The CSS of the line's text. It replaces the widget's own, so it keeps what lets a long text scroll sideways on one line.
 pub const LABEL_CSS: &str = "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; \
                              scrollbar-width: none; white-space: pre;";

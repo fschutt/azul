@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a simulated phone (390 x 844): the status bar shows the state and the numbers and no zoom. Its keys and slider are 20 px controls, and four segments beside them ran out of the width and read 'RE...' and 'Cou...'. The same window as a desktop keeps the zoom.",
+    "description": "AzSheets on a simulated phone (390 x 844): there is no status bar and no zoom. The sheets are in the sidebar and the sums are in the drawer. The same window as a desktop keeps the status bar with the zoom.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -36,12 +36,8 @@
         "timeout_ms": 3000
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": ".__azul-native-statusbar"
-      },
-      {
-        "op": "assert_exists",
-        "selector": ".__azul-native-statusbar-segment"
       },
       {
         "op": "assert_not_exists",

@@ -57,7 +57,7 @@ fn every_language_of_the_shipped_tier_has_a_printer() {
 #[test]
 fn a_call_that_the_api_does_not_list_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
-    let bad = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect_somewhere(\"a\")\nend\n";
+    let bad = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect_somewhere(\"a\", \"b\")\nend\n";
     let err = parse::parse_cases(bad, &api).unwrap_err();
     assert!(err.contains("has no `connect_somewhere`"), "{err}");
 }
@@ -65,11 +65,13 @@ fn a_call_that_the_api_does_not_list_is_refused() {
 #[test]
 fn a_wrong_argument_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
-    let too_many = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(\"a\", \"b\")\nend\n";
-    assert!(parse::parse_cases(too_many, &api).unwrap_err().contains("takes 1 arguments"));
-    let wrong_type = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(5)\nend\n";
+    let too_few = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\")\nend\n";
+    assert!(parse::parse_cases(too_few, &api).unwrap_err().contains("takes 2 arguments, not 1"));
+    let too_many = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\", \"c\")\nend\n";
+    assert!(parse::parse_cases(too_many, &api).unwrap_err().contains("takes 2 arguments, not 3"));
+    let wrong_type = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(5, \"b\")\nend\n";
     assert!(parse::parse_cases(wrong_type, &api).unwrap_err().contains("wrong type"));
-    let wrong_enum = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(\"a\")\n\
+    let wrong_enum = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
                       let space = client.open_space(\"b\")\n\
                       let link = space.create_link(\"f\", LinkAccess.Nobody)\nend\n";
     assert!(parse::parse_cases(wrong_enum, &api).unwrap_err().contains("not a variant"));
@@ -78,8 +80,56 @@ fn a_wrong_argument_is_refused() {
 #[test]
 fn a_use_case_that_is_not_closed_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
-    let open = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(\"a\")\n";
+    let open = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n";
     assert!(parse::parse_cases(open, &api).is_err());
+}
+
+#[test]
+fn a_constant_stands_for_its_string() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let text = "const host = \"h.example\"\nconst who = \"w-1\"\n\
+                usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(host, who)\nend\n";
+    let cases = parse::parse_cases(text, &api).unwrap();
+    let model::Stmt::Let { call, .. } = &cases[0].steps[0] else { panic!("not a let") };
+    assert_eq!(
+        call.args,
+        [model::Arg::Str("h.example".into()), model::Arg::Str("w-1".into())]
+    );
+}
+
+#[test]
+fn a_mistake_with_a_constant_is_refused() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let case = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(host, \"b\")\nend\n";
+    // a name that was never set
+    assert!(parse::parse_cases(case, &api).unwrap_err().contains("wrong type"));
+    // set twice
+    let twice = format!("const host = \"a\"\nconst host = \"b\"\n{case}");
+    assert!(parse::parse_cases(&twice, &api).unwrap_err().contains("set twice"));
+    // not a string
+    let number = format!("const host = 5\n{case}");
+    assert!(parse::parse_cases(&number, &api).unwrap_err().contains("quoted string"));
+    // after a use case
+    let late = format!("{case}const host = \"a\"\n");
+    assert!(parse::parse_cases(&late, &api).unwrap_err().contains("before the first use case"));
+}
+
+#[test]
+fn every_example_connects_with_the_same_service_and_login() {
+    // The owner's decision: every example is pre-configured for the storage service and a fake
+    // demo login. Both are set once in use_cases.txt, so every language must show them alike.
+    let snippets = embedded().unwrap();
+    // A language may quote a string with ' or ", so the test looks for the text itself.
+    let service = "storage.azlin.io";
+    let login = "demo-0000-0000";
+    assert_eq!(USE_CASES_TEXT.matches("storage.azlin.io").count(), 1, "the service is set once");
+    assert_eq!(USE_CASES_TEXT.matches("demo-0000-0000").count(), 1, "the login is set once");
+    for (lang, _ext, programs) in &snippets.rows {
+        for (case, program) in snippets.cases.iter().zip(programs) {
+            assert_eq!(program.matches(service).count(), 1, "{lang}/{}: the service", case.id);
+            assert_eq!(program.matches(login).count(), 1, "{lang}/{}: the login", case.id);
+        }
+    }
 }
 
 #[test]

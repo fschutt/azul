@@ -36,7 +36,9 @@ COMMANDS
     manifest    write doc/DOCS_LOCK.toml (owner flow, step 2)
     check       local check against doc/DOCS_LOCK.toml: azul-doc check and tools/preflight_tree.sh run it
     ci          the CI job `docs_lock`: the combined hash against the secret in $DOCS_LOCK_HASH; prints only match or mismatch
-                and the names of the files that differ from the manifest, never a hash
+                and the names of the files that differ from the manifest, never a hash. A missing secret fails only when
+                $DOCS_LOCK_STRICT is set (the job sets it in website and deploy mode); an ordinary ci run prints one line and passes.
+                A secret that is set and does not match fails in every mode.
 """
 import hashlib
 import json
@@ -221,6 +223,10 @@ def cmd_check(root=ROOT):
 def cmd_ci(root=ROOT, env=None):
     env = os.environ if env is None else env
     secret = (env.get("DOCS_LOCK_HASH") or "").strip()
+    if not secret and not (env.get("DOCS_LOCK_STRICT") or "").strip():
+        # an ordinary ci run: the secret may be missing; a website or deploy run sets DOCS_LOCK_STRICT and needs it
+        print("docs lock: secret not set: skipped; website and deploy runs require it")
+        return 0
     if not secret:
         print(
             "docs lock: the repository secret DOCS_LOCK_HASH is not set (or this run has no access to it).\n"

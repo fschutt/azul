@@ -1,6 +1,6 @@
 //! The `--sample` workbook, "Budget 2027" (excel.md §6), built through the
 //! [`SheetEngine`] trait only, so it works on any engine: "Summary" (a title,
-//! a frozen header row, five categories over three months, Q1 sums, a Q2
+//! a frozen header row, ten categories over three months, Q1 sums, a Q2
 //! projection through the `GrowthRate` name and a Total row), "Monthly"
 //! (twelve months x six categories with a SUM row) and "Assumptions" (the
 //! growth rate the name points at).
@@ -25,6 +25,11 @@ const CATEGORIES: &[(&str, [f64; 3])] = &[
     ("Transport", [120.0, 95.50, 130.0]),
     ("Utilities", [210.40, 198.20, 205.0]),
     ("Leisure", [150.0, 220.0, 180.0]),
+    ("Insurance", [96.0, 96.0, 96.0]),
+    ("Health", [45.0, 30.0, 62.50]),
+    ("Subscriptions", [38.97, 38.97, 38.97]),
+    ("Savings", [300.0, 300.0, 350.0]),
+    ("Gifts", [20.0, 15.0, 85.0]),
 ];
 
 const MONTHS: &[&str] = &[
@@ -85,7 +90,7 @@ pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
     // ---- Summary ----
     let mut rows = vec![
         row(&["Household budget 2027"]),
-        row(&["Category", "Jan", "Feb", "Mar", "Q1", "Q2 (projected)"]),
+        row(&["Category", "Jan", "Feb", "Mar", "Q1", "Q2 est."]),
     ];
     for (i, (name, months)) in CATEGORIES.iter().enumerate() {
         let r = i + 3;
@@ -125,8 +130,9 @@ pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
         CellArea::spanning(SUMMARY, 3, 2, total_row as i32, 6),
         &StylePatch::NumberFormat(MONEY.to_string()),
     )?;
-    engine.set_column_width(SUMMARY, 1, 1, 140.0)?;
-    engine.set_column_width(SUMMARY, 2, 6, 100.0)?;
+    // The widths fit a phone: the category column and the three months stand whole beside the rail.
+    engine.set_column_width(SUMMARY, 1, 1, 104.0)?;
+    engine.set_column_width(SUMMARY, 2, 6, 78.0)?;
     engine.set_frozen(SUMMARY, 2, 0)?;
 
     // ---- Monthly: twelve months x six categories ----
@@ -196,8 +202,8 @@ mod tests {
         assert_eq!(e.cell_input(at(3, 1)), "Rent");
         assert_eq!(e.cell_input(at(3, 5)), "=SUM(B3:D3)");
         assert_eq!(e.cell_input(at(3, 6)), "=E3*(1+GrowthRate)");
-        assert_eq!(e.cell_input(at(8, 1)), "Total");
-        assert_eq!(e.cell_input(at(8, 2)), "=SUM(B3:B7)");
+        assert_eq!(e.cell_input(at(13, 1)), "Total");
+        assert_eq!(e.cell_input(at(13, 2)), "=SUM(B3:B12)");
         assert_eq!(
             e.cell_value(at(3, 5)),
             CellValue::Number(3750.0),
@@ -212,7 +218,7 @@ mod tests {
     fn the_summary_freezes_its_two_header_rows_and_widens_the_category_column() {
         let e = built();
         assert_eq!(e.frozen(SUMMARY), (2, 0));
-        assert_eq!(e.column_width(SUMMARY, 1), 140.0);
+        assert_eq!(e.column_width(SUMMARY, 1), 104.0);
         assert_eq!(e.frozen(MONTHLY), (1, 1));
     }
 

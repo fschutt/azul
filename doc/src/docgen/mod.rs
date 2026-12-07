@@ -6,6 +6,7 @@ pub mod blog;
 pub mod blog_header;
 pub mod embed;
 pub mod notify;
+pub mod orb;
 pub mod donate;
 pub mod guide;
 pub mod product_page;
@@ -1235,18 +1236,14 @@ pub fn azlin_nav(active: &str) -> String {
     let notify_popover = notify::banner_popover(&banner);
     let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
-    let orb = azlin_orb();
-    // On the pages of a product the ring and the glow of the orb take its color.
-    let orb_accent = map
-        .product_of(active)
-        .map(|p| format!(" data-accent=\"{}\"", p.accent))
-        .unwrap_or_default();
+    // On the pages of a product the glass disc of the orb takes its color.
+    let orb = azlin_orb(map.product_of(active).map(|p| p.accent.as_str()));
     format!(
         r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
   <nav class="navbar" aria-label="Main navigation">
     <div class="container">
       {tabs}
-      <div class="nav-right"{orb_accent}>
+      <div class="nav-right">
         {theme_toggle}
         {orb}
       </div>
@@ -1275,15 +1272,23 @@ pub fn azlin_nav(active: &str) -> String {
 /// the light bouncing back off the far wall, a metal collar, the domed mark,
 /// its gloss, and the reflection the well throws onto the mark's lower rim.
 /// Each is its own element so the widget port can map one to one.
-pub fn azlin_orb() -> &'static str {
-    r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
+///
+/// The mark is the logo as an inline SVG ([`orb::orb_mark`]), one copy for each orb with its own
+/// ids. `accent` is the accent of the product of the page. Only the glass disc of the mark has
+/// the color of the product. The well, the collar and the gold edge of the mark are the same on
+/// every page.
+pub fn azlin_orb(accent: Option<&str>) -> String {
+    let home = orb::orb_mark(accent, "orb-h-");
+    let menu = orb::orb_mark(accent, "orb-m-");
+    format!(
+        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
           <span class="fl-orb-well" aria-hidden="true">
             <span class="fl-orb-well-shadow"></span>
             <span class="fl-orb-well-bounce"></span>
           </span>
           <span class="fl-orb-collar" aria-hidden="true"></span>
           <span class="fl-orb-stone">
-            <img src="/logo.svg" alt="Azul" class="nav-brand-logo">
+            {home}
             <span class="fl-orb-gloss" aria-hidden="true"></span>
             <span class="fl-orb-edge" aria-hidden="true"></span>
           </span>
@@ -1296,11 +1301,12 @@ pub fn azlin_orb() -> &'static str {
           </span>
           <span class="fl-orb-collar" aria-hidden="true"></span>
           <span class="fl-orb-stone">
-            <img src="/logo.svg" alt="Azul" class="nav-brand-logo">
+            {menu}
             <span class="fl-orb-gloss" aria-hidden="true"></span>
             <span class="fl-orb-edge" aria-hidden="true"></span>
           </span>
         </button>"##
+    )
 }
 
 /// THE footer. Every page on the site gets this one - docs pages call it

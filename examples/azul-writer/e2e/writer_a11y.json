@@ -1,126 +1,130 @@
 [
-  {
-    "name": "azwriter_a11y_names_phone",
-    "only_on": [
-      "linux",
-      "windows",
-      "macos"
-    ],
-    "description": "AzWriter on a Pixel 8: the rail's formatting quick access is named.",
-    "steps": [
-      {
-        "op": "set_display_preset",
-        "preset": "pixel8"
-      },
-      {
-        "op": "resize",
-        "width": 412,
-        "height": 915
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "get_accessibility_tree"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Bold\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Italic\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Undo\""
-      }
-    ]
-  },
-  {
-    "name": "azwriter_a11y_names_desktop",
-    "only_on": [
-      "linux",
-      "windows",
-      "macos"
-    ],
-    "description": "AzWriter on a desktop: the Home band's colour and highlight buttons are named. The sync pie of the status slot is named Sync and says the state in its text.",
-    "steps": [
-      {
-        "op": "set_display_preset",
-        "preset": "off"
-      },
-      {
-        "op": "resize",
-        "width": 1280,
-        "height": 800
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "click",
-        "text": "HOME"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "get_accessibility_tree"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Text colour\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Highlight\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Bold\""
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"name\":\"Sync, Saved\""
-      }
-    ]
-  }
+ {
+  "name": "azwriter_a11y_names_phone",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzWriter on a Pixel 8: the rail's formatting quick access is named, and so is the view switch, the first of the quick buttons (Page layout, the view a tap goes to).",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Bold\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Italic\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Undo\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Page layout\""
+   }
+  ]
+ },
+ {
+  "name": "azwriter_a11y_names_desktop",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzWriter on a desktop: the Home band's colour and highlight buttons are named. The sync pie of the status slot is named Sync and says the state in its text.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "off"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "click",
+    "text": "HOME"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Text colour\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Highlight\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Bold\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Sync, Saved\""
+   }
+  ]
+ }
 ]

@@ -1,0 +1,78 @@
+[
+ {
+  "name": "azwriter_fit_phone",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzWriter on a Pixel 8 opens a Markdown file with a seven-column table and a link that has no place to break: the table is as wide as the column (the window less the rail and the two gutters, about 351 to 362 px: its cells wrap and keep a narrow padding, it does not run out of the window). One picture too; the judgement of the link is the picture's.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "simulate_open",
+    "files": [
+     "examples/azul-writer/e2e_files/wide_table.md"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 5000
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_canvas table",
+    "property": "width",
+    "expected": 356.0,
+    "tolerance": 12.0
+   }
+  ]
+ }
+]
