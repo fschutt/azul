@@ -59,18 +59,20 @@ pub(super) fn in_turn<T>(quiet: bool, op: impl FnOnce() -> T) -> T {
 }
 
 /// Dispatches a keyring operation on the calling thread (`Unlock` may block on an authentication sheet).
+///
+/// The caller holds the process's turn at the keychain (`platform_turn` in `mod.rs`, which also runs the legacy move). The turn is a
+/// std mutex and it is not re-entrant: this function takes none.
 pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interaction) -> KeyringResult {
-    let quiet = interaction.quiet();
     match req {
         KeyringRequest::Store {
             key,
             secret,
             protection,
             prompt: _,
-        } => in_turn(quiet, || store(service, key.as_str(), secret.as_str().as_bytes(), *protection, interaction)),
-        KeyringRequest::Get { key } => in_turn(quiet, || get(service, key.as_str())),
-        KeyringRequest::Unlock { key, prompt } => in_turn(false, || unlock(service, key.as_str(), prompt, interaction)),
-        KeyringRequest::Delete { key } => in_turn(quiet, || delete(service, key.as_str())),
+        } => store(service, key.as_str(), secret.as_str().as_bytes(), *protection, interaction),
+        KeyringRequest::Get { key } => get(service, key.as_str()),
+        KeyringRequest::Unlock { key, prompt } => unlock(service, key.as_str(), prompt, interaction),
+        KeyringRequest::Delete { key } => delete(service, key.as_str()),
     }
 }
 

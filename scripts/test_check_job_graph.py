@@ -249,6 +249,26 @@ class Verdict(unittest.TestCase):
         needs["build_dll_linux"] = {"result": "skipped"}
         self.assertEqual(len(cjg.verdict(jobs, "website", needs)[1]), 1)
 
+    def test_a_failing_docs_lock_blocks_the_gate(self):
+        # the owner's wording is locked; the job docs_lock compares the hash with the secret, and release_gate needs it
+        jobs = cjg.parse_jobs(REAL)
+        self.assertIn("docs_lock", jobs[cjg.GATE].needs)
+        self.assertIn("docs_lock", cjg.MUST_GATE)
+        for mode in cjg.GATED_MODES:
+            _, bad = cjg.verdict(jobs, mode, self.needs_of(jobs, {"docs_lock": "failure"}, mode=mode))
+            self.assertEqual(bad, ["`docs_lock` finished with `failure`"], mode)
+
+    def test_a_docs_lock_that_did_not_run_blocks_the_gate(self):
+        jobs = cjg.parse_jobs(REAL)
+        _, bad = cjg.verdict(jobs, "website", self.needs_of(jobs, {"docs_lock": "skipped"}))
+        self.assertEqual(len(bad), 1)
+        self.assertIn("docs_lock", bad[0])
+
+    def test_the_gate_check_is_red_when_docs_lock_leaves_the_gate(self):
+        text = in_gate(REAL, "      - docs_lock\n", "")
+        problems = cjg.check(cjg.parse_jobs(text))
+        self.assertTrue(any("`docs_lock` has to be in the needs" in p for p in problems), problems)
+
     def test_a_missing_result_stops_the_run(self):
         jobs = cjg.parse_jobs(REAL)
         needs = self.needs_of(jobs)
