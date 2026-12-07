@@ -21,6 +21,7 @@ use crate::{
         FillTo, SheetEngine,
         SheetInfo, StylePatch, LAST_COLUMN, LAST_ROW,
     },
+    lossless::Origin,
     ops::{self, SelectionStats},
 };
 
@@ -299,6 +300,9 @@ pub struct Reply {
     pub snapshot: Snapshot,
     /// `Command::Save`.
     pub saved: Option<Vec<u8>>,
+    /// `Command::Save`: why the file is not the one the workbook came from with the changes put in (sentence keys of
+    /// [`crate::lossless`]); empty when nothing is lost.
+    pub lossy: Vec<&'static str>,
     /// `Command::ExportCsv`.
     pub csv: Option<String>,
     /// `Command::Find` (`None`: no match).
@@ -324,6 +328,7 @@ pub struct EngineMsg {
 #[derive(Default)]
 struct Extras {
     saved: Option<Vec<u8>>,
+    lossy: Vec<&'static str>,
     csv: Option<String>,
     found: Option<CellAddr>,
     count: Option<usize>,
@@ -423,6 +428,7 @@ fn run(
     engine: &mut dyn SheetEngine,
     command: &Command,
     extras: &mut Extras,
+    origin: &Origin,
 ) -> Result<(), EngineError> {
     match command {
         Command::Fetch => Ok(()),
@@ -433,7 +439,9 @@ fn run(
             crate::sample::budget(engine)
         }
         Command::Save => {
-            extras.saved = Some(engine.save_xlsx()?);
+            let saved = origin.save(engine)?;
+            extras.saved = Some(saved.bytes);
+            extras.lossy = saved.lossy;
             Ok(())
         }
         Command::ExportCsv { sheet } => {
@@ -561,10 +569,16 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 /// one the engine panics on) answers an `Err` in `result` and the snapshot
 /// of the workbook as it stands.
 pub fn handle(engine: &mut dyn SheetEngine, msg: &EngineMsg) -> Reply {
+    handle_with(engine, msg, &mut Origin::default())
+}
+
+/// [`handle`] with the file the workbook came from: a save keeps what the engine does not.
+pub fn handle_with(engine: &mut dyn SheetEngine, msg: &EngineMsg, origin: &mut Origin) -> Reply {
     let started = Instant::now();
     let mut extras = Extras::default();
+    origin.before(&msg.command, &*engine);
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(engine, &msg.command, &mut extras)
+        run(engine, &msg.command, &mut extras, origin)
     })) {
         Ok(result) => result,
         Err(payload) => Err(crate::engine::keyed_error(
@@ -572,12 +586,21 @@ pub fn handle(engine: &mut dyn SheetEngine, msg: &EngineMsg) -> Reply {
             &panic_text(payload.as_ref()),
         )),
     };
+    // a workbook loaded from a file is remembered with the file; one made here has no file
+    if result.is_ok() {
+        match &msg.command {
+            Command::Load { bytes, .. } => *origin = Origin::loaded(bytes),
+            Command::New { .. } | Command::Sample => *origin = Origin::default(),
+            _ => {}
+        }
+    }
     let snapshot = snapshot(engine, &msg.view);
     Reply {
         seq: msg.seq,
         result,
         snapshot,
         saved: extras.saved,
+        lossy: extras.lossy,
         csv: extras.csv,
         found: extras.found,
         count: extras.count,
@@ -589,8 +612,9 @@ pub fn handle(engine: &mut dyn SheetEngine, msg: &EngineMsg) -> Reply {
 /// The engine thread's body: every message in order, until every sender is
 /// gone.
 pub fn engine_loop(mut engine: Box<dyn SheetEngine>, rx: Receiver<EngineMsg>) {
+    let mut origin = Origin::default();
     while let Ok(msg) = rx.recv() {
-        let reply = handle(engine.as_mut(), &msg);
+        let reply = handle_with(engine.as_mut(), &msg, &mut origin);
         // The UI may have stopped listening (a window closed): not an error.
         let _ = msg.reply.send(reply);
     }

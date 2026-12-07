@@ -798,6 +798,24 @@ class EditorProofTest(unittest.TestCase):
         self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41874={key}; Path=/"}, 41873, key), "")
         self.assertEqual(azbuilder_proof.cookie_of({}, 41873, key), "")
 
+    def test_a_proof_downloaded_flat_is_found_by_the_names_in_the_file(self):
+        # the first demos run (47869303632): one artifact matched `demoproof-*`, the action put its files straight into demo-proof/ and the
+        # table showed no verdict, because the reader took the app and the column from the name of the directory
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "demo-proof").mkdir()
+            (pathlib.Path(tmp) / "demo-proof" / "proof.json").write_text(json.dumps({
+                "pass": True, "skipped": [], "package": "AzBuilder", "leg": "linux", "checks": [{"name": "a", "ok": True, "detail": ""}]}), encoding="utf-8")
+            self.assertEqual(demo_apps.read_proofs([tmp]), {("AzBuilder", "linux"): {"pass": True, "checks": 1, "skipped": 0, "failed": []}})
+        with tempfile.TemporaryDirectory() as tmp:    # no names in the file and no directory of the artifact: nobody to give the verdict to
+            (pathlib.Path(tmp) / "proof.json").write_text(json.dumps({"pass": True, "checks": []}), encoding="utf-8")
+            self.assertEqual(demo_apps.read_proofs([tmp]), {})
+
+    def test_the_workflow_names_the_app_and_the_column_to_the_proof(self):
+        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
+        body = text[text.index("\n  editor_proof:"):text.index("\n  apps_macos:")]
+        self.assertIn('--package "$DEMO_APP" --leg linux', body)
+        self.assertIn("DEMO_APP: ${{ matrix.app }}", body)
+
     def test_a_proof_that_failed_says_which_check_in_the_status_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = pathlib.Path(tmp) / "demoproof-AzBuilder-linux"
@@ -1645,6 +1663,22 @@ class LibraryDeltaTest(unittest.TestCase):
         data, md = demo_apps.status([], m=demo_apps.load())
         self.assertEqual(data["summary"]["lib_deltas"], [])
         self.assertNotIn("What a library adds", md)
+
+    def test_the_host_target_of_three_systems_is_three_pairs_not_one_mixed_one(self):
+        # the first demos run with AzBuilder's library (47869303632): Linux, arm64 macOS and Windows all say target "host", and each
+        # library with the debug server was set against the first plain one it met (-133 MB, +164 MB)
+        def lib(os_, features, size, seconds):
+            return {"kind": "desktop", "target": "host", "host_os": os_, "features": features, "size": size, "seconds": seconds}
+        libs = [lib("linux", "dist", 304_000_000, 924), lib("linux", "dist,debug-server", 320_000_000, 838),
+                lib("darwin", "dist", 162_000_000, 1379), lib("darwin", "dist,debug-server", 170_000_000, 1666),
+                lib("windows", "dist", 327_000_000, 1468), lib("windows", "dist,debug-server", 446_000_000, 1402)]
+        got = {d["target"]: (d["size"], d["seconds"]) for d in demo_apps.lib_deltas(libs)}
+        self.assertEqual(got, {"host, linux": (16_000_000, -86), "host, darwin": (8_000_000, 287), "host, windows": (119_000_000, -66)})
+
+    def test_a_host_library_without_its_system_keeps_the_old_label(self):
+        self.assertEqual(demo_apps.lib_label({"kind": "desktop", "target": "host"}), "host")
+        self.assertEqual(demo_apps.lib_label({"kind": "desktop"}), "host")
+        self.assertEqual(demo_apps.lib_label({"kind": "desktop", "target": "x86_64-apple-darwin"}), "x86_64-apple-darwin")
 
 
 class PublishListTest(unittest.TestCase):

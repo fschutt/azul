@@ -26,13 +26,17 @@ use azul_css::{
 };
 
 use super::{
-    def::{Omit, WidgetDef},
+    def::{Omit, Surface, WidgetDef},
     eval::{self, Value},
 };
 use crate::api::{ClassData, FunctionData, VersionData};
 
 /// The name of the component library the widgets live in (`<widgets:button/>`).
 pub const LIBRARY: &str = "widgets";
+
+// `VALUE_MODULES`, `VALUE_CLASSES` and `is_value_class`: the structs the page builds from XML.
+// `doc/build.rs` includes the same file, so the evaluator and the catalog agree.
+include!("value_classes.rs");
 
 /// How a field is written in the XML and which value it takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +52,8 @@ pub enum FieldType {
         name: String,
         variants: Vec<String>,
     },
+    /// A text that may be left out: an `OptionString`.
+    OptionText,
     /// Texts separated by `|`.
     TextList,
     /// Numbers separated by `|`.
@@ -74,7 +80,10 @@ impl FieldType {
         match ty {
             "String" => Some(Self::Text),
             "bool" => Some(Self::Bool),
-            "u32" | "u64" | "usize" | "i32" | "i64" => Some(Self::Int(ty.to_string())),
+            "u8" | "u16" | "u32" | "u64" | "usize" | "i32" | "i64" => {
+                Some(Self::Int(ty.to_string()))
+            }
+            "OptionString" => Some(Self::OptionText),
             "f32" | "f64" => Some(Self::Float(ty.to_string())),
             "StringVec" => Some(Self::TextList),
             "F32Vec" => Some(Self::FloatList),
@@ -93,11 +102,8 @@ impl FieldType {
                     let elem = vec_element(class)?;
                     return item_class_ok(&elem, version).then_some(Self::Items { elem });
                 }
-                let is_widget = class
-                    .functions
-                    .as_ref()
-                    .is_some_and(|f| f.contains_key("dom"));
-                (module == "widgets" && !is_widget && item_class_ok(other, version)).then(|| {
+                // A widget is a value too when another widget takes it (a toast in a stack).
+                (is_value_class(module, other) && item_class_ok(other, version)).then(|| {
                     Self::Struct {
                         class: other.to_string(),
                     }
@@ -120,6 +126,7 @@ impl FieldType {
     pub fn word(&self) -> String {
         match self {
             Self::Text => "text".to_string(),
+            Self::OptionText => "text, optional".to_string(),
             Self::Bool => "bool".to_string(),
             Self::Int(_) => "integer".to_string(),
             Self::Float(_) => "number".to_string(),
@@ -137,9 +144,14 @@ impl FieldType {
     fn component_type(&self) -> ComponentFieldType {
         match self {
             Self::Text => ComponentFieldType::String,
+            Self::OptionText => ComponentFieldType::OptionType(ComponentFieldTypeBox::new(
+                ComponentFieldType::String,
+            )),
             Self::Bool => ComponentFieldType::Bool,
+            // The component model has no integer narrower than 32 bits: `u8` and `u16` are
+            // written as `u32` (the literal is spelled the same).
             Self::Int(t) => match t.as_str() {
-                "u32" => ComponentFieldType::U32,
+                "u8" | "u16" | "u32" => ComponentFieldType::U32,
                 "u64" => ComponentFieldType::U64,
                 "usize" => ComponentFieldType::Usize,
                 "i32" => ComponentFieldType::I32,
@@ -172,7 +184,7 @@ impl FieldType {
         match self {
             Self::Bool => ComponentDefaultValue::Bool(number == "true"),
             Self::Int(t) => match t.as_str() {
-                "u32" => number
+                "u8" | "u16" | "u32" => number
                     .parse()
                     .map_or(ComponentDefaultValue::None, ComponentDefaultValue::U32),
                 "u64" => number
@@ -194,9 +206,12 @@ impl FieldType {
             Self::Float(_) => number
                 .parse()
                 .map_or(ComponentDefaultValue::None, ComponentDefaultValue::F32),
-            Self::Text | Self::Enum { .. } | Self::TextList | Self::FloatList | Self::Color => {
-                ComponentDefaultValue::String(AzString::from(text))
-            }
+            Self::Text
+            | Self::OptionText
+            | Self::Enum { .. }
+            | Self::TextList
+            | Self::FloatList
+            | Self::Color => ComponentDefaultValue::String(AzString::from(text)),
             Self::Slot | Self::DomList | Self::Items { .. } | Self::Struct { .. } => {
                 ComponentDefaultValue::None
             }
@@ -207,7 +222,7 @@ impl FieldType {
     fn check(&self, text: &str) -> Result<(), String> {
         let t = text.trim();
         match self {
-            Self::Text | Self::TextList => Ok(()),
+            Self::Text | Self::OptionText | Self::TextList => Ok(()),
             Self::FloatList => t
                 .split('|')
                 .filter(|p| !p.trim().is_empty())
@@ -222,6 +237,8 @@ impl FieldType {
             Self::Bool => Err(format!("`{text}` is not true or false")),
             Self::Int(ty) => {
                 let parsed: Result<(), String> = match ty.as_str() {
+                    "u8" => t.parse::<u8>().map(drop).map_err(|e| e.to_string()),
+                    "u16" => t.parse::<u16>().map(drop).map_err(|e| e.to_string()),
                     "u32" => t.parse::<u32>().map(drop).map_err(|e| e.to_string()),
                     "u64" => t.parse::<u64>().map(drop).map_err(|e| e.to_string()),
                     "usize" => t.parse::<usize>().map(drop).map_err(|e| e.to_string()),
@@ -248,6 +265,7 @@ impl FieldType {
         let t = text.trim();
         Ok(match self {
             Self::Text => Value::Text(text.to_string()),
+            Self::OptionText => Value::Some(Box::new(Value::Text(text.to_string()))),
             Self::Bool => Value::Bool(t == "true"),
             Self::Int(_) => Value::Int(t.parse::<i128>().map_err(|e| e.to_string())?),
             Self::Float(_) => Value::Float(t.parse::<f64>().map_err(|e| e.to_string())?),
@@ -299,14 +317,18 @@ fn unit_variants(class: &ClassData) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The constructor of struct `class` the page uses: `create` if the evaluator and the page can
-/// call it, else the first one they can (`MoneyCurrency::from_code`).
-fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
+/// The constructors of struct `class` the evaluator and the page can call: `create` first if it
+/// is one of them, then the others in api.json order (`RichTextDoc::create_from_markdown`).
+fn item_constructors(class: &str, version: &VersionData) -> Vec<String> {
     if class == "Dom" {
-        return None;
+        return Vec::new();
     }
-    let (_, _, data) = version.find_class(class)?;
-    let ctors = data.constructors.as_ref()?;
+    let Some((_, _, data)) = version.find_class(class) else {
+        return Vec::new();
+    };
+    let Some(ctors) = data.constructors.as_ref() else {
+        return Vec::new();
+    };
     let usable = |name: &str, f: &FunctionData| {
         eval::SUPPORTED.contains(&(class, name))
             && f.fn_args
@@ -314,15 +336,22 @@ fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
                 .filter_map(|a| a.iter().next())
                 .all(|(_, ty)| FieldType::of(ty, version).is_some())
     };
-    if let Some(f) = ctors.get("create") {
-        if usable("create", f) {
-            return Some("create".to_string());
-        }
+    let mut out = Vec::new();
+    if ctors.get("create").is_some_and(|f| usable("create", f)) {
+        out.push("create".to_string());
     }
-    ctors
-        .iter()
-        .find(|(name, f)| usable(name, f))
-        .map(|(name, _)| name.clone())
+    out.extend(
+        ctors
+            .iter()
+            .filter(|(name, f)| name.as_str() != "create" && usable(name, f))
+            .map(|(name, _)| name.clone()),
+    );
+    out
+}
+
+/// The constructor of struct `class` the page uses for the tag of the class (`<widgets:money-currency>`).
+fn item_constructor(class: &str, version: &VersionData) -> Option<String> {
+    item_constructors(class, version).into_iter().next()
 }
 
 /// `true` if the page can build struct `class`.
@@ -397,6 +426,14 @@ pub struct Widget {
     pub gap: Option<String>,
     /// `Some(reason)`: the widget draws nothing in the page, so the card has no picture.
     pub blank: Option<String>,
+    /// `Some(reason)`: the picture is mostly ground by nature.
+    pub sparse: Option<String>,
+    /// What the picture shows: the widget, or the content of the window it opens.
+    pub surface: Surface,
+    /// A color behind the picture, for a widget that overlays another.
+    pub backdrop: Option<String>,
+    /// A thin outline around the stage.
+    pub frame: bool,
     pub stage: (u32, u32),
     /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
@@ -538,15 +575,24 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
     }
     while let Some(class) = queue.pop() {
-        if items.iter().any(|i| i.class == class) {
+        // A widget that another widget takes as a value is its own component.
+        if items.iter().any(|i| i.class == class) || classes.contains(&class) {
             continue;
         }
-        match resolve_item(version, &class) {
-            Ok(w) => {
-                queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
-                items.push(w);
+        // Every constructor the page can call has a tag: `<widgets:rich-text-doc>` is `create`,
+        // `<widgets:rich-text-doc-from-markdown>` is `create_from_markdown`.
+        let constructors = item_constructors(&class, version);
+        if constructors.is_empty() {
+            errors.push(format!("{class} has no constructor the page can call"));
+        }
+        for (i, ctor) in constructors.iter().enumerate() {
+            match resolve_item(version, &class, ctor, i == 0) {
+                Ok(w) => {
+                    queue.extend(w.fields.iter().filter_map(|f| f.ty.item_class()));
+                    items.push(w);
+                }
+                Err(mut e) => errors.append(&mut e),
             }
-            Err(mut e) => errors.append(&mut e),
         }
     }
     if !errors.is_empty() {
@@ -675,15 +721,16 @@ fn setter_arg(f: &FunctionData) -> Option<(&String, &String)> {
 /// The struct `class` as a widget that builds a value: its `create` constructor and every
 /// builder method the page can express. It has no definition file; its instances give the
 /// values.
-fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<String>> {
+fn resolve_item(
+    version: &VersionData,
+    class_name: &str,
+    ctor_name: &str,
+    primary: bool,
+) -> Result<Widget, Vec<String>> {
     let Some((_, _, class)) = version.find_class(class_name) else {
         return Err(vec![format!("no class {class_name}")]);
     };
-    let Some(ctor_name) = item_constructor(class_name, version) else {
-        return Err(vec![format!(
-            "{class_name} has no constructor the page can call"
-        )]);
-    };
+    let ctor_name = ctor_name.to_string();
     let Some(ctor) = class.constructors.as_ref().and_then(|c| c.get(&ctor_name)) else {
         return Err(vec![format!(
             "{class_name} has no constructor `{ctor_name}`"
@@ -747,7 +794,18 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
     }
     Ok(Widget {
         class: class_name.to_string(),
-        tag: kebab(class_name),
+        tag: if primary {
+            kebab(class_name)
+        } else {
+            format!(
+                "{}-{}",
+                kebab(class_name),
+                ctor_name
+                    .strip_prefix("create_")
+                    .unwrap_or(&ctor_name)
+                    .replace('_', "-")
+            )
+        },
         constructor: ctor_name,
         finish: String::new(),
         summary: class.doc.as_deref().map(first_sentence).unwrap_or_default(),
@@ -755,6 +813,10 @@ fn resolve_item(version: &VersionData, class_name: &str) -> Result<Widget, Vec<S
         omits: Vec::new(),
         gap: None,
         blank: None,
+        sparse: None,
+        surface: Surface::Widget,
+        backdrop: None,
+        frame: false,
         stage: (0, 0),
         code_only,
     })
@@ -793,6 +855,10 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             omits: Vec::new(),
             gap: Some(reason.clone()),
             blank: None,
+            sparse: None,
+            surface: Surface::Widget,
+            backdrop: None,
+            frame: false,
             stage: (0, 0),
             code_only: 0,
         });
@@ -975,6 +1041,10 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         omits: def.omits.clone(),
         gap: None,
         blank: def.blank.clone(),
+        sparse: def.sparse.clone(),
+        surface: def.surface,
+        backdrop: def.backdrop.clone(),
+        frame: def.frame,
         stage: def.stage,
         code_only,
     })
@@ -1161,11 +1231,11 @@ impl Widget {
         out
     }
 
-    /// The instance XML a reader copies: a comment per field (type, default, note), then
-    /// the complete instance.
+    /// One note per field, for the definition a reader copies: the name of the field, its
+    /// head (`name (type, default)`) and its text.
     #[must_use]
-    pub fn documented_xml(&self) -> String {
-        let mut out = String::new();
+    pub fn field_notes(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
         for f in &self.fields {
             let default = if f.ctor_arg || f.ty.is_child() {
                 if f.ty.is_child() {
@@ -1191,6 +1261,17 @@ impl Widget {
                 _ => {}
             }
             let head = format!("{} ({}, {default})", f.xml_name(), f.ty.word());
+            out.push((f.xml_name(), head, note));
+        }
+        out
+    }
+
+    /// The instance XML a reader copies: a comment per field (type, default, note), then
+    /// the complete instance.
+    #[must_use]
+    pub fn documented_xml(&self) -> String {
+        let mut out = String::new();
+        for (_, head, note) in self.field_notes() {
             out.push_str(&comment(&head, &note));
         }
         out.push_str(&self.instance_xml(true));
@@ -1214,18 +1295,23 @@ impl Catalog {
     /// # Errors
     /// The instance does not parse.
     pub fn module(&self, widget: &Widget, full: bool) -> Result<Module, String> {
-        let nodes = widget.nodes(full)?;
+        Ok(self.lower(widget, &widget.nodes(full)?))
+    }
+
+    /// The IR of the XML `nodes` of an instance of `widget`: one item `render_<tag>`.
+    #[must_use]
+    pub fn lower(&self, widget: &Widget, nodes: &[XmlNodeChild]) -> Module {
         let components = Components {
             map: &self.map,
             template: &|_: &ComponentDef| None,
         };
-        Ok(lower_components_fragment(
-            &nodes,
+        lower_components_fragment(
+            nodes,
             "",
             &Self::function_name(widget),
             Vec::new(),
             &components,
-        ))
+        )
     }
 
     /// The name of the render function the snippet of `widget` defines: `render_button`.
@@ -1358,7 +1444,7 @@ fn decode_debug(ty: &FieldType, raw: &str) -> Option<Option<String>> {
         .and_then(|r| r.strip_suffix(')'))
         .unwrap_or(raw);
     let text = match ty {
-        FieldType::Text => unquote(inner),
+        FieldType::Text | FieldType::OptionText => unquote(inner),
         FieldType::Bool => matches!(inner, "true" | "false").then(|| inner.to_string()),
         FieldType::Int(_) => inner.parse::<i128>().ok().map(|n| n.to_string()),
         FieldType::Float(_) => inner.parse::<f64>().ok().map(|n| n.to_string()),

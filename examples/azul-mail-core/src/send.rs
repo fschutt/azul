@@ -46,6 +46,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
+pub use crate::jmap_submit::JmapLink;
 use micromail::{RecipientOutcome, RecipientStatus, Reply};
 use serde::{Deserialize, Serialize};
 
@@ -199,6 +200,9 @@ pub struct SendSettings {
     /// (X-APPS2-1). Never saved.
     #[serde(skip)]
     pub unreadable: Option<String>,
+    /// The HTTP client a JMAP account sends with ([`crate::jmap_submit`]): handed in by the program. Never saved.
+    #[serde(skip)]
+    pub jmap: Option<crate::jmap_submit::JmapLink>,
 }
 
 /// What became of a mail.
@@ -1097,6 +1101,29 @@ fn helo_name(settings: &SendSettings, from: &str) -> String {
     }
 }
 
+/// The hand-over of a mail by JMAP, for a JMAP account that names no outgoing server; `None` for any other account.
+fn jmap_submission(
+    root: &DriveFolder,
+    account_id: &str,
+    settings: &SendSettings,
+    from: &str,
+    recipients: &[String],
+    message: &[u8],
+) -> Option<Result<Vec<RecipientOutcome>, SubmitFailure>> {
+    let account = account::load(root, account_id)?.ok()?;
+    if !crate::jmap_submit::sends_by_jmap(&account) {
+        return None;
+    }
+    Some(crate::jmap_submit::submit(
+        &account,
+        settings.jmap.as_ref(),
+        settings.sign_in.as_ref(),
+        from,
+        recipients,
+        message,
+    ))
+}
+
 /// Where submission goes for the account: its outgoing server from `account.json`, its user
 /// name and kind of secret, the secret in memory, the protection by port
 /// ([`crate::submit::submission_security`]); or why the mail waits for the user.
@@ -1555,7 +1582,8 @@ fn attempt(
             waiting: true,
         };
     }
-    let wire = match sign(bytes.to_vec(), settings, account_id) {
+    // AzMail's own headers (the category, the tags) never leave this computer.
+    let wire = match sign(crate::categories::strip(bytes), settings, account_id) {
         Ok(wire) => wire,
         Err(why) => {
             // Never unsigned when the account signs: the mail waits for the key.
@@ -1584,15 +1612,24 @@ fn attempt(
     }
     match &settings.route {
         SendRoute::Submission => {
-            let failure = match submit_target(root, account_id, settings, &entry.from) {
-                Err(why) => Some(SubmitFailure::Waits(why)),
-                Ok(target) => match transport.submit(&target, &entry.from, &pending, &wire) {
-                    Ok(outcomes) => {
-                        record(entry, &outcomes);
-                        answered(&outbox, entry);
-                        None
-                    }
-                    Err(failure) => Some(failure),
+            // A JMAP account without an SMTP server sends by JMAP.
+            let failure = match jmap_submission(root, account_id, settings, &entry.from, &pending, &wire) {
+                Some(Ok(outcomes)) => {
+                    record(entry, &outcomes);
+                    answered(&outbox, entry);
+                    None
+                }
+                Some(Err(failure)) => Some(failure),
+                None => match submit_target(root, account_id, settings, &entry.from) {
+                    Err(why) => Some(SubmitFailure::Waits(why)),
+                    Ok(target) => match transport.submit(&target, &entry.from, &pending, &wire) {
+                        Ok(outcomes) => {
+                            record(entry, &outcomes);
+                            answered(&outbox, entry);
+                            None
+                        }
+                        Err(failure) => Some(failure),
+                    },
                 },
             };
             match failure {

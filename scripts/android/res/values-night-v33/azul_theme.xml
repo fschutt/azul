@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+, NIGHT: see res/values-v33/azul_theme.xml. The night folder is its own because the night qualifier wins over the API level in the
+     system's choice of resources: a phone in the night mode never reads values-v33. -->
+<resources>
+    <style name="AzulTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/azul_window_background</item>
+        <item name="android:colorBackground">@color/azul_window_background</item>
+        <item name="android:windowSplashScreenBackground">@color/azul_window_background</item>
+        <item name="android:windowSplashScreenBehavior">icon_preferred</item>
+    </style>
+</resources>

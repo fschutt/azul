@@ -179,23 +179,33 @@ fn pdf_bytes(doc: &DocumentModel, info: &CallbackInfo) -> Option<Vec<u8>> {
 /// The import dialog's filter: Markdown and Word files.
 fn import_filter() -> OptionFileTypeList {
     OptionFileTypeList::Some(FileTypeList {
-        document_types: vec![AzString::from("*.md"), AzString::from("*.docx")].into(),
+        document_types: ["*.md", "*.docx", "*.docm", "*.dotx", "*.dotm", "*.doc", "*.dot"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
         document_descriptor: azul_appkit::l10n::label("azwriter-import-filter"),
     })
 }
 
-/// A Markdown or Word file's bytes as a document (`.docx` by name, else
+/// The extensions of the Word files the app opens: documents, macro-enabled files, templates, and the old binary form.
+const WORD_EXTENSIONS: [&str; 6] = ["docx", "docm", "dotx", "dotm", "doc", "dot"];
+
+/// Whether `bytes` are an Office file and not text: a zip package, or a compound file (the old formats and files with a password).
+fn looks_like_office(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK") || bytes.starts_with(&azoffice::package::OLE_MAGIC)
+}
+
+/// A Markdown or Word file's bytes as a document (a Word file by its name or by its bytes, else
 /// UTF-8 Markdown).
 ///
 /// # Errors
-/// The sentence the person reads (a Word file that is damaged, too big or no Word file).
+/// The sentence the person reads (a Word file that is damaged, too big, protected, or no Word file).
 pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, String> {
-    if name.to_ascii_lowercase().ends_with(".docx") {
+    let lower = name.to_ascii_lowercase();
+    if WORD_EXTENSIONS.iter().any(|ext| lower.ends_with(&format!(".{ext}"))) || looks_like_office(bytes) {
         crate::docx::from_docx_bytes(bytes)
     } else {
         Ok(crate::docx::Imported {
             doc: azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(bytes).into_owned()),
             pictures: Vec::new(),
+            original: None,
             lost: None,
         })
     }
@@ -237,8 +247,9 @@ pub fn finish_import(
     match imported(name, result) {
         Ok(imported) => {
             save_if_dirty(st, info, app);
-            let doc = imported.doc;
-            if show_document(st, DocumentModel::from_doc(model::new_document_id(), doc, String::new())) {
+            let mut model = DocumentModel::from_doc(model::new_document_id(), imported.doc, String::new());
+            model.docx_origin = imported.original.map(|bytes| model::DocxOrigin { bytes: std::sync::Arc::new(bytes), doc: model.doc().clone() });
+            if show_document(st, model) {
                 save(st, info, app, storage::tag::SAVE);
                 st.notice = azul_appkit::l10n::t_args("azwriter-imported", &[("name", azul_appkit::l10n::Arg::from(name))]);
                 // "Imported X." and, when the file has more than the editor keeps, what it is
@@ -511,11 +522,39 @@ fn rich_commands(
     Update::RefreshDom
 }
 
-/// The shown document as a Word file. `Err` is the sentence the user reads.
-fn word_bytes(doc: &DocumentModel) -> Result<Vec<u8>, String> {
+/// How the Word file of the shown document came about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// The file the document was made from: the document is as it was.
+    Same,
+    /// The file the document was made from, with the text that changed put in place: everything else of the file is as it was.
+    Patched,
+    /// Written from the document: what the editor does not show is not in it.
+    Rewritten,
+}
+
+/// The shown document as a Word file, and how it came about. `Err` is the sentence the user reads.
+fn word_file(doc: &DocumentModel) -> Result<(Vec<u8>, Word), String> {
+    if let Some(origin) = &doc.docx_origin {
+        if *doc.doc() == origin.doc {
+            return Ok((origin.bytes.as_ref().clone(), Word::Same));
+        }
+        // a change of text in the runs of paragraphs is made in the file itself
+        let patched = crate::docx::text_edits(&origin.doc, doc.doc()).and_then(|edits| azoffice::text_patch::patch(&origin.bytes, &edits).ok());
+        if let Some(bytes) = patched {
+            return Ok((bytes, Word::Patched));
+        }
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let word = crate::office::to_office(doc.doc(), &doc.title(), now, &|_| None);
-    azoffice::docx::write(&word).map_err(|why| azul_appkit::l10n::t_args("azwriter-word-failed", &[("why", azul_appkit::l10n::Arg::from(why))]))
+    azoffice::docx::write(&word)
+        .map(|bytes| (bytes, Word::Rewritten))
+        .map_err(|why| azul_appkit::l10n::t_args("azwriter-word-failed", &[("why", azul_appkit::l10n::Arg::from(why))]))
+}
+
+/// The shown document as a Word file. `Err` is the sentence the user reads.
+fn word_bytes(doc: &DocumentModel) -> Result<Vec<u8>, String> {
+    word_file(doc).map(|(bytes, _)| bytes)
 }
 
 /// The MIME type of a Word document.
@@ -539,10 +578,15 @@ fn save_copy_word(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) -> U
     let Some(doc) = st.doc() else {
         return Update::DoNothing;
     };
-    match word_bytes(doc) {
-        Ok(bytes) => {
+    match word_file(doc) {
+        Ok((bytes, how)) => {
             let name = format!("{}.docx", storage::safe_file_name(&doc.title()));
+            // the person is told when the file is written from the document, which does not have everything the Word file had
+            let rewritten = how == Word::Rewritten && doc.docx_origin.is_some();
             azul_appkit::share::save_copy(&name, DOCX_MIME, bytes, app.clone(), on_copy_saved);
+            if rewritten {
+                st.notice = azul_appkit::l10n::t("azwriter-word-rewritten");
+            }
         }
         Err(sentence) => st.notice = sentence,
     }

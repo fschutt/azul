@@ -1,12 +1,17 @@
 //! The HTML of the widgets page.
 //!
-//! The page holds the cards with their pictures and their XML. The code of a card is not in the
-//! page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when the card comes near the
+//! The page holds the cards with their pictures, grouped as `doc/widgets/groups.toml` says, and a
+//! list of the groups to jump to. The code of a card is not in the page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when the card comes near the
 //! screen, so a page of 100 widgets in 30 languages stays small.
 
 use std::fmt::Write as _;
 
-use super::{render::Look, snippets::Language};
+use super::{
+    events::Section,
+    groups::{anchor, Group},
+    render::Look,
+    snippets::Language,
+};
 use crate::docgen::{azlin_page, get_language_picker_script, get_prism_script, AzlinPage, UI_PATH};
 
 /// A picture of a card.
@@ -27,10 +32,6 @@ pub struct ShotRef {
 pub struct Card {
     pub class: String,
     pub summary: String,
-    /// The documented XML instance.
-    pub xml: String,
-    /// How many fields the XML lists.
-    pub fields: usize,
     pub shots: Vec<ShotRef>,
     /// `Some(reason)` for a widget no binding can build: the card says so and has no picture.
     pub gap: Option<String>,
@@ -93,7 +94,7 @@ fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
     format!(
         r##"    <article class="wg-card wg-gap" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
+        <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
       <p class="wg-note">No picture and no code: {reason}</p>
@@ -132,24 +133,13 @@ fn card_html(card: &Card, version: &str) -> String {
     format!(
         r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h2 id="h-{class}"><a href="#w-{class}">{class}</a></h2>
+        <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
         <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
 {stage}      <section class="wg-code" aria-label="{class} code"></section>
-      <details class="wg-xml">
-        <summary>XML definition with {fields} {customizations}</summary>
-        <div class="wg-pane"><pre class="wg-pre" tabindex="0"><code class="language-markup">{xml}</code></pre></div>
-      </details>
     </article>
 "##,
         summary = summary_html(&card.summary),
-        fields = card.fields,
-        customizations = if card.fields == 1 {
-            "customization"
-        } else {
-            "customizations"
-        },
-        xml = esc(&card.xml),
     )
 }
 
@@ -191,17 +181,88 @@ fn json_str(s: &str) -> String {
     out
 }
 
+/// The "Wiring up" section: its entry in the list of groups, and its HTML. Every event is its
+/// name, a link to the API entry of each enum that has it, and the first sentence of its docs.
+fn events_html(sections: &[Section], version: &str) -> (String, String) {
+    let id = anchor("Wiring up");
+    let mut nav = format!("          <li><a href=\"#{id}\">Wiring up</a>\n            <ul>\n");
+    let mut body = format!(
+        "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">Wiring up</h2>\n"
+    );
+    for s in sections {
+        let sub = anchor(&format!("Wiring up {}", s.title));
+        let _ = writeln!(
+            nav,
+            "              <li><a href=\"#{sub}\">{}</a></li>",
+            esc(&s.title)
+        );
+        let _ = writeln!(
+            body,
+            "            <h3 class=\"wg-event-group\" id=\"{sub}\">{}</h3>\n            <ul class=\"wg-events\">",
+            esc(&s.title)
+        );
+        for row in &s.rows {
+            let mut scopes = String::new();
+            for scope in &row.scopes {
+                let _ = write!(
+                    scopes,
+                    "<a href=\"{UI_PATH}/api/{version}#st.{}\">{}</a> ",
+                    scope.class,
+                    esc(&scope.label)
+                );
+            }
+            let doc = if row.doc.is_empty() {
+                String::new()
+            } else {
+                format!("<span class=\"wg-ev-doc\">{}</span>", inline(&row.doc))
+            };
+            let _ = writeln!(
+                body,
+                "              <li><code class=\"wg-ev-name\">{}</code> <span class=\"wg-ev-scopes\">{}</span>{doc}</li>",
+                esc(&row.name),
+                scopes.trim_end()
+            );
+        }
+        body.push_str("            </ul>\n");
+    }
+    nav.push_str("            </ul>\n          </li>\n");
+    body.push_str("          </section>\n");
+    (nav, body)
+}
+
 /// The whole page.
 #[must_use]
-pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
+pub fn page(
+    cards: &[Card],
+    groups: &[Group],
+    events: &[Section],
+    langs: &[Language],
+    version: &str,
+) -> String {
+    let mut nav = String::new();
     let mut body = String::new();
-    // The widgets with a picture first, the ones that have none after them.
-    for c in cards.iter().filter(|c| c.gap.is_none()) {
-        body.push_str(&card_html(c, version));
+    for g in groups {
+        let id = anchor(&g.title);
+        let _ = writeln!(
+            nav,
+            "          <li><a href=\"#{id}\">{}</a></li>",
+            esc(&g.title)
+        );
+        let _ = writeln!(
+            body,
+            "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">{}</h2>\n            <div class=\"wg-grid\">",
+            esc(&g.title)
+        );
+        for class in &g.widgets {
+            if let Some(card) = cards.iter().find(|c| &c.class == class) {
+                body.push_str(&card_html(card, version));
+            }
+        }
+        body.push_str("            </div>\n          </section>\n");
     }
-    for c in cards.iter().filter(|c| c.gap.is_some()) {
-        body.push_str(&card_html(c, version));
-    }
+    let wiring = events_html(events, version);
+    nav.push_str(&wiring.0);
+    body.push_str(&wiring.1);
     let css = crate::live_templates::get(
         "docs-widgets.css",
         include_str!("../../../templates/docs-widgets.css"),
@@ -224,8 +285,14 @@ pub fn page(cards: &[Card], langs: &[Language], version: &str) -> String {
             <button type="button" data-style="flat" aria-pressed="false">Flat</button>
           </div>
         </div>
-        <div class="wg-grid" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
-{body}        </div>
+        <div class="wg-layout">
+          <nav class="wg-nav" aria-label="Widget groups">
+            <ul>
+{nav}            </ul>
+          </nav>
+          <div class="wg-sections" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
+{body}          </div>
+        </div>
       </div>
     </section>
     <script type="application/json" id="wg-langs">{langs_json}</script>

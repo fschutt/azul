@@ -4,13 +4,20 @@
 //! meet them at the edge. A file comes in and becomes a document of the app. A document goes out as a file other programs open.
 //! This crate is that edge.
 //!
+//! - [`open`]: what a file is. Packages, old binary files, files with a password and files of other families are told apart by their bytes.
+//! - [`names`]: part names written the standard way (backslashes, other case, a main part in another place), so such a file opens.
+//! - [`patch`]: a lossless save. The package is kept, only the parts that changed are written again, the others are copied byte for byte.
 //! - [`package`]: what is inside an OOXML zip, checked before anything reads it. Size, entries and zip bombs are limited.
+//! - [`sheets_import`] (feature `calamine`): old `.xls`, `.xlsb` and `.ods` spreadsheets, read by calamine and written as a small `.xlsx`.
 //! - [`report`]: what a file has that the apps do not keep, counted from the package.
+//! - [`xlsx_patch`]: changes cells in the sheet parts of an Excel file and copies the rest.
+//! - [`xlsx_style`]: adds cell formats to the style sheet of an Excel file, for cells that look another way.
 //! - [`xlsx`]: the repair of the style sheet that keeps IronCalc's importer from panicking on a workbook that leaves optional parts out.
 //! - [`xlsx_scan`]: the pre-analysis of a workbook (cells, formulas, saved values, volatile functions, whole-column references), one cheap
 //!   pass before any engine runs, and the limits it holds a workbook to.
 //! - [`xlsx_peek`]: the first picture of a workbook from its saved values and styles, without an engine (the view shown while the engine loads).
 //! - [`xlsx_book`] and [`xml_lite`]: the sheets of a workbook, and the tolerant tag reader the first look is built on.
+//! - [`text_patch`]: changes the text of runs in a Word file or on the slides of a PowerPoint file and copies the rest.
 //! - [`docx`]: a Word document as the small model AzWriter edits, and the writer that makes the `.docx` file.
 //! - [`docx_read`]: Word files read into that model (through `office_oxide`), after the package is checked.
 //! - [`docx_peek`]: the first page of a Word file, read from the first bytes of its body without inflating the rest (the view shown
@@ -23,11 +30,15 @@
 //! and cut files to check it.
 
 pub mod docx;
+pub mod text_patch;
 #[cfg(feature = "docx")]
 pub mod docx_peek;
 #[cfg(feature = "docx")]
 pub mod docx_read;
+pub mod names;
+pub mod open;
 pub mod package;
+pub mod patch;
 #[cfg(any(feature = "docx", feature = "pptx"))]
 mod peek;
 pub mod pptx;
@@ -36,8 +47,12 @@ pub mod pptx_peek;
 #[cfg(feature = "pptx")]
 pub mod pptx_read;
 pub mod report;
+#[cfg(feature = "calamine")]
+pub mod sheets_import;
 pub mod xlsx;
 pub mod xlsx_book;
+pub mod xlsx_patch;
 pub mod xlsx_peek;
 pub mod xlsx_scan;
+pub mod xlsx_style;
 pub mod xml_lite;

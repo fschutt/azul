@@ -107,6 +107,7 @@ mod print_ui;
 mod share;
 mod timegrid;
 mod ui_dialogs;
+mod commands;
 mod ui_frame;
 mod ui_location;
 mod ui_preview;
@@ -311,6 +312,13 @@ pub(crate) struct CalState {
     /// FILE is open on this page.
     pub(crate) backstage: Option<BackstagePage>,
     pub(crate) notice: String,
+    /// The state of the search and command bar (row 3 of the Home tab).
+    pub(crate) bar: azul_appkit::command_bar::BarState,
+    /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
+    pub(crate) queued_commands: Vec<commands::Queued>,
+    /// The events the bar's search found (indexes into `events`) and the one the view shows.
+    pub(crate) search_hits: Vec<usize>,
+    pub(crate) search_at: usize,
     /// AzMeet / AzMail processes started here, until they end.
     pub(crate) launched: Vec<Child>,
     // ---- the time grid (CAL2's week) ----
@@ -1612,6 +1620,10 @@ pub fn start() {
         ribbon_tab: 0,
         backstage,
         notice: String::new(),
+        bar: azul_appkit::command_bar::BarState::default(),
+        queued_commands: Vec::new(),
+        search_hits: Vec::new(),
+        search_at: 0,
         launched: Vec::new(),
         hour_px,
         draft: None,

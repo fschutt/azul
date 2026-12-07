@@ -189,3 +189,35 @@ mod autotest_generated {
         assert_eq!(copy.output_format, RawImageFormat::RGBAF32);
     }
 }
+
+#[cfg(test)]
+mod builders {
+    use super::*;
+
+    #[test]
+    fn each_builder_sets_its_own_field_and_nothing_else() {
+        let base = ScreenCaptureConfig::default();
+        let cfg = base
+            .with_fps(15)
+            .with_show_cursor(false)
+            .with_include_own_windows(true);
+        assert_eq!(cfg.fps, 15);
+        assert!(!cfg.show_cursor);
+        assert!(cfg.include_own_windows);
+        assert_eq!(cfg.source, base.source);
+        assert_eq!(cfg.output_format, base.output_format);
+    }
+
+    #[test]
+    fn the_primary_display_constructor_is_the_default() {
+        assert_eq!(ScreenCaptureConfig::primary_display(), ScreenCaptureConfig::default());
+    }
+
+    #[test]
+    fn the_default_captures_the_primary_display_with_the_cursor_and_without_own_windows() {
+        let cfg = ScreenCaptureConfig::default();
+        assert_eq!(cfg.source, ScreenCaptureSource::PrimaryDisplay);
+        assert!(cfg.show_cursor);
+        assert!(!cfg.include_own_windows);
+    }
+}

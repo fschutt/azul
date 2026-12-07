@@ -263,10 +263,35 @@ public class AzulActivity extends NativeActivity {
      */
     private static final long FIRST_DRAW_HOLD_MS = 4000;
     /**
+     * How long after the engine's first picture the window's first draw is still held when that picture was laid out WITHOUT the window's final
+     * insets ({@link #insetsMissing}): the picture that has them replaces it in the window's buffer queue before the first draw, so the page
+     * never moves under the person (the first dispatch of the insets came after the surface, or the app's request of the system bars is not in
+     * them yet: ledger WPS-3). Bounded, because insets that never become final must not hold the window for good either.
+     */
+    private static final long INSETS_WAIT_MS = 800;
+    /**
+     * The limit of the hold once the engine said that its thread runs ({@link #engineStarted}): it is at work on the first picture, and a first
+     * layout on a slow phone may take longer than {@link #FIRST_DRAW_HOLD_MS}. The platform keeps the starting window for that long (the lab's
+     * control held it 12 s and more on Android 14: no limit of its own was met), so the person sees the app's icon until the picture, not an empty
+     * window from the fourth second on. Still bounded: an engine that is alive and never posts must not hold the window for good either.
+     */
+    private static final long ENGINE_HOLD_MS = 15000;
+    /**
      * UI thread only: the engine has posted this activity's first picture, or the hold gave up: the window may draw. A field of the activity, not
      * of the process: the process ends with its activity ({@link #onDestroy}), so no activity inherits what an earlier one saw.
      */
     private boolean firstFrameShown;
+    /**
+     * UI thread only: the engine said that its first picture was laid out without the window's final insets and has not said since that a picture
+     * has them ({@link #insetsFinal}).
+     */
+    private boolean insetsMissing;
+    /** UI thread only: the engine said that its thread runs and will post a picture ({@link #engineStarted}): the longer limit applies. */
+    private boolean engineStarted;
+    /** UI thread only: the engine said that its first picture will not come ({@link #firstPictureFailed}): the window must not wait for it. */
+    private boolean pictureFailed;
+    /** UI thread only: when the hold first saw the engine's picture (0 before), the start of the wait for the insets. */
+    private long firstPictureSeenAt;
 
     /**
      * THE STARTING WINDOW STAYS UNTIL THE ENGINE HAS A PICTURE.
@@ -282,25 +307,41 @@ public class AzulActivity extends NativeActivity {
      *
      * The window's first draw is held instead, as the AndroidX splash screen library holds it for any app: a pre-draw listener that
      * cancels the draw (the view root asks again at the next frame) until the engine says it posted its first picture
-     * ({@link #firstFramePresented}). The system keeps the starting window for as long as the window has not drawn (its own limit is
-     * ten seconds) and takes it away when it has: the engine's picture is in the window's buffer queue by then.
+     * ({@link #firstFramePresented}). The system keeps the starting window for as long as the window has not drawn (the lab's control saw
+     * no limit of its own in 12 s on Android 14: {@link #ENGINE_HOLD_MS}) and takes it away when it has: the engine's picture is in the window's buffer queue by then.
      */
     private void holdFirstDraw() {
         final View decor = getWindow().getDecorView();
         final long started = SystemClock.uptimeMillis();
-        final long deadline = started + FIRST_DRAW_HOLD_MS;
         decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override
             public boolean onPreDraw() {
                 final boolean engineSaidSo = firstFrameShown;
+                // The engine's word sets the limit: FIRST_DRAW_HOLD_MS for an engine that has said nothing, ENGINE_HOLD_MS for one that said it
+                // runs, none for one that said its first picture will not come.
+                final long deadline = pictureFailed ? 0 : started + (engineStarted ? ENGINE_HOLD_MS : FIRST_DRAW_HOLD_MS);
                 if (!engineSaidSo && SystemClock.uptimeMillis() < deadline) {
+                    return false;
+                }
+                // A picture laid out without the final insets: the window waits, bounded, for the one that has them.
+                if (engineSaidSo && firstPictureSeenAt == 0) {
+                    firstPictureSeenAt = SystemClock.uptimeMillis();
+                }
+                final boolean waitingForInsets = engineSaidSo && insetsMissing
+                        && SystemClock.uptimeMillis() < firstPictureSeenAt + INSETS_WAIT_MS;
+                if (waitingForInsets) {
                     return false;
                 }
                 firstFrameShown = true;
                 // On the record: a start whose first draw went ahead at the limit is an engine that never said its first picture was posted.
                 android.util.Log.i("azul", "AzulActivity: the window's first draw goes ahead "
                         + (engineSaidSo ? "after the engine's first picture" : "at the hold's limit, the engine never said so")
-                        + ", " + (SystemClock.uptimeMillis() - started) + " ms after onCreate");
+                        + (engineSaidSo ? "" : pictureFailed ? " (it said its first picture failed)" : engineStarted ? " (it had said that it runs)" : "")
+                        + ", " + (SystemClock.uptimeMillis() - started) + " ms after onCreate"
+                        + (engineSaidSo && firstPictureSeenAt != 0
+                                ? ", " + (SystemClock.uptimeMillis() - firstPictureSeenAt) + " ms after the hold saw the picture"
+                                        + (insetsMissing ? ", its insets were not final at the end of the wait" : "")
+                                : ""));
                 ViewTreeObserver observer = decor.getViewTreeObserver();
                 if (observer.isAlive()) {
                     observer.removeOnPreDrawListener(this);
@@ -341,6 +382,48 @@ public class AzulActivity extends NativeActivity {
         }
         final AzulActivity azul = (AzulActivity) activity;
         azul.runOnUiThread(() -> azul.firstFrameShown = true);
+    }
+
+    /**
+     * The engine's thread runs and will post a first picture (told at the start of android_main): the hold lasts up to {@link #ENGINE_HOLD_MS}
+     * instead of {@link #FIRST_DRAW_HOLD_MS}.
+     */
+    public static void engineStarted(final android.app.Activity activity) {
+        if (!(activity instanceof AzulActivity)) {
+            return;
+        }
+        final AzulActivity azul = (AzulActivity) activity;
+        azul.runOnUiThread(() -> azul.engineStarted = true);
+    }
+
+    /** The engine's first picture will not come (its window could not be made, its first layout failed): the window must not wait for it. */
+    public static void firstPictureFailed(final android.app.Activity activity) {
+        if (!(activity instanceof AzulActivity)) {
+            return;
+        }
+        final AzulActivity azul = (AzulActivity) activity;
+        azul.runOnUiThread(() -> azul.pictureFailed = true);
+    }
+
+    /**
+     * The engine's first picture was laid out without the window's final insets (told BEFORE {@link #firstFramePresented}, and the UI thread runs
+     * them in the order they were posted): the window's first draw waits at most {@link #INSETS_WAIT_MS} for {@link #insetsFinal}.
+     */
+    public static void insetsMissing(final android.app.Activity activity) {
+        if (!(activity instanceof AzulActivity)) {
+            return;
+        }
+        final AzulActivity azul = (AzulActivity) activity;
+        azul.runOnUiThread(() -> azul.insetsMissing = true);
+    }
+
+    /** A picture laid out with the window's final insets is posted: the first draw may go ahead now. */
+    public static void insetsFinal(final android.app.Activity activity) {
+        if (!(activity instanceof AzulActivity)) {
+            return;
+        }
+        final AzulActivity azul = (AzulActivity) activity;
+        azul.runOnUiThread(() -> azul.insetsMissing = false);
     }
 
     /**
@@ -435,7 +518,9 @@ public class AzulActivity extends NativeActivity {
         super.onConfigurationChanged(newConfig);
         // AndroidManifest declares uiMode in android:configChanges, so the
         // activity is NOT recreated on a dark-mode toggle and this is the only
-        // notification we get.
+        // notification we get. On the record: a change the system hands to the activity
+        // is one it did not make again (the lab and the QA read this line).
+        android.util.Log.i("azul", "AzulActivity: the configuration changed in place: " + newConfig);
         long nativePtr = nativeGetWindowPointer();
         if (nativePtr != 0L) {
             pushUiMode(nativePtr);

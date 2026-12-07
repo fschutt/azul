@@ -657,15 +657,14 @@ struct ChildValues {
     consumed: Vec<usize>,
 }
 
-/// The api.json class of the instance `el` when it is a widget that builds a value, not a
-/// `Dom` (a constructor call without a finishing method).
-fn value_class(reg: &Registry<'_>, el: &XmlNode) -> Option<String> {
+/// The api.json class of the instance `el` when its component is a widget constructor call,
+/// whether it finishes with a `Dom` or not. A widget can be the value another widget takes
+/// (a toast in a stack of toasts).
+fn instance_class(reg: &Registry<'_>, el: &XmlNode) -> Option<String> {
     let (library, name) = component_tag(el.node_type.as_str())?;
     let def = reg.components.map.get(library, name)?;
     match &def.codegen {
-        ComponentCodegen::Call(call) if call.finish.as_str().is_empty() => {
-            Some(call.class.as_str().to_string())
-        }
+        ComponentCodegen::Call(call) => Some(call.class.as_str().to_string()),
         _ => None,
     }
 }
@@ -714,6 +713,9 @@ fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr
         ComponentFieldType::F64 => r.parse::<f64>().map_or_else(|_| default_value(f), Expr::f64),
         ComponentFieldType::ColorU => Expr::call("ColorU", "from_str", vec![Expr::str(r)]),
         ComponentFieldType::EnumRef(name) => enum_value(name.as_str(), r),
+        ComponentFieldType::OptionType(inner) if matches!(inner.as_ref(), ComponentFieldType::String) => {
+            option_text(Some(lower.text(raw)))
+        }
         ComponentFieldType::VecType(item) if matches!(item.as_ref(), ComponentFieldType::String) => {
             text_list(raw)
         }
@@ -725,6 +727,14 @@ fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr
              passed)",
             f.name.as_str()
         )),
+    }
+}
+
+/// An `OptionString`: `Some(text)`, or `None` when there is no text.
+fn option_text(text: Option<Expr>) -> Expr {
+    match text {
+        Some(text) => Expr::variant("OptionString", EnumShape::Tagged, "Some", vec![text]),
+        None => Expr::unit("OptionString", EnumShape::Tagged, "None"),
     }
 }
 
@@ -759,6 +769,11 @@ fn default_value(f: &ComponentDataField) -> Expr {
     if let OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s)) = &f.default_value {
         match &f.field_type {
             ComponentFieldType::EnumRef(name) => return enum_value(name.as_str(), s.as_str().trim()),
+            ComponentFieldType::OptionType(inner)
+                if matches!(inner.as_ref(), ComponentFieldType::String) =>
+            {
+                return option_text(Some(Expr::str(s.as_str())));
+            }
             ComponentFieldType::VecType(item)
                 if matches!(item.as_ref(), ComponentFieldType::String) =>
             {
@@ -792,9 +807,14 @@ fn default_value(f: &ComponentDataField) -> Expr {
         }
         OptionComponentDefaultValue::Some(ComponentDefaultValue::F32(n)) => Expr::f32(*n),
         OptionComponentDefaultValue::Some(ComponentDefaultValue::F64(n)) => Expr::f64(*n),
-        _ => match f.field_type {
+        _ => match &f.field_type {
             ComponentFieldType::String => Expr::str(""),
             ComponentFieldType::Bool => Expr::Bool(false),
+            ComponentFieldType::OptionType(inner)
+                if matches!(inner.as_ref(), ComponentFieldType::String) =>
+            {
+                option_text(None)
+            }
             _ => Expr::unsupported(&format!("`{}` has no default value", f.name.as_str())),
         },
     }
@@ -1390,7 +1410,7 @@ impl Lower<'_, '_> {
                 if base.is_none() && out.consumed.contains(&i) {
                     continue;
                 }
-                if value_class(reg, el).as_deref() == Some(class) {
+                if instance_class(reg, el).as_deref() == Some(class) {
                     items.push(self.value_instance(reg, el, matcher, depth + 1, in_pre));
                     used.push(i);
                 }
@@ -1552,7 +1572,11 @@ impl Lower<'_, '_> {
             return Expr::unsupported(&format!("`{library}:{name}` is no widget"));
         };
         let text = node_direct_text(el);
-        self.widget(reg, call, def, el, &text, matcher, depth, in_pre).0
+        // A widget used as a value stops at its constructor and its setters: no `dom()`.
+        let mut value_call = call.clone();
+        value_call.finish = AzString::from("");
+        self.widget(reg, &value_call, def, el, &text, matcher, depth, in_pre)
+            .0
     }
 
     /// `kids`: the children to emit. Structural selectors (`:first-child`,

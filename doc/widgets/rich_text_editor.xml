@@ -1,7 +1,7 @@
 <widget class="RichTextEditor">
   <field name="state">
     <widgets:rich-text-editor-state>
-      <widgets:rich-text-doc/>
+      <widgets:rich-text-doc-from-markdown markdown="Agenda for **Monday**: the release plan, the budget and *open questions*."/>
     </widgets:rich-text-editor-state>
   </field>
   <field name="id"/>

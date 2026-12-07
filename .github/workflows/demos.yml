@@ -521,9 +521,10 @@ jobs:
       - name: Start ${{ matrix.app }} with nothing set and prove its editor
         env:
           DEMO_STAGED: ${{ matrix.staged }}
+          DEMO_APP: ${{ matrix.app }}
         run: |
           chmod +x "proof-app/$DEMO_STAGED"
-          python3 scripts/ci/azbuilder_proof.py --app "proof-app/$DEMO_STAGED" --out azbuilder-proof
+          python3 scripts/ci/azbuilder_proof.py --app "proof-app/$DEMO_STAGED" --out azbuilder-proof --package "$DEMO_APP" --leg linux
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -695,7 +696,7 @@ jobs:
           packages: platform-tools
       - name: Install SDK build-tools + platform
         # scripts/ci/sdk_install.sh: three tries, and a package that did not arrive stops the job here (sdkmanager prints "Archive is not a ZIP archive" for a damaged download and goes on)
-        run: bash scripts/ci/sdk_install.sh "platform-tools" "build-tools;34.0.0" "platforms;android-34"
+        run: bash scripts/ci/sdk_install.sh "platform-tools" "build-tools;34.0.0" "platforms;android-34" "platforms;android-36"
       - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         id: ndk
         with:

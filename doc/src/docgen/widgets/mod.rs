@@ -16,7 +16,10 @@ use crate::{api::ApiData, settings::ToolSettings};
 
 pub mod catalog;
 pub mod def;
+pub mod definition;
 pub mod eval;
+pub mod events;
+pub mod groups;
 pub mod images;
 pub mod page;
 pub mod render;
@@ -52,7 +55,19 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
         .ok_or_else(|| format!("api.json has no version {latest}"))?;
     let defs = def::load_defs(&def::defs_dir())?;
     let catalog = catalog::build(version, &defs)?;
-    let languages = snippets::languages();
+    // The programming languages of the site, then the two formats of the definition.
+    let mut languages = snippets::languages();
+    languages.extend(definition::languages());
+    let groups = groups::load(&groups::path())?;
+    groups::check(
+        &groups,
+        &catalog
+            .widgets
+            .iter()
+            .map(|w| w.class.clone())
+            .collect::<Vec<_>>(),
+    )?;
+    let event_sections = events::sections(version, &events::load(&events::path())?)?;
     let renderer = render::Renderer::new(settings)?;
 
     let mut site = Site::default();
@@ -79,7 +94,7 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    let html = page::page(&cards, &languages, latest);
+    let html = page::page(&cards, &groups, &event_sections, &languages, latest);
     println!(
         "  [widgets] {} widgets, {} languages, {} pictures ({} bytes), snippets {} bytes, page {} bytes",
         cards.len(),
@@ -109,8 +124,6 @@ fn build_widget(
             card: page::Card {
                 class: widget.class.clone(),
                 summary: widget.summary.clone(),
-                xml: String::new(),
-                fields: 0,
                 shots: Vec::new(),
                 gap: Some(reason.clone()),
                 blank: None,
@@ -133,19 +146,34 @@ fn build_widget(
             snippets::Snippet::NoDom => {}
         }
     }
+    code.insert(
+        "xml".to_string(),
+        serde_json::Value::String(widget.documented_xml()),
+    );
+    code.insert(
+        "json".to_string(),
+        serde_json::Value::String(definition::json_of(widget)?),
+    );
     let snippets = serde_json::to_string(&serde_json::Value::Object(code))
         .map_err(|e| format!("snippets: {e}"))?;
 
     let stem = catalog::file_stem(&widget.class);
     let mut images = Vec::new();
     let mut shots = Vec::new();
-    let mut blank_looks = 0usize;
+    let mut blank_looks: Vec<&str> = Vec::new();
     for look in render::Look::ALL {
         match renderer
-            .render(&module, widget.stage, look)
+            .render(
+                &module,
+                widget.stage,
+                widget.surface,
+                widget.backdrop.as_deref(),
+                widget.frame,
+                look,
+            )
             .map_err(|e| format!("{}: {e}", look.name()))?
         {
-            render::Rendered::Blank => blank_looks += 1,
+            render::Rendered::Blank => blank_looks.push(look.name()),
             render::Rendered::Picture(shot) => {
                 let png = images::encode_png(&shot, PICTURE_COLORS)?;
                 let file = format!("{stem}.{}.png", look.name());
@@ -160,11 +188,12 @@ fn build_widget(
             }
         }
     }
-    match (&widget.blank, blank_looks) {
+    match (&widget.blank, blank_looks.len()) {
         (None, 0) | (Some(_), 4) => {}
         (None, n) => {
             return Err(format!(
-                "the picture is blank in {n} of 4 looks: add <blank reason=\"..\"/> to the definition if the widget draws nothing in the page"
+                "the picture is blank in {n} of 4 looks ({}): add <blank reason=\"..\"/> to the definition if the widget draws nothing in the page",
+                blank_looks.join(", ")
             ));
         }
         (Some(_), n) => {
@@ -178,8 +207,6 @@ fn build_widget(
         card: page::Card {
             class: widget.class.clone(),
             summary: widget.summary.clone(),
-            xml: widget.documented_xml(),
-            fields: widget.fields.len(),
             shots,
             gap: None,
             blank: widget.blank.clone(),
@@ -188,6 +215,10 @@ fn build_widget(
         images,
     })
 }
+
+#[cfg(test)]
+#[path = "definition_test.rs"]
+mod definition_test;
 
 #[cfg(test)]
 #[path = "render_test.rs"]

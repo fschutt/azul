@@ -250,6 +250,39 @@ pub fn spawn_smtp_sink(script: SinkScript) -> (u16, std::sync::mpsc::Receiver<Si
     (port, rx)
 }
 
+// ==== an HTTP client for a test server on this computer ====
+
+/// An HTTP client that speaks plain `http://` to a server on this computer, one connection a request: what a test
+/// of the JMAP client gives it, where the program's own client (TLS, the app's roots) is the engine's. It refuses
+/// every other host, so that a test can never send a password to the network.
+pub struct LoopbackHttp;
+
+impl azul_storage::Transport for LoopbackHttp {
+    fn send(&self, call: &azul_storage::HttpCall) -> Result<azul_storage::HttpReply, String> {
+        use std::io::{Read, Write};
+
+        let rest = call
+            .url
+            .strip_prefix("http://")
+            .ok_or_else(|| format!("{:?}: the loopback client speaks http only", call.url))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+        if !crate::account::is_loopback_host(host) {
+            return Err(format!("{host}: the loopback client speaks to this computer only"));
+        }
+        let address = if authority.contains(':') { authority.to_string() } else { format!("{authority}:80") };
+        let mut tcp = std::net::TcpStream::connect(&address).map_err(|e| format!("{address}: {e}"))?;
+        let timeout = Some(std::time::Duration::from_secs(120));
+        let _ = tcp.set_read_timeout(timeout);
+        let _ = tcp.set_write_timeout(timeout);
+        tcp.write_all(&azul_storage::http1::encode_request(call)?)
+            .map_err(|e| format!("{address}: {e}"))?;
+        let mut answer = Vec::new();
+        tcp.read_to_end(&mut answer).map_err(|e| format!("{address}: {e}"))?;
+        azul_storage::http1::decode_reply(&answer, call.method == azul_storage::Method::Head)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

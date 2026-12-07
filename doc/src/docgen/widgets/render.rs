@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use azul_core::{
     app_theme::ThemeScope,
-    dom::{Dom, DomId},
+    dom::{Dom, DomId, NodeType},
     geom::LogicalSize,
     window::{DarkLightMode, OptionDarkLightMode},
 };
@@ -26,7 +26,7 @@ use azul_layout::{
     LayoutWindow,
 };
 
-use super::eval;
+use super::{def::Surface, eval};
 use crate::settings::ToolSettings;
 
 /// Device pixels per CSS pixel of the pictures. The page declares the CSS size, so a screen of
@@ -210,7 +210,9 @@ impl Renderer {
     }
 
     /// Draws the `Dom` the IR `module` builds, in `look`. `stage` is the width and height the
-    /// widget is laid out in (0 for the room any widget needs).
+    /// widget is laid out in (0 for the room any widget needs). `surface` says whether the
+    /// picture is the widget or the content of the window it opens, and `backdrop` is a color
+    /// behind it.
     ///
     /// # Errors
     /// The IR cannot be evaluated, or layout or rendering fails.
@@ -218,12 +220,22 @@ impl Renderer {
         &self,
         module: &Module,
         stage: (u32, u32),
+        surface: Surface,
+        backdrop: Option<&str>,
+        frame: bool,
         look: Look,
     ) -> Result<Rendered, String> {
         // The widget is built for the theme: a widget without a pinned theme follows the scope.
         let widget = {
             let _scope = ThemeScope::enter(AzString::from(look.theme()));
             eval::eval_dom(module)?
+        };
+        let widget = match surface {
+            Surface::Widget => widget,
+            Surface::Window => window_content(&widget).ok_or_else(|| {
+                "the widget builds no <transient-window>: remove surface=\"window\" from its definition"
+                    .to_string()
+            })?,
         };
         let page_css = format!(
             "margin: 0; padding: {MARGIN}px; background: system:window-background; \
@@ -237,6 +249,13 @@ impl Renderer {
         }
         if stage.1 > 0 {
             stage_css.push_str(&format!(" height: {}px;", stage.1));
+        }
+        if let Some(color) = backdrop {
+            stage_css.push_str(&format!(" background: {color};"));
+        }
+        if frame {
+            // Half grey over either ground: seen on the light page and on the dark one.
+            stage_css.push_str(" border: 1px solid #80808099;");
         }
         let page = Dom::create_body()
             .with_css(&page_css)
@@ -308,4 +327,17 @@ impl Renderer {
                 .map_or(Rendered::Blank, Rendered::Picture),
         )
     }
+}
+
+/// The content of the first `<transient-window>` of `dom`: what the window a widget opens
+/// shows. The widget keeps it in a window node that the shell opens as a window of its own.
+fn window_content(dom: &Dom) -> Option<Dom> {
+    if matches!(dom.root.node_type, NodeType::TransientWindow(_)) {
+        let mut content = Dom::create_div();
+        for child in dom.children.as_ref() {
+            content = content.with_child(child.clone());
+        }
+        return Some(content);
+    }
+    dom.children.as_ref().iter().find_map(window_content)
 }

@@ -524,6 +524,18 @@ impl SheetEngine for IronCalcEngine {
         }
     }
 
+    fn occupied(&self, sheet: u32) -> Option<Vec<(i32, i32)>> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet).ok()?;
+        Some(worksheet.sheet_data.cells().map(|(row, column, _)| (row, column)).collect())
+    }
+
+    fn cell_own_style(&self, at: CellAddr) -> CellStyle {
+        match self.model.get_cell_style(at.sheet, at.row, at.column) {
+            Ok(style) => style_from(&style, &|c: &Color| self.model.resolve_color(c)),
+            Err(_) => CellStyle::default(),
+        }
+    }
+
     fn update_style(&mut self, a: CellArea, patch: &StylePatch) -> Result<(), EngineError> {
         if let StylePatch::Borders { preset, color } = patch {
             let border = border_area(*preset, color)?;

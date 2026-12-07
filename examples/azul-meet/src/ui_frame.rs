@@ -291,7 +291,8 @@ fn frame(
     if let Some(sheet) = ui_sheet::sheet(view, data, phone) {
         frame = frame.with_sheet(sheet);
     }
-    frame.dom()
+    // Ctrl / Cmd + F, the one key of the search and command bar, from anywhere in the window.
+    azul_appkit::command_bar::attach_shortcut::<crate::MeetState>(frame.dom(), data)
 }
 
 /// The screen the view asks for, the body of the frame.

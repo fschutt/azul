@@ -469,3 +469,30 @@ fn an_effect_the_popup_leaves_for_the_main_window_is_taken_once() {
     assert_eq!(bar.take_deferred(), Some(Effect::Run { index: 2, args: "x".to_string() }));
     assert_eq!(bar.take_deferred(), None, "once");
 }
+
+#[test]
+fn a_popup_that_closed_for_a_command_comes_back_once_to_show_what_the_command_said() {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text("/goto x", &ctx);
+    bar.close_popup();
+    bar.say("not a cell");
+    assert!(!bar.take_reopen(), "nothing asked for it");
+    bar.reopen_later();
+    assert!(bar.take_reopen());
+    assert!(bar.popup_open());
+    assert_eq!(bar.message(), Some("not a cell"));
+    assert!(!bar.take_reopen(), "once");
+}
+
+#[test]
+fn a_popup_does_not_come_back_over_a_text_that_is_no_command_any_more() {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text("/goto x", &ctx);
+    bar.close_popup();
+    bar.reopen_later();
+    bar.set_text("budget", &ctx);
+    assert!(!bar.take_reopen());
+    assert!(!bar.popup_open());
+}

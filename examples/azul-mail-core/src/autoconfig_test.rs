@@ -45,14 +45,23 @@ fn a_mozilla_document_gives_the_imap_and_the_smtp_server_and_the_login_form() {
     assert_eq!(found.source, Source::Autoconfig);
 }
 
+/// The answer names no IMAP server: none at all, or a POP3 server alone.
+fn without_imap(found: Option<Found>) -> bool {
+    found.is_none_or(|found| found.imap.host.is_empty())
+}
+
 #[test]
-fn a_server_that_would_take_the_password_unencrypted_or_with_a_bad_name_is_no_answer() {
+fn a_server_that_would_take_the_password_unencrypted_or_with_a_bad_name_is_no_imap_answer() {
     let plain = MOZILLA.replace("<socketType>SSL</socketType>\n      <authentication>", "<socketType>plain</socketType>\n      <authentication>");
-    assert_eq!(parse_config(&plain, "ada@example.org", Source::Autoconfig), None);
+    assert!(without_imap(parse_config(&plain, "ada@example.org", Source::Autoconfig)));
     let injected = MOZILLA.replace("imap.example.org", "imap.example.org/evil?x=1");
-    assert_eq!(parse_config(&injected, "ada@example.org", Source::Autoconfig), None);
+    assert!(without_imap(parse_config(&injected, "ada@example.org", Source::Autoconfig)));
     let no_port = MOZILLA.replace("<port>993</port>", "<port>nothing</port>");
-    assert_eq!(parse_config(&no_port, "ada@example.org", Source::Autoconfig), None);
+    assert!(without_imap(parse_config(&no_port, "ada@example.org", Source::Autoconfig)));
+    // The document's POP3 server stands: it is the answer of a domain with POP3 only.
+    let popped = parse_config(&plain, "ada@example.org", Source::Autoconfig).unwrap();
+    assert_eq!(popped.pop3, Some((server("pop.example.org", 995), Security::Tls)));
+    assert_eq!(popped.preferred(), Some(account::Incoming::Pop3));
     assert_eq!(parse_config("not xml at all", "ada@example.org", Source::Autoconfig), None);
     assert_eq!(parse_config("", "ada@example.org", Source::Autoconfig), None);
     // The second IMAP server is taken when the first is refused.
@@ -122,13 +131,21 @@ fn srv_answers_are_read_through_their_compressed_names_and_the_best_is_the_lowes
 struct World {
     documents: Vec<(String, String)>,
     srv: Vec<(String, Vec<Srv>)>,
+    /// What the domain's JMAP address answers, by URL.
+    probes: Vec<(String, Probe)>,
     asked: Vec<String>,
 }
 
 impl World {
+    /// How many autoconfig documents the last run fetched (the SRV names it looked up are not counted).
+    fn documents_asked(&self) -> usize {
+        self.asked.iter().filter(|a| a.starts_with("https://") && a.contains("config-v1.1")).count()
+    }
+
     fn run(&mut self, email: &str, options: Options) -> Option<Found> {
         let documents = self.documents.clone();
         let srv = self.srv.clone();
+        let probes = self.probes.clone();
         let asked = std::cell::RefCell::new(Vec::new());
         let found = discover_with(
             email,
@@ -141,6 +158,7 @@ impl World {
                 asked.borrow_mut().push(name.to_string());
                 srv.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone()).unwrap_or_default()
             },
+            &mut |url| probes.iter().find(|(u, _)| u == url).map(|(_, p)| p.clone()).unwrap_or_default(),
         );
         self.asked = asked.into_inner();
         found
@@ -151,6 +169,7 @@ fn world() -> World {
     World {
         documents: Vec::new(),
         srv: Vec::new(),
+        probes: Vec::new(),
         asked: Vec::new(),
     }
 }
@@ -161,11 +180,11 @@ fn the_domains_own_file_comes_first_then_its_well_known_path() {
     w.documents.push((String::from("https://example.org/.well-known/autoconfig/mail/config-v1.1.xml?emailaddress=ada%40example.org"), MOZILLA.to_string()));
     let found = w.run("ada@example.org", Options::default()).unwrap();
     assert_eq!(found.source, Source::Autoconfig);
-    assert_eq!(w.asked.len(), 2, "the first path said nothing: {:?}", w.asked);
+    assert_eq!(w.documents_asked(), 2, "the first path said nothing: {:?}", w.asked);
     w.documents.push((String::from("https://autoconfig.example.org/mail/config-v1.1.xml?emailaddress=ada%40example.org"), MOZILLA.replace("imap.example.org", "first.example.org")));
     let found = w.run("ada@example.org", Options::default()).unwrap();
     assert_eq!(found.imap.host, "first.example.org");
-    assert_eq!(w.asked.len(), 1, "found at once: nothing more is asked");
+    assert_eq!(w.documents_asked(), 1, "found at once: no other document is asked");
 }
 
 #[test]
@@ -206,4 +225,107 @@ fn a_host_name_has_labels_of_letters_digits_and_hyphens_only() {
     for bad in ["", "a b.example", "-a.example", "a-.example", "a..example", "example.org/x", "ex_ample.org", &"a".repeat(64)] {
         assert!(!is_host_name(bad), "{bad}");
     }
+}
+
+// ---- POP3 and JMAP ----
+
+fn pop3_only(host: &str) -> String {
+    format!(
+        "<incomingServer type=\"pop3\"><hostname>{host}</hostname><port>995</port><socketType>SSL</socketType></incomingServer>\
+         <outgoingServer type=\"smtp\"><hostname>smtp.example.org</hostname><port>587</port><socketType>STARTTLS</socketType></outgoingServer>"
+    )
+}
+
+#[test]
+fn a_document_has_the_pop3_server_next_to_the_imap_one_and_a_domain_with_pop3_only_is_an_answer() {
+    let found = parse_config(MOZILLA, "ada@example.org", Source::Autoconfig).unwrap();
+    assert_eq!(found.pop3, Some((server("pop.example.org", 995), Security::Tls)));
+    assert_eq!(found.preferred(), Some(account::Incoming::Imap));
+    let only = parse_config(&pop3_only("pop.example.net"), "ada@example.org", Source::Autoconfig).unwrap();
+    assert!(only.imap.host.is_empty());
+    assert_eq!(only.pop3, Some((server("pop.example.net", 995), Security::Tls)));
+    assert_eq!(only.preferred(), Some(account::Incoming::Pop3));
+    // A POP3 server that would take the password unencrypted is no answer.
+    let plain = pop3_only("pop.example.net").replace("SSL", "plain");
+    assert_eq!(parse_config(&plain, "ada@example.org", Source::Autoconfig), None);
+}
+
+fn jmap_answer() -> Probe {
+    Probe {
+        status: 401,
+        authenticate: true,
+        ..Probe::default()
+    }
+}
+
+#[test]
+fn a_domain_that_asks_for_a_sign_in_at_its_jmap_address_speaks_jmap_and_that_is_the_preferred_protocol() {
+    let mut w = world();
+    w.probes.push((String::from("https://example.org/.well-known/jmap"), jmap_answer()));
+    w.documents.push((String::from("https://autoconfig.example.org/mail/config-v1.1.xml?emailaddress=ada%40example.org"), MOZILLA.to_string()));
+    let found = w.run("ada@example.org", Options::default()).unwrap();
+    assert_eq!(found.jmap, Some(String::new()));
+    assert_eq!(found.imap.host, "imap.example.org", "the other servers are there too");
+    assert_eq!(found.preferred(), Some(account::Incoming::Jmap));
+    // A domain with JMAP and nothing else.
+    let mut w = world();
+    w.probes.push((String::from("https://example.org/.well-known/jmap"), jmap_answer()));
+    let found = w.run("ada@example.org", Options::default()).unwrap();
+    assert_eq!((found.source, found.jmap.clone()), (Source::Jmap, Some(String::new())));
+    assert!(found.imap.host.is_empty() && found.smtp.host.is_empty() && found.pop3.is_none());
+    assert_eq!(found.preferred(), Some(account::Incoming::Jmap));
+}
+
+#[test]
+fn a_session_shown_without_a_sign_in_and_a_redirect_to_one_are_jmap_too_and_a_page_that_is_none_is_not() {
+    let mut w = world();
+    let session = Probe {
+        status: 200,
+        body: String::from("{\"capabilities\":{\"urn:ietf:params:jmap:core\":{}}}"),
+        ..Probe::default()
+    };
+    w.probes.push((String::from("https://example.org/.well-known/jmap"), session));
+    assert!(w.run("ada@example.org", Options::default()).is_some_and(|f| f.jmap.is_some()));
+    let mut w = world();
+    w.probes.push((
+        String::from("https://example.org/.well-known/jmap"),
+        Probe { status: 307, location: Some(String::from("/jmap/session")), ..Probe::default() },
+    ));
+    w.probes.push((String::from("https://example.org/jmap/session"), jmap_answer()));
+    assert!(w.run("ada@example.org", Options::default()).is_some_and(|f| f.jmap.is_some()));
+    // A web page that answers 200 with HTML, a 401 of a login page without WWW-Authenticate, a 404.
+    for answer in [
+        Probe { status: 200, body: String::from("<html>welcome</html>"), ..Probe::default() },
+        Probe { status: 401, authenticate: false, ..Probe::default() },
+        Probe { status: 404, ..Probe::default() },
+    ] {
+        let mut w = world();
+        w.probes.push((String::from("https://example.org/.well-known/jmap"), answer));
+        assert_eq!(w.run("ada@example.org", Options::default()), None);
+    }
+}
+
+#[test]
+fn the_srv_record_of_jmap_names_the_host_and_a_known_provider_is_not_asked_at_all() {
+    let mut w = world();
+    w.srv.push((String::from("_jmap._tcp.example.org"), vec![Srv { priority: 0, weight: 1, port: 8443, target: String::from("jmap.example.net") }]));
+    let found = w.run("ada@example.org", Options::default()).unwrap();
+    assert_eq!(found.jmap.as_deref(), Some("https://jmap.example.net:8443/.well-known/jmap"));
+    // Fastmail is known by heart, and its JMAP is in the table: no probe of its domain.
+    let mut w = world();
+    w.probes.push((String::from("https://fastmail.com/.well-known/jmap"), jmap_answer()));
+    let found = w.run("ada@fastmail.com", Options::default()).unwrap();
+    assert_eq!(found.source, Source::Provider);
+    assert_eq!(found.jmap, Some(String::new()));
+    assert_eq!(found.pop3.as_ref().map(|p| p.0.host.as_str()), Some("pop.fastmail.com"));
+}
+
+#[test]
+fn srv_records_for_pop3_alone_are_an_answer_with_the_pop3_server() {
+    let mut w = world();
+    w.srv.push((String::from("_pop3s._tcp.example.org"), vec![Srv { priority: 0, weight: 1, port: 995, target: String::from("pop.example.org") }]));
+    let found = w.run("ada@example.org", Options::default()).unwrap();
+    assert_eq!(found.pop3, Some((server("pop.example.org", 995), Security::Tls)));
+    assert!(found.imap.host.is_empty());
+    assert_eq!(found.preferred(), Some(account::Incoming::Pop3));
 }

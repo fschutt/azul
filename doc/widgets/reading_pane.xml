@@ -3,6 +3,13 @@
   <field name="sender" value="Maria Keller"/>
   <field name="date" value="Tue, Dec 8, 9:41 AM"/>
   <field name="attachments" value="agenda.pdf|budget.xlsx"/>
+  <field name="fields">
+    <widgets:string-pair key="To" value="Team"/>
+    <widgets:string-pair key="Cc" value="Paul Novak"/>
+  </field>
+  <field name="info_bar">
+    <widgets:info-bar text="Some pictures were blocked to protect your privacy." icon="warning" kind="Warning"/>
+  </field>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="body">
     <p>Hi team,</p>

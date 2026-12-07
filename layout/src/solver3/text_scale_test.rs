@@ -147,6 +147,48 @@ fn a_hosted_view_of_a_pinned_host_keeps_the_size_its_host_was_given() {
     }
 }
 
+/// The content of `host`'s `VirtualView` at `node` as the window styles it: the host's values and its cap of the text size handed over.
+fn hosted_in(host: &StyledDom, node: usize, mut content: Dom, scale: f32) -> StyledDom {
+    use crate::window::LayoutWindow;
+
+    let node = NodeId::new(node);
+    LayoutWindow::carry_text_scale_cap(&mut content, LayoutWindow::text_scale_cap_of_host(host, node));
+    StyledDom::create_from_dom_inheriting(
+        content,
+        Some(context_with_text_scale(scale)),
+        &[],
+        LayoutWindow::inherited_values_of_host(host, node),
+    )
+}
+
+/// The cap a host is under crosses the border of its `VirtualView`: the content is a document of its own that sees no ancestor, so the window
+/// hands it the cap with the host's values. A rail capped at 2 in a window at 3.0 holds the content's text at 2, the sizes it declares as well
+/// as the one it inherits (the seed of E4 took the host's scale off, which was right for the font size it inherits and left the content's own
+/// px sizes at the window's 3.0: 60 px for 20 px).
+#[test]
+fn a_hosted_view_is_under_its_hosts_cap_of_the_text_scale() {
+    use crate::window::LayoutWindow;
+
+    let host = two_boxes("div { font-size: 20px; } #rail { --azul-text-scale-max: 2; }", 3.0);
+    assert_eq!(font_size(&host, 1), 40.0, "the rail's own text: 20px at a cap of 2");
+    assert_eq!(LayoutWindow::text_scale_cap_of_host(&host, NodeId::new(1)), Some(2.0));
+    assert_eq!(LayoutWindow::text_scale_cap_of_host(&host, NodeId::new(2)), None, "the page beside the rail is under none");
+
+    let hosted = hosted_in(&host, 1, Dom::create_p_with_text("hosted"), 3.0);
+    assert_eq!(font_size(&hosted, 0), 40.0, "the inherited size: the host's, once");
+    assert_eq!(font_size(&hosted, 1), 40.0, "and its text");
+    let hosted = hosted_in(&host, 1, Dom::create_div().with_css("font-size: 10px;"), 3.0);
+    assert_eq!(font_size(&hosted, 0), 20.0, "a size the content declares: 10px at a cap of 2");
+
+    // the page is under no cap: the window's 3.0 for the host and for the content
+    let hosted = hosted_in(&host, 2, Dom::create_div().with_css("font-size: 10px;"), 3.0);
+    assert_eq!(font_size(&hosted, 0), 30.0, "no cap: 10px at the window's 3.0");
+
+    // a cap the content declares itself beats the one it inherits
+    let hosted = hosted_in(&host, 1, Dom::create_div().with_css("font-size: 10px; --azul-text-scale-max: 1;"), 3.0);
+    assert_eq!(font_size(&hosted, 0), 10.0, "the content's own cap of 1");
+}
+
 #[test]
 fn the_default_size_scales_with_the_setting() {
     for (scale, expected) in [(0.85_f32, 13.6_f32), (1.3, 20.8), (2.0, 32.0)] {

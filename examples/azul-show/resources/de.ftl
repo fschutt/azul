@@ -347,3 +347,4 @@ azshow-save-copy = Kopie als .show speichern
 azshow-where = Folie { $n } von { $count }
 azshow-search-name = In den Folien suchen
 azshow-deck-title = Titel der Präsentation
+azshow-pptx-rewritten = Die PowerPoint-Datei wird aus der Präsentation neu geschrieben. Was diese App nicht zeigt (Folienmaster, Animationen, Diagramme), ist nicht in der neuen Datei.

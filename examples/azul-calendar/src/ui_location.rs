@@ -6,17 +6,21 @@
 //! follows what is typed.
 
 use azul::{
-    callbacks::LocationOnEventCallbackType,
+    callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
     menu::{Menu, MenuItem, MenuPopupPosition, StringMenuItem},
     prelude::*,
     widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::l10n::{label, t, DateStyle};
+use azul_appkit::{
+    edit_line::band_button,
+    home_band::{HomeBand, Row, LEAD_PX},
+    l10n::{label, t, DateStyle},
+};
 use chrono::Datelike;
 
 use crate::{
     args::BackstagePage,
-    chrome,
+    chrome, editor_ui, ids,
     nav::{self, Place, Say},
     ui_frame,
     ui_sheet::SheetFor,
@@ -79,6 +83,43 @@ impl Say for Words {
 #[must_use]
 pub(crate) fn place(s: &CalState) -> Place {
     nav::place_of(s.view, s.anchor, views::visible_range(s.view, s.anchor), &Words)
+}
+
+/// Where the person is, as the band's first row says it: the trail over the range ("2026 / November"), or the app's name over a place
+/// with no trail.
+#[must_use]
+pub(crate) fn where_of(place: &Place) -> String {
+    if place.crumbs.is_empty() {
+        return String::from("AzCalendar");
+    }
+    place.crumbs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" / ")
+}
+
+/// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
+#[must_use]
+pub(crate) fn band(s: &CalState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
+    let place = place(s);
+    let button = |icon: &str, name: &str, callback: ButtonOnClickCallbackType| {
+        band_button(icon, name, app.clone(), callback, false, None, phone)
+    };
+    let band = HomeBand::create(
+        ids::BAND.as_str(),
+        Row::Text(where_of(&place)),
+        Row::Text(place.name.clone()),
+        crate::commands::bar_dom(app, window_width),
+    )
+    .with_buttons(vec![
+        button("event", "azcalendar-new-appointment", editor_ui::on_new_appointment),
+        button("video_call", "azcalendar-new-meeting", editor_ui::on_new_meeting),
+        button("today", "azcalendar-today", chrome::on_today),
+        button("date_range", "azcalendar-next-7-days", chrome::on_next_seven_days),
+    ])
+    .with_phone(phone);
+    if phone {
+        band.dom()
+    } else {
+        band.with_width(LEAD_PX).dom()
+    }
 }
 
 /// The location block of the File tab.

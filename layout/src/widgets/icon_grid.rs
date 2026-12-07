@@ -1694,9 +1694,9 @@ fn item_base(x: f32, y: f32, w: f32, h: f32) -> Vec<CssPropertyWithConditions> {
     props
 }
 
-/// The thumbnail's box: `size` px square, the glyph or the picture centred
+/// What every thumbnail's box has in common: the glyph or the picture centred
 /// in it, the badge's positioning context.
-fn thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
+fn thumb_frame() -> Vec<CssPropertyWithConditions> {
     use crate::widgets::themes::decl;
     alloc::vec![
         decl::position(LayoutPosition::Relative),
@@ -1706,9 +1706,46 @@ fn thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
             azul_css::props::layout::LayoutJustifyContent::Center
         )),
         decl::no_shrink(),
-        decl::px_width(size),
-        decl::px_height(size),
     ]
+}
+
+/// The thumbnail's box of a PICTURE: `size` px square at every text size (a
+/// picture is not text, the user's text size does not scale it).
+fn thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
+    use crate::widgets::themes::decl;
+    let mut props = thumb_frame();
+    props.push(decl::px_width(size));
+    props.push(decl::px_height(size));
+    props
+}
+
+/// The glyph's size in px (the font size of an icon) in a thumbnail of `size` px: whole px, at least 1.
+#[allow(clippy::cast_possible_truncation)]
+const fn glyph_px(size: f32) -> isize {
+    size.round().max(1.0) as isize
+}
+
+/// The thumbnail's box of a GLYPH: `size` px square at the text size 1.0, and
+/// `size` times the user's text size above it, as the glyph is. The glyph's
+/// font size is a px size that the engine multiplies by the text size, so a box
+/// of fixed px was overflowed by it at 2.0 (the glyph covered the label under
+/// it). The box takes the glyph's font size and is `size / glyph` em of it:
+/// the glyph and its box follow the text size together, under the same cap.
+#[allow(clippy::cast_precision_loss)]
+fn glyph_thumb_base(size: f32) -> Vec<CssPropertyWithConditions> {
+    use azul_css::props::{
+        basic::pixel::PixelValue,
+        layout::{LayoutHeight, LayoutWidth},
+    };
+
+    use crate::widgets::themes::decl;
+    let glyph = glyph_px(size);
+    let em = size / glyph as f32;
+    let mut props = thumb_frame();
+    props.push(decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(glyph))));
+    props.push(decl::simple(CssProperty::const_width(LayoutWidth::Px(PixelValue::em(em)))));
+    props.push(decl::simple(CssProperty::const_height(LayoutHeight::Px(PixelValue::em(em)))));
+    props
 }
 
 /// An item's name: the cell's width, centred, wrapping to two lines at
@@ -1804,6 +1841,8 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
         let is_selected = view.selection.contains(key);
         let is_focused = focus == Some(key);
 
+        // A picture keeps its px box; a glyph's box follows the text size as the glyph does.
+        let has_picture = item.image.is_some();
         // No thumbnail and a placeholder colour: the glyph sits on a tile of
         // that colour, in black or white, whichever reads on it.
         let tile = if item.image.is_none() {
@@ -1816,7 +1855,7 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
         )) } else {
             let glyph = part(
                 &[decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-                    icon_px.round() as isize,
+                    glyph_px(icon_px),
                 )))],
                 &look.icon,
             );
@@ -1834,7 +1873,9 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
                     .with_css_props(part(
                         &[
                             decl::position(LayoutPosition::Absolute),
-                            decl::px_left((icon_px - 16.0).max(0.0)),
+                            decl::simple(CssProperty::const_right(
+                                azul_css::props::layout::LayoutRight::px(0.0),
+                            )),
                             decl::px_bottom(0.0),
                         ],
                         &look.badge,
@@ -1842,15 +1883,16 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
             );
         }
         let thumb = Dom::create_div().with_class(AzString::from_const_str(THUMB_CLASS));
+        let thumb_box = if has_picture { thumb_base(icon_px) } else { glyph_thumb_base(icon_px) };
         let thumb = match tile {
             Some(color) => {
-                let mut style = decl::on_base(&thumb_base(icon_px), &extras.placeholder);
+                let mut style = decl::on_base(&thumb_box, &extras.placeholder);
                 style.push(decl::simple(decl::fill(color)));
                 thumb
                     .with_class(AzString::from_const_str(PLACEHOLDER_CLASS))
                     .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
             }
-            None => thumb.with_css_props(CssPropertyWithConditionsVec::from_vec(thumb_base(icon_px))),
+            None => thumb.with_css_props(CssPropertyWithConditionsVec::from_vec(thumb_box)),
         };
         let thumb = thumb.with_children(DomVec::from_vec(in_thumb));
         let label = if view.renaming.into_option() == Some(index) {
@@ -2428,6 +2470,10 @@ pub(crate) mod fixtures {
 }
 
 #[cfg(test)]
+#[path = "icon_grid_text_scale_test.rs"]
+mod icon_grid_text_scale_test;
+
+#[cfg(test)]
 mod icon_grid_tests {
     use std::sync::{Arc, Mutex};
 
@@ -2934,7 +2980,7 @@ mod icon_grid_tests {
         for theme in checks::BOTH {
             let dom = fixtures::sample().with_theme(theme).dom();
             let look = look_for(OptionUiTheme::Some(theme));
-            let bare_thumb = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(thumb_base(48.0)));
+            let bare_thumb = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(glyph_thumb_base(48.0)));
             let glyph = Dom::create_icon(AzString::from("image")).with_css_props(part(
                 &[decl::simple(CssProperty::const_font_size(StyleFontSize::const_px(48)))],
                 &look.icon,

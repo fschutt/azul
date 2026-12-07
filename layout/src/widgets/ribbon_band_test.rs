@@ -626,3 +626,42 @@ fn the_desktop_chromes_tab_bar_stays_shown_while_a_tab_is_under_the_pointer() {
         }
     }
 }
+
+#[test]
+fn a_location_that_is_taller_than_the_band_scrolls_down_inside_it_without_a_scrollbar() {
+    let alone = Ribbon::new(RibbonTabVec::from_vec(vec![RibbonTab::new(s("Home")).with_location(Dom::create_div())]))
+        .with_tab_style(TabStyle::TouchPills)
+        .with_theme(UiTheme::Flat);
+    for dom in [alone.dom_desktop(), led(Some(300.0), 1, TabStyle::TouchPills).dom_desktop()] {
+        let band = child_with(&dom, CONTENT);
+        let host = child_with(band, RIBBON_LOCATION_CLASS);
+        // `Dom::with_css` puts its rules in the scoped sheets of the node, not in its own style
+        let mut declared = declared(host);
+        for sheet in host.css.as_ref() {
+            let rules = crate::widgets::themes::theme_blocks::checks::live_style(sheet);
+            declared.extend(rules.into_iter().filter(|(_, when)| when.as_ref().is_empty()).map(|(property, _)| property));
+        }
+        let last = |want: &dyn Fn(&CssProperty) -> bool| declared.iter().rev().find(|p| want(p)).cloned();
+        assert!(
+            matches!(
+                last(&|p| matches!(p, CssProperty::OverflowY(_))),
+                Some(CssProperty::OverflowY(v)) if v.get_property() == Some(&LayoutOverflow::Auto)
+            ),
+            "overflow-y"
+        );
+        assert!(
+            matches!(
+                last(&|p| matches!(p, CssProperty::OverflowX(_))),
+                Some(CssProperty::OverflowX(v)) if v.get_property() == Some(&LayoutOverflow::Hidden)
+            ),
+            "overflow-x"
+        );
+        assert!(
+            matches!(
+                last(&|p| matches!(p, CssProperty::ScrollbarWidth(_))),
+                Some(CssProperty::ScrollbarWidth(v)) if v.get_property() == Some(&LayoutScrollbarWidth::None)
+            ),
+            "no scrollbar"
+        );
+    }
+}

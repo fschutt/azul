@@ -1,3 +1,6 @@
 <widget class="MicrophoneWidget">
-  <gap reason="Its constructor takes an AudioConfig, a type without a constructor in the API."/>
+  <field name="config">
+    <widgets:audio-config sample_rate="48000" channels="2"/>
+  </field>
+  <blank reason="It has no look: it only reads the microphone, and the page opens none."/>
 </widget>

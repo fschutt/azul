@@ -8,13 +8,17 @@
 //!   recipients' mail servers (SEND's direct route); its draft, the sent mail and what waits in
 //!   its Outbox are Local Folders (`<AzMail folder>/local/`, `account::LOCAL_ID`), a mailbox of
 //!   the navigation pane after the accounts. Send / Receive sends what waits there.
-//! - **Accounts**: File > Info > Add Account is a wizard (address and password, the IMAP
+//! - **Accounts**: File > Info > Add Account is a wizard (address and password, the incoming
 //!   server, how mail is sent); the password or OAuth token goes to the OS keyring, never to a
 //!   file. The account is `<AzMail folder>/<account id>/account.json`, its sending settings
-//!   `sending.json` (SEND's `SendSettings`) next to it.
-//! - **Send / Receive** syncs every folder on an azul `Thread` (`sync.rs`, `imap_client.rs`) to
-//!   files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`, `state.json`); the status bar
-//!   shows the progress.
+//!   `sending.json` (SEND's `SendSettings`) next to it. An account speaks IMAP, POP3 or JMAP
+//!   (`account::Protocol`); the wizard finds out which from the address (`autoconfig.rs`) unless
+//!   the person chooses.
+//! - **Send / Receive** syncs every folder on an azul `Thread` (`sync.rs`; `sources.rs` opens
+//!   the server code of the account's protocol: `imap_client.rs`, `pop3_source.rs`,
+//!   `jmap_source.rs`) to files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`,
+//!   `state.json`); the status bar shows the progress. A POP3 account has its Inbox from the
+//!   server and every other folder on this computer (`local_actions.rs`).
 //! - **The window** is the PIM shell (S4): the ribbon (File / Home / Send / Receive / Folder /
 //!   View), the navigation pane (Favorites and every account's folder tree with unread counts;
 //!   Mail / Calendar / Contacts / Tasks), the message list arranged by date, the reading pane
@@ -70,18 +74,21 @@
 // The mail logic without azul types lives in azul-mail-core, so a headless process (the Azlin
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
 pub use azmail_core::{
-    account, args, auth, azlin, dkim, folders, mail_drive, message, mutf7, oauth, pending_code, pop3,
-    search, send, store, submit, thread,
+    account, args, auth, azlin, categories, dkim, emlheader, folders, jmap, jmap_submit, mail_drive, managesieve,
+    message, mutf7, oauth, pending_code, pop3, relay, rules, search, send, spam, store, submit, thread,
 };
 
 pub mod azlin_sync;
+pub mod categorize;
 pub mod compose;
 pub mod html;
 pub mod ids;
 pub mod imap_actions;
 pub mod imap_client;
 pub mod imap_watch;
+pub mod jmap_source;
 pub mod listing;
+pub mod migrate;
 pub mod local_actions;
 mod mail_commands;
 pub mod pop3_source;
@@ -97,7 +104,11 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 #[cfg(test)]
+mod real_pop3_test;
+#[cfg(test)]
 mod real_server_test;
+#[cfg(test)]
+mod real_stalwart_test;
 #[cfg(test)]
 mod sync_cancel_tests;
 #[cfg(test)]
@@ -1586,6 +1597,7 @@ fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     // Azlin account's secret opens its drive, it is no password of a mail server.
     settings.sign_in = (!job.account.is_azlin()).then(|| job.secret.clone());
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
+    settings.jmap = Some(sources::jmap_link());
     let mut results = send::retry_outbox(&job.azmail_root, &job.account.id, &settings, false);
     results.extend(retry_local_outbox(&job.azmail_root));
     results
@@ -1859,35 +1871,7 @@ fn run_sync(
         }
         delivered && !stop
     };
-    let server_folders = sources::has_server_folders(&job.account);
-    if server_folders {
-        // Mail sent from here goes to the server's Sent folder first (unless the provider files its own
-        // copy: Gmail, Outlook), so that the sync brings every program's Sent folder back as one.
-        // Drafts saved here go to the server's Drafts folder, and the ones they replaced leave it.
-        if let Err(e) = imap_actions::apply_draft_deletes(&mut *source, &store) {
-            eprintln!("[azmail] the replaced drafts could not be deleted on the server: {e}");
-        }
-        if let Err(e) = imap_actions::upload_local_drafts(&mut *source, &store) {
-            eprintln!("[azmail] the drafts could not be filed on the server: {e}");
-        }
-        if !account::saves_sent_copy(&job.account) {
-            if let Err(e) = imap_actions::upload_sent_copies(&mut *source, &store) {
-                eprintln!("[azmail] the sent copies could not be filed on the server: {e}");
-            }
-        }
-    } else if let Err(e) = local_actions::ensure_folders(&store) {
-        // A POP3 account's Sent, Drafts, Archive, Spam and Trash are folders of this computer.
-        eprintln!("[azmail] the folders of this computer could not be made: {e}");
-    }
-    let result = sync::sync_account(&mut *source, &store, &options, &mut on_progress);
-    source.close();
-    // The copy of a sent mail that the server has now as well is taken out of the folder here.
-    if result.is_ok() && server_folders {
-        if let Err(e) = imap_actions::drop_twins(&store, "sent") {
-            eprintln!("[azmail] the sent copies here could not be tidied: {e}");
-        }
-    }
-    result
+    sources::sync(&mut *source, &job.account, &store, &options, &mut on_progress)
 }
 
 fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncEvent) -> bool {
@@ -2053,10 +2037,14 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
                     t_args("azmail-sign-in-failed", &[("why", Arg::from(sync_error_text(&e)))]),
                 );
             }
-            s.sync = SyncState::Failed(t_args(
-                "azmail-send-receive-error",
-                &[("why", Arg::from(sync_error_text(&e)))],
-            ));
+            // An Azlin drive whose host does not answer says so plainly (the host is public: no startup ping,
+            // the connect says it).
+            let host_down = matches!(e, SyncError::Connect(_)) && s.accounts.iter().any(|a| a.id == account && a.is_azlin());
+            s.sync = SyncState::Failed(if host_down {
+                t("azmail-error-host-unreachable")
+            } else {
+                t_args("azmail-send-receive-error", &[("why", Arg::from(sync_error_text(&e)))])
+            });
             s.reload_folders();
             s.reload_messages();
         }
@@ -2380,36 +2368,23 @@ fn run_imap_action(context: &ImapContext, action: &ImapAction) -> Result<u64, St
 fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
     let store = MailStore::new(context.store_root.clone());
     let now = now_unix();
-    // A POP3 account's folders are files here; its server is asked for the Inbox only.
-    if !sources::has_server_folders(&context.account) && !pop3_needs_the_server(action) {
-        return local_actions::run(&store, action, now).map_err(|e| e.to_string());
-    }
-    let roots = azul_appkit::ui::trusted_roots_pem();
-    let mut source = sources::open(
-        &context.account,
-        &context.secret,
-        Some(&roots),
-        context.extra_ca.as_deref(),
-        store.clone(),
-        now,
-    )
-    .map_err(|e| e.to_string())?;
     let options = SyncOptions {
         now,
         window: context.window,
         ..SyncOptions::default()
     };
-    let result = imap_actions::run_with(&mut *source, &store, action, &options);
-    source.close();
-    result.map_err(|e| e.to_string())
-}
-
-/// Whether the command is one a POP3 account asks its server for: a look at the Inbox, or older mail of it.
-fn pop3_needs_the_server(action: &ImapAction) -> bool {
-    matches!(
-        action,
-        ImapAction::Refresh { folder } | ImapAction::LoadOlder { folder, .. } if folder == "inbox"
-    )
+    let roots = azul_appkit::ui::trusted_roots_pem();
+    sources::act(&context.account, &store, action, &options, &|| {
+        sources::open(
+            &context.account,
+            &context.secret,
+            Some(&roots),
+            context.extra_ca.as_deref(),
+            store.clone(),
+            now,
+        )
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Runs `action` on the server of the IMAP account shown; `false` (and a line in the status bar)

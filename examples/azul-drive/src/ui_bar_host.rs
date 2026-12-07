@@ -7,7 +7,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
-    command_bar::{BarHost, BarState, Command, Dock, Reply, SearchStatus},
+    command_bar::{BarHost, BarState, Command, Reply, SearchStatus},
     l10n::Text,
 };
 
@@ -16,7 +16,9 @@ use crate::{
     bar_commands::{self, looks_like_path, BarAction, Outcome},
     find::SearchScope,
     keys::{Command as KeyCommand, Step},
-    ui_command_bar, ui_git, DriveState,
+    ui_command_bar, ui_git,
+    ui_ribbon::RibbonTabKind,
+    DriveState,
 };
 
 impl BarHost for DriveState {
@@ -42,10 +44,6 @@ impl BarHost for DriveState {
 
     fn phone(&self) -> bool {
         self.phone
-    }
-
-    fn dock(&self) -> Dock {
-        Dock::Foot
     }
 
     fn search(&mut self, info: &mut CallbackInfo, app: &RefAny, needle: &str) -> SearchStatus {
@@ -84,7 +82,10 @@ impl BarHost for DriveState {
     fn reveal(&mut self, info: &mut CallbackInfo, app: &RefAny) -> bool {
         // the history of the lines run is read the first time the bar takes the keyboard
         ui_command_bar::open(info, app, self);
-        false
+        // the bar stands in the band of the File tab: that tab comes forward
+        let changed = self.ribbon_tab != RibbonTabKind::File;
+        self.ribbon_tab = RibbonTabKind::File;
+        changed
     }
 
     fn has_shortcuts(&self) -> bool {

@@ -29,7 +29,7 @@ serde_json = "1"
 # IronCalc's own CSV reader parses `paste_csv_string`; the same crate writes it.
 csv = "1.4"
 # Package limits and the list of what an Excel file has that the app does not keep: no libazul in it.
-azul-office-core = { path = "../azul-office-core" }
+azul-office-core = { path = "../azul-office-core", features = ["crypto", "calamine"] }
 
 # The Android entry: the library starts the app when the activity loads it (the same ctor AzWriter uses).
 [target.'cfg(target_os = "android")'.dependencies]

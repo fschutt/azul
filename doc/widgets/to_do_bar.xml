@@ -1,4 +1,4 @@
-<widget class="ToDoBar" stage="300x480">
+<widget class="ToDoBar" stage="300x540">
   <field name="year" value="2026"/>
   <field name="month" value="12"/>
   <field name="day" value="10"/>

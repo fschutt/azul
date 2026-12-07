@@ -287,3 +287,18 @@ fn the_xml_a_reader_copies_is_xml_and_says_every_field() {
         }
     }
 }
+
+#[test]
+fn no_widget_is_left_without_code() {
+    // A widget the page cannot build needs a constructor in api.json for the types it takes,
+    // not a note on its card.
+    let api = api();
+    let catalog = load(&api);
+    let gaps: Vec<&str> = catalog
+        .widgets
+        .iter()
+        .filter(|w| w.gap.is_some())
+        .map(|w| w.class.as_str())
+        .collect();
+    assert!(gaps.is_empty(), "widgets without code: {}", gaps.join(", "));
+}

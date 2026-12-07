@@ -347,3 +347,4 @@ azshow-save-copy = Save a Copy as .show
 azshow-where = Slide { $n } of { $count }
 azshow-search-name = Search the slides
 azshow-deck-title = Presentation title
+azshow-pptx-rewritten = The PowerPoint file is written again from the deck. What this app does not show (masters, animations, charts) is not in the new file.

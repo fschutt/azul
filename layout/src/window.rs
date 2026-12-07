@@ -170,6 +170,9 @@ fn new_id_namespace() -> IdNamespace {
 struct VirtualViewMeasureContext {
     window: *const LayoutWindow,
     inherited_from_host: azul_core::prop_cache::InheritedFromHost,
+    /// The cap of the user's text size at the host ([`LayoutWindow::text_scale_cap_of_host`]): an item is measured under the cap
+    /// it will be laid out under.
+    text_scale_cap: Option<f32>,
 }
 
 /// Trampoline for `VirtualViewCallbackInfo::measure_dom` /
@@ -199,7 +202,8 @@ extern "C" fn virtual_view_measure_dom_trampoline(
         return LogicalSize::zero();
     }
     let lw = unsafe { &*measure.window };
-    let dom = unsafe { core::ptr::read(dom) };
+    let mut dom = unsafe { core::ptr::read(dom) };
+    LayoutWindow::carry_text_scale_cap(&mut dom, measure.text_scale_cap);
     let styled_dom = lw.style_user_dom_inheriting(
         dom,
         &lw.current_window_state,
@@ -15685,7 +15689,14 @@ impl LayoutWindow {
 
         // Use the override styled_dom if provided, otherwise read from layout_results.
         // What the view's content inherits is read off the host HERE, where
-        // its DOM is at hand in both cases.
+        // its DOM is at hand in both cases - the cap of the user's text size
+        // among it: the content is a document of its own that sees no ancestor.
+        let text_scale_cap = match styled_dom_override {
+            Some(styled_dom) => Self::text_scale_cap_of_host(styled_dom, node_id),
+            None => self.layout_results.get(&parent_dom_id).and_then(|result| {
+                Self::text_scale_cap_of_host(&result.styled_dom, node_id)
+            }),
+        };
         let (virtual_view_node, content_sized, inherited_from_host) = if let Some(styled_dom) =
             styled_dom_override
         {
@@ -15736,6 +15747,7 @@ impl LayoutWindow {
             bounds,
             content_sized,
             inherited_from_host,
+            text_scale_cap,
             window_state,
             renderer_resources,
             system_callbacks,
@@ -15802,7 +15814,10 @@ impl LayoutWindow {
     /// `inherited_from_host` is what the view's content inherits from its host
     /// node ([`Self::inherited_values_of_host`]): a fresh DOM is styled
     /// inheriting it, and a view the relayout KEEPS follows it when it moved
-    /// ([`Self::follow_host_in_kept_view`]).
+    /// ([`Self::follow_host_in_kept_view`]). `text_scale_cap` is the cap of
+    /// the user's text size at the host ([`Self::text_scale_cap_of_host`]):
+    /// the root of the content, and of the items it measures, declares it
+    /// ([`Self::carry_text_scale_cap`]).
     #[allow(clippy::too_many_lines)] // 5 re-invocation rules + recursive layout in one flow
     #[allow(clippy::too_many_arguments)] // the view, its box and the pass it is laid out in
     fn invoke_virtual_view_callback_impl(
@@ -15813,6 +15828,7 @@ impl LayoutWindow {
         bounds: LogicalRect,
         content_sized: (bool, bool),
         inherited_from_host: azul_core::prop_cache::InheritedFromHost,
+        text_scale_cap: Option<f32>,
         window_state: &FullWindowState,
         renderer_resources: &RendererResources,
         system_callbacks: &ExternalSystemCallbacks,
@@ -15967,6 +15983,7 @@ impl LayoutWindow {
         let measure_context = VirtualViewMeasureContext {
             window: core::ptr::from_ref::<Self>(self),
             inherited_from_host: inherited_from_host.clone(),
+            text_scale_cap,
         };
         #[cfg(feature = "std")]
         callback_info.set_measure_dom_fn(
@@ -16081,6 +16098,9 @@ impl LayoutWindow {
                 // here, because what reads it below walks one (the nodes a
                 // re-render changed, the passes before styling).
                 let mut dom = dom;
+                // The host's cap of the text size goes on its root first: the
+                // fingerprints below, the kept document and the cascade all see it.
+                Self::carry_text_scale_cap(&mut dom, text_scale_cap);
                 let (fingerprints, transfers) = azul_core::dom::fingerprint_built_dom_against(
                     &mut dom,
                     self.child_dom_fingerprints.get(&child),
@@ -27921,6 +27941,41 @@ impl LayoutWindow {
         styled_dom
             .get_css_property_cache()
             .inherited_values_for_hosted_dom(node_data, &host, font_size_px)
+    }
+
+    /// The cap of the user's text size at `host` (`--azul-text-scale-max`, declared on the node or on an ancestor): what the content of the
+    /// `VirtualView` there is told besides the values of [`Self::inherited_values_of_host`], `None` where the host is under no cap.
+    #[must_use]
+    pub fn text_scale_cap_of_host(styled_dom: &StyledDom, host: NodeId) -> Option<f32> {
+        solver3::getters::get_node_text_scale_cap(styled_dom, host)
+    }
+
+    /// Declares the cap of the host's text size (`cap`, [`Self::text_scale_cap_of_host`]) on the root of the DOM the host's view built, as an inline
+    /// declaration of that root. A view is a virtualized part of its host's document, not an iframe, and a cap inherits like the font size does, but
+    /// the content is a `StyledDom` of its own that sees no ancestor: it multiplied every size it resolves by the window's whole text scale (a host
+    /// capped at 2 in a window at 3.0 drew its view's 20 px text at 60 px, not 40 - every list in the chrome's capped sidebars and tab strips). A
+    /// content that declares a cap itself (on its root, or in a sheet of its own) keeps it, what an element declares beats what it inherits; a
+    /// host under no cap changes nothing.
+    pub fn carry_text_scale_cap(dom: &mut Dom, cap: Option<f32>) {
+        use azul_css::css::{CssDeclaration, CssRuleBlock};
+
+        let Some(cap) = cap else {
+            return;
+        };
+        let name = solver3::getters::TEXT_SCALE_MAX_PROPERTY;
+        let declares = |rules: &[CssRuleBlock]| {
+            rules.iter().any(|rule| {
+                rule.declarations.as_ref().iter().any(|declaration| {
+                    matches!(declaration, CssDeclaration::CustomProperty(property)
+                        if property.name.as_str() == name)
+                })
+            })
+        };
+        let declared = declares(dom.root.style.rules.as_ref())
+            || dom.css.as_ref().iter().any(|sheet| declares(sheet.rules.as_ref()));
+        if !declared {
+            dom.root.set_css(&format!("--{name}: {cap};"));
+        }
     }
 }
 

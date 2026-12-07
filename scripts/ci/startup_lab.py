@@ -79,6 +79,23 @@ def real_rows(apps):
     return rows
 
 
+# The settings of a live row: what the QA's a11y session puts (scripts/ci/android_qa.sh), and what puts them back.
+CONTRAST_ON = ["settings put secure high_text_contrast_enabled 1", "settings put secure contrast_level 1.0"]
+CONTRAST_OFF = ["settings put secure high_text_contrast_enabled 0", "settings put secure contrast_level 0.0"]
+
+
+def real_live_rows(apps):
+    """The live rows of the real apps (ledger A11Y-6 and the night switch): the app is started and left in front, the night mode is switched under it, then the
+    contrast level. The engine's own app must live through both, in its process, and say that the activity took the change in place."""
+    rows = []
+    for app in apps:
+        rows.append({"name": f"{app}-live-night", "apk": app, "props": {}, "env": "AZ_LOG=info", "startup": True, "settle": 12.0, "live_wait": 10.0,
+                     "live": ["cmd uimode night yes"], "undo": ["cmd uimode night no"]})
+        rows.append({"name": f"{app}-live-contrast", "apk": app, "props": {}, "env": "AZ_LOG=info", "startup": True, "settle": 12.0, "live_wait": 14.0,
+                     "live": list(CONTRAST_ON), "undo": list(CONTRAST_OFF)})
+    return rows
+
+
 # ---- pure analysis ---------------------------------------------------------------------------------------------------------------------
 
 DARK_MEAN = 30           # a frame of a night-mode recording whose mean luma (of 255) between the system bars is under this is a dark frame ...
@@ -362,6 +379,13 @@ def row_verdict(starts):
     }
 
 
+def live_verdict(starts):
+    """The row's numbers of a live row: how many of its changes the app lived through in its process, and how many the activity took in place."""
+    lives = [s["live"] for s in starts if s.get("live")]
+    return {"starts": len(lives), "lived": sum(1 for v in lives if v.get("same_process")), "in_place": sum(1 for v in lives if v.get("in_place")),
+            "relaunch_lines": sum(len(v.get("relaunch_lines", [])) for v in lives)}
+
+
 def relaunch_text(relaunch):
     """The line of a relaunch in the report: what was seen, and whether the process was the same one (it never is: the process ends with its activity)."""
     summary = relaunch.get("summary") or {}
@@ -379,12 +403,28 @@ def report_text(results):
              "frames at 30 fps; S = the starting window (or a flat first frame), B = black after it, 1 = a first picture that moved afterwards, 2 = the settled picture, W = a light picture in the night mode",
              "", "| row | apk | knobs | starts | starting window (frames) | black (median / worst) | of which a window with nothing in it (median / worst) | first picture (frames) | page moved | wrong colour (worst) | launcher shows through (worst) |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
+        if r.get("live"):
+            continue
         v = r["verdict"]
         knobs = ", ".join(f"{k}={val}" for k, val in r["props"].items()) + (", night" if r.get("night") else "")
         lines.append(f"| {r['name']} | {r['apk']} | {knobs} | {v['starts']} | {v['splash_median']} | {v['black_median']} / {v['black_max']} | {v.get('gap_median', v['black_median'])} / {v.get('gap_max', v['black_max'])} | {v['first_median']} | {'yes' if v['jump'] else 'no'} | {v.get('wrong_max')} | {v.get('launcher_max', 0)} |")
     lines.append("")
+    live_rows = [r for r in results if r.get("live")]
+    if live_rows:
+        lines += ["| live row | apk | change | changes | the app lived through it | the activity took it in place | the system's relaunch lines |", "|---|---|---|---|---|---|---|"]
+        for r in live_rows:
+            v = r["verdict"]
+            lines.append(f"| {r['name']} | {r['apk']} | {'; '.join(r['live'])} | {v['starts']} | {v['lived']} of {v['starts']} | {v['in_place']} of {v['starts']} | {v['relaunch_lines']} |")
+        lines.append("")
     for r in results:
         lines.append(f"## {r['name']}")
+        if r.get("live"):
+            for i, s in enumerate(r["starts"]):
+                lines.append(f"- change {i + 1}: {live_text(s['live'])}")
+                for line in s["live"].get("relaunch_lines", []):
+                    lines.append(f"    - `{line[:200]}`")
+            lines.append("")
+            continue
         for i, s in enumerate(r["starts"]):
             lines.append(f"- start {i + 1}: `{s.get('runs', '?')}`" + (f"; Displayed +{s['displayed']} ms" if s.get("displayed") else ""))
             if i == 0:
@@ -444,7 +484,7 @@ class Device:
 def set_props(dev, row):
     """The stand-in's knobs (`debug.azctl.*`) of a control row, and the engine's own (`debug.az.env`, the startup timeline) of a real app's."""
     props = row.get("props", {})
-    for key in ("p1", "p2", "flat", "geom", "sig", "shift", "dark"):
+    for key in ("p1", "p2", "flat", "geom", "sig", "shift", "dark", "ins", "started", "fail"):
         dev.sh(f"setprop debug.azctl.{key} ''" if key not in props else f"setprop debug.azctl.{key} {props[key]}")
     dev.sh(f"setprop debug.az.env '{row.get('env', '')}'")
     dev.sh(f"setprop debug.az.startup {1 if row.get('startup') else 0}")
@@ -528,6 +568,62 @@ def relaunch_start(dev, package, activity, row, out_dir):
     return result
 
 
+# What the system's log says when it makes an activity again or ends its process (the event log and the activity manager's words), and what the
+# activity says when it took a change of the configuration in place (AzulActivity.onConfigurationChanged).
+RELAUNCH_LINES = re.compile(r"wm_relaunch_activity|wm_destroy_activity|am_proc_died|Relaunching activity|handleRelaunchActivity")
+IN_PLACE_LINE = re.compile(r"AzulActivity: the configuration changed in place")
+
+
+def live_text(live):
+    """The line of a live change in the report: what was changed, whether the app lived through it, and what the frames showed."""
+    verdict = "the app lived through it, in its process" if live.get("same_process") else "THE APP WAS MADE AGAIN (a new process)"
+    return (f"live change ({'; '.join(live.get('commands', []))}): {verdict}; the activity took the change in place: {'yes' if live.get('in_place') else 'no'}"
+            f"; the system's relaunch lines: {len(live.get('relaunch_lines', []))}; flat frames: {live.get('flat', '?')}")
+
+
+def live_start(dev, package, activity, row, out_dir):
+    """A LIVE change: the app is started and left in front, a setting is changed under it (`row["live"]`, a list of shell commands: the night mode, the
+    contrast level), and the screen is recorded from the change on. The answer to "does this setting restart the app?": the pid before and after, the
+    system's own relaunch lines, the activity's own word that it took the change in place, and the flat frames the recording shows (a window with nothing
+    in it). `row["undo"]` puts the setting back. -> {same_process, in_place, relaunch_lines, flat, ...}."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for command in row.get("undo", []):
+        dev.sh(command)
+    dev.sh(f"am force-stop {package}")
+    dev.sh("input keyevent KEYCODE_HOME")
+    set_props(dev, row)
+    dev.sh(f"cmd uimode night {'yes' if row.get('night') else 'no'}")
+    time.sleep(2.0)
+    dev.sh(f"am start -n {package}/{activity}")
+    dev.wait_front(package)
+    time.sleep(row.get("settle", 6.0))
+    before = dev.sh(f"pidof {package}").strip()
+    dev.adb("logcat", "-b", "all", "-c")
+    proc, remote = dev.record_start()
+    commands = list(row.get("live", []))
+    for command in commands:
+        dev.sh(command)
+    time.sleep(row.get("live_wait", 8.0))
+    video = out_dir / "live.mp4"
+    dev.record_stop(proc, remote, video)
+    after = dev.sh(f"pidof {package}").strip()
+    log = dev.adb("logcat", "-b", "all", "-d", "-v", "threadtime", timeout=120)
+    (out_dir / "live-logcat.txt").write_text(log)
+    for command in row.get("undo", []):
+        dev.sh(command)
+    # only the lines that name this app: the launcher is made again by a change of the night mode, and the system ends cached processes of other apps
+    lines = [ln.strip() for ln in log.splitlines() if RELAUNCH_LINES.search(ln) and package in ln]
+    result = {"commands": commands, "before": before, "after": after, "same_process": bool(before) and before == after,
+              "in_place": bool(IN_PLACE_LINE.search(log)), "relaunch_lines": lines[:12], "flat": "no flat frame"}
+    frames = fa.cut_frames(video)
+    if frames:
+        sigs = [fa.signature_of(f) for f in frames]
+        runs = fa.flat_runs(sigs)
+        result["flat"] = "; ".join(f"{'BLACK' if fa.mean_luma(sigs[a + (b - a) // 2]) < fa.BLACK_LUMA else 'flat'} {b - a} frames at {a}" for a, b in runs) or "no flat frame"
+        result["frames"] = len(frames)
+    return result
+
+
 def write_strip_of(path, record):
     """A contact sheet of the app phase of a start: every 2nd frame from the first flat one on, 14 to a row."""
     frames, labels = record.get("_frames"), record.get("_labels")
@@ -544,7 +640,11 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     dev = Device(args.serial)
     apks = dict(spec.split("=", 1) for spec in args.apk)
-    rows = json.loads(Path(args.rows).read_text()) if args.rows else (real_rows(list(apks)) if args.real else DEFAULT_ROWS)
+    if args.rows:
+        rows = json.loads(Path(args.rows).read_text())
+    else:
+        rows = (real_rows(list(apks)) if args.real else []) + (real_live_rows(list(apks)) if args.real_live else [])
+        rows = rows or DEFAULT_ROWS
     if args.only:
         rows = [r for r in rows if any(o in r["name"] for o in args.only)]
     installed = set()
@@ -562,6 +662,15 @@ def run(args):
             dev.sh("settings put system accelerometer_rotation 0")
             installed.add(name)
         starts = []
+        if row.get("live"):
+            # a live row is ONE record: a change under the running app, repeated `starts` times only when the row says so
+            for i in range(row.get("starts", 1)):
+                live = live_start(dev, package, activity, row, out / row["name"] / f"live{i + 1}")
+                starts.append({"live": live, "runs": "live", "events": []})
+                print(f"{row['name']} live {i + 1}: {live_text(live)}", flush=True)
+            results.append({**row, "starts": starts, "verdict": live_verdict(starts)})
+            (out / "lab.json").write_text(json.dumps(results, indent=1, default=str))
+            continue
         for i in range(args.starts if not row.get("starts") else row["starts"]):
             rec = one_start(dev, package, activity, row, out / row["name"] / f"start{i + 1}", keep_resume=(i == 0), relaunch=(i < 3))
             if i == 0:
@@ -592,6 +701,7 @@ def main(argv):
     r.add_argument("--apk", action="append", required=True, help="NAME=PATH, NAME is the row's `apk`")
     r.add_argument("--rows", default="")
     r.add_argument("--real", action="store_true", help="the rows of the real apps named by --apk (light and night), not DEFAULT_ROWS")
+    r.add_argument("--real-live", action="store_true", help="the live rows of the real apps (the night mode and the contrast level switched under the running app), with or without --real")
     r.add_argument("--starts", type=int, default=4)
     r.add_argument("--only", action="append", default=[], help="only the rows whose name holds this text")
     r.set_defaults(func=run)

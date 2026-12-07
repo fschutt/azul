@@ -501,6 +501,14 @@ extern "C" fn on_tick<S: BarHost>(mut data: RefAny, info: TimerCallbackInfo) -> 
     };
     let phone = guard.phone();
     let bar = guard.bar_mut();
+    if bar.take_reopen() {
+        // the window has seen the popup closed: the line the command said is shown in a popup again
+        return if bar.focus_wanted() || bar.caret_due() {
+            TimerCallbackReturn::continue_and_refresh_dom()
+        } else {
+            TimerCallbackReturn::terminate_and_refresh_dom()
+        };
+    }
     if bar.focus_wanted() {
         if focus_input(&mut info) {
             bar.focus_given();
@@ -636,11 +644,12 @@ fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Ke
         return Update::DoNothing;
     }
     info.stop_propagation();
-    // Escape closed the popup: the engine takes the keyboard from the field with the popup, so the field asks for it again. The next
-    // Escape then clears the bar.
-    let popup_closed = key == Key::Escape && effect == Effect::Redraw;
+    // Escape closed the popup, or cleared the bar: the engine takes the keyboard from the field with the popup and its own Escape lets
+    // go of the focus, so the field asks for it again. The next Escape then clears the bar, and the one after it gives the keyboard to
+    // the view.
+    let keeps_keyboard = key == Key::Escape && matches!(effect, Effect::Redraw | Effect::Clear);
     let update = apply(s, info, app, effect, &ctx);
-    if popup_closed {
+    if keeps_keyboard {
         s.bar_mut().want_focus();
         start_ticks::<S>(info, app);
     }
@@ -761,9 +770,16 @@ extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo)
         };
         let ctx = context_in(info, s);
         let update = apply(s, info, app, effect, &ctx);
+        let said = s.bar().message().is_some();
+        if said {
+            // the command said something (a bad argument, a reason): the popup is closed now, so it comes back with the line
+            s.bar_mut().reopen_later();
+        }
         if !s.phone() {
             // the popup took the keyboard from the field on its way out
             s.bar_mut().want_focus();
+        }
+        if said || !s.phone() {
             start_ticks::<S>(info, app);
         }
         update
@@ -799,10 +815,12 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
             Effect::Pass | Effect::Nothing => Update::DoNothing,
             Effect::Redraw => Update::RefreshDom,
             other => {
+                // The popup posts that it is dismissed and the main window runs `on_dismissed`. The bar's state still has the popup
+                // open until then: a rebuild now would close the popup by its config first, and the main window never hears that it
+                // was dismissed, so the command that waits for it would not run.
                 s.bar_mut().defer(other);
-                s.bar_mut().close_popup();
                 info.set_transient_window_open(popup, false);
-                Update::RefreshDom
+                Update::DoNothing
             }
         }
     })

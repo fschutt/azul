@@ -15,6 +15,8 @@ pub struct Imported {
     /// The pictures of the file, named by the `src` of the image blocks that show them (the report counts them as not kept until the
     /// editor holds picture files).
     pub pictures: Vec<Picture>,
+    /// The file itself when it is a Word package (not an old binary file, not decrypted): what a save of the unchanged document gives back.
+    pub original: Option<Vec<u8>>,
     /// The sentence that says what the file has and the document does not, `None` when nothing is lost.
     pub lost: Option<String>,
 }
@@ -24,14 +26,78 @@ pub struct Imported {
 /// # Errors
 /// The sentence the person reads: the file is no Word file, too big, a bomb, or damaged.
 pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
-    let read = azoffice::docx_read::read(data, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
+    use azoffice::{open::{Family, Origin}, package::Refusal};
+    let opened = azoffice::open::open(data, &STANDARD, None).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
+    if opened.family != Family::Word {
+        return Err(azul_appkit::office::refusal(&Refusal::WrongKind { found: opened.family.kind() }));
+    }
+    let read = azoffice::docx_read::read(&opened.package, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
     let (doc, pictures) = crate::office::from_office(&read.document);
     let cut = (read.blocks_cut > 0).then(|| azul_appkit::office::cut(read.blocks_cut, azoffice::docx_read::MAX_BLOCKS));
-    let lost = match (azul_appkit::office::lost(&read.report), cut) {
-        (Some(lost), Some(cut)) => Some(format!("{cut} {lost}")),
-        (lost, cut) => lost.or(cut),
-    };
-    Ok(Imported { doc, pictures, lost })
+    let old = (opened.origin == Origin::Legacy).then(azul_appkit::office::legacy_note);
+    let lost = [cut, azul_appkit::office::lost(&read.report), old].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let original = (opened.origin == Origin::Package).then(|| data.to_vec());
+    Ok(Imported { doc, pictures, original, lost: (!lost.is_empty()).then_some(lost) })
+}
+
+/// The changes of text that turn the document `before` (as it was made from a Word file) into `after`, when that is all that changed: the same
+/// blocks of the same kinds, and in a changed block the same runs with other text. `None` for anything else (a block added, a format changed,
+/// a table or a picture touched): the file is then written from the document.
+#[must_use]
+pub fn text_edits(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoffice::text_patch::TextEdit>> {
+    use azul::widgets::RichBlockKind;
+    use std::collections::HashMap;
+    let (old, new) = (before.blocks.as_slice(), after.blocks.as_slice());
+    if old.len() != new.len() {
+        return None;
+    }
+    let text_block = |kind: &RichBlockKind| matches!(kind, RichBlockKind::Paragraph | RichBlockKind::Heading(_) | RichBlockKind::Bullet(_) | RichBlockKind::Numbered(_) | RichBlockKind::Check(_));
+    // how many blocks have each text, and which of them a block is: equal paragraphs are told apart by their place
+    let mut of: HashMap<String, usize> = HashMap::new();
+    for block in old.iter().filter(|b| text_block(&b.kind)) {
+        *of.entry(block.get_text().as_str().to_string()).or_default() += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut edits = Vec::new();
+    for (x, y) in old.iter().zip(new) {
+        let paragraph = x.get_text().as_str().to_string();
+        let nth = if text_block(&x.kind) {
+            let n = seen.entry(paragraph.clone()).or_default();
+            *n += 1;
+            *n - 1
+        } else {
+            0
+        };
+        if x == y {
+            continue;
+        }
+        if x.kind != y.kind || x.align != y.align || x.quote_depth != y.quote_depth || !text_block(&x.kind) {
+            return None;
+        }
+        let (runs_x, runs_y) = (x.runs.as_slice(), y.runs.as_slice());
+        if runs_x.len() != runs_y.len() {
+            return None;
+        }
+        let mut run_start = 0usize;
+        for (a, b) in runs_x.iter().zip(runs_y) {
+            if !a.same_format(b) {
+                return None;
+            }
+            let (text_a, text_b) = (a.text.as_str(), b.text.as_str());
+            if text_a != text_b {
+                edits.push(azoffice::text_patch::TextEdit {
+                    paragraph: paragraph.clone(),
+                    nth,
+                    of: of.get(&paragraph).copied().unwrap_or(1),
+                    run_start,
+                    old: text_a.to_string(),
+                    new: text_b.to_string(),
+                });
+            }
+            run_start += text_a.chars().count();
+        }
+    }
+    Some(edits)
 }
 
 #[cfg(test)]

@@ -1,3 +1,9 @@
 <widget class="CameraWidget">
-  <gap reason="Its constructor takes a CameraConfig, a type without a constructor in the API."/>
+  <field name="config">
+    <widgets:camera-config facing="Front" width="1280" height="720" fps="30"/>
+  </field>
+  <field name="consumer">
+    <widgets:frame-consumer id="1" width="320" height="180"/>
+  </field>
+  <blank reason="It is an empty tile until its first camera frame arrives, and the page opens no camera."/>
 </widget>

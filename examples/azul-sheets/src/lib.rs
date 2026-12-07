@@ -43,6 +43,7 @@ mod format_dialog;
 pub mod functions;
 pub mod ids;
 pub mod ironcalc_engine;
+pub mod lossless;
 pub mod limits;
 mod l10n;
 #[cfg(test)]
@@ -779,7 +780,8 @@ fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
             Some(
                 storage::save(&*drive, &id, bytes, &sidecar)
                     .map_err(|e| failed("azsheets-save-failed", &e))
-                    .and_then(|()| write_back(&sidecar, bytes))
+                    // the file the workbook came from is written only when nothing of it is lost (the engine's own file is not)
+                    .and_then(|()| if reply.lossy.is_empty() { write_back(&sidecar, bytes) } else { Ok(()) })
                     .map(|()| id),
             )
         }
@@ -970,6 +972,10 @@ fn apply_reply(
                 // the write covers the changes sent before it, not the ones sent after it
                 s.doc.dirty = dirty_after_save(s.last_change, reply.seq);
                 s.message = t_args("azsheets-saved", &[("title", Arg::from(&s.doc.title))]);
+                if let (false, Some(origin)) = (reply.lossy.is_empty(), s.doc.origin.as_ref()) {
+                    let list = reply.lossy.iter().map(|key| t(key)).collect::<Vec<_>>().join(", ");
+                    s.message = t_args("azsheets-saved-origin-kept", &[("path", Arg::from(origin.as_str())), ("list", Arg::from(list.as_str()))]);
+                }
                 println!("AZSHEETS_SAVED {text}");
                 if s.close_after_save && s.saving_total() == 0 {
                     // "Save" in the close question: every workbook is written, now the window goes.
@@ -1134,8 +1140,10 @@ struct LoadedBook {
     imported: bool,
     /// What the file has that the app does not keep (`None` for a workbook of the data tree).
     lost: Option<azoffice::report::Report>,
-    /// The person opened the file in place, but a save would drop what `lost` names, so the file is not written back.
+    /// The person opened the file in place, but the copy has another form (the file is old or protected), so it is not written back.
     left_alone: bool,
+    /// The file is an old binary file, read through a conversion.
+    legacy: bool,
 }
 
 /// What a job answers (its failure as words the UI thread says: a worker has no language).
@@ -1164,7 +1172,7 @@ fn run_job(job: Job) -> JobDone {
             storage::load(&*drive, &id)
                 .map_err(|e| failed("azsheets-open-failed", &e))
                 .and_then(|(bytes, sidecar)| {
-                    checked_xlsx(&bytes).map(|_| LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false })
+                    checked_xlsx(&bytes).map(|_| LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false, legacy: false })
                 }),
         ),
         Job::Import { path, in_place } => JobDone::Loaded(
@@ -1176,17 +1184,19 @@ fn run_job(job: Job) -> JobDone {
                             .arg("why", e.to_string()),
                     )
                 })
-                .and_then(|bytes| {
-                    let lost = checked_xlsx(&bytes)?;
+                .and_then(|file| {
+                    let Checked { package: bytes, report: lost, origin } = checked_xlsx(&file)?;
                     let title = path
                         .file_stem()
                         .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
                     let mut sidecar = Sidecar::titled(&title);
-                    // a desktop's file is saved back to where it came from, unless that would drop something of the file;
-                    // a phone's is the system's working copy
-                    let left_alone = in_place && !lost.is_empty();
+                    // a desktop's file is saved back to where it came from, as long as the save loses nothing of it
+                    // (`lossless`); a phone's is the system's working copy
+                    // (an old or protected file is never written back: the copy has another form)
+                    let left_alone = in_place && origin != azoffice::open::Origin::Package;
                     sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
-                    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone })
+                    let legacy = origin == azoffice::open::Origin::Legacy;
+                    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, legacy })
                 }),
         ),
         Job::ImportCsv { path } => JobDone::LoadedCsv(
@@ -1234,16 +1244,28 @@ static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
     max_total_bytes: 768 << 20,
     max_ratio: 250,
     ratio_from_bytes: 8 << 20,
+    max_legacy_sheet_bytes: 12 << 20,
 };
 
 /// A workbook file checked before the engine sees it: within the limits, no zip bomb, an Excel file; and what it has that the app does
-/// not keep (charts, pivot tables, notes, pictures on the sheet), for the status bar.
-fn checked_xlsx(bytes: &[u8]) -> Result<azoffice::report::Report, Text> {
-    let package = azoffice::package::open(bytes, &WORKBOOK_LIMITS)
-        .and_then(|p| p.expect(azoffice::package::Kind::Xlsx))
-        .and_then(|p| azoffice::xlsx::check_sheets(bytes).map(|()| p))
-        .map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
-    Ok(azoffice::report::xlsx(bytes, &package, &[]))
+/// not keep (charts, pivot tables, notes, pictures on the sheet), for the status bar. An old `.xls` file or one with a default
+/// password comes back as the package the engine reads.
+struct Checked {
+    package: Vec<u8>,
+    report: azoffice::report::Report,
+    origin: azoffice::open::Origin,
+}
+
+fn checked_xlsx(bytes: &[u8]) -> Result<Checked, Text> {
+    use azoffice::{open::Family, package::Refusal};
+    let phrase = |refusal: &Refusal| Text::from(azul_appkit::office::refusal_phrase(refusal));
+    let opened = azoffice::open::open(bytes, &WORKBOOK_LIMITS, None).map_err(|r| phrase(&r))?;
+    if opened.family != Family::Excel {
+        return Err(phrase(&Refusal::WrongKind { found: opened.family.kind() }));
+    }
+    azoffice::xlsx::check_sheets(&opened.package).map_err(|r| phrase(&r))?;
+    let report = azoffice::report::xlsx(&opened.package, &opened.info, &[]);
+    Ok(Checked { package: opened.package, report, origin: opened.origin })
 }
 
 extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
@@ -1285,11 +1307,14 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
         }
-        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone })) => {
+        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone, legacy })) => {
             open_bytes(&mut info, &handle, s, id, bytes, sidecar, imported);
             // "Opened X." and, when the file has more than the app keeps, what it is
-            if let Some(sentence) = lost.as_ref().and_then(azul_appkit::office::lost) {
+            if let Some(sentence) = lost.as_ref().and_then(azul_appkit::office::lost_kept) {
                 s.message = format!("{} {sentence}", s.message);
+            }
+            if legacy {
+                s.message = format!("{} {}", s.message, azul_appkit::office::legacy_note());
             }
             if left_alone {
                 s.message = format!("{} {}", s.message, t("azsheets-origin-left-alone"));

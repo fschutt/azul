@@ -810,6 +810,10 @@ fn windowed(
     let Some(window) = options.window else {
         return Ok(new);
     };
+    // Nothing new, nothing to ask the server about (an empty folder, or no mail since the last time).
+    if new.is_empty() {
+        return Ok(new);
+    }
     let mut keep = new.clone();
     if window.months > 0 {
         if let Some(since) = since_date(options.now, window.months) {

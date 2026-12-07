@@ -851,6 +851,11 @@ mod virtual_view_pan_tests;
 #[cfg(test)]
 mod virtual_view_rerender_tests;
 
+// The content of a view is under the cap of the user's text size its host is under (and the items its
+// callback measures), as the host's own text is.
+#[cfg(test)]
+mod virtual_view_text_scale_tests;
+
 // A block of many out-of-flow children is looked at once per child (no k^2 scan for the first in-flow one).
 #[cfg(test)]
 mod in_flow_probe_tests;

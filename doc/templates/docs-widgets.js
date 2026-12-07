@@ -38,11 +38,26 @@
   var cards = Array.prototype.slice.call(root.querySelectorAll('.wg-card'));
 
   /* ---- the code ---- */
+  /* XML and JSON are formats of this page, not languages of the site: the language of the
+     site stays as it is while one of them shows. */
+  var FORMATS = ['xml', 'json'];
+  var FORMAT_KEY = 'azul-widget-format';
+  var format = null;
+  try { format = localStorage.getItem(FORMAT_KEY); } catch (e) {}
+  if (FORMATS.indexOf(format) < 0) format = null;
+  function setFormat(id) {
+    format = id;
+    try {
+      if (id) localStorage.setItem(FORMAT_KEY, id);
+      else localStorage.removeItem(FORMAT_KEY);
+    } catch (e) {}
+  }
   function normalize(id) {
     if (!id) return 'rust';
     return id.indexOf('cpp') === 0 ? 'cpp' : id;
   }
   function chosen() {
+    if (format) return format;
     var id = 'rust';
     if (window.AzulLangPicker) id = normalize(window.AzulLangPicker.getLang());
     return byId[id] ? id : null;
@@ -106,7 +121,15 @@
       b.tabIndex = -1;
       if (!l.dom) b.title = 'The ' + l.name + ' generator does not print DOM construction yet';
       b.addEventListener('click', function () {
+        if (FORMATS.indexOf(l.id) >= 0) {
+          setFormat(l.id);
+          refresh();
+          return;
+        }
+        var was = format;
+        setFormat(null);
         if (typeof window.selectLanguage === 'function') window.selectLanguage(l.id);
+        if (was) refresh();
       });
       b.addEventListener('keydown', function (ev) {
         var i = buttons.indexOf(b);
@@ -197,19 +220,6 @@
       try { window.Prism.highlightElement(ui.code); } catch (e) {}
     }
   }
-
-  /* a Copy button on the XML of each card */
-  cards.forEach(function (card) {
-    var pane = card.querySelector('.wg-xml .wg-pane');
-    if (!pane) return;
-    var code = pane.querySelector('code');
-    var button = el('button', 'wg-copy', 'Copy');
-    button.type = 'button';
-    button.setAttribute('data-label', 'Copy');
-    button.setAttribute('aria-label', 'Copy the XML of ' + card.getAttribute('data-class'));
-    button.addEventListener('click', function () { copy(code.textContent, button); });
-    pane.appendChild(button);
-  });
 
   var visible = [];
   function refresh() {

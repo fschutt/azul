@@ -1,0 +1,161 @@
+[
+  {
+    "name": "azul_widgets_tab_fold_phone_diagnosis",
+    "description": "DIAGNOSIS, not a test (it lives outside examples/*/e2e/ on purpose): the chevron of the tab strip folds the content; on a phone the frames showed the fold while `get_tab_content` answered hidden:false at the end (a11y_reduced_motion.json, held to desktops since 1855d0a5b8; ledger A11Y-6). Every probe asks the window flag and asserts a text that is never there, so the report of a failing step prints the ANSWER; every step runs whatever the one before said. Read the steps' answers in order: where the flag is true and where it turns false.",
+    "config": {
+      "continue_on_failure": true
+    },
+    "steps": [
+      {
+        "op": "toggle_tab_content",
+        "hidden": false
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 0 after toggle_tab_content hidden:false"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 1 after set_mode and set_theme"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "A phone to try it on",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 2 before the click"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 3 right after the click, no frame yet"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 4 one frame after the click"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 60
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 5 60 ms"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 60
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 6 120 ms"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 120
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 7 240 ms"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 160
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 8 400 ms, the end of the original test"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "DIAG 9 settled"
+      }
+    ]
+  }
+]

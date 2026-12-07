@@ -1,3 +1,6 @@
 <widget class="VideoWidget">
-  <gap reason="Its constructor takes a VideoConfig, a type without a constructor in the API."/>
+  <field name="config">
+    <widgets:video-config path="clip.mp4" autoplay="false" looping="true"/>
+  </field>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

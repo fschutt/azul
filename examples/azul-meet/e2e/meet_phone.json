@@ -1075,7 +1075,7 @@
  },
  {
   "name": "azmeet_phone_a_link_the_system_opens_is_checked_for_its_host",
-  "description": "The system asks the app to open links (`simulate_open`): the `azlin` scheme is shared with the other Azlin apps, so a link of another host (azlin://drive/...) is left alone, and a request that names a meet link beside it opens that room: the lookup starts and the window says so in its notice.",
+  "description": "The system asks the app to open links (`simulate_open`): the `azlin` scheme is shared with the other Azlin apps, so a link of another host (azlin://drive/...) is left alone, and a request that names a meet link beside it opens that room. A phone's first start has no meetings service: the start page says so with the button that sets it, and the notice under the tabs does not say it a second time.",
   "only_on": [
    "android",
    "ios"
@@ -1162,12 +1162,16 @@
     "op": "wait_settled"
    },
    {
-    "op": "assert_exists",
+    "op": "assert_not_exists",
     "selector": "#__azmeet_notice"
    },
    {
+    "op": "assert_exists",
+    "selector": "#__azmeet_connection_settings"
+   },
+   {
     "op": "print",
-    "text": "picture: a meet link opened by the system: the lookup of its room started and the notice says so (the drive link beside it was left alone)"
+    "text": "picture: a meet link opened by the system with no meetings service set: the start page says so once, with its button (the drive link beside it was left alone)"
    },
    {
     "op": "take_screenshot"

@@ -221,7 +221,7 @@ pub fn run(store: &MailStore, action: &ImapAction, now: i64) -> Result<u64, Sync
                     "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
                 ));
             }
-            let (key, display) = new_key(store, name, Some(folder))?;
+            let (key, display) = new_key(store, name, Some(folder.as_str()))?;
             // A change of case alone keeps the key: on a file system that ignores case a move onto itself
             // would be a move onto the folder's own files.
             let key = if key.eq_ignore_ascii_case(folder) { folder.clone() } else { key };

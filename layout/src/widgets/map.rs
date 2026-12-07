@@ -295,6 +295,12 @@ impl MapLook {
 }
 
 impl MapTileLayer {
+    /// The default layer: `OpenFreeMap`'s public vector tiles with their attribution.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Selects a `MapTheme` and appends its required light/dark license attributions to the layer credit.
     #[must_use]
     pub fn with_theme(mut self, theme: MapTheme) -> Self {
@@ -9163,3 +9169,7 @@ mod overlay_tests {
         assert_eq!(color, Some(accent), "its stroke is the accent's token");
     }
 }
+
+#[cfg(test)]
+#[path = "map_tile_layer_test.rs"]
+mod map_tile_layer_test;

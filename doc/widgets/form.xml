@@ -1,9 +1,9 @@
-<widget class="Form">
+<widget class="Form" stage="360x0">
   <field name="children">
     <h3>Contact us</h3>
-    <p>Name: Ada Lovelace</p>
-    <p>Email: ada@example.com</p>
-    <p>Message: Please send me the invoice.</p>
+    <widgets:text-input text="Ada Lovelace" accessibility_name="Name"/>
+    <widgets:text-input text="ada@example.com" accessibility_name="Email"/>
+    <widgets:button label="Send" button_type="Primary"/>
   </field>
   <field name="accessibility_name"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>

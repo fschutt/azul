@@ -247,6 +247,7 @@ azmail-drops-wait-other-key = Incoming mail waits in the drive: its mail key bel
 azmail-drops-wait-key-change = Incoming mail waits in the drive: this computer's own key change (I was hacked: new keys, in AzDrive) is not finished, so the drive's mail key is still the one before it. Finish the key change in AzDrive and the mail is filed. Nothing was deleted.
 azmail-drops-wait-damaged = Incoming mail cannot be filed: the drive's mail key file is damaged, so it cannot be opened - and neither can any mail sent to that key until the file is replaced. AzMail and AzDrive cannot replace it yet. Nothing was deleted.
 azmail-send-receive-error = Send/Receive error: { $why }
+azmail-error-host-unreachable = Error: Host unreachable
 azmail-send-receive-stopped = Send/Receive stopped. What arrived until then is kept.
 azmail-outbox-empty-no-account = Nothing waits in the Outbox. To receive mail, add an account: File > Info > Add Account.
 azmail-outbox-empty-local = Nothing waits in the Outbox of Local Folders.

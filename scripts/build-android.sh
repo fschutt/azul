@@ -94,6 +94,31 @@ for need in "$BT/aapt2" "$BT/zipalign" "$BT/apksigner" "$PLATFORM/android.jar"; 
     [[ -e "$need" ]] || { echo "missing $need — run sdkmanager 'build-tools;34.0.0' 'platforms;android-34'" >&2; exit 3; }
 done
 
+# THE ASSET PATHS (ledger A11Y-6). A change of the contrast level (Settings > Display > Color contrast), of the wallpaper colours and of any runtime
+# resource overlay is a change of the app's asset paths (ActivityInfo.CONFIG_ASSETS_PATHS). An activity that does not name it in
+# android:configChanges is made again by the system, and a native app cannot be made again in its process (AzulActivity.onDestroy ends it): the
+# person changes a setting and the app starts again, cold. The manifest token for it, `assetsPaths`, is in the platform jars from API 36 on (aapt2 of
+# the android-34 jar refuses it, and refuses a number for a flags attribute): the manifest is linked against the newest installed platform of 36 or
+# later, and the token is added to the activity's list. The app runs on every device the minSdk allows: the bit is the platform's own since the
+# overlays exist, only its name is new. Without such a platform the build goes on and says that the setting restarts the app.
+LINK_PLATFORM="$PLATFORM"
+LINK_API=0
+for candidate in "$ANDROID_HOME"/platforms/android-*; do
+    api="${candidate##*android-}"
+    case "$api" in ''|*[!0-9]*) continue ;; esac
+    if (( api >= 36 && api > LINK_API )) && [[ -f "$candidate/android.jar" ]]; then
+        LINK_API="$api"
+        LINK_PLATFORM="$candidate"
+    fi
+done
+CONFIG_CHANGES_EXTRA=""
+if (( LINK_API >= 36 )); then
+    CONFIG_CHANGES_EXTRA="|assetsPaths"
+    echo "==> manifest linked against android-$LINK_API: the activity takes a change of the asset paths (the contrast level) itself"
+else
+    echo "NOTE: no platforms;android-36 (or later): a change of the contrast level restarts this app (a cold start). Install it with: sdkmanager 'platforms;android-36'" >&2
+fi
+
 # The one libazul of this ABI, built once by the lib job (scripts/demo_lib.sh): every app links it over the
 # C ABI (azul-dll's link-dynamic) instead of compiling the engine into its own library.
 LINK_LIB="${AZ_ANDROID_LINK_LIB:-}"
@@ -310,6 +335,7 @@ sed \
     -e "s|@VERSION_CODE@|$VERSION_CODE|g" \
     -e "s|@VERSION_NAME@|$VERSION_NAME|g" \
     -e "s|android:hasCode=\"false\"|android:hasCode=\"$HAS_CODE_VALUE\"|g" \
+    -e "s#\(android:configChanges=\"[^\"]*\)\"#\1$CONFIG_CHANGES_EXTRA\"#" \
     "$MANIFEST_TEMPLATE" > "$MANIFEST_OUT"
 
 cd "$BUILD_DIR"
@@ -317,7 +343,7 @@ cd "$BUILD_DIR"
 echo "==> aapt2 link (compile manifest)"
 "$BT/aapt2" link \
     --manifest AndroidManifest.xml \
-    -I "$PLATFORM/android.jar" \
+    -I "$LINK_PLATFORM/android.jar" \
     -o base.apk \
     $( [[ -f compiled-res.zip ]] && echo compiled-res.zip )
 

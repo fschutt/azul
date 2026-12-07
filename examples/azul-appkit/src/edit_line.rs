@@ -302,11 +302,12 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom) -> Dom {
         .with_child(search)
 }
 
-/// The width and the height of one button of the band, in pixels. Every button of the band has this size.
+/// The width and the height of one button of the band, in pixels. Every button of the band has this size. A phone's two rows of
+/// buttons are 60 px tall: with the bar's 40 px under them they fill the 106 px of the band to within 6 px.
 #[must_use]
 pub const fn band_button_px(phone: bool) -> (u32, u32) {
     if phone {
-        (44, 34)
+        (44, 30)
     } else {
         (36, 28)
     }

@@ -1075,3 +1075,131 @@ fn two_list_fields_of_the_same_item_take_their_items_from_their_own_slots() {
         )
     );
 }
+
+/// `widgets:file-input(path: optional text)`.
+fn file_input_map() -> ComponentMap {
+    let file = def(
+        "widgets",
+        "file-input",
+        "FileInput",
+        vec![plain_field(
+            "path",
+            ComponentFieldType::OptionType(ComponentFieldTypeBox::new(ComponentFieldType::String)),
+        )],
+        call_of("FileInput", &["path"], "dom"),
+    );
+    ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![file]),
+        ]
+        .into(),
+    }
+}
+
+fn lowered_file_input(attrs: &[(&str, &str)]) -> Expr {
+    let map = file_input_map();
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el("widgets:file-input", attrs, vec![])];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    item(&m, "render_x").value.clone()
+}
+
+#[test]
+fn an_optional_text_is_some_with_a_value_and_none_without() {
+    assert_eq!(
+        lowered_file_input(&[("path", "/home/anna/report.pdf")]),
+        created(
+            "FileInput",
+            vec![Expr::variant(
+                "OptionString",
+                EnumShape::Tagged,
+                "Some",
+                vec![Expr::str("/home/anna/report.pdf")]
+            )],
+            "dom"
+        )
+    );
+    assert_eq!(
+        lowered_file_input(&[]),
+        created(
+            "FileInput",
+            vec![Expr::unit("OptionString", EnumShape::Tagged, "None")],
+            "dom"
+        )
+    );
+}
+
+#[test]
+fn a_widget_in_a_struct_field_is_its_value_and_not_its_dom() {
+    // `widgets:toast-stack` takes a toast through `with_toast`. The toast is a widget too (it
+    // builds a `Dom`), but here it is the value the setter takes: no `dom()` of its own.
+    let mut stack = def(
+        "widgets",
+        "toast-stack",
+        "ToastStack",
+        vec![plain_field(
+            "toast",
+            ComponentFieldType::StructRef(AzString::from("Toast")),
+        )],
+        call_of("ToastStack", &[], "dom"),
+    );
+    stack.codegen = ComponentCodegen::Call(ComponentCallCodegen {
+        class: AzString::from("ToastStack"),
+        constructor: AzString::from("create"),
+        args: StringVec::from_vec(Vec::new()),
+        setters: StringPairVec::from_vec(vec![AzStringPair {
+            key: AzString::from("toast"),
+            value: AzString::from("with_toast"),
+        }]),
+        finish: AzString::from("dom"),
+    });
+    let toast = def(
+        "widgets",
+        "toast",
+        "Toast",
+        vec![string_field("message", "Hi")],
+        call_of("Toast", &["message"], "dom"),
+    );
+    let map = ComponentMap {
+        libraries: vec![
+            register_builtin_components(),
+            library("widgets", vec![stack, toast]),
+        ]
+        .into(),
+    };
+    let components = Components {
+        map: &map,
+        template: &|_: &ComponentDef| None,
+    };
+    let nodes = vec![el(
+        "widgets:toast-stack",
+        &[],
+        vec![el("widgets:toast", &[("message", "Saved")], vec![])],
+    )];
+    let m = lower_components_fragment(&nodes, "", "render_x", Vec::new(), &components);
+    assert_eq!(
+        item(&m, "render_x").value,
+        Expr::method(
+            Expr::method(
+                Expr::call("ToastStack", "create", vec![]),
+                "ToastStack",
+                "with_toast",
+                vec![Expr::call("Toast", "create", vec![Expr::str("Saved")])]
+            ),
+            "ToastStack",
+            "dom",
+            vec![]
+        )
+    );
+    // On its own the same widget still builds its `Dom`.
+    let alone = vec![el("widgets:toast", &[("message", "Saved")], vec![])];
+    let m = lower_components_fragment(&alone, "", "render_x", Vec::new(), &components);
+    assert_eq!(
+        item(&m, "render_x").value,
+        created("Toast", vec![Expr::str("Saved")], "dom")
+    );
+}
