@@ -128,8 +128,13 @@ class AuditJobTests(unittest.TestCase):
 
     def test_the_job_builds_the_e2e_variant_of_the_app_and_runs_the_audit_session_on_it(self):
         self.assertIn("mobile-e2e", self.TEXT)
-        self.assertIn('"$app audit" audit', self.TEXT)
+        self.assertIn('"${apps[*]} audit" audit', self.TEXT)
         self.assertIn("demo-out/qa-audit", self.TEXT)
+
+    def test_several_apps_share_one_emulator_boot_through_the_audit_apk_list(self):
+        self.assertIn('apps=("$@")', self.TEXT)
+        self.assertIn('--apps "${apps[*]}"', self.TEXT)
+        self.assertIn('AZ_QA_AUDIT_APKS="${others[*]:-}"', self.TEXT)
 
     def test_the_script_is_valid_shell(self):
         import subprocess
@@ -268,6 +273,34 @@ class E2eJobTests(unittest.TestCase):
     def test_the_script_is_valid_shell(self):
         import subprocess
         self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "e2e_job.sh")]).returncode, 0)
+
+
+class DocAppsPhoneJobTests(unittest.TestCase):
+    TEXT = (HERE / "docapps_phone_job.sh").read_text(encoding="utf-8")
+
+    def test_the_script_is_valid_shell(self):
+        import subprocess
+        self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "docapps_phone_job.sh")]).returncode, 0)
+
+    def test_the_audit_runs_the_three_apps_on_one_boot_and_the_e2e_runs_their_device_scenarios(self):
+        self.assertIn("audit_job.sh android AzWriter AzSheets AzShow", self.TEXT)
+        for pair in ("AzWriter writer", "AzSheets sheets", "AzShow show"):
+            self.assertIn(pair, self.TEXT)
+        self.assertIn("e2e_job.sh", self.TEXT)
+        self.assertIn("_device.json", self.TEXT)
+
+    def test_every_device_scenario_exists_and_runs_only_on_the_phone_platforms(self):
+        import json
+        root = HERE.parent.parent / "examples"
+        for stem in ("writer", "sheets", "show"):
+            path = root / f"azul-{stem}" / "e2e" / f"{stem}_device.json"
+            tests = json.loads(path.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(tests), 2, path)
+            for test in tests:
+                self.assertEqual(test["only_on"], ["android", "ios"], test["name"])
+                ops = [step["op"] for step in test["steps"]]
+                self.assertNotIn("resize", ops, test["name"])
+                self.assertNotIn("set_display_preset", ops, test["name"])
 
 
 if __name__ == "__main__":
