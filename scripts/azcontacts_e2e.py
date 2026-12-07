@@ -128,7 +128,7 @@ def body(args, logs, out):
         app.screenshot(os.path.join(out, "list.png"))
         # The import added the group "Imported": its row takes a place of its own in the tree.
         groups = [t.rsplit(" (", 1)[0] + " (" for t in app.texts_within("__azul-native-navigation-pane-groups")
-                  if t.endswith(")") and not t.startswith(("All contacts", "Favourites", "Possible"))]
+                  if t.endswith(")") and not t.startswith(("All contacts", "Favorites", "Possible"))]
         finding = e2e.overlap_finding(app.hierarchy(), groups)
         if "Imported (" not in groups or finding:
             raise Failure("the groups tree after the import (%s): %s" % (groups, finding))

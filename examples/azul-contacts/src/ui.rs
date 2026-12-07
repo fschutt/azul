@@ -1,7 +1,7 @@
 //! AzContacts' window on azul's S4 `PimShell`: the app-drawn title row
 //! (`NoTitle` + `Titlebar`), a toolbar in the ribbon row (search, New,
 //! Import, Export, Duplicates, Settings), the navigation pane
-//! (`ShellNavigationPane`: All contacts, Favourites, Possible duplicates,
+//! (`ShellNavigationPane`: All contacts, Favorites, Possible duplicates,
 //! the groups with their counts), the list (letter sections, initials
 //! avatars, sort by first or last name, the A-Z jump bar) and the reading
 //! pane: the contact card, the edit form, the import preview or the merge

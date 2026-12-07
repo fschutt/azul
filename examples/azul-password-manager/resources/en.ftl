@@ -55,14 +55,14 @@ azpasswordmanager-passwords-differ = The two passwords differ.
 ## The vault
 
 azpasswordmanager-nav-all = All items ({ $count })
-azpasswordmanager-nav-favourites = Favourites ({ $count })
+azpasswordmanager-nav-favourites = Favorites ({ $count })
 azpasswordmanager-nav-codes = One-time codes ({ $count })
 azpasswordmanager-categories = Categories
 azpasswordmanager-tags = Tags
 azpasswordmanager-new-item = New item
 azpasswordmanager-nav-label = Vault, categories and tags
 azpasswordmanager-scope-all = All items
-azpasswordmanager-scope-favourites = Favourites
+azpasswordmanager-scope-favourites = Favorites
 azpasswordmanager-scope-codes = One-time codes
 azpasswordmanager-search = Search all items
 azpasswordmanager-empty-vault = An empty vault
@@ -203,7 +203,7 @@ azpasswordmanager-hidden = Hidden
 azpasswordmanager-add-field = Add a field
 azpasswordmanager-add-tag = Add a tag (Enter)
 azpasswordmanager-notes = Notes
-azpasswordmanager-favourite = Favourite
+azpasswordmanager-favourite = Favorite
 azpasswordmanager-discard-ask = Discard your changes?
 azpasswordmanager-discard = Discard
 azpasswordmanager-keep-editing = Keep editing
