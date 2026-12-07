@@ -8,7 +8,8 @@
 //! - An old binary file is read by `office_oxide` and written as the package of the current kind, which the readers then take. Text,
 //!   tables and basic formatting survive. Embedded objects, comments and macros do not.
 //! - A password-protected file is decrypted when the person gave the password (feature `crypto`). Office's own default passwords are tried
-//!   without asking.
+//!   without asking. An old workbook (`.xls`, Excel 5 to 2003) is deciphered record by record (XOR, RC4 and RC4
+//!   CryptoAPI) and then read as the plain workbook it was.
 //! - A file of another family (OpenDocument, RTF, an Excel binary workbook) is refused with its name.
 
 use crate::package::{self, Kind, Limits, Package, Refusal, OLE_MAGIC};
@@ -263,12 +264,23 @@ fn open_ole(_bytes: &[u8], _limits: &Limits, _password: Option<&str>) -> Result<
 fn open_ole(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Opened, Refusal> {
     match sniff_ole(bytes)? {
         Ole::Encrypted => decrypt(bytes, limits, password),
-        Ole::Old(format) => match convert_old(bytes, format, limits) {
-            Err(Refusal::Unreadable(why)) if why.to_ascii_lowercase().contains("encrypt") || why.to_ascii_lowercase().contains("password") => {
-                decrypt(bytes, limits, password)
+        Ole::Old(format) => {
+            // a workbook with a password to open is deciphered first: neither reader of workbooks does it
+            #[cfg(feature = "crypto")]
+            {
+                if format == office_oxide::DocumentFormat::Xls {
+                    if let Some(opened) = open_protected_workbook(bytes, limits, password)? {
+                        return Ok(opened);
+                    }
+                }
             }
-            other => other,
-        },
+            match convert_old(bytes, format, limits) {
+                Err(Refusal::Unreadable(why)) if why.to_ascii_lowercase().contains("encrypt") || why.to_ascii_lowercase().contains("password") => {
+                    decrypt(bytes, limits, password)
+                }
+                other => other,
+            }
+        }
         Ole::PowerPoint4 => Err(Refusal::Unsupported { what: "a PowerPoint 4.0 presentation (1994)".to_string() }),
         Ole::Unknown => Err(Refusal::OleContainer),
     }
@@ -308,6 +320,20 @@ fn directory_is_named(bytes: &[u8]) -> bool {
         next.extend([entry.child, entry.left_sibling, entry.right_sibling]);
     }
     true
+}
+
+/// A workbook of Excel 5 to 2003 that has a password to open: deciphered with the password of the person (or with the two of Office when
+/// there is none) and read as the plain workbook it was. `None` when it has no password to open.
+#[cfg(feature = "crypto")]
+fn open_protected_workbook(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Option<Opened>, Refusal> {
+    use crate::xls_crypt::{unlock_with, Failure};
+    match unlock_with(bytes, password) {
+        Ok(None) => Ok(None),
+        Ok(Some(plain)) => convert_old(&plain, office_oxide::DocumentFormat::Xls, limits).map(Some),
+        Err(Failure::NeedsPassword) => Err(if password.is_some() { Refusal::WrongPassword } else { Refusal::Encrypted }),
+        Err(Failure::Unsupported(_)) => Err(Refusal::Unsupported { what: "protected with an encryption this app does not know".to_string() }),
+        Err(Failure::Damaged(why)) => Err(Refusal::Unreadable(why.to_string())),
+    }
 }
 
 #[cfg(feature = "crypto")]

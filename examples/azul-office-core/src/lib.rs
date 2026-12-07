@@ -39,6 +39,8 @@ pub mod docx_peek;
 pub mod docx_read;
 #[cfg(feature = "odf")]
 pub mod odf;
+#[cfg(feature = "crypto")]
+mod cfb_map;
 pub mod names;
 pub mod open;
 pub mod package;
@@ -60,4 +62,6 @@ pub mod xlsx_patch;
 pub mod xlsx_peek;
 pub mod xlsx_scan;
 pub mod xlsx_style;
+#[cfg(feature = "crypto")]
+mod xls_crypt;
 pub mod xml_lite;
