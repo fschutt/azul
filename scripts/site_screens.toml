@@ -379,40 +379,12 @@ key = "inbox"
 alt = "An inbox on a phone: the first message under the list, with the search line above."
 
 [[app.scene]]
-platform = "mobile"
-name = "Folders"
-key = "folders"
-alt = "The sidebar of a phone with the folders of the account."
-steps = [
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-]
-
-[[app.scene]]
-platform = "mobile"
-name = "Attachment"
-key = "attachment"
-alt = "A message with an attached invoice, open under the list."
-steps = [
-  { op = "click", text = "Invoice 2026-11" },
-]
-
-[[app.scene]]
 platform = "desktop"
 name = "Inbox"
 key = "inbox"
 alt = "The mail window: folders at the left, the search line above the list, the first message at the right."
 steps = [
   { op = "click", text = "Offer for Q4" },
-]
-
-[[app.scene]]
-platform = "desktop"
-name = "Thread"
-key = "thread"
-alt = "A reply with its quote, in the dark theme."
-mode = "dark"
-steps = [
-  { op = "click", text = "Re: Spring catalogue: proof and paper" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
