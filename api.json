@@ -8640,11 +8640,11 @@
                     "It shows the folders of your computer and your cloud drives. A folder of any size opens at once.",
                     "",
                     "- Eight layouts from extra large icons to details, with sorting and grouping.",
-                    "- Location tabs, and a command palette on Ctrl+K.",
+                    "- Location tabs, and a bar at the foot that searches as you type.",
                     "- Search by name and by file contents, ranked and grouped by folder.",
                     "- A preview of pictures, text, PDF pages, sound and video. Space opens Quick Look.",
                     "- Copy, move and delete go through one queue. Each name conflict asks Replace, Skip or Keep both.",
-                    "- A command line at the foot runs shell commands in the open folder.",
+                    "- A line that starts with a slash in the bar is a command. /sh runs a shell command in the open folder.",
                     "- A git branch chip for folders in a repository.",
                     "- Connect S3-compatible storage, other cloud and network services, and databases shown as tables.",
                     "- Sync an S3 drive with a folder on your computer.",
@@ -8679,15 +8679,15 @@
                         ]
                     },
                     {
-                        "title": "Tabs and a command line",
+                        "title": "Tabs, search and commands",
                         "text": [
-                            "Open folders in tabs. The command line at the foot runs a command in the open folder."
+                            "Open folders in tabs. The bar at the foot searches as you type, and a line that starts with a slash runs a command."
                         ],
                         "shots": [
                             {
                                 "scene": "tabs",
                                 "device": "desktop",
-                                "alt": "Two folder tabs and the command line at the foot with the output of a command."
+                                "alt": "Two folder tabs and the bar at the foot with the output of a command."
                             }
                         ]
                     },
@@ -8718,7 +8718,7 @@
                     "- The ribbon has File, Home, Share and View. A Search tab shows while a search is open.",
                     "- The layouts are Extra large icons, Large icons, Medium icons, Small icons, List, Details, Tiles and Content. Group by name, type, size or date.",
                     "- The preview docks at the right and shows the item itself. Its name, kind, size and date are behind the (?) button.",
-                    "- The command line at the foot takes `?` to search, a path to go there, `:` for a command of the window and `/` for an action. Any other line runs in your shell, in the open folder. Ctrl+C stops it.",
+                    "- The bar at the foot searches the open folder and everything below it as you type. A line that starts with `/` is a command, and a bare `/` lists them. `/go` goes to a place or a path, and `/sh` runs a shell line in the open folder. Ctrl+C stops it.",
                     "- Buttons that AzDrive cannot run are dimmed and say why. Burn to disc, Fax, Paste shortcut and Earlier versions are among them.",
                     "",
                     "## Files and formats",
@@ -8748,7 +8748,7 @@
                     "Ctrl is Cmd on a Mac.",
                     "",
                     "- Enter: open. Alt+Enter: properties. Backspace: up. Alt+Left and Alt+Right: back and forward.",
-                    "- F5: refresh. Ctrl+F: search this folder. Ctrl+K: command palette. Space: Quick Look.",
+                    "- F5: refresh. Ctrl+F (Cmd+F on a Mac): focus the bar. Space: Quick Look.",
                     "- F2: rename. Delete: delete. Shift+Delete: delete for good.",
                     "- Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste. Ctrl+Z: undo. Ctrl+Shift+N: new folder.",
                     "- Ctrl+A: select all. Alt+P: preview pane.",
@@ -8782,7 +8782,7 @@
                             "",
                             "### December 2026",
                             "",
-                            "- The window is rebuilt. The sidebar holds the favorites, the locations and the cloud drives. The location sits at the top, the preview at the right and the command line at the foot.",
+                            "- The window is rebuilt. The sidebar holds the favorites, the locations and the cloud drives. The location sits at the top, the preview at the right and the bar at the foot.",
                             "",
                             "### November 2026",
                             "",
@@ -8795,10 +8795,10 @@
                             "",
                             "### October 2026",
                             "",
-                            "- Location tabs, a tab overview, Quick Look and the command palette.",
+                            "- Location tabs, a tab overview, Quick Look and commands in the bar.",
                             "- The search ranks its results and groups them by folder. It searches the folder and everything below it.",
                             "- The Search tab has Location, Refine and Saved searches. Index this drive keeps a full-text index. Index files in the cloud adds cloud files to it.",
-                            "- A git chip shows the branch of a folder in a repository and opens a quick switcher. The command bar runs commands in the folder.",
+                            "- A git chip shows the branch of a folder in a repository and opens a quick switcher. The bar runs commands in the folder.",
                             "- AzDrive answers another program's file request as its picker.",
                             "- Share > Sync pairs a drive with a folder, with Pause syncing and Resume syncing. Options > Drives > Sync lists the files a pass could not sync.",
                             "- Add drive offers Connect data source with a form for each service.",
