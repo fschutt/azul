@@ -295,16 +295,16 @@ name = "Editor"
 key = "editor"
 strip = false
 alt = "An open note with a heading, a list and a check list, and the formatting bar above it."
-steps = [
-  { op = "click", selector = ".__azul-native-navigation-pane-footer .__azul-native-button" },
-]
 
 [[app.scene]]
 platform = "desktop"
 name = "Folders"
 key = "folders"
 strip = false
-alt = "The notes window with folders and tags at the left, a list of notes and an open note."
+alt = "The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page."
+steps = [
+  { op = "click", text = "Meetings" },
+]
 
 [[app.scene]]
 platform = "desktop"
@@ -314,7 +314,11 @@ strip = false
 alt = "The version history of a note with a list of versions and the changes since the chosen one."
 data = "scripts/site_screens/samples/notes-history"
 steps = [
-  { op = "click", selector = "#__aznotes_note-history" },
+  { op = "key_down", key = "f", modifiers = { ctrl = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/history" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
   { op = "click", selector = "#__aznotes_version-1" },
 ]
 
@@ -323,9 +327,9 @@ platform = "desktop"
 name = "Search"
 key = "search"
 strip = false
-alt = "The note list narrowed by a word in the search box."
+alt = "The pages narrowed by a word typed in the search line, listed at the left as results for the word."
 steps = [
-  { op = "click", selector = ".__azul-native-search-field" },
+  { op = "click", selector = "#__azbar_input" },
   { op = "text_input", text = "ideas" },
 ]
 
@@ -476,7 +480,6 @@ platforms = ["desktop"]
 app_bytes = 600000
 prelude_desktop = [
   { op = "click", selector = "#__aztasks_dismiss-reminder" },
-  { op = "click", selector = "#__aztasks_notice .__azul-native-button" },
 ]
 
 [[app.scene]]
@@ -494,6 +497,7 @@ strip = false
 alt = "A list as a board with three columns and cards in them."
 steps = [
   { op = "click", text = "Work" },
+  { op = "click", text = "View" },
   { op = "click", text = "Board" },
 ]
 
@@ -502,7 +506,7 @@ platform = "desktop"
 name = "Task details"
 key = "details"
 strip = false
-alt = "A task selected, with its steps, due date, repeat and reminder in the pane at the right."
+alt = "A task selected: its title, due day, list and tag in the pane at the right, with small buttons for its schedule, steps, notes and files."
 steps = [
   { op = "click", text = "Prepare offsite slides" },
 ]
