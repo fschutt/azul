@@ -47,7 +47,7 @@ use azul::{
     },
 };
 use azul_appkit::{
-    command_bar::{attach_shortcut, command_bar, focus_bar, put_text},
+    command_bar::{attach_shortcut, focus_bar, put_text},
     command_bar_rules::{BarState, History, Mode, DEFAULT_MAX_HISTORY},
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
 };
@@ -719,8 +719,9 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     Update::DoNothing
 }
 
-/// The line at the window's foot: the git chip of the folder, how the place stands ([`crate::ui_status`]), the kit's bar and, while a
-/// command has run, the buttons for its output. The popup of the bar opens above the line. The output and a notice stand over it.
+/// The line at the window's foot: the git chip of the folder, how the place stands ([`crate::ui_status`]) and, while a command has run,
+/// the buttons for its output. The bar of the window is in the band of the File tab ([`crate::ui_location::band`]). The output and a
+/// notice stand over the line.
 pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
     let mut root = attach_shortcut::<DriveState>(
         Dom::create_div()
@@ -755,7 +756,6 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
             .with_css(STATUS)
             .with_child(Dom::create_span_with_text(AzString::from(crate::ui_status::status_line(s)))),
     );
-    row.add_child(command_bar::<DriveState>(app, s, s.window_width));
     if bar.running() {
         row.add_child(bar_button(
             app,

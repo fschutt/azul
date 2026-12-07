@@ -9,6 +9,9 @@ use crate::model::ViewLayout;
 
 // ==== ids ====
 
+/// The band of the File tab: the location, four buttons and the bar.
+pub const BAND: AzString = AzString::from_const_str("__azdrive_band");
+
 /// The InfoBar over the content (an error, until it is dismissed).
 pub const INFO_BAR: AzString = AzString::from_const_str("__azdrive_info_bar");
 /// The notices' toast stack at the window's foot.
