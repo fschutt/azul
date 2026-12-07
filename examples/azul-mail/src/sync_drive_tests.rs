@@ -118,6 +118,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         azmail_root: local.folder(),
         extra_ca: None,
         dkim_key: None,
+        relay_key: None,
         window: None,
         endpoints: azlin::Endpoints::default(),
         keyring: azcloud_kit::SharedKeyring::with_lock_root(

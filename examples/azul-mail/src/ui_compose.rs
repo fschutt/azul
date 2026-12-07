@@ -1390,8 +1390,8 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 }
                 // Where it goes: the account's folders - or, written without an account, Local
                 // Folders (sent from this computer: no DKIM key, no sign-in).
-                let (store_root, dkim_key, sign_in) = if s.composes[at].is_local() {
-                    (account::account_dir(&s.root, account::LOCAL_ID), None, None)
+                let (store_root, dkim_key, relay_key, sign_in) = if s.composes[at].is_local() {
+                    (account::account_dir(&s.root, account::LOCAL_ID), None, None, None)
                 } else {
                     let Some(acct) = s
                         .accounts
@@ -1409,6 +1409,9 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                         // made in this run); without it a signing account's mail waits in the
                         // Outbox.
                         s.dkim_keys.get(&acct.id).cloned().flatten(),
+                        // The key of the account's relay service, when it sends through one (read
+                        // from the keyring at Send / Receive, or typed in this run).
+                        s.relay_keys.get(&acct.id).cloned().flatten(),
                         // The account's password or token, for an account that sends through
                         // its provider's server (submission); without it such mail waits in the
                         // Outbox.
@@ -1443,6 +1446,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     draft_uid: c.draft_uid,
                     send,
                     dkim_key,
+                    relay_key,
                     sign_in,
                     azlin,
                 };
@@ -1517,6 +1521,8 @@ struct OutgoingJob {
     send: bool,
     /// The DKIM private key for an account that signs (from `MailApp::dkim_keys`).
     dkim_key: Option<crate::account::Secret>,
+    /// The key of the account's relay service (from `MailApp::relay_keys`).
+    relay_key: Option<crate::account::Secret>,
     /// The sign-in secret for submission (from `MailApp::secrets`).
     sign_in: Option<crate::account::Secret>,
     /// An Azlin account's drive: a saved draft goes there too, a sent one leaves it.
@@ -1634,6 +1640,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     };
     let mut settings = send::SendSettings::load(&job.root, &job.account_id);
     settings.dkim_key = job.dkim_key.clone();
+    settings.relay_secret = job.relay_key.clone();
     settings.sign_in = job.sign_in.clone();
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
     settings.jmap = Some(crate::sources::jmap_link());

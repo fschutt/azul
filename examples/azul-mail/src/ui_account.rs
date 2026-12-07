@@ -24,7 +24,8 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, SegmentedOnChangeCallbackType,
+        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, DropDownOnChoiceChangeCallbackType,
+        SegmentedOnChangeCallbackType,
         ShellSettingsLayoutOnCategoryCallbackType, TextInputOnFocusLostCallbackType,
         TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType, WizardOnEventCallbackType,
     },
@@ -32,7 +33,7 @@ use azul::{
     shells::{ShellSettingsLayout, ShellSettingsSection},
     str::String as AzString,
     widgets::{
-        ButtonType, CheckBoxState, OnTextInputReturn, Segmented, SegmentedState, TextArea, TextAreaState,
+        ButtonType, CheckBoxState, DropDown, OnTextInputReturn, Segmented, SegmentedState, TextArea, TextAreaState,
         TextInputState, TextInputValid, WizardEvent, WizardEventKind, WizardLayout,
     },
 };
@@ -41,8 +42,8 @@ use azul_appkit::l10n::{self, t, t_args, Arg};
 
 use crate::{
     account::{self, Account, AccountForm, Incoming, Secret},
-    azlin, dkim,
-    send::SendSettings,
+    azlin, dkim, relay,
+    send::{SendRoute, SendSettings},
     sending::SendingForm,
     ids, ui_backstage, with_app, IoJob, MailApp,
 };
@@ -220,9 +221,33 @@ impl AccountEditor {
         }
     }
 
+    /// The key typed for the relay service, trimmed: `None` when the route is no relay or the field is empty.
+    pub(crate) fn relay_key_typed(&self) -> Option<Secret> {
+        let typed = self.sending.relay_key.trim();
+        (self.sending.relay && !typed.is_empty()).then(|| Secret::new(typed.to_string()))
+    }
+
+    /// The relay route is chosen, no key is typed, and none is saved for this service: a saved route of the same
+    /// service has its key in the keyring (an empty field keeps it).
+    fn relay_key_missing(&self) -> bool {
+        if !self.sending.relay || self.relay_key_typed().is_some() {
+            return false;
+        }
+        let kept = match &self.settings.route {
+            SendRoute::Relay { preset, .. } => {
+                self.editing && self.sending.relay_service().is_some_and(|p| p.id == preset)
+            }
+            _ => false,
+        };
+        !kept
+    }
+
     /// The sending settings the form describes: the route and STARTTLS, then DKIM.
     fn sending_settings(&self) -> Result<SendSettings, String> {
         let applied = self.sending.apply(&self.settings)?;
+        if self.relay_key_missing() {
+            return Err(t("azmail-relay-enter-key"));
+        }
         // Submission signs in to the outgoing server of the Servers page: never unencrypted
         // to another computer.
         if let Ok(account) = self.form.to_account() {
@@ -336,6 +361,14 @@ pub(crate) fn account_saved(
         .map(|pair| pair.private_pem);
     if let Some(key) = new_dkim_key {
         crate::remember_dkim_key(s, info, &account.id, key);
+    }
+    // The key of a relay service typed in the editor: into the keyring and memory.
+    if let Some(key) = s.editor.as_mut().and_then(|e| {
+        let typed = e.relay_key_typed();
+        e.sending.relay_key.clear();
+        typed
+    }) {
+        crate::remember_relay_key(s, info, &account.id, key);
     }
     let index = match s.accounts.iter().position(|a| a.id == account.id) {
         Some(i) => {
@@ -580,6 +613,9 @@ enum Field {
     SendPort,
     DkimDomain,
     DkimSelector,
+    RelayRegion,
+    RelayLogin,
+    RelayKey,
     TokenUrl,
     DriveId,
 }
@@ -980,17 +1016,114 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
             ],
         );
         page.add_child(note(&text));
+    } else if sending.relay {
+        page.add_child(relay_fields(editor, app));
     } else {
         page.add_child(note("azmail-acct-direct-note"));
     }
-    page.with_child(check(
+    // A relay's protection is the service's own (implicit TLS or STARTTLS, always on).
+    if !sending.relay {
+        page.add_child(check(
+            app,
+            sending.starttls,
+            Flag::StartTls,
+            "azmail-acct-starttls",
+        ));
+    }
+    page.with_child(signature_field(editor, app))
+        .with_child(dkim_fields(editor, app))
+}
+
+/// Sending through a relay service (beta): which one, its region and login when it has them, its key.
+fn relay_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
+    let sending = &editor.sending;
+    let names: Vec<&str> = relay::PRESETS.iter().map(|p| p.name).collect();
+    let mut page = Dom::create_div()
+        .with_css("display: flex; flex-direction: column;")
+        .with_child(label("azmail-relay-service"))
+        .with_child(
+            DropDown::create(l10n::labels(&names))
+                .with_selected(sending.relay_preset)
+                .with_accessibility_name(l10n::label("azmail-relay-service"))
+                .with_on_choice_change(app.clone(), on_relay_service as DropDownOnChoiceChangeCallbackType)
+                .dom()
+                .with_id(ids::RELAY_SERVICE),
+        );
+    let Some(service) = sending.relay_service() else {
+        return page;
+    };
+    if service.regional {
+        page.add_child(label("azmail-relay-region"));
+        page.add_child(input(
+            app,
+            TextInput::create(),
+            Field::RelayRegion,
+            &sending.relay_region,
+            "azmail-relay-region-example",
+            ids::RELAY_REGION,
+        ));
+    }
+    if service.login == relay::Login::Typed {
+        page.add_child(label("azmail-relay-login"));
+        page.add_child(input(
+            app,
+            TextInput::create(),
+            Field::RelayLogin,
+            &sending.relay_login,
+            "",
+            ids::RELAY_LOGIN,
+        ));
+    }
+    // The key of the service: kept in the system keyring. An empty field keeps the one a saved relay has.
+    let saved = editor.editing && matches!(editor.settings.route, SendRoute::Relay { .. });
+    page.add_child(label("azmail-relay-key"));
+    page.add_child(input(
         app,
-        sending.starttls,
-        Flag::StartTls,
-        "azmail-acct-starttls",
-    ))
-    .with_child(signature_field(editor, app))
-    .with_child(dkim_fields(editor, app))
+        TextInput::create_password(),
+        Field::RelayKey,
+        &sending.relay_key,
+        if saved { "azmail-acct-keep-saved" } else { "" },
+        ids::RELAY_KEY,
+    ));
+    page.add_child(note(&l10n::app_word(
+        "AzMail",
+        &format!("relay-secret-{}", service.id),
+        service.secret,
+    )));
+    page.add_child(note("azmail-relay-key-note"));
+    let region = match sending.relay_region.trim() {
+        "" => "region",
+        typed => typed,
+    };
+    page.add_child(note(&t_args(
+        "azmail-relay-note",
+        &[
+            ("service", Arg::from(service.name)),
+            ("host", Arg::from(service.host.replace("{region}", region).as_str())),
+            ("port", Arg::from(u32::from(service.port))),
+            ("docs", Arg::from(service.docs)),
+        ],
+    )));
+    page
+}
+
+/// A relay service was chosen in the drop-down.
+extern "C" fn on_relay_service(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
+    with_app(&mut data, |s, _| {
+        if let Some(editor) = s.editor.as_mut() {
+            let before = editor.sending.relay_preset;
+            editor.sending.relay_preset = index.min(relay::PRESETS.len().saturating_sub(1));
+            if editor.sending.relay_preset != before {
+                // What was typed for one service is no value of another.
+                editor.sending.relay_region.clear();
+                editor.sending.relay_login.clear();
+                editor.sending.relay_key.clear();
+            }
+            editor.error.clear();
+        }
+        Update::RefreshDom
+    })
+    .unwrap_or(Update::DoNothing)
 }
 
 /// The account's signature: plain text, under every new message, reply and forward.
@@ -1306,6 +1439,9 @@ extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
                     Field::SendPort => editor.sending.port = text,
                     Field::DkimDomain => editor.sending.dkim_domain = text,
                     Field::DkimSelector => editor.sending.dkim_selector = text,
+                    Field::RelayRegion => editor.sending.relay_region = text,
+                    Field::RelayLogin => editor.sending.relay_login = text,
+                    Field::RelayKey => editor.sending.relay_key = text,
                     Field::TokenUrl => f.token_url = text,
                     Field::DriveId => f.drive_id = text,
                 }
@@ -1832,3 +1968,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ui_account_relay_test.rs"]
+mod ui_account_relay_test;

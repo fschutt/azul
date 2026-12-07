@@ -116,6 +116,15 @@ pub const DKIM_NAME: AzString = AzString::from_const_str("__azmail_dkim_name");
 /// The DNS record's value (`v=DKIM1; k=rsa; p=...`).
 pub const DKIM_VALUE: AzString = AzString::from_const_str("__azmail_dkim_value");
 
+/// Sending through a relay service: the service's drop-down.
+pub const RELAY_SERVICE: AzString = AzString::from_const_str("__azmail_relay_service");
+/// The service's region.
+pub const RELAY_REGION: AzString = AzString::from_const_str("__azmail_relay_region");
+/// The service's SMTP login.
+pub const RELAY_LOGIN: AzString = AzString::from_const_str("__azmail_relay_login");
+/// The service's key.
+pub const RELAY_KEY: AzString = AzString::from_const_str("__azmail_relay_key");
+
 // ==== A message window ====
 
 /// The From line typed without an account (Local Folders: sent from this computer).

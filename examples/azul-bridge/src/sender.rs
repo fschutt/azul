@@ -131,6 +131,14 @@ impl AzMailSubmitter {
                 .flatten()
                 .map(Secret::new);
         }
+        if matches!(settings.route, SendRoute::Relay { .. }) {
+            settings.relay_secret = self
+                .secrets
+                .get(&secrets::relay_entry(&self.account_id))
+                .ok()
+                .flatten()
+                .map(Secret::new);
+        }
         settings
     }
 
@@ -524,6 +532,37 @@ mod tests {
             Some("-----BEGIN PRIVATE KEY-----")
         );
         assert!(loaded.sign_in.is_none());
+    }
+
+    #[test]
+    fn the_relay_key_comes_from_the_secret_store_under_azmails_name() {
+        let dir = TempDir::new("bridge-relay");
+        let settings = SendSettings {
+            route: SendRoute::Relay {
+                preset: String::from("resend"),
+                region: String::new(),
+                login: String::new(),
+            },
+            ..SendSettings::default()
+        };
+        let file = dir.0.join("sending.json");
+        std::fs::write(&file, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let store = Arc::new(MemoryKeyring::new());
+        store.set(&secrets::relay_entry(ACCOUNT), "re_fake_key_for_the_test").unwrap();
+        let submitter = AzMailSubmitter::new(
+            dir.0.join("spool"),
+            ACCOUNT,
+            Some(file),
+            store,
+            Arc::new(DriveMailStore::new(Arc::new(MemoryDrive::new()))),
+            Arc::new(SentRegistry::new()),
+        );
+        let loaded = submitter.settings();
+        assert_eq!(
+            loaded.relay_secret.as_ref().map(Secret::expose),
+            Some("re_fake_key_for_the_test")
+        );
+        assert!(loaded.sign_in.is_none(), "a relay does not sign in with the account's password");
     }
 
     /// A Sent copy whose file cannot be READ (a scanner holds it, a failing disk) is not one that

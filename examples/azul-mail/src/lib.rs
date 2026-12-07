@@ -214,6 +214,10 @@ pub(crate) struct MailApp {
     /// DKIM private keys in memory for this run, by account id: made under Account Settings,
     /// Sending, or read from the keyring at Send / Receive; `None`: the keyring has none.
     pub(crate) dkim_keys: HashMap<String, Option<Secret>>,
+    /// The key of an account's relay service, as `dkim_keys` has the DKIM key: typed under
+    /// Account Settings, Sending, or read from the keyring at Send / Receive; `None`: the keyring
+    /// has none.
+    pub(crate) relay_keys: HashMap<String, Option<Secret>>,
     /// Where the Azlin services are for this run (the shared Azlin config, the environment,
     /// the switches): the token server a new Azlin account signs in at, an S3 override.
     pub(crate) endpoints: azlin::Endpoints,
@@ -442,6 +446,10 @@ pub(crate) enum KeyringOp {
     StoreDkim,
     /// The DKIM private key read to sign this account's mail.
     GetDkim { account: String },
+    /// The key of a relay service stored.
+    StoreRelay,
+    /// The key of the account's relay service read to send its mail.
+    GetRelay { account: String },
     /// The Azlin Bridge's password, read into the clipboard (Account Settings, Other programs).
     GetBridge,
 }
@@ -536,6 +544,7 @@ impl MailApp {
             keyring: None,
             keyring_queue: std::collections::VecDeque::new(),
             dkim_keys: HashMap::new(),
+            relay_keys: HashMap::new(),
             endpoints,
             shared_keyring,
             sessions_to_store: std::collections::HashSet::new(),
@@ -1230,6 +1239,29 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                     .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
                 start_sync_for(s, &mut info, app, &account);
             }
+            (Some(KeyringOp::StoreRelay), KeyringResult::Stored) => {
+                s.notice = t("azmail-keyring-relay-saved");
+            }
+            (Some(KeyringOp::StoreRelay), _) => {
+                s.notice = t_args(
+                    "azmail-keyring-relay-not-saved",
+                    &[("outcome", Arg::from(outcome_text(outcome)))],
+                );
+            }
+            (Some(KeyringOp::GetRelay { account }), KeyringResult::Retrieved(secret)) => {
+                s.relay_keys
+                    .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
+                start_sync_for(s, &mut info, app, &account);
+            }
+            (Some(KeyringOp::GetRelay { account }), _) => {
+                // Asked once per run: mail waits in the Outbox until a key is typed under Account Settings.
+                s.relay_keys.insert(account.clone(), None);
+                s.notice = t_args(
+                    "azmail-keyring-no-relay",
+                    &[("outcome", Arg::from(outcome_text(outcome)))],
+                );
+                start_sync_for(s, &mut info, app, &account);
+            }
             (Some(KeyringOp::GetBridge), KeyringResult::Retrieved(secret)) => {
                 ui_bridge::copy_password(s, &mut info, secret.as_str());
             }
@@ -1279,12 +1311,23 @@ fn keyring_next(s: &mut MailApp, info: &mut CallbackInfo) {
     s.keyring = Some(call.op);
 }
 
-/// Whether a keyring read for `account` (the sign-in secret, or with `dkim` the DKIM key) is
-/// in flight or queued.
-fn keyring_reading(s: &MailApp, account: &str, dkim: bool) -> bool {
+/// Which secret of an account a keyring read is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// The sign-in secret.
+    SignIn,
+    /// The DKIM private key.
+    Dkim,
+    /// The key of the relay service.
+    Relay,
+}
+
+/// Whether a keyring read of the `wanted` secret of `account` is in flight or queued.
+fn keyring_reading(s: &MailApp, account: &str, wanted: Wanted) -> bool {
     let reads = |op: &KeyringOp| match op {
-        KeyringOp::Get { account: a } => !dkim && a == account,
-        KeyringOp::GetDkim { account: a } => dkim && a == account,
+        KeyringOp::Get { account: a } => wanted == Wanted::SignIn && a == account,
+        KeyringOp::GetDkim { account: a } => wanted == Wanted::Dkim && a == account,
+        KeyringOp::GetRelay { account: a } => wanted == Wanted::Relay && a == account,
         _ => false,
     };
     s.keyring.as_ref().is_some_and(&reads) || s.keyring_queue.iter().any(|c| reads(&c.op))
@@ -1326,6 +1369,20 @@ pub(crate) fn remember_dkim_key(s: &mut MailApp, info: &mut CallbackInfo, accoun
     s.dkim_keys.insert(account_id.to_string(), Some(key));
 }
 
+/// Puts the key of `account_id`'s relay service into the OS keyring and keeps it in memory for this run.
+pub(crate) fn remember_relay_key(s: &mut MailApp, info: &mut CallbackInfo, account_id: &str, key: Secret) {
+    keyring_call(
+        s,
+        info,
+        KeyringCall {
+            op: KeyringOp::StoreRelay,
+            key: send::relay_keyring_key(account_id),
+            secret: Some(key.clone()),
+        },
+    );
+    s.relay_keys.insert(account_id.to_string(), Some(key));
+}
+
 // ==== Send / Receive: on an azul Thread, progress back through write-backs ====
 
 /// Starts Send / Receive for the current account: with its secret the sync thread; without one
@@ -1353,7 +1410,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         .cloned()
         .or_else(|| (!account.is_azlin()).then(test_secret).flatten());
     let Some(secret) = secret else {
-        if !keyring_reading(s, &account.id, false) {
+        if !keyring_reading(s, &account.id, Wanted::SignIn) {
             keyring_call(
                 s,
                 info,
@@ -1375,11 +1432,10 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     };
     // An account that signs its mail (client-side DKIM) needs its key for the Outbox: read
     // once per run, after the password.
-    let signs_from_keyring = send::SendSettings::load(&s.root, &account.id)
-        .dkim
-        .is_some_and(|dkim| dkim.key_file.is_none());
+    let sending = send::SendSettings::load(&s.root, &account.id);
+    let signs_from_keyring = sending.dkim.as_ref().is_some_and(|dkim| dkim.key_file.is_none());
     if signs_from_keyring && !s.dkim_keys.contains_key(&account.id) {
-        if !keyring_reading(s, &account.id, true) {
+        if !keyring_reading(s, &account.id, Wanted::Dkim) {
             keyring_call(
                 s,
                 info,
@@ -1395,7 +1451,26 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         s.sync = SyncState::Waiting(t("azmail-reading-dkim"));
         return;
     }
+    // An account that sends through a relay service needs the service's key: read once per run too.
+    if matches!(sending.route, send::SendRoute::Relay { .. }) && !s.relay_keys.contains_key(&account.id) {
+        if !keyring_reading(s, &account.id, Wanted::Relay) {
+            keyring_call(
+                s,
+                info,
+                KeyringCall {
+                    op: KeyringOp::GetRelay {
+                        account: account.id.clone(),
+                    },
+                    key: send::relay_keyring_key(&account.id),
+                    secret: None,
+                },
+            );
+        }
+        s.sync = SyncState::Waiting(t("azmail-reading-relay"));
+        return;
+    }
     let dkim_key = s.dkim_keys.get(&account.id).cloned().flatten();
+    let relay_key = s.relay_keys.get(&account.id).cloned().flatten();
     // A session the user just gave: this thread keeps it before it spends its token.
     let store_first = s.sessions_to_store.remove(&account.id);
     let mail_root = account::mail_root(&s.root, &account);
@@ -1418,6 +1493,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         azmail_root: s.root.clone(),
         extra_ca: test_ca(),
         dkim_key,
+        relay_key,
         endpoints: s.endpoints.clone(),
         keyring: s.shared_keyring.clone(),
         store_first,
@@ -1450,6 +1526,8 @@ struct SyncInit {
     extra_ca: Option<PathBuf>,
     /// The DKIM private key the Outbox's mail is signed with, when the account signs.
     dkim_key: Option<Secret>,
+    /// The key of the account's relay service, when it sends through one.
+    relay_key: Option<Secret>,
     /// Where the Azlin services are (an Azlin account's token server and S3 override).
     endpoints: azlin::Endpoints,
     /// The keyring and the locks an Azlin account's session is refreshed under.
@@ -1593,6 +1671,7 @@ fn azlin_ban(job: &SyncInit) -> Option<azcloud_kit::Ban> {
 fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     let mut settings = send::SendSettings::load(&job.azmail_root, &job.account.id);
     settings.dkim_key = job.dkim_key.clone();
+    settings.relay_secret = job.relay_key.clone();
     // Submission signs in with the secret the sync signed in with - an IMAP account's: an
     // Azlin account's secret opens its drive, it is no password of a mail server.
     settings.sign_in = (!job.account.is_azlin()).then(|| job.secret.clone());
