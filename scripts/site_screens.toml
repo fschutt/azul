@@ -60,6 +60,7 @@ package = "AzWriter"
 slug = "docs"
 name = "Azlin Docs"
 sample = true
+app_bytes = 750000
 
 [[app.scene]]
 platform = "mobile"
@@ -472,7 +473,7 @@ package = "AzTasks"
 slug = "aztasks"
 name = "AzTasks"
 platforms = ["desktop"]
-app_bytes = 400000
+app_bytes = 600000
 prelude_desktop = [
   { op = "click", selector = "#__aztasks_dismiss-reminder" },
   { op = "click", selector = "#__aztasks_notice .__azul-native-button" },
