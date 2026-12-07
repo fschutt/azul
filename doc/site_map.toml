@@ -62,7 +62,6 @@ href = "/ui/guide"
 id = "widgets"
 title = "Widgets"
 href = "/ui/widgets"
-planned = true
 
 [[product.group]]
 title = "Reference"

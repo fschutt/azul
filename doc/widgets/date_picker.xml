@@ -1,0 +1,11 @@
+<widget class="DatePicker">
+  <field name="year" value="2026"/>
+  <field name="month" value="12"/>
+  <field name="day" value="18"/>
+  <field name="accessibility_name" value="Due date"/>
+  <field name="mode"/>
+  <field name="name"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="inline" value="true"/>
+  <field name="week_start" value="Monday"/>
+</widget>

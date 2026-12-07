@@ -1,0 +1,14 @@
+<widget class="QuickAccessBar" stage="520x0">
+  <field name="title" value="Quarterly report - AzWriter"/>
+  <field name="top_inset"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="leading">
+    <div style="width:22px;height:22px;background:#2b579a"></div>
+  </field>
+  <field name="actions">
+    <widgets:quick-access-action icon="save"/>
+    <widgets:quick-access-action icon="undo"/>
+    <widgets:quick-access-action icon="redo"/>
+  </field>
+  <field name="trailing_actions"/>
+</widget>

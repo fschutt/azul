@@ -1,0 +1,15 @@
+<widget class="Accordion" constructor="create_with_sections">
+  <field name="sections">
+    <widgets:accordion-section title="Shipping">
+      <p>Orders leave the warehouse within two working days.</p>
+    </widgets:accordion-section>
+    <widgets:accordion-section title="Returns">
+      <p>You can return any item within 30 days.</p>
+    </widgets:accordion-section>
+    <widgets:accordion-section title="Payment">
+      <p>We accept cards and bank transfers.</p>
+    </widgets:accordion-section>
+  </field>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="variant" value="Groups"/>
+</widget>
