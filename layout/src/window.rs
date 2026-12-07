@@ -15997,7 +15997,7 @@ impl LayoutWindow {
         // Invoke the user's VirtualView callback. The widgets it builds are
         // built in this window's app theme, as the window's own DOM is, also
         // on a scroll-driven render outside the window's rebuild.
-        let callback_return = {
+        let mut callback_return = {
             let _theme = azul_core::app_theme::ThemeScope::enter(self.app_theme.clone());
             // ...and the words it says are this window's, also on a scroll.
             let _words = azul_core::host_invoker::enter_words(self.callback_words(None));
@@ -16005,6 +16005,19 @@ impl LayoutWindow {
         };
         #[cfg(feature = "std")]
         drop(measure_context);
+
+        // What the callback reports is held to the size limit before anything reads it (a
+        // `1e30` window overflowed the whole-pixel arithmetic of the scroll bounds and of the
+        // compositor).
+        let (materialized, virtual_rect) = self.hold_virtual_view_rects(
+            parent_dom_id,
+            node_id,
+            Some(callback_return.materialized),
+            Some(callback_return.virtual_rect),
+            debug_messages,
+        );
+        callback_return.materialized = materialized.unwrap_or(callback_return.materialized);
+        callback_return.virtual_rect = virtual_rect.unwrap_or(callback_return.virtual_rect);
 
         // Mark the VirtualView as invoked to prevent duplicate InitialRender calls
         self.virtual_view_manager
@@ -35568,6 +35581,45 @@ impl LayoutWindow {
         queued
     }
 
+    /// The two rects a virtual view reported (its window of rows and its document, each if it
+    /// reported one), held to the size limit of the settings (`virtual_view_limits`), with one
+    /// diagnostic per view the first time an answer of it was held.
+    fn hold_virtual_view_rects(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        materialized: Option<LogicalRect>,
+        virtual_rect: Option<LogicalRect>,
+        debug_messages: &mut Option<Vec<LayoutDebugMessage>>,
+    ) -> (Option<LogicalRect>, Option<LogicalRect>) {
+        use crate::managers::virtual_view_limits::{held_message, held_phrase, hold_rect};
+        let limit = self.settings.window.max_virtual_view_extent;
+        let held_materialized = materialized.and_then(|rect| hold_rect(rect, limit));
+        let held_document = virtual_rect.and_then(|rect| hold_rect(rect, limit));
+        if held_materialized.is_none() && held_document.is_none() {
+            return (materialized, virtual_rect);
+        }
+        if self.virtual_view_manager.first_held_report(dom_id, node_id) {
+            let phrases: Vec<String> = [
+                ("materialized window", materialized, held_materialized),
+                ("document", virtual_rect, held_document),
+            ]
+            .into_iter()
+            .filter_map(|(what, before, after)| Some(held_phrase(what, before?, after?)))
+            .collect();
+            let message = held_message(limit, &phrases);
+            #[cfg(feature = "std")]
+            eprintln!("{message}");
+            if let Some(msgs) = debug_messages {
+                msgs.push(LayoutDebugMessage::warning(message));
+            }
+        }
+        (
+            held_materialized.or(materialized),
+            held_document.or(virtual_rect),
+        )
+    }
+
     /// Reconfigure a `VirtualView`'s geometry without invoking its callback
     /// (`CallbackChange::SetVirtualViewGeometry`): `Some` sets the
     /// materialized window or the virtual document, `None` keeps it.
@@ -35585,6 +35637,14 @@ impl LayoutWindow {
         materialized: Option<LogicalRect>,
         virtual_rect: Option<LogicalRect>,
     ) {
+        // What an app writes here is held to the same size limit as what a callback returns.
+        let (materialized, virtual_rect) = self.hold_virtual_view_rects(
+            dom_id,
+            node_id,
+            materialized,
+            virtual_rect,
+            &mut None,
+        );
         let (kept_scroll, kept_virtual) = self
             .virtual_view_manager
             .get_declared_sizes(dom_id, node_id);

@@ -91,6 +91,8 @@ pub mod tray_event;
 pub mod lifecycle;
 pub mod undo_redo;
 pub mod virtual_view;
+/// The one limit on the sizes and places a virtual view's callback reports.
+pub mod virtual_view_limits;
 /// `<webview>`: which native views a window has, where they are, what the
 /// shell's backend must do and what the app is told.
 pub mod webview;

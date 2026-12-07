@@ -164,3 +164,30 @@ fn a_blit_carries_each_mover_whatever_order_the_list_names_them_in() {
     assert_eq!(pixel(&frame, 25, 10), BLUE, "the blue item, 20..80");
     assert_eq!(pixel(&frame, 70, 10), BLUE);
 }
+
+// ============================== scroll_shift_region with a hostile offset ====================
+
+/// A scroll offset an app wrote as `1e30` saturates the whole-pixel shift at the ends of the
+/// `i32` range: `abs` of `i32::MIN` and the difference of the two ends overflowed (a dev build
+/// panicked). A shift that large is larger than any clip: the clip is repainted whole and
+/// nothing is moved.
+#[test]
+fn a_hostile_scroll_offset_repaints_the_clip_and_moves_nothing() {
+    let clip = rect(0.0, 0.0, 40.0, 30.0);
+    // (delta, new offset): the shift is new minus (new minus delta), each end on its own.
+    let cases: [((f32, f32), (f32, f32)); 7] = [
+        ((0.0, -1e30), (0.0, -1e30)),
+        ((-1e30, 0.0), (-1e30, 0.0)),
+        ((0.0, 2e30), (0.0, 1e30)),
+        ((0.0, -2e30), (0.0, -1e30)),
+        ((2e30, 2e30), (1e30, 1e30)),
+        ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN)),
+        ((f32::INFINITY, f32::NEG_INFINITY), (0.0, 0.0)),
+    ];
+    for (delta, new_offset) in cases {
+        let mut pixmap = AzulPixmap::new(40, 30).expect("a pixmap");
+        let (strips, moved) = scroll_shift_region_moved(&mut pixmap, &clip, delta, new_offset, 2.0);
+        assert_eq!(strips, vec![clip], "delta {delta:?} to {new_offset:?}: the clip is repainted");
+        assert_eq!(moved, None, "delta {delta:?} to {new_offset:?}: no pixel is moved");
+    }
+}

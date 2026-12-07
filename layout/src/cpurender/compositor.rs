@@ -2021,11 +2021,16 @@ fn scroll_shift_region_impl(
     // from the freshly-rasterised strips, showing internal seams); anchoring
     // both ends to the absolute offset keeps the cumulative error ≤ 1px
     // forever: round(new·dpi) − round(prev·dpi) telescopes across frames.
+    //
+    // An offset is whatever the app scrolled to: `as i32` saturates a hostile one (1e30) at the
+    // ends of the range, and the difference of two of those, like the `abs` below, overflows
+    // (a dev build panicked in `abs` of `i32::MIN`). They saturate too: a shift that large is
+    // larger than any clip, whichever way it overflowed.
     let prev_offset = (new_offset.0 - delta.0, new_offset.1 - delta.1);
-    let px_dx =
-        (new_offset.0 * dpi_factor).round() as i32 - (prev_offset.0 * dpi_factor).round() as i32;
-    let px_dy =
-        (new_offset.1 * dpi_factor).round() as i32 - (prev_offset.1 * dpi_factor).round() as i32;
+    let px_dx = ((new_offset.0 * dpi_factor).round() as i32)
+        .saturating_sub((prev_offset.0 * dpi_factor).round() as i32);
+    let px_dy = ((new_offset.1 * dpi_factor).round() as i32)
+        .saturating_sub((prev_offset.1 * dpi_factor).round() as i32);
 
     // Nothing actually moved (sub-pixel jitter rounds to zero).
     if px_dx == 0 && px_dy == 0 {
@@ -2052,7 +2057,9 @@ fn scroll_shift_region_impl(
 
     // Shift exceeds the region — every pixel is exposed, so skip the memmove and
     // let the caller repaint the whole clip.
-    if px_dx.abs() >= region_w || px_dy.abs() >= region_h {
+    if px_dx.unsigned_abs() >= region_w.unsigned_abs()
+        || px_dy.unsigned_abs() >= region_h.unsigned_abs()
+    {
         return vec![*clip_bounds];
     }
 
