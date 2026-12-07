@@ -241,7 +241,7 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
             let keys = match azul_appkit::files::list_all(drive, VAULTS) {
                 Ok(keys) => keys,
                 // No folder yet: no vault yet.
-                Err(DriveError::NotFound { .. }) => Vec::new(),
+                Err(e) if matches!(*e, DriveError::NotFound { .. }) => Vec::new(),
                 Err(e) => return Done::Failed(Failure::io("list", &e)),
             };
             let mut files = Vec::new();

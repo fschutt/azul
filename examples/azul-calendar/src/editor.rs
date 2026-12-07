@@ -705,6 +705,7 @@ mod tests {
 
     #[test]
     fn an_interval_and_an_end_go_into_the_rule() {
+        crate::l10n::in_english();
         let mut f = form();
         f.repeat = Repeat::Weekly;
         f.interval = 2;
@@ -911,6 +912,7 @@ mod tests {
     /// series (skipping that day) and makes the occurrence an event of its own with the edits.
     #[test]
     fn an_occurrence_is_edited_alone_and_saved_as_an_event_of_its_own() {
+        crate::l10n::in_english();
         let series = series();
         let day = d(2026, 10, 14);
         let mut f = EditorForm::from_occurrence(2, &series, day);
@@ -1021,6 +1023,7 @@ mod tests {
     /// is invited too when the event is saved, checked like the rest.
     #[test]
     fn an_attendee_still_typed_is_invited_with_the_tokens() {
+        crate::l10n::in_english();
         let mut f = form();
         f.attendees = String::from("ada@example.org");
         f.attendees_typed = String::from(" ben@example.org ");

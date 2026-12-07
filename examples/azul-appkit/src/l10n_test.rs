@@ -36,11 +36,6 @@ fn thread_with(localizer: Option<FluentLocalizerHandle>, locale: &str) -> Contex
     }
 }
 
-/// This thread is told to say the key and log it, as a release build does.
-fn lenient() {
-    CONTEXT.with(|c| c.borrow_mut().strict = false);
-}
-
 /// A key said where there is neither a layout pass nor a callback nor anything kept has no
 /// words. A release build says the key and tells the app once per key. (A job's answer that
 /// names a list with it would save the key.)

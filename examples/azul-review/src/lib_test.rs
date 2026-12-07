@@ -738,6 +738,7 @@ fn expanding_everything_lists_every_folder_down_to_its_files_and_says_how_much_i
 
 #[test]
 fn a_first_file_that_cannot_be_shown_is_passed_over_at_the_start_without_a_word() {
+    crate::l10n::in_english();
     let folder = scratch_folder("first-bad", &[("a.rs", ""), ("b.rs", "fn b() {}\n")]);
     std::fs::write(folder.join("a.rs"), b"\x7fELF\0\0\0").expect("write");
     let s = AppState::on_disk(folder.to_path_buf(), RefAny::new(0u8), PathBuf::new());

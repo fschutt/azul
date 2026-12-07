@@ -36,6 +36,13 @@ lib() {
 }
 run lib lib
 
+# the engine: the C API's AppConfig::create carries the language of the system
+dll_env() {
+  cargo test -p azul-dll --features build-dll,test-hooks --lib --no-fail-fast the_config_of_the_c_api 2>&1 | tee "$OUT/dll-env.txt" | grep -a '^test \|test result\|^error' | cut -c1-200
+  return "${PIPESTATUS[0]}"
+}
+run dll_env dll_env
+
 export AZ_LINK_PATH="$LINK"
 export LD_LIBRARY_PATH="$LINK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 

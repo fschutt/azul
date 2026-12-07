@@ -384,6 +384,7 @@ mod tests {
 
     #[test]
     fn a_failed_new_route_is_asked_again_later_not_at_once() {
+        crate::l10n::in_english();
         let (points, steps) = l_route();
         let destination = *points.last().expect("a point");
         let mut nav = Navigation::new(points, steps, 120.0, destination, TravelMode::Car, None);

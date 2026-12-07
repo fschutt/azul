@@ -506,6 +506,7 @@ mod tests {
 
     #[test]
     fn the_date_column_shows_the_time_today_the_weekday_this_week_and_the_date_before() {
+        crate::l10n::in_english();
         let berlin = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         let t = today();
         assert_eq!(list_date("2026-10-01T08:42:00Z", t, &berlin), "10:42");
@@ -628,6 +629,7 @@ mod tests {
 
     #[test]
     fn special_folders_take_outlooks_names_and_order() {
+        crate::l10n::in_english();
         assert_eq!(folder_label(Role::Inbox, "INBOX"), "Inbox");
         assert_eq!(folder_label(Role::Sent, "Sent"), "Sent Items");
         assert_eq!(folder_label(Role::Trash, "Trash"), "Deleted Items");
@@ -644,6 +646,7 @@ mod tests {
 
     #[test]
     fn the_folder_tree_nests_children_and_orders_like_outlook() {
+        crate::l10n::in_english();
         let folders = vec![
             info("Work.Projects", "Work/Projects", 1),
             info("spam", "Spam", 4),
@@ -689,6 +692,7 @@ mod tests {
 
     #[test]
     fn the_favorites_are_the_inbox_and_sent_items() {
+        crate::l10n::in_english();
         let folders = vec![info("sent", "Sent", 0), info("Work", "Work", 2), info("inbox", "INBOX", 5)];
         let fav = favorites(&folders);
         assert_eq!(
@@ -702,6 +706,7 @@ mod tests {
     /// with the count of the mail waiting in it, after the special folders.
     #[test]
     fn local_folders_list_drafts_sent_items_and_the_outbox() {
+        crate::l10n::in_english();
         let mut list = Vec::new();
         with_local_folders(&mut list);
         list.push(outbox_folder(2));

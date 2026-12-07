@@ -800,6 +800,7 @@ mod tests {
 
     #[test]
     fn today_holds_the_overdue_and_todays_open_tasks_in_two_sections() {
+        crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Today), &tasks, &lists(), now(), SortMode::Manual, true);
         assert_eq!(s.len(), 2);
@@ -811,6 +812,7 @@ mod tests {
 
     #[test]
     fn upcoming_groups_the_next_seven_days_by_day() {
+        crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Upcoming), &tasks, &lists(), now(), SortMode::Manual, true);
         let keys: Vec<&str> = s.iter().map(|x| x.key.as_str()).collect();
@@ -823,6 +825,7 @@ mod tests {
 
     #[test]
     fn scheduled_puts_later_tasks_under_their_month() {
+        crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Scheduled), &tasks, &lists(), now(), SortMode::Manual, true);
         let keys: Vec<&str> = s.iter().map(|x| x.key.as_str()).collect();
@@ -858,6 +861,7 @@ mod tests {
 
     #[test]
     fn completed_is_grouped_by_completion_day_newest_first() {
+        crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Completed), &tasks, &lists(), now(), SortMode::Manual, true);
         let titles: Vec<&str> = s.iter().map(|x| x.title.as_str()).collect();
@@ -882,6 +886,7 @@ mod tests {
 
     #[test]
     fn counts_match_what_the_smart_lists_show() {
+        crate::l10n::in_english();
         let tasks = sample();
         let today = now().date();
         for s in Smart::ALL {
@@ -950,6 +955,7 @@ mod tests {
 
     #[test]
     fn tags_are_counted_once_per_spelling_and_search_reads_every_field() {
+        crate::l10n::in_english();
         let mut tasks = sample();
         tasks[0].tags = vec!["Home".into()];
         tasks[1].tags = vec!["home".into(), "errand".into()];
@@ -1008,6 +1014,7 @@ mod tests {
 
     #[test]
     fn the_due_chip_names_the_day_and_the_time() {
+        crate::l10n::in_english();
         let tasks = sample();
         let today = now().date();
         assert_eq!(due_label(&tasks[1], today).as_deref(), Some("Today 09:00"));

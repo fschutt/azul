@@ -344,6 +344,7 @@ mod tests {
 
     #[test]
     fn the_table_has_the_data_sets_25_columns_with_their_kinds() {
+        crate::l10n::in_english();
         let cols = columns();
         assert_eq!(cols.len(), 25);
         assert_eq!(cols[data::c::SALES].sort_kind, DataTableSortKind::Number);

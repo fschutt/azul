@@ -28,6 +28,7 @@ fn request(items: Vec<OpenedItem>) -> OpenRequest {
 
 #[test]
 fn an_export_is_said_where_it_is_and_a_share_that_failed_says_why() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
     let said = share_notice("/data/exports/report.pdf", None);
     assert!(said.contains("/data/exports/report.pdf"), "{said}");
     // the sheet showing, and a platform without one, leave the sentence of an export
@@ -58,6 +59,7 @@ fn the_files_of_a_request_come_in_order_and_a_link_or_a_text_is_no_file() {
 
 #[test]
 fn a_file_that_did_not_arrive_says_its_name_and_why() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
     let arrived = arrived_files(&request(vec![item("big.xlsx", OpenedKind::File, None, Some("larger than 256 MiB"))]));
     match arrived.as_slice() {
         [Arrived::Failed { sentence }] => {

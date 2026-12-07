@@ -183,6 +183,7 @@ fn a_waitlisted_tier_is_said_once_when_it_is_sold_again() {
 /// Q2: the full drive's warning names the bigger tier only when one is sold.
 #[test]
 fn the_full_drive_warning_offers_only_what_exists() {
+    crate::l10n::in_english();
     let usage = azcloud_kit::usage::Usage {
         used: 100_000_000_000,
         quota: 100_000_000_000,

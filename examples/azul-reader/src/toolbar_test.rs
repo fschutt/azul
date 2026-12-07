@@ -34,6 +34,7 @@ fn the_strips_button_opens_the_pages_or_closes_whatever_is_open() {
 
 #[test]
 fn every_button_of_the_desktop_bar_runs_a_command() {
+    crate::l10n::in_english();
     let st = state(false);
     let app = RefAny::new(0u8);
     let items = reader_items_desktop(&app, &st);
@@ -50,6 +51,7 @@ fn every_button_of_the_desktop_bar_runs_a_command() {
 
 #[test]
 fn a_tool_is_an_icon_with_a_name() {
+    crate::l10n::in_english();
     let app = RefAny::new(0u8);
     for st in [state(false), state(true)] {
         let items = if st.phone { reader_items_phone(&st) } else { reader_items_desktop(&app, &st) };
@@ -63,6 +65,7 @@ fn a_tool_is_an_icon_with_a_name() {
 
 #[test]
 fn a_phones_bar_holds_what_fits_and_moves_none_into_a_menu() {
+    crate::l10n::in_english();
     let st = state(true);
     let items = reader_items_phone(&st);
     let tools = tools(&items);

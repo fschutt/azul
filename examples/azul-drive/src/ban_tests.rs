@@ -147,6 +147,7 @@ fn az_p19_a_clock_past_the_end_does_not_close_a_banned_drive_only_the_server_doe
 
 #[test]
 fn copy_everything_plans_the_whole_drive_into_a_folder_named_after_it() {
+    crate::l10n::in_english();
     let tmp = TempDir::new("ban-copy");
     let drive = LocalDrive::new(tmp.path().join("drive"));
     drive.put("docs/a.txt", b"alpha").unwrap();

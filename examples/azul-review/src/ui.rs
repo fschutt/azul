@@ -2016,6 +2016,7 @@ mod tests {
     /// points of a stroke between press and release come from `mousemove`.
     #[test]
     fn the_ink_layer_takes_the_points_of_a_stroke_from_every_pointer_move() {
+        crate::l10n::in_english();
         let layer = ink_layer(&RefAny::new(0u8), 0, Layer::Pen, page_h());
         assert_eq!(
             events_of(&layer, crate::on_ink_move),

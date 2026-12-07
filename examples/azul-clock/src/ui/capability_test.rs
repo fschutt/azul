@@ -13,6 +13,7 @@ fn a_platform_that_rings_by_itself_gets_the_alarms() {
 
 #[test]
 fn a_desktop_that_only_shows_notifications_does_not_ring_while_closed() {
+    crate::l10n::in_english();
     let (can_notify, (rings, _)) = os_alarms(true, "org.freedesktop.Notifications", "", true);
     assert!(can_notify, "it can post one");
     assert!(!rings, "but the notification server does not wake a closed app");

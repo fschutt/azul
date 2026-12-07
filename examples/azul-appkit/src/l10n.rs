@@ -340,6 +340,13 @@ pub fn deny_missing_words() {
     CONTEXT.with(|c| c.borrow_mut().strict = true);
 }
 
+/// A test of what a release build does: this thread says the key and logs, as a release build
+/// does, instead of panicking (a worker that speaks before it adopts a [`Voice`]).
+#[cfg(test)]
+pub(crate) fn lenient() {
+    CONTEXT.with(|c| c.borrow_mut().strict = false);
+}
+
 /// Whether `text` is a key (`kit-general-theme`): lowercase letters, digits and hyphens, at
 /// least one hyphen.
 #[must_use]

@@ -112,6 +112,7 @@ fn the_sections_are_the_accounts_then_local_folders_then_the_module_buttons() {
 
 #[test]
 fn local_folders_are_a_section_only_when_they_show() {
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -211,6 +212,7 @@ fn a_folder_closed_in_another_mailbox_stays_open_here() {
 
 #[test]
 fn a_section_is_open_as_the_mailbox_s_slot_says_and_open_without_one() {
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let closed = BTreeSet::new();
@@ -245,6 +247,7 @@ fn the_tag_of_a_row_leads_back_to_its_folder() {
 
 #[test]
 fn the_mail_button_carries_the_inbox_s_unread_count_and_the_others_none() {
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -256,6 +259,7 @@ fn the_mail_button_carries_the_inbox_s_unread_count_and_the_others_none() {
 
 #[test]
 fn a_window_with_no_account_still_has_local_folders_and_the_modules() {
+    crate::l10n::in_english();
     let accounts: Vec<String> = Vec::new();
     let folders = vec![vec![info("drafts", Role::Drafts, 0), info("sent", Role::Sent, 0)]];
     let open = vec![true; 2];
