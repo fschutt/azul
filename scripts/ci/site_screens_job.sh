@@ -48,6 +48,11 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
 fi
 phase setup
 
+# TRY (not for landing): the scenes of a queued run are named in a file of the branch
+if [ -f scripts/ci/try-only.txt ]; then
+  SITE_SCREENS_ONLY="$(cat scripts/ci/try-only.txt)"
+  if [ "$SITE_SCREENS_ONLY" = "all" ]; then unset SITE_SCREENS_ONLY; else export SITE_SCREENS_ONLY; fi
+fi
 python3 scripts/site_screens.py check-data
 if [ -n "${SITE_SCREENS_ONLY:-}" ]; then
   echo "site screens: a partial run (SITE_SCREENS_ONLY=$SITE_SCREENS_ONLY): its result is not for the site"

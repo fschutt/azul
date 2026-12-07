@@ -86,7 +86,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom"}
 APP_KEYS = {"package", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "under_bars", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
@@ -219,20 +219,33 @@ def load(path=SCENES):
             if scene.get("mode", look.get("mode")) not in ("light", "dark"):
                 errors.append("%s: mode is light or dark" % at)
             spec = platforms.get(platform, {})
+            if "env" in scene and not (isinstance(scene["env"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in scene["env"].items())):
+                errors.append("%s: env is a table of strings" % at)
+            if scene.get("preset", "off") not in PRESETS:
+                errors.append("%s: preset is one of %s" % (at, ", ".join(PRESETS)))
+            for key in ("crop_top", "crop_bottom"):
+                if key in scene and not (isinstance(scene[key], int) and not isinstance(scene[key], bool) and scene[key] >= 0):
+                    errors.append("%s: %s is a number of points, 0 or more" % (at, key))
+            if "preset" not in scene and ("crop_top" in scene or "crop_bottom" in scene) and spec.get("preset", "off") == "off":
+                errors.append("%s: crops the bands of a preset, and the scene has none" % at)
             scene["id"] = sid
             scene["file"] = sid + ".webp"
             scene["strip"] = scene.get("strip", True)
             # The window, and the picture: the window without the bands of its preset (the status bar and the gesture bar
             # are the system's, the engine leaves them empty). The page shows the picture at its size in points.
             scene["scale"] = spec.get("scale", 1)
-            scene["preset"] = spec.get("preset", "off")
+            # A scene may take the preset and the crops of its own: a desktop window put on a phone display has one surface, so
+            # the popups and dialogs of the app show inside it (a picture of a window holds no other window).
+            scene["preset"] = scene.get("preset", spec.get("preset", "off"))
             # `under_bars` puts the window under the status bar, which the preset hides: the app draws its own strip in the band,
             # so the picture keeps the band (crop_top 0) and shows the strip beside the camera hole.
             scene["under_bars"] = spec.get("under_bars", False)
             scene["window_width"] = spec.get("width", 0)
             scene["window_height"] = spec.get("height", 0)
-            scene["crop_top"] = spec.get("crop_top", 0)
-            scene["crop_bottom"] = spec.get("crop_bottom", 0)
+            scene["crop_top"] = scene.get("crop_top", spec.get("crop_top", 0))
+            scene["crop_bottom"] = scene.get("crop_bottom", spec.get("crop_bottom", 0))
+            if scene["crop_top"] + scene["crop_bottom"] >= scene["window_height"] > 0:
+                errors.append("%s: crops the whole window" % at)
             scene["width"] = scene["window_width"]
             scene["height"] = scene["window_height"] - scene["crop_top"] - scene["crop_bottom"]
             scene["pixel_width"] = scene["width"] * scene["scale"]
@@ -354,6 +367,10 @@ def op_schema(path=E2E_SOURCE):
             ops[snake(name)] = {} if kind == "," else None
             i += 1
     quoted = set(re.findall(r'"([a-z][a-z0-9_]*)"', text))
+    if pathlib.Path(path) == E2E_SOURCE:
+        # the ops of the apps (azmeet_open_room, azcal_page, ...): each app lists its own in e2e_ops.rs, their fields are the app's
+        for source in sorted(ROOT.glob("examples/*/src/e2e_ops.rs")):
+            quoted |= set(re.findall(r'pub const OP_[A-Z0-9_]+: &str = "([a-z][a-z0-9_]*)"', source.read_text(encoding="utf-8")))
     return ops, quoted
 
 
@@ -485,6 +502,7 @@ def cmd_scenarios(m, out, only=None, dump=None):
             "args": app_args(m, app, scene),
             "data_switch": data_switch(app["package"]),
             "data": scene.get("data"),
+            "env": scene.get("env", {}),
         })
     (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     print("%d scenarios in %s" % (len(plan), out))
@@ -548,6 +566,17 @@ def cmd_explore(m, out, packages, platforms=PLATFORMS):
     return 0
 
 
+# The word in `args` that stands for the data folder of the run. A scene that needs a folder of its own (a folder that an
+# app lists as its home) names a place in it, as {data}/drive-home. The folder is not in a git checkout, so the app
+# shows no branch of the repository.
+DATA_WORD = "{data}"
+
+
+def with_data(args, data):
+    """The switches with the data folder of the run in the place of the word."""
+    return [a.replace(DATA_WORD, data) for a in args]
+
+
 def run_once(item, bins, out, shots):
     """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
     binary = bins / item["package"]
@@ -556,6 +585,7 @@ def run_once(item, bins, out, shots):
     folder = shots / item["slug"] / item["scene"]
     folder.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
+    env.update(item.get("env") or {})
     env.update({
         "AZ_E2E": str((out / item["scenario"]).resolve()),
         "AZ_E2E_SHOT_DIR": str(folder.resolve()),
@@ -569,7 +599,7 @@ def run_once(item, bins, out, shots):
         if item.get("data"):
             # the content the scene starts from: files in the layout the app keeps its data in
             shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)
-        cmd = [str(binary.resolve()), item.get("data_switch", "--data-dir"), data] + item["args"]
+        cmd = [str(binary.resolve()), item.get("data_switch", "--data-dir"), data] + with_data(item["args"], data)
         try:
             done = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SCENE_TIMEOUT, check=False)
             code, text = done.returncode, done.stdout.decode("utf-8", "replace")
@@ -631,10 +661,15 @@ STAND_IN_CODE = "xq4-8kd-2nm"
 
 @contextlib.contextmanager
 def stand_in_service():
-    """A meetings service that is there and holds nothing. AzMeet asks GET /health, and shows a red "The meetings
-    service does not answer" on its start screen when a runner (no network) gets no answer. A new meeting is a POST
-    /rooms, which the Worker answers with the room, its code and its link; the stand-in sends back what it was given,
-    with a code. The peers of a room are none. The address is http://127.0.0.1:<port>, the port the system's pick."""
+    """A meetings service that is there and holds the rooms it was given, and nothing else. AzMeet asks GET /health, and
+    shows a red "The meetings service does not answer" on its start screen when a runner (no network) gets no answer. A
+    new meeting is a POST /rooms, which the Worker answers with the room, its code and its link; the stand-in sends back
+    what it was given, with a code, and keeps it. The room is read again as GET /rooms/<id or code> and as GET
+    /rooms/<id>/sync (the chat room's read of the members and the messages): both answer the kept room, the sync with
+    no members and no messages. A join (PUT /rooms/<id>/members/<device>) is answered as a member. The peers of a room are none. The address is
+    http://127.0.0.1:<port>, the port the system's pick."""
+    rooms = {}
+
     class Answer(http.server.BaseHTTPRequestHandler):
         def send_json(self, value, status=200):
             body = json.dumps(value).encode("utf-8")
@@ -650,26 +685,41 @@ def stand_in_service():
             except ValueError:
                 return {}
 
+        def parts(self):
+            return [p for p in self.path.split("?")[0].split("/") if p]
+
         def do_GET(self):
-            if self.path.split("?")[0] == "/health":
+            parts = self.parts()
+            if parts == ["health"]:
                 self.send_json({"ok": True})
+            elif len(parts) == 2 and parts[0] == "rooms":
+                room = rooms.get(parts[1]) or next((r for r in rooms.values() if r["code"] == parts[1]), None)
+                self.send_json(room, 200) if room else self.send_json({"error": "not_found"}, 404)
+            elif len(parts) == 3 and parts[0] == "rooms" and parts[2] == "sync":
+                if parts[1] in rooms:
+                    self.send_json({"room": rooms[parts[1]], "now": int(time.time() * 1000), "members_rev": 0})
+                else:
+                    self.send_json({"error": "not_found"}, 404)
             else:
                 self.send_json({"peers": []})
 
         def do_POST(self):
             body = self.sent()
-            if self.path.split("?")[0] == "/rooms" and isinstance(body, dict) and body.get("room"):
-                self.send_json({
+            parts = self.parts()
+            if parts == ["rooms"] and isinstance(body, dict) and body.get("room"):
+                rooms[str(body["room"])] = {
                     "room": body["room"], "code": STAND_IN_CODE, "link": "azlin://meet/" + str(body["room"]),
                     "kind": body.get("kind", "meeting"), "invite_key": body.get("invite_key"),
                     "starts_at": body.get("starts_at"), "ends_at": body.get("ends_at"),
-                })
+                }
+                self.send_json(rooms[str(body["room"])])
             else:
                 self.send_json({"peers": []})
 
         def do_PUT(self):
             self.sent()
-            self.send_json({})
+            parts = self.parts()
+            self.send_json({"state": "member"} if len(parts) == 4 and parts[0] == "rooms" and parts[2] == "members" else {})
 
         def do_DELETE(self):
             self.send_json({})

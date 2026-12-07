@@ -1,0 +1,83 @@
+# HELD (not read by any tool): the AzMail scenes of the feature sections, written before the sample of the mail pages changed.
+#
+# scripts/site_screens.toml has one [[app]] for AzMail now (slug azmail, `sample = true`, the showcase inbox of examples/azul-mail/src/sample_showcase.rs).
+# These scenes click text of the older sample ("Seed invoice", "bulbs, frost and a sale") and use data folders of their own, and they are
+# written as a second app block. To land them: move each scene into the `mail` block, change the clicks to the texts of the showcase
+# inbox, give the outbox scene its data folder (scripts/site_screens/samples/mail-outbox), take the entry off scripts/site_scenes_wanted.toml
+# in the same commit, and delete this file. The phone scenes need `env = { AZMAIL_FORM = "phone" }` on a build that is not a touch platform.
+# The To-Do scene needs the fix of examples/azul-mail/src/ui_main.rs (mark_text_revision_synced after the field is cleared).
+#
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMail"
+slug = "azmail"
+name = "AzMail"
+platforms = ["desktop", "mobile"]
+app_bytes = 500000
+
+[[app.scene]]
+platform = "desktop"
+name = "Inbox"
+key = "inbox"
+strip = false
+alt = "The mail window with the folder tree, the message list grouped by date and the reading pane."
+steps = [
+  { op = "click", text = "Seed invoice" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Mail with pictures"
+key = "html-mail"
+strip = false
+alt = "A mail with a picture that waits, and the bar above it with the button Download pictures."
+steps = [
+  { op = "click", text = "bulbs, frost and a sale" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Outbox"
+key = "outbox"
+strip = false
+alt = "The Outbox folder with a waiting mail and the reason and time of the next try."
+data = "scripts/site_screens/samples/mail-outbox"
+steps = [
+  { op = "click", text = "Outbox" },
+  { op = "click", text = "Invoice 2026-118" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "To-Do bar"
+key = "todo"
+strip = false
+alt = "The mail window with the To-Do bar at the right, holding three tasks."
+steps = [
+  { op = "click", text = "Re: Garden plan" },
+  { op = "click", selector = ".__azul-native-todo-bar-task-input .__azul-native-text-input-container" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Book the train" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Call the dentist" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Send the invoice" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Inbox"
+key = "inbox"
+strip = false
+alt = "The message list of an inbox on a phone."
+env = { AZMAIL_FORM = "phone" }
+

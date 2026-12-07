@@ -1,0 +1,222 @@
+{
+ "format": "azshow.deck",
+ "version": 1,
+ "id": "harbor-map",
+ "title": "Harbor Lights map",
+ "size": "wide",
+ "theme": {
+  "name": "Harbor",
+  "colors": {
+   "name": "Harbor",
+   "background": "#fbf8f2",
+   "text": "#23303f",
+   "title": "#12263f",
+   "accent": "#1f6f8b",
+   "accent2": "#e76f51",
+   "accent3": "#e9c46a"
+  },
+  "fonts": {
+   "name": "Harbor",
+   "heading": "Helvetica Neue, Arial, sans-serif",
+   "body": "Helvetica Neue, Arial, sans-serif"
+  }
+ },
+ "media": {
+  "media/harbor.png": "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"
+ },
+ "next_id": 100,
+ "slides": [
+  {
+   "id": 1,
+   "layout": "title_slide",
+   "elements": [
+    {
+     "id": 2,
+     "frame": {
+      "x": 120,
+      "y": 330,
+      "w": 1680,
+      "h": 210,
+      "rotation": 0.0
+     },
+     "type": "text",
+     "body": {
+      "paragraphs": [
+       {
+        "runs": [
+         {
+          "text": "Harbor Lights map"
+         }
+        ]
+       }
+      ],
+      "size": 96,
+      "valign": "middle"
+     },
+     "placeholder": "title"
+    },
+    {
+     "id": 3,
+     "frame": {
+      "x": 120,
+      "y": 560,
+      "w": 1680,
+      "h": 100,
+      "rotation": 0.0
+     },
+     "type": "text",
+     "body": {
+      "paragraphs": [
+       {
+        "runs": [
+         {
+          "text": "Where to find everything"
+         }
+        ]
+       }
+      ],
+      "size": 40,
+      "valign": "middle"
+     },
+     "placeholder": "subtitle"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "id": 10,
+   "layout": "title_only",
+   "elements": [
+    {
+     "id": 11,
+     "frame": {
+      "x": 120,
+      "y": 60,
+      "w": 1680,
+      "h": 130,
+      "rotation": 0.0
+     },
+     "type": "text",
+     "body": {
+      "paragraphs": [
+       {
+        "runs": [
+         {
+          "text": "Find your way around the harbor"
+         }
+        ]
+       }
+      ],
+      "size": 60,
+      "valign": "middle"
+     },
+     "placeholder": "title"
+    },
+    {
+     "id": 12,
+     "frame": {
+      "x": 120,
+      "y": 250,
+      "w": 520,
+      "h": 346,
+      "rotation": 0.0
+     },
+     "type": "shape",
+     "shape": "round_rect",
+     "fill": "#1f6f8b",
+     "stroke_width": 0.0,
+     "body": {
+      "paragraphs": [
+       {
+        "runs": [
+         {
+          "text": "Start at the lighthouse"
+         }
+        ],
+        "align": "center"
+       }
+      ],
+      "size": 36.0,
+      "valign": "middle",
+      "color": "#ffffff"
+     }
+    },
+    {
+     "id": 13,
+     "frame": {
+      "x": 700,
+      "y": 250,
+      "w": 520,
+      "h": 346,
+      "rotation": 0.0
+     },
+     "type": "image",
+     "media": "media/harbor.png",
+     "fit": "cover"
+    },
+    {
+     "id": 14,
+     "frame": {
+      "x": 1280,
+      "y": 250,
+      "w": 520,
+      "h": 346,
+      "rotation": 0.0
+     },
+     "type": "table",
+     "header": true,
+     "rows": [
+      [
+       "Stage",
+       "Pier",
+       "Time"
+      ],
+      [
+       "Lanterns",
+       "North",
+       "7:30"
+      ],
+      [
+       "Concert",
+       "Main",
+       "8:00"
+      ]
+     ]
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "id": 20,
+   "layout": "title_only",
+   "elements": [
+    {
+     "id": 21,
+     "frame": {
+      "x": 120,
+      "y": 60,
+      "w": 1680,
+      "h": 130,
+      "rotation": 0.0
+     },
+     "type": "text",
+     "body": {
+      "paragraphs": [
+       {
+        "runs": [
+         {
+          "text": "See you at the water"
+         }
+        ]
+       }
+      ],
+      "size": 60,
+      "valign": "middle"
+     },
+     "placeholder": "title"
+    }
+   ],
+   "notes": ""
+  }
+ ]
+}

@@ -368,6 +368,99 @@ alt = "The merge screen with two contacts side by side and a choice of value for
 args = ["--screen", "duplicates"]
 
 # ---------------------------------------------------------------------------------------------------
+# AzDrive reads a copy of the sample folder as its home, in the data folder of the run: that is not a git checkout, so the
+# status bar shows no branch. It shows its dialogs inside the window.
+[[app]]
+package = "AzDrive"
+slug = "azdrive"
+name = "AzDrive"
+platforms = ["desktop"]
+sample = false
+app_bytes = 400000
+
+[[app.scene]]
+platform = "desktop"
+name = "Connect"
+key = "connect"
+strip = false
+alt = "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
+args = ["--dialogs", "inline"]
+steps = [
+  { op = "click", selector = "#__azdrive_side_add_drive" },
+  { op = "click", text = "Connect data source" },
+  { op = "click", selector = "#__azdrive_add_service_s3" },
+  { op = "click", selector = "#__azdrive_add_name" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Family photos" },
+  { op = "click", selector = "#__azdrive_add_field_endpoint" },
+  { op = "text_input", text = "https://s3.example.com" },
+  { op = "click", selector = "#__azdrive_add_field_region" },
+  { op = "text_input", text = "eu-central-1" },
+  { op = "click", selector = "#__azdrive_add_field_bucket" },
+  { op = "text_input", text = "family-photos" },
+  { op = "click", selector = "#__azdrive_add_field_access_key_id" },
+  { op = "text_input", text = "AKIAEXAMPLE0000" },
+  { op = "click", selector = "#__azdrive_add_field_secret_access_key" },
+  { op = "text_input", text = "example-secret-key" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Layouts"
+key = "layouts"
+strip = false
+alt = "A folder in the details layout with the preview of a picture docked at the right."
+data = "scripts/site_screens/samples"
+args = ["--home", "{data}/drive-home", "--open", "Home", "--layout", "details"]
+steps = [
+  { op = "wait", ms = 500 },
+  { op = "click", x = 100.0, y = 298.0 },
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "wait", ms = 500 },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Search"
+key = "search"
+strip = false
+alt = "The Search tab with results grouped by folder, each with a line of text around the match."
+data = "scripts/site_screens/samples"
+args = ["--home", "{data}/drive-home", "--open", "Home"]
+steps = [
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "garden" },
+  { op = "wait", ms = 1000 },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Tabs"
+key = "tabs"
+strip = false
+alt = "Two folder tabs and the command line at the foot with the output of a command."
+data = "scripts/site_screens/samples"
+args = ["--home", "{data}/drive-home", "--open", "Home"]
+steps = [
+  { op = "wait", ms = 500 },
+  { op = "key_down", key = "t", modifiers = { ctrl = true } },
+  { op = "key_up", key = "t" },
+  { op = "key_down", key = "f", modifiers = { ctrl = true, meta = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/go Home/Garden" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "wait", ms = 800 },
+  { op = "key_down", key = "f", modifiers = { ctrl = true, meta = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/sh ls -l" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "wait", ms = 1500 },
+]
+
+# ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMail"
 slug = "mail"
@@ -424,13 +517,13 @@ steps = [
 # AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
 # The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
 # screen does not say that the service is silent. The rooms and the chat need a real service and other devices, so the
-# scenes show the screens that do not. AzMeet shows the desktop only until its phone layout has landed.
+# scenes show the screens that do not.
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMeet"
 slug = "meet"
 name = "AzMeet"
-platforms = ["desktop"]
+platforms = ["desktop", "mobile"]
 app_bytes = 500000
 
 [[app.scene]]
@@ -440,6 +533,29 @@ key = "start"
 strip = false
 alt = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Room"
+key = "room"
+strip = false
+alt = "A meeting room with its chat, the people at the side and the buttons Join call and Leave room."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+  { op = "azmeet_open_room", room = "release-night" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Waiting room"
+key = "waiting"
+strip = false
+alt = "The waiting room with the preview of the camera, the switches, the name and the button Start meeting."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 [[app.scene]]
 platform = "desktop"
@@ -449,14 +565,37 @@ strip = false
 alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
 
+[[app.scene]]
+platform = "mobile"
+name = "Start"
+key = "start"
+strip = false
+alt = "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Waiting room"
+key = "waiting"
+strip = false
+alt = "The waiting room on a phone with the switches for the microphone and the camera."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
+
 # ---------------------------------------------------------------------------------------------------
-# AzCalendar shows the desktop until its phone layout has landed: on a phone the desktop layout is cut off.
+# AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
+# window does not hold them. The two scenes put the window on a phone display first, which has one surface: both show
+# inside the window then.
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzCalendar"
 slug = "calendar"
 name = "AzCalendar"
-platforms = ["desktop"]
+platforms = ["desktop", "mobile"]
 app_bytes = 500000
 
 [[app.scene]]
@@ -473,6 +612,48 @@ key = "month"
 strip = false
 alt = "The month view with two calendars in two colors and their events on each day."
 args = ["--screen", "month"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Print"
+key = "print"
+strip = false
+alt = "The Print page of the File tab with a preview of a weekly agenda."
+args = ["--screen", "backstage-print"]
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 58
+
+[[app.scene]]
+platform = "desktop"
+name = "New event"
+key = "meeting"
+strip = false
+alt = "The small form for a new event over the week view, with a title and the button Add AzMeet link."
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
+steps = [
+  { op = "click", x = 810.0, y = 410.0 },
+  { op = "text_input", text = "Planning call" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Week"
+key = "week"
+strip = false
+alt = "A week on a phone, with events in colors."
+env = { AZCAL_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Print"
+key = "print"
+strip = false
+alt = "The Print page on a phone with a preview of a weekly agenda."
+args = ["--screen", "backstage-print"]
+env = { AZCAL_FORM = "phone" }
 
 # ---------------------------------------------------------------------------------------------------
 # AzTasks: the sample has a reminder that is due at once and a notice that it added the samples. A scene clears both.
