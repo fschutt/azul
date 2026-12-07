@@ -82,7 +82,7 @@ fn the_real_map_is_valid() {
 }
 
 #[test]
-fn the_products_have_the_names_and_the_order_of_the_navigation_and_the_hidden_one_comes_last() {
+fn the_products_have_the_names_and_the_order_of_the_navigation_and_sharedot_pages_comes_last() {
     let map = SiteMap::embedded();
     let names: Vec<&str> = map.products.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(

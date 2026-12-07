@@ -151,8 +151,9 @@ title = "Overview"
 href = "/ci"
 
 # ---------------------------------------------------------------------------------------------
-# ShareDot Pages is built and hidden. It ships when link sharing works, because it builds on that.
-# To show it everywhere, delete the line `planned = true` below. Nothing else changes.
+# ShareDot Pages is public and planned, like WASM CI: a tab, a flyover, a drawer entry, a page, a line
+# in the sitemap, the search and the sign-up form. Its color is black. A line `planned = true` on its
+# page would hide it everywhere again.
 [[product]]
 id = "pages"
 name = "ShareDot Pages"
@@ -167,7 +168,6 @@ title = "About"
 id = "pages"
 title = "Overview"
 href = "/pages"
-planned = true
 
 # ---------------------------------------------------------------------------------------------
 # Old addresses. Each one stays alive and forwards to its new home.

@@ -33,7 +33,8 @@ fn the_data_of_the_pages_is_valid() {
 #[test]
 fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
     let paths: Vec<String> = pages(&map()).into_iter().map(|(path, _)| path).collect();
-    assert_eq!(paths, ["ci", "storage", "sdk"]);
+    // ShareDot Pages is public since 2026-12-07, so its page is written with the others.
+    assert_eq!(paths, ["ci", "storage", "sdk", "pages"]);
 }
 
 #[test]
@@ -209,67 +210,126 @@ fn the_ci_page_leads_to_the_azdrive_page() {
     );
 }
 
-// ---- a hidden product -------------------------------------------------------------------------
+// ---- ShareDot Pages: a public product, planned like WASM CI --------------------------------------
+//
+// Until 2026-12-07 ShareDot Pages was hidden, and the tests of this part checked that it left no
+// trace. The owner made it public, the same as WASM CI. The rule these tests pin changed on
+// purpose: they now say what is true. The mechanism that hides a product whose pages are all
+// planned is still there, and is still tested.
 
-/// A product whose pages are all planned is hidden. ShareDot Pages is built and hidden until link
-/// sharing works. It has no tab, no flyover, no drawer entry, no page, no entry in the sitemap or
-/// the search, and no line in the sign-up form.
+/// The text of the site map with the line `planned = true` back on the page of ShareDot Pages.
+fn map_with_pages_hidden() -> crate::docgen::site_map::SiteMap {
+    let text = include_str!("../../site_map.toml");
+    let hidden_text = text.replace("href = \"/pages\"\n", "href = \"/pages\"\nplanned = true\n");
+    assert_ne!(text, hidden_text, "the page of ShareDot Pages is where this test looks for it");
+    crate::docgen::site_map::SiteMap::parse(&hidden_text).expect("the map is valid")
+}
+
 #[test]
-fn a_hidden_product_leaves_no_trace_in_the_generated_site() {
+fn sharedot_pages_is_a_public_product_with_the_treatment_of_wasm_ci() {
     let map = crate::docgen::site_map::SiteMap::embedded();
-    let hidden = map.product("pages").expect("ShareDot Pages is in the site map");
-    assert!(!hidden.is_public() && hidden.pages().all(|p| !p.is_public()));
-    let nav = crate::docgen::azlin_nav("workspace");
+    let pages_product = map.product("pages").expect("ShareDot Pages is in the site map");
+    let ci = map.product("ci").expect("WASM CI is in the site map");
+    assert!(pages_product.is_public() && pages_product.pages().all(|p| p.is_public()));
+    assert_eq!(
+        (pages_product.status.as_str(), pages_product.beta),
+        (ci.status.as_str(), ci.beta),
+        "the same status and the same beta bar as WASM CI"
+    );
+    assert_eq!(pages_product.accent, "black");
+    assert_eq!(
+        map.public_products().last().map(|p| p.id.as_str()),
+        Some("pages"),
+        "its tab comes after WASM CI"
+    );
+}
+
+#[test]
+fn sharedot_pages_shows_in_the_strip_the_flyover_the_drawer_the_sitemap_and_the_search() {
+    let map = crate::docgen::site_map::SiteMap::embedded();
     let tabs = crate::docgen::site_nav::tabs_html(&map, "workspace");
+    assert!(tabs.contains(">ShareDot Pages</a>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
+    assert!(tabs.contains("data-accent=\"black\""), "{tabs}");
+    assert!(
+        tabs.find(">WASM CI</a>").unwrap() < tabs.find(">ShareDot Pages</a>").unwrap(),
+        "the tab comes after WASM CI"
+    );
     let drawer = crate::docgen::site_nav::drawer_html(&map, "workspace");
-    for html in [&nav, &tabs, &drawer] {
-        for trace in ["ShareDot", "fly-pages", "href=\"/pages\""] {
-            assert!(!html.contains(trace), "{trace}");
-        }
-    }
-    assert!(!map.sitemap_xml(&[]).contains("/pages"));
-    assert!(!map.search_json().contains("ShareDot"));
-    assert!(pages(&map).iter().all(|(p, h)| p != "pages" && !h.contains("ShareDot")));
+    assert!(drawer.contains(">ShareDot Pages</a>") && drawer.contains("href=\"/pages\""), "{drawer}");
+    // The front page and every other page carry the same strip and drawer.
+    let front = crate::docgen::azlin_nav("workspace");
+    assert!(front.contains(">ShareDot Pages</a>") && front.contains("id=\"fly-pages\""));
+    assert!(map.sitemap_xml(&[]).contains("/pages"));
+    assert!(map.search_json().contains("ShareDot Pages"));
+}
+
+#[test]
+fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_the_labels() {
+    let map = crate::docgen::site_map::SiteMap::embedded();
+    let written = pages(&map);
+    let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
+    assert!(html.contains("<h1 id=\"hero-heading\">ShareDot Pages</h1>"));
+    assert!(html.contains("data-accent=\"black\""));
+    // The beta bar of WASM CI: the words, and the button of the sign-up with the id of the product.
+    assert!(html.contains("<span>Product still in Beta:</span>"), "{html}");
+    assert!(html.contains("data-notify=\"pages\">Get notified</button>"), "{html}");
+    assert!(html.contains("data-beta=\"pages\""), "{html}");
+    let data = embedded().into_iter().find(|d| d.product == "pages").unwrap();
+    assert_eq!(html.matches("Status: planned").count(), data.features.len(), "a label on every block");
+    // The whole orb takes the color of the product: its disc is the black of the tokens.
+    let tones = crate::docgen::orb::tones(include_str!("../../templates/flora.css"), "black").unwrap();
+    assert!(html.contains(&format!("stop-color=\"{}\"", tones.hi)), "the disc of the orb is black");
+}
+
+#[test]
+fn the_sign_up_takes_sharedot_pages() {
+    let map = crate::docgen::site_map::SiteMap::embedded();
     let form = crate::docgen::notify::form_html(
         crate::docgen::notify::Placement::Page,
         &crate::docgen::notify::Config::embedded(),
         &map,
     );
-    assert!(!form.contains("value=\"pages\"") && !form.contains("ShareDot"));
-}
-
-/// One line flips it: delete `planned = true` of its page. Then it shows everywhere.
-#[test]
-fn deleting_one_line_shows_the_product_everywhere() {
-    let text = include_str!("../../site_map.toml");
-    let shown_text = text.replace("href = \"/pages\"\nplanned = true", "href = \"/pages\"");
-    assert_ne!(text, shown_text, "the flag is where this test looks for it");
-    let shown = crate::docgen::site_map::SiteMap::parse(&shown_text).expect("the map is valid");
-    assert!(shown.product("pages").unwrap().is_public());
-    let tabs = crate::docgen::site_nav::tabs_html(&shown, "workspace");
-    assert!(tabs.contains(">ShareDot Pages</a>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
-    assert!(tabs.contains("data-accent=\"black\""));
-    assert!(crate::docgen::site_nav::drawer_html(&shown, "workspace").contains(">ShareDot Pages</a>"));
-    assert!(shown.sitemap_xml(&[]).contains("/pages"));
-    assert!(shown.search_json().contains("ShareDot Pages"));
-    let written = pages(&shown);
-    let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
-    assert!(html.contains("<h1 id=\"hero-heading\">ShareDot Pages</h1>"));
-    assert!(html.contains("data-accent=\"black\"") && html.contains("Status: planned"));
-    let form = crate::docgen::notify::form_html(
-        crate::docgen::notify::Placement::Page,
-        &crate::docgen::notify::Config::embedded(),
-        &shown,
-    );
     assert!(form.contains("<option value=\"pages\">ShareDot Pages</option>"), "{form}");
+    assert!(crate::docgen::notify::is_known_product(&map, "pages"));
+    // The Worker has the id too: its list is the site map (the test in notify_test.rs).
+    let worker = include_str!("../../workers/notify/wrangler.toml");
+    let line = worker.lines().find(|l| l.starts_with("PRODUCTS")).unwrap();
+    assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// The page of the hidden product is complete: a block for each feature, all of them planned.
+/// The page of ShareDot Pages is complete: a block for each feature, all of them planned.
 #[test]
-fn the_hidden_page_has_its_blocks() {
+fn the_page_of_sharedot_pages_has_its_blocks() {
     let page = embedded().into_iter().find(|d| d.product == "pages").expect("the page of ShareDot Pages");
     assert!(page.features.len() >= 6);
     assert!(page.features.iter().all(|f| f.status.as_deref() == Some("planned")));
+}
+
+/// The mechanism stays: a product whose pages are all planned is hidden. One line on the page of
+/// ShareDot Pages hides it again. It then has no tab, no flyover, no drawer entry, no page, no
+/// entry in the sitemap or the search, and no line in the sign-up form.
+#[test]
+fn one_line_on_its_page_hides_a_product_everywhere_again() {
+    let hidden_map = map_with_pages_hidden();
+    let hidden = hidden_map.product("pages").expect("ShareDot Pages is in the site map");
+    assert!(!hidden.is_public() && hidden.pages().all(|p| !p.is_public()));
+    let tabs = crate::docgen::site_nav::tabs_html(&hidden_map, "workspace");
+    let drawer = crate::docgen::site_nav::drawer_html(&hidden_map, "workspace");
+    for html in [&tabs, &drawer] {
+        for trace in ["ShareDot", "fly-pages", "href=\"/pages\""] {
+            assert!(!html.contains(trace), "{trace}");
+        }
+    }
+    assert!(!hidden_map.sitemap_xml(&[]).contains("/pages"));
+    assert!(!hidden_map.search_json().contains("ShareDot"));
+    // The strip of a page comes from the embedded map, so only the files that are written are checked.
+    assert!(pages(&hidden_map).iter().all(|(p, _)| p != "pages"), "its page is not written");
+    let form = crate::docgen::notify::form_html(
+        crate::docgen::notify::Placement::Page,
+        &crate::docgen::notify::Config::embedded(),
+        &hidden_map,
+    );
+    assert!(!form.contains("value=\"pages\"") && !form.contains("ShareDot"));
 }
 
 #[test]

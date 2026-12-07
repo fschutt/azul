@@ -253,7 +253,7 @@ items = [
   "Nothing is deleted without notice",
 ]
 
-# ShareDot Pages is hidden until link sharing works (doc/site_map.toml). Its blocks stay here.
+# ShareDot Pages is public and planned, like WASM CI (doc/site_map.toml). Every block carries the label.
 [[page]]
 product = "pages"
 
