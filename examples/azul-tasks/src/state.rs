@@ -1095,6 +1095,7 @@ mod tests {
     /// The imported to-dos join the default list after its tasks, and each is queued.
     #[test]
     fn imported_to_dos_join_the_default_list_after_its_tasks() {
+        crate::l10n::in_english();
         let dir = TempDir::create();
         let mut s = state_in(&dir);
         let at = now();
