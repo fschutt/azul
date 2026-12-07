@@ -1,4 +1,5 @@
 <widget class="SummaryList" stage="420x420">
+  <field name="header"/>
   <field name="rows">
     <widgets:summary-row id="1" from="Maria Keller" subject="Release plan for Friday" preview="Here is the plan for the release, please check the dates." date="9:41 AM" icon="mail" unread="true" selected="true"/>
     <widgets:summary-row id="2" from="Jonas Weber" subject="Invoice 2026-114" preview="The invoice for November is attached." date="8:15 AM" icon="drafts" attachment="true"/>

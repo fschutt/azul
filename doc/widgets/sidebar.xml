@@ -1,4 +1,5 @@
 <widget class="Sidebar" stage="280x360">
+  <field name="closed_groups"/>
   <field name="dom_id"/>
   <field name="expanded_width"/>
   <field name="form" value="Desktop"/>
