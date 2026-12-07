@@ -49,29 +49,15 @@ curl -O https://azul.rs/ui/release/$VERSION/azul.dll
 
 curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul.pas
 curl -O https://azul.rs/ui/release/$VERSION/hello-world.pas
-fpc -Fl. hello-world.pas        # macOS, Windows
-fpc -Aas -Fl. hello-world.pas   # Linux (see below)
-DYLD_LIBRARY_PATH=. ./hello-world # LD_LIBRARY_PATH=. on Linux, hello-world.exe on Windows
+fpc -Fl. hello-world.pas
+DYLD_LIBRARY_PATH=. ./hello-world # hello-world.exe on Windows
 ```
 
 
 The bindings link the library by name, so `-Fl.` (the library search path) 
-is the only flag you need, except on Linux. You will find the precompiled `.so` and `.dylib` 
+is the only flag you need. You will find the precompiled `.so` and `.dylib` 
 files for various different architectures on the release page, download and 
 rename it to link properly.
-
-### Why Linux needs `-Aas`
-
-fpc 3.2 gives every routine and every piece of data of a unit a section of its own in the object
-file, and `azul.pas` has about 112,000 of them, more than the 65,279 that the ELF writer built into
-fpc can number. It writes an object file whose header does not describe it, GNU `ld` prints
-`azul.o has a corrupt string table index - ignoring`, drops the whole unit, and the link fails with
-`undefined reference` to symbols the unit defines (`VMT_$AZUL_$$_TDOM`, `INIT$_$AZUL`), while
-compiling the unit reports nothing. `-Aas` has fpc write the object file with GNU `as`, which has no
-such limit; it needs `as` (package `binutils`, which fpc needs for linking anyway) and adds a few
-seconds. A directive in the unit cannot do the same: `{$SMARTLINK OFF}` changes nothing. On macOS the
-object file is Mach-O, which has no such limit, and no flag is needed. In a Lazarus project on Linux,
-put `-Aas` under Project Options, Compiler Options, Other, Custom options.
 
 ### Building from source
 
@@ -152,55 +138,6 @@ first argument and logs an error (returning `DoNothing`) if the downcast fails. 
 raised inside a callback is caught and logged the same way, so that the app keeps running, 
 even if a callback fails.
 
-## Missing values and errors in callbacks
-
-Pascal has no optional type that every compiler the unit supports shares 
-(FPC 3.2's `TNullable` is missing from 3.0), so an Option keeps its variant 
-record: build one with `AzOptionString_none` / `AzOptionString_some(..)`, and 
-read one with `AzTryGetSome(Option, Value)`, which answers whether there is a 
-value and copies it into `Value`. `AzTryGetOk` / `AzTryGetErr` do the same for 
-the two sides of a Result. The copy is a view: the record still owns the value, 
-so delete the record, not the copy. An exception raised inside a callback is 
-caught and logged, and the callback does nothing.
-
-A folder picker. Before, reading the answer meant comparing the tag with bare 
-numbers:
-
-```pascal
-Picked := AzFileOpenResult_downcast(AzRefAny_clone(@Result_));
-if (Picked.Tag = 1) and (Picked.Payload_Some.path.Tag = 1) then
-  Model.Folder := azul_string_to(Picked.Payload_Some.path.Payload_Some.inner);
-```
-
-Now:
-
-```pascal
-function OnPickFolder(Model: TMyModel; Info: TAzCallbackInfo; Result_: TAzRefAny): TAzUpdate;
-var
-  Picked: TAzOptionFileOpenResult;
-  Opened: TAzFileOpenResult;
-  Path: TAzFilePath;
-begin
-  Result := azDoNothing;
-  { The result is lent to the callback: downcast a clone of it. }
-  Picked := AzFileOpenResult_downcast(AzRefAny_clone(@Result_));
-  if AzTryGetSome(Picked, Opened) and AzTryGetSome(Opened.path, Path) then
-  begin
-    Model.Folder := azul_string_to(Path.inner);
-    Result := azRefreshDom;
-  end;
-  AzOptionFileOpenResult_delete(@Picked);
-end;
-
-function OnChooseFolder(Model: TMyModel; Info: TAzCallbackInfo): TAzUpdate;
-begin
-  AzFileDialog_openDirectory(azul_string_from('Choose a folder'), AzOptionString_none,
-    azul_refany_create(Model),
-    azul_register_resumecallback(TAzResumeCallbackTypedWrapper<TMyModel>.Create(OnPickFolder)));
-  Result := azDoNothing;
-end;
-```
-
 ## Supported Compilers
 
 The example uses `{$mode delphi}`. In `{$mode objfpc}{$H+}`, generics
@@ -247,14 +184,13 @@ without any implicit captured variables.
 From the directory containing `azul.pas`, `hello-world.pas` and the native library:
 
 ```sh
-# macOS
 fpc -Fl. hello-world.pas
+
+# macOS
 DYLD_LIBRARY_PATH=. ./hello-world
 # Linux
-fpc -Aas -Fl. hello-world.pas
 LD_LIBRARY_PATH=. ./hello-world
 # Windows
-fpc -Fl. hello-world.pas
 hello-world.exe
 ```
 
