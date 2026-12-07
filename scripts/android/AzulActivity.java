@@ -414,7 +414,9 @@ public class AzulActivity extends NativeActivity {
         super.onConfigurationChanged(newConfig);
         // AndroidManifest declares uiMode in android:configChanges, so the
         // activity is NOT recreated on a dark-mode toggle and this is the only
-        // notification we get.
+        // notification we get. On the record: a change the system hands to the activity
+        // is one it did not make again (the lab and the QA read this line).
+        android.util.Log.i("azul", "AzulActivity: the configuration changed in place: " + newConfig);
         long nativePtr = nativeGetWindowPointer();
         if (nativePtr != 0L) {
             pushUiMode(nativePtr);

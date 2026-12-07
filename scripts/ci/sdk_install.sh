@@ -87,7 +87,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   fi
   # the SDK the sdkmanager belongs to (an action may have put it elsewhere than the runner image's ANDROID_HOME)
   case "$sdkm" in */cmdline-tools/*/bin/sdkmanager) AZ_SDK_ROOT="$(cd "$(dirname "$sdkm")/../../.." && pwd)"; export AZ_SDK_ROOT ;; esac
-  [ "$#" -gt 0 ] || set -- "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34"
+  [ "$#" -gt 0 ] || set -- "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34" "platforms;android-36"
   yes | "$sdkm" --licenses >/dev/null 2>&1 || true
   az_sdk_install "$sdkm" "$@" || exit 3
 fi
