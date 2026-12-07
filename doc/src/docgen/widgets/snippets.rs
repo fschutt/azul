@@ -43,18 +43,17 @@ fn highlight_id(id: &str) -> String {
     }
 }
 
-/// The printers in tab order: the shipped languages of the site first, in the order of the
-/// site, then the others in the order of the generator.
+/// The printers in tab order: the shipped languages of the site, in the order of the site.
+///
+/// The page claims exactly what `ui.html` claims. A printer of another language stays in the
+/// code generators but has no tab here.
 #[must_use]
 pub fn backends() -> Vec<Box<dyn CodegenBackend>> {
-    let mut all = all_backends();
-    let rank = |id: &str| {
-        SHIPPED_LANGUAGES
-            .iter()
-            .position(|s| *s == id)
-            .unwrap_or(SHIPPED_LANGUAGES.len())
-    };
-    all.sort_by_key(|b| rank(b.lang()));
+    let mut all: Vec<Box<dyn CodegenBackend>> = all_backends()
+        .into_iter()
+        .filter(|b| SHIPPED_LANGUAGES.contains(&b.lang()))
+        .collect();
+    all.sort_by_key(|b| SHIPPED_LANGUAGES.iter().position(|s| *s == b.lang()));
     all
 }
 
@@ -84,13 +83,28 @@ fn limitation_of(code: &str) -> Option<String> {
     })
 }
 
-/// The snippet of `module` in the language of `backend`.
+/// The snippet of `module` in the language of `backend`: the imports and the code, as the page
+/// shows it.
 #[must_use]
 pub fn print(backend: &dyn CodegenBackend, module: &Module) -> Snippet {
     if !backend.exports_dom() {
         return Snippet::NoDom;
     }
-    let code = backend.emit_module(module);
+    snippet_of(backend.emit_module(module))
+}
+
+/// The program of `module` in the language of `backend`: what `print` gives, with the widget part
+/// between the two marker comments (`azul_css::codegen::lang::widget_part` crops it). The check of
+/// the snippets builds this text.
+#[must_use]
+pub fn print_program(backend: &dyn CodegenBackend, module: &Module) -> Snippet {
+    if !backend.exports_dom() {
+        return Snippet::NoDom;
+    }
+    snippet_of(backend.emit_program(module))
+}
+
+fn snippet_of(code: String) -> Snippet {
     match limitation_of(&code) {
         Some(reason) => Snippet::Limited(reason),
         None => Snippet::Code(code),
@@ -104,4 +118,47 @@ pub fn print_all(module: &Module) -> Vec<(String, Snippet)> {
         .iter()
         .map(|b| (b.lang().to_string(), print(b.as_ref(), module)))
         .collect()
+}
+
+/// Writes the snippet of every widget with a constructor in every language of the page:
+/// `<dir>/<language>/<file stem of the class>.<extension>`.
+///
+/// This is what the check of the snippets reads (`doc/widget_snippets/check_snippets.py`): each
+/// file is built with the compiler of its language against the generated binding.
+///
+/// # Errors
+/// api.json or a widget definition is wrong, or a file cannot be written.
+pub fn write_all(api: &crate::api::ApiData, dir: &std::path::Path) -> Result<usize, String> {
+    let latest = api
+        .get_latest_version_str()
+        .ok_or_else(|| "api.json has no version".to_string())?;
+    let version = api
+        .get_version(latest)
+        .ok_or_else(|| format!("api.json has no version {latest}"))?;
+    let defs = super::def::load_defs(&super::def::defs_dir())?;
+    let catalog = super::catalog::build(version, &defs)?;
+    let backends = backends();
+    let mut written = 0usize;
+    for widget in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
+        let module = catalog.module(widget, false)?;
+        for backend in &backends {
+            let Snippet::Code(code) = print_program(backend.as_ref(), &module) else {
+                return Err(format!(
+                    "{} prints no code for {}",
+                    backend.lang(),
+                    widget.class
+                ));
+            };
+            let file = dir.join(backend.lang()).join(format!(
+                "{}.{}",
+                super::catalog::file_stem(&widget.class),
+                backend.extension()
+            ));
+            std::fs::create_dir_all(file.parent().ok_or("a file without a folder")?)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+            std::fs::write(&file, code).map_err(|e| format!("{}: {e}", file.display()))?;
+            written += 1;
+        }
+    }
+    Ok(written)
 }

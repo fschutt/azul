@@ -863,6 +863,57 @@ jobs:
       - name: Double-drop invariant + guide links (azul-doc)
         run: azul-doc check
 
+  widget_snippets:
+    # Every snippet of the widgets page (/ui/widgets) is built with the compiler of its language against the bindings this run
+    # generated, and run against the libazul that dll_tests built (ledger E119, doc/widget_snippets/check_snippets.py): 16 of the
+    # 20 shipped languages. Rust, Zig, Crystal and Swift have no toolchain on the runner image here, and the Rust snippets need the
+    # azul crate. A printer that spells a class, a method, an enum or a list the binding does not have is red here. The compiles of
+    # Kotlin, Scala and Haskell run for most of an hour, so the job has a budget of its own.
+    name: Widget snippets build in every shipped language
+    needs: [codegen_linux, dll_tests]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the azul-doc binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-doc-bin-${{ runner.os }}
+          path: .azul-doc-bin
+
+      - name: Make azul-doc executable
+        run: |
+          chmod +x .azul-doc-bin/azul-doc
+          echo "$PWD/.azul-doc-bin" >> "$GITHUB_PATH"
+
+      - name: Download generated bindings (built once by codegen_linux)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      - name: Download the C-ABI libazul.so
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-cabi
+          path: ${{ runner.temp }}/azul-cabi
+
+      - name: Write the snippets of every widget in every language
+        run: azul-doc widget-snippets widget-snippets
+
+      - name: Build and run every snippet
+        # The toolchains the runner image lacks (Free Pascal, LuaJIT, OCaml, Scala CLI, gfortran, dmd) are installed first. A
+        # language whose tool is still missing after that fails the job: no language on this list may go unchecked. Fortran builds
+        # a sample of the snippets: gfortran reads the module azul again for each file, 80 to 110 s each.
+        run: |
+          scripts/check_widget_snippets.sh widget-snippets target/codegen --work widget-snippets-work \
+            --lib "$RUNNER_TEMP/azul-cabi" \
+            --require python,node,ruby,lua,csharp,java,go,pascal,ocaml,kotlin,scala,haskell,c,cpp,fortran,d
+
   dll_tests:
     # Runs azul-dll unit tests and feature checks, and the unit tests of the example apps and their crates, a step each.
     name: DLL tests + feature check
@@ -5377,6 +5428,7 @@ jobs:
       - no_std_check
       - autofix_check
       - azul_doc_tests
+      - widget_snippets
       - dll_tests
       - azlin_tests
       - app_tests

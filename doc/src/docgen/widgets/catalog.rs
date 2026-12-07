@@ -21,7 +21,7 @@ use azul_core::{
     },
 };
 use azul_css::{
-    codegen::ir::{Expr, Module},
+    codegen::ir::{Expr, Module, Prim},
     AzString, StringVec,
 };
 
@@ -446,6 +446,9 @@ pub struct Catalog {
     /// The structs the widgets take as items (`RibbonTab`).
     pub items: Vec<Widget>,
     pub map: ComponentMap,
+    /// The parameters of the api.json functions that are narrower than 32 bits, by class and
+    /// function: `None` for a parameter of another type. The component model writes them as `u32`.
+    narrow: BTreeMap<(String, String), Vec<Option<Prim>>>,
 }
 
 /// The classes the page shows: those of the api.json module `widgets` that build a `Dom` and
@@ -647,7 +650,35 @@ pub fn build(version: &VersionData, defs: &[WidgetDef]) -> Result<Catalog, Strin
         widgets,
         items,
         map,
+        narrow: narrow_params(version),
     })
+}
+
+/// The parameters of the api.json functions that are `u8` or `u16`, by class and function name.
+fn narrow_params(version: &VersionData) -> BTreeMap<(String, String), Vec<Option<Prim>>> {
+    let mut out = BTreeMap::new();
+    for module in version.api.values() {
+        for (class, data) in &module.classes {
+            let functions = data.constructors.iter().chain(data.functions.iter()).flatten();
+            for (name, f) in functions {
+                let params: Vec<Option<Prim>> = f
+                    .fn_args
+                    .iter()
+                    .filter_map(|a| a.iter().next())
+                    .filter(|(n, _)| n.as_str() != "self")
+                    .map(|(_, ty)| match ty.as_str() {
+                        "u8" => Some(Prim::U8),
+                        "u16" => Some(Prim::U16),
+                        _ => None,
+                    })
+                    .collect();
+                if params.iter().any(Option::is_some) {
+                    out.insert((class.clone(), name.clone()), params);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Checks the instances of widgets (`<widgets:ribbon-tab label="Home"/>`) among `nodes`: the
@@ -1305,13 +1336,35 @@ impl Catalog {
             map: &self.map,
             template: &|_: &ComponentDef| None,
         };
-        lower_components_fragment(
+        let mut module = lower_components_fragment(
             nodes,
             "",
             &Self::function_name(widget),
             Vec::new(),
             &components,
-        )
+        );
+        for item in &mut module.items {
+            item.value.walk_mut(&mut |e| self.narrow_ints(e));
+        }
+        module
+    }
+
+    /// Gives the integer arguments of the call `e` the width of the api.json parameter. The
+    /// component model has no integer narrower than 32 bits, so a `u8` or a `u16` arrives as a
+    /// `u32`. A language that types literals (Java, OCaml) needs the width.
+    fn narrow_ints(&self, e: &mut Expr) {
+        let (Expr::Call { class, method, args } | Expr::Method { class, method, args, .. }) = e
+        else {
+            return;
+        };
+        let Some(params) = self.narrow.get(&(class.clone(), method.clone())) else {
+            return;
+        };
+        for (arg, param) in args.iter_mut().zip(params) {
+            if let (Expr::Int { ty, .. }, Some(narrow)) = (arg, param) {
+                *ty = *narrow;
+            }
+        }
     }
 
     /// The name of the render function the snippet of `widget` defines: `render_button`.
