@@ -2031,10 +2031,14 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
                     t_args("azmail-sign-in-failed", &[("why", Arg::from(sync_error_text(&e)))]),
                 );
             }
-            s.sync = SyncState::Failed(t_args(
-                "azmail-send-receive-error",
-                &[("why", Arg::from(sync_error_text(&e)))],
-            ));
+            // An Azlin drive whose host does not answer says so plainly (the host is public: no startup ping,
+            // the connect says it).
+            let host_down = matches!(e, SyncError::Connect(_)) && s.accounts.iter().any(|a| a.id == account && a.is_azlin());
+            s.sync = SyncState::Failed(if host_down {
+                t("azmail-error-host-unreachable")
+            } else {
+                t_args("azmail-send-receive-error", &[("why", Arg::from(sync_error_text(&e)))])
+            });
             s.reload_folders();
             s.reload_messages();
         }
