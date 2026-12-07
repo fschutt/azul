@@ -1,0 +1,107 @@
+[
+ {
+  "name": "azwriter_notice_clears",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzWriter: a press on the sync pie of a document says what the pie means in a notice. The pie is in the sidebar of a desktop, so the window starts as a desktop and becomes a phone. A phone shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "off"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-row-pie"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-row-pie"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "tick_ms",
+    "ms": 2000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
+    "op": "tick_ms",
+    "ms": 20000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

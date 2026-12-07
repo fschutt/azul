@@ -188,6 +188,17 @@ pub struct AppState {
     pub word_count_marker: AzString,
 }
 
+/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
+impl azul_appkit::notice::NoticeHost for AppState {
+    fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice.clear();
+    }
+}
+
 impl AppState {
     /// A fresh state for the kit's data root, no document open yet.
     #[must_use]
