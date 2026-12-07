@@ -93,6 +93,12 @@ pub enum Refusal {
     TooManyCells { count: u64, max: u64 },
     /// The workbook has more formulas than the app holds.
     TooManyFormulas { count: u64, max: u64 },
+    /// An old workbook claims a sheet of `rows` by `columns` cells, more than the `max` cells the reader may make room for. No honest
+    /// writer says that: the claim is forged or damaged, and a reader that believed it would allocate until the program dies.
+    SheetTooBig { rows: u64, columns: u64, max: u64 },
+    /// The formulas of the workbook read so many cells (`reads`, lookups over whole columns counted as the engine reads them) that
+    /// calculating it would take longer than any person waits; `max` is what the app calculates.
+    TooMuchWork { reads: u64, max: u64 },
 }
 
 impl Refusal {
@@ -116,6 +122,8 @@ impl Refusal {
             Self::SheetMissing => "kit-office-refuse-sheet-missing",
             Self::TooManyCells { .. } => "kit-office-refuse-cells",
             Self::TooManyFormulas { .. } => "kit-office-refuse-formulas",
+            Self::SheetTooBig { .. } => "kit-office-refuse-sheet-size",
+            Self::TooMuchWork { .. } => "kit-office-refuse-work",
         }
     }
 
@@ -123,6 +131,8 @@ impl Refusal {
     #[must_use]
     pub fn args(&self) -> Vec<(&'static str, String)> {
         let mib = |n: u64| (n >> 20).max(1).to_string();
+        // a count of cell reads as millions, rounded up: "3,460 million" is a sentence, "3460000000" is not
+        let million = |n: u64| n.div_ceil(1_000_000).to_string();
         match self {
             Self::Unreadable(why) => vec![("why", why.clone())],
             Self::FileTooLarge { bytes, max } => vec![("size", mib(*bytes)), ("max", mib(*max))],
@@ -132,6 +142,8 @@ impl Refusal {
             Self::Bomb { name } => vec![("part", name.clone())],
             Self::WrongKind { found } => vec![("found", found.name().to_string())],
             Self::TooManyCells { count, max } | Self::TooManyFormulas { count, max } => vec![("count", count.to_string()), ("max", max.to_string())],
+            Self::SheetTooBig { rows, columns, max } => vec![("rows", rows.to_string()), ("columns", columns.to_string()), ("max", max.to_string())],
+            Self::TooMuchWork { reads, max } => vec![("reads", million(*reads)), ("max", million(*max))],
             Self::Unsupported { what } => vec![("what", what.clone())],
             Self::Empty | Self::OleContainer | Self::Encrypted | Self::WrongPassword | Self::NotAZip | Self::SheetMissing => Vec::new(),
         }

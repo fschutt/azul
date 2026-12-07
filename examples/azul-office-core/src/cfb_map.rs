@@ -56,6 +56,7 @@ impl Pieces {
     }
 
     /// Writes `data` over the stream, from its first byte; `data` is no longer than the stream.
+    #[cfg(any(test, feature = "crypto"))]
     pub(crate) fn write(&self, bytes: &mut [u8], data: &[u8]) {
         let mut done = 0;
         for &(at, len) in &self.list {

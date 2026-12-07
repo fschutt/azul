@@ -58,6 +58,45 @@ pub fn next_tag(xml: &str, from: usize) -> Option<Tag<'_>> {
     }
 }
 
+/// The deepest element nesting [`balance`] follows before it calls a text hostile.
+const MAX_BALANCE_DEPTH: usize = 4_096;
+
+/// Whether every start tag of `xml` has its own end tag, in order: the one check of a text's shape that decides whether a reader that
+/// is built to wait for an end tag (and some are, without a way out at the end of the text) may be given it.
+///
+/// # Errors
+/// What is wrong with the first thing that is: an element that is never closed, an end tag that closes another element or none, a text
+/// that ends inside a tag, or nesting deeper than any file has.
+pub fn balance(xml: &str) -> Result<(), String> {
+    let mut open: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while let Some(tag) = next_tag(xml, at) {
+        at = tag.end;
+        if tag.empty {
+            continue;
+        }
+        if tag.closing {
+            match open.pop() {
+                Some(name) if name == tag.name => {}
+                Some(name) => return Err(format!("{name} is closed by {}", tag.name)),
+                None => return Err(format!("{} closes nothing", tag.name)),
+            }
+        } else if open.len() >= MAX_BALANCE_DEPTH {
+            return Err(format!("{} is nested more than {MAX_BALANCE_DEPTH} deep", tag.name));
+        } else {
+            open.push(tag.name);
+        }
+    }
+    // what is left after the last tag may be text, but not the start of another tag
+    if xml.get(at..).is_some_and(|rest| rest.contains('<')) {
+        return Err("the text ends inside a tag".to_string());
+    }
+    match open.last() {
+        None => Ok(()),
+        Some(name) => Err(format!("{name} is not closed")),
+    }
+}
+
 /// The position of the `>` that ends the tag at the start of `rest`; a `>` inside a quoted value does not count.
 fn tag_end(rest: &str) -> Option<usize> {
     let mut quote: Option<u8> = None;

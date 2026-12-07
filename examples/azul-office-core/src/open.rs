@@ -192,6 +192,10 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
             #[cfg(feature = "calamine")]
             {
                 if package.has("xl/workbook.bin") || is_ods(bytes) {
+                    // the reader of OpenDocument spreadsheets waits for the end tag of a table and never stops at the end of the text
+                    if is_ods(bytes) {
+                        check_ods(bytes, limits)?;
+                    }
                     return from_calamine(bytes, limits).map_err(|r| match r {
                         // calamine's own words ("Cannot detect file format") say nothing to a person
                         Refusal::Unreadable(_) if is_ods(bytes) => Refusal::Unreadable("this OpenDocument spreadsheet could not be read: it may be protected with a password or damaged".to_string()),
@@ -210,12 +214,30 @@ fn is_ods(bytes: &[u8]) -> bool {
     package::read_part(bytes, "mimetype", 1 << 10).is_some_and(|m| String::from_utf8_lossy(&m).contains("opendocument.spreadsheet"))
 }
 
+/// The XML parts of an OpenDocument spreadsheet, checked for their shape before calamine reads them: its reader loops without end on a
+/// table that is never closed, so a file whose elements do not close is refused here, with the part and the element, and is never given
+/// to it.
+#[cfg(feature = "calamine")]
+fn check_ods(bytes: &[u8], limits: &Limits) -> Result<(), Refusal> {
+    for part in ["content.xml", "styles.xml", "meta.xml"] {
+        let Some(raw) = package::read_part(bytes, part, limits.max_xml_bytes) else {
+            continue;
+        };
+        crate::xml_lite::balance(&String::from_utf8_lossy(&raw)).map_err(|why| Refusal::Unreadable(format!("the OpenDocument spreadsheet is damaged: {part}: {why}")))?;
+    }
+    Ok(())
+}
+
 /// A spreadsheet that calamine reads (`.xls`, `.xlsb`, `.ods`), as the package the engine reads.
 #[cfg(feature = "calamine")]
 fn from_calamine(bytes: &[u8], limits: &Limits) -> Result<Opened, Refusal> {
     // the reader keeps every cell in memory: a big old workbook is refused before it is read
     if !is_ods(bytes) && bytes.len() as u64 > limits.max_legacy_sheet_bytes {
         return Err(Refusal::FileTooLarge { bytes: bytes.len() as u64, max: limits.max_legacy_sheet_bytes });
+    }
+    // the reader reserves memory for the sheet size the file claims: a claim no sheet has is refused before it is believed
+    if bytes.starts_with(&OLE_MAGIC) {
+        crate::biff_dims::check_xls(bytes, limits)?;
     }
     let made = crate::sheets_import::to_xlsx_within(bytes, limits.max_xml_bytes)?;
     let info = package::open(&made, limits)?;
@@ -397,7 +419,7 @@ fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limi
             match from_calamine(bytes, limits) {
                 Ok(opened) => return Ok(opened),
                 // too big for this reader is too big for the second one as well
-                Err(big @ Refusal::FileTooLarge { .. }) => return Err(big),
+                Err(big @ (Refusal::FileTooLarge { .. } | Refusal::SheetTooBig { .. })) => return Err(big),
                 Err(_) => {}
             }
         }

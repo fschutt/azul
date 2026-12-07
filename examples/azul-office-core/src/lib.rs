@@ -39,7 +39,9 @@ pub mod docx_peek;
 pub mod docx_read;
 #[cfg(feature = "odf")]
 pub mod odf;
-#[cfg(feature = "crypto")]
+#[cfg(feature = "calamine")]
+mod biff_dims;
+#[cfg(any(feature = "crypto", feature = "calamine"))]
 mod cfb_map;
 pub mod names;
 pub mod open;

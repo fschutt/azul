@@ -214,3 +214,34 @@ fn a_directory_entry_without_a_name_is_a_refusal_before_the_decryption_can_abort
     );
     assert_eq!(refusal(&nameless), Refusal::Unreadable("the list of its parts is damaged".to_string()));
 }
+
+/// An OpenDocument spreadsheet of one table with one cell; `closed` says whether the table's end tag is there.
+#[cfg(feature = "calamine")]
+fn ods_of(closed: bool) -> Vec<u8> {
+    let ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\"";
+    let manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
+    let end = if closed { "</table:table>" } else { "" };
+    let content = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content {ns} office:version=\"1.3\"><office:body><office:spreadsheet><table:table table:name=\"T\"><table:table-column/><table:table-row><table:table-cell office:value-type=\"string\" office:string-value=\"x\"><text:p>x</text:p></table:table-cell></table:table-row>{end}</office:spreadsheet></office:body></office:document-content>");
+    zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"), ("META-INF/manifest.xml", manifest.as_bytes()), ("content.xml", content.as_bytes())])
+}
+
+/// What `open` says, or `None` when it has not said anything after `secs` seconds (a reader that loops is a failure of the test, and the
+/// test does not wait for it).
+#[cfg(feature = "calamine")]
+fn open_in_time(bytes: Vec<u8>, secs: u64) -> Option<Result<Opened, Refusal>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(open(&bytes, &STANDARD, None));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(secs)).ok()
+}
+
+#[test]
+#[cfg(feature = "calamine")]
+fn an_open_document_spreadsheet_whose_table_is_never_closed_is_refused_and_does_not_loop() {
+    let closed = open_in_time(ods_of(true), 20).expect("a closed table is read in time").expect("a closed table opens");
+    assert_eq!((closed.family, closed.origin), (Family::Excel, Origin::Legacy));
+    // the reader of the spreadsheet waits for an end tag that is not there and never stops
+    let refused = open_in_time(ods_of(false), 10).expect("the reader looped on a table that is never closed").expect_err("a damaged file");
+    assert!(matches!(&refused, Refusal::Unreadable(why) if why.contains("content.xml") && why.contains("table:table")), "{refused:?}");
+}

@@ -8,7 +8,10 @@
 //! What the apps do with it: a workbook that is [`Scan::is_heavy`] is shown first from its saved values and calculated in the
 //! background; a workbook over the cell or formula limit is refused with a sentence before any engine allocates for it.
 
-use std::io::{Cursor, Read};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+};
 
 use zip::ZipArchive;
 
@@ -34,6 +37,20 @@ pub const WHOLE_LINE_CELLS: u64 = 100_000;
 /// The cells all ranges of a workbook may span before it is heavy: an engine reads about twenty million cells a second.
 const HEAVY_RANGE_CELLS: u64 = 20_000_000;
 
+/// The cells IronCalc 0.9.1 reads for a lookup (`VLOOKUP`, `HLOOKUP`, `MATCH`, `LOOKUP`) over a whole column: every row of the sheet, used or
+/// not. It builds the list of the column's values for each call, and every empty cell puts one record into the evaluation as well.
+pub const LOOKUP_WHOLE_COLUMN_READS: u64 = 1_048_576;
+
+/// The same for a whole row: every column of the sheet.
+pub const LOOKUP_WHOLE_ROW_READS: u64 = 16_384;
+
+/// The most shared-formula groups whose cost the pass remembers; the formulas of a group after the first inherit it.
+const MAX_SHARED_GROUPS: usize = 1_000_000;
+
+/// The lookups the engine does not clip to the used cells of a sheet (the other functions that take a range, `SUMIF` and `XLOOKUP` among
+/// them, do).
+static UNCLIPPED_LOOKUPS: [&str; 4] = ["VLOOKUP", "HLOOKUP", "MATCH", "LOOKUP"];
+
 /// The functions that give another value whenever the workbook is calculated.
 static VOLATILE: [&str; 9] = ["NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY", "OFFSET", "INDIRECT", "INFO", "CELL"];
 
@@ -44,13 +61,18 @@ pub struct ScanLimits {
     pub max_cells: u64,
     /// The most formulas (all sheets).
     pub max_formulas: u64,
+    /// The most cells the formulas' lookups and ranges may read when the workbook is calculated ([`Scan::calc_reads`]): the work a person
+    /// waits for. The engine reads about seven million cells of a whole-column lookup a second, and the apps give a calculation ten
+    /// minutes. A workbook over this is refused with [`Refusal::TooMuchWork`] before the engine starts; below it the apps calculate in the
+    /// background and Cancel stops the wait.
+    pub max_calc_reads: u64,
 }
 
 /// The limits of a desktop: IronCalc needs about 150 bytes for a cell, so six million cells are about a gigabyte.
-pub static DESKTOP_LIMITS: ScanLimits = ScanLimits { max_cells: 6_000_000, max_formulas: 1_500_000 };
+pub static DESKTOP_LIMITS: ScanLimits = ScanLimits { max_cells: 6_000_000, max_formulas: 1_500_000, max_calc_reads: 4_000_000_000 };
 
 /// The limits of a phone.
-pub static PHONE_LIMITS: ScanLimits = ScanLimits { max_cells: 1_500_000, max_formulas: 400_000 };
+pub static PHONE_LIMITS: ScanLimits = ScanLimits { max_cells: 1_500_000, max_formulas: 400_000, max_calc_reads: 2_000_000_000 };
 
 /// What the pass found in one sheet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,6 +96,9 @@ pub struct SheetScan {
     /// The cells the ranges of all formulas span, added up (`SUM(A1:A100)` is 100; a whole column counts as [`WHOLE_LINE_CELLS`]). The
     /// work of a calculation grows with it.
     pub range_cells: u64,
+    /// The cells the engine reads for the lookups of the sheet's formulas over whole columns and rows ([`LOOKUP_WHOLE_COLUMN_READS`] for
+    /// a column), the formulas of a shared group included. The ranges of those lookups are in `range_cells` as well, at their small count.
+    pub lookup_reads: u64,
     /// The last row number the sheet names.
     pub last_row: u32,
     /// The pass stopped at its byte cap or when asked to: the counts are lower bounds.
@@ -133,6 +158,19 @@ impl Scan {
         self.sheets.iter().map(|s| s.range_cells).fold(0u64, u64::saturating_add)
     }
 
+    /// The cells the engine reads for the whole-column and whole-row lookups of all sheets.
+    #[must_use]
+    pub fn lookup_reads(&self) -> u64 {
+        self.sheets.iter().map(|s| s.lookup_reads).fold(0u64, u64::saturating_add)
+    }
+
+    /// The cells a calculation of the workbook reads, about: the ranges of all formulas and the whole-column lookups as the engine reads
+    /// them. The time it takes grows with it.
+    #[must_use]
+    pub fn calc_reads(&self) -> u64 {
+        self.range_cells().saturating_add(self.lookup_reads())
+    }
+
     /// Whether the workbook may take long to calculate or to load: the apps show it first from its saved values, calculate it in
     /// the background and say so in the status bar.
     #[must_use]
@@ -154,7 +192,7 @@ impl Scan {
     /// The sentence-to-be of a workbook over the limits.
     ///
     /// # Errors
-    /// [`Refusal::TooManyCells`] or [`Refusal::TooManyFormulas`].
+    /// [`Refusal::TooManyCells`], [`Refusal::TooManyFormulas`] or [`Refusal::TooMuchWork`].
     pub fn within(&self, limits: &ScanLimits) -> Result<(), Refusal> {
         let (cells, formulas) = (self.cells(), self.formulas());
         if cells > limits.max_cells {
@@ -162,6 +200,10 @@ impl Scan {
         }
         if formulas > limits.max_formulas {
             return Err(Refusal::TooManyFormulas { count: formulas, max: limits.max_formulas });
+        }
+        let reads = self.calc_reads();
+        if reads > limits.max_calc_reads {
+            return Err(Refusal::TooMuchWork { reads, max: limits.max_calc_reads });
         }
         Ok(())
     }
@@ -173,6 +215,8 @@ pub fn scan_sheet<R: Read>(mut reader: R, cap: u64, stop: &mut dyn FnMut() -> bo
     let mut carry: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 256 << 10];
     let mut cell = CellState::default();
+    // what each shared-formula group reads in a lookup: the cells that share a formula do not repeat its text
+    let mut groups: HashMap<u32, u64> = HashMap::new();
     loop {
         if stop() || out.xml_bytes >= cap {
             out.cut = true;
@@ -185,7 +229,7 @@ pub fn scan_sheet<R: Read>(mut reader: R, cap: u64, stop: &mut dyn FnMut() -> bo
         };
         out.xml_bytes += n as u64;
         carry.extend_from_slice(&chunk[..n]);
-        let used = feed(&carry, false, &mut out, &mut cell);
+        let used = feed(&carry, false, &mut out, &mut cell, &mut groups);
         carry.drain(..used);
         // a tag that stays open for a megabyte is no tag of a sheet: it is let go, so a hostile text cannot make the pass hold all of it
         if carry.len() > MAX_OPEN_TAG {
@@ -194,7 +238,7 @@ pub fn scan_sheet<R: Read>(mut reader: R, cap: u64, stop: &mut dyn FnMut() -> bo
     }
     if !out.cut {
         // what is left at the end of the text is complete or never will be
-        feed(&carry, true, &mut out, &mut cell);
+        feed(&carry, true, &mut out, &mut cell, &mut groups);
     }
     out
 }
@@ -208,7 +252,7 @@ struct CellState {
 
 /// Counts the tags in `buf`; returns how many bytes it is done with. A tag (and the text of a formula) that is not all there waits for
 /// the next chunk unless `last`.
-fn feed(buf: &[u8], last: bool, out: &mut SheetScan, cell: &mut CellState) -> usize {
+fn feed(buf: &[u8], last: bool, out: &mut SheetScan, cell: &mut CellState, groups: &mut HashMap<u32, u64>) -> usize {
     let mut at = 0;
     loop {
         let Some(open) = buf[at..].iter().position(|&b| b == b'<').map(|p| at + p) else {
@@ -253,16 +297,27 @@ fn feed(buf: &[u8], last: bool, out: &mut SheetScan, cell: &mut CellState) -> us
                 out.formulas += 1;
                 cell.has_formula = true;
                 let text = String::from_utf8_lossy(tag);
+                let shared = attr(&text, "t") == Some("shared");
                 match attr(&text, "t") {
                     Some("array") => out.array_formulas += 1,
                     Some("shared") => out.shared_formulas += 1,
                     _ => {}
                 }
+                let group = if shared { attr_u32(&text, "si") } else { None };
                 if let Some(end) = text_end {
                     if end <= FORMULA_BYTES {
-                        analyse(&buf[next..next + end], out);
+                        let reads = analyse(&buf[next..next + end], out);
+                        out.lookup_reads = out.lookup_reads.saturating_add(reads);
+                        // the text of a shared formula is written once: the cells of its group read the same
+                        if let Some(si) = group {
+                            if groups.len() < MAX_SHARED_GROUPS || groups.contains_key(&si) {
+                                groups.insert(si, reads);
+                            }
+                        }
                     }
                     next += end + 4;
+                } else if let Some(si) = group {
+                    out.lookup_reads = out.lookup_reads.saturating_add(groups.get(&si).copied().unwrap_or(0));
                 }
             }
             _ => {}
@@ -275,8 +330,8 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// What the text of one formula says about it.
-fn analyse(formula: &[u8], out: &mut SheetScan) {
+/// What the text of one formula says about it: it is counted into `out`, and the cells its lookups read are returned.
+fn analyse(formula: &[u8], out: &mut SheetScan) -> u64 {
     let text = crate::xml_lite::unescape(&String::from_utf8_lossy(formula)).into_owned();
     let code = without_strings(&text);
     if calls_volatile(&code) {
@@ -286,6 +341,7 @@ fn analyse(formula: &[u8], out: &mut SheetScan) {
         out.whole_line_refs += 1;
     }
     out.range_cells = out.range_cells.saturating_add(range_cells(&code));
+    lookup_reads(&code)
 }
 
 /// The formula with the text between double quotes taken out, so a word in a string is no function and a `:` in a string is no range.
@@ -373,6 +429,66 @@ fn range_cells(code: &str) -> u64 {
             _ => 0,
         })
         .fold(0u64, u64::saturating_add)
+}
+
+/// The start of the next call of one of [`UNCLIPPED_LOOKUPS`] at or after `from` in `upper` (the formula in capitals, strings taken
+/// out), and the position of its opening parenthesis. A longer name (`VLOOKUPS`, `MYMATCH`) is another function.
+fn next_lookup(upper: &str, from: usize) -> Option<(usize, usize)> {
+    UNCLIPPED_LOOKUPS
+        .iter()
+        .filter_map(|name| {
+            let mut at = from;
+            while let Some(i) = upper.get(at..)?.find(name) {
+                let start = at + i;
+                let end = start + name.len();
+                let before_ok = upper[..start].chars().next_back().is_none_or(|c| !is_name_char(c));
+                let rest = upper[end..].trim_start();
+                if before_ok && rest.starts_with('(') {
+                    return Some((start, upper.len() - rest.len()));
+                }
+                at = end;
+            }
+            None
+        })
+        .min()
+}
+
+/// The position after the parenthesis that closes the one at `open` (the end of the text when it is never closed).
+fn call_end(code: &str, open: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// The cells the engine reads for the lookups of the formula over whole columns and rows ([`LOOKUP_WHOLE_COLUMN_READS`] for a column,
+/// [`LOOKUP_WHOLE_ROW_READS`] for a row): the whole-line ranges inside the parentheses of a call of an unclipped lookup. A call inside
+/// another call is part of it and is not counted again. `code` is the formula with the text of its strings taken out.
+fn lookup_reads(code: &str) -> u64 {
+    let upper = code.to_ascii_uppercase();
+    let mut total = 0u64;
+    let mut from = 0;
+    while let Some((_, open)) = next_lookup(&upper, from) {
+        let end = call_end(&upper, open);
+        for (left, right) in colon_pairs(&code[open..end]) {
+            if is_whole_line(&left, &right) {
+                let column = left.replace('$', "").chars().all(|c| c.is_ascii_alphabetic());
+                total = total.saturating_add(if column { LOOKUP_WHOLE_COLUMN_READS } else { LOOKUP_WHOLE_ROW_READS });
+            }
+        }
+        from = end;
+    }
+    total
 }
 
 /// Counts the workbook's parts: the sheets of `book` one by one, then the package's other markers. `stop` is asked between chunks; a
