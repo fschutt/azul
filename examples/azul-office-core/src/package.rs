@@ -79,6 +79,10 @@ pub enum Refusal {
     WrongKind { found: Kind },
     /// A sheet of the workbook names a part that the file does not have.
     SheetMissing,
+    /// The workbook has more cells than the app holds (counted before any engine reads it).
+    TooManyCells { count: u64, max: u64 },
+    /// The workbook has more formulas than the app holds.
+    TooManyFormulas { count: u64, max: u64 },
 }
 
 impl Refusal {
@@ -97,6 +101,8 @@ impl Refusal {
             Self::Bomb { .. } => "kit-office-refuse-bomb",
             Self::WrongKind { .. } => "kit-office-refuse-wrong-kind",
             Self::SheetMissing => "kit-office-refuse-sheet-missing",
+            Self::TooManyCells { .. } => "kit-office-refuse-cells",
+            Self::TooManyFormulas { .. } => "kit-office-refuse-formulas",
         }
     }
 
@@ -112,6 +118,7 @@ impl Refusal {
             Self::TotalTooLarge { max } => vec![("max", mib(*max))],
             Self::Bomb { name } => vec![("part", name.clone())],
             Self::WrongKind { found } => vec![("found", found.name().to_string())],
+            Self::TooManyCells { count, max } | Self::TooManyFormulas { count, max } => vec![("count", count.to_string()), ("max", max.to_string())],
             Self::Empty | Self::OleContainer | Self::NotAZip | Self::SheetMissing => Vec::new(),
         }
     }

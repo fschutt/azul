@@ -7,6 +7,10 @@
 //! - [`package`]: what is inside an OOXML zip, checked before anything reads it. Size, entries and zip bombs are limited.
 //! - [`report`]: what a file has that the apps do not keep, counted from the package.
 //! - [`xlsx`]: the repair of the style sheet that keeps IronCalc's importer from panicking on a workbook that leaves optional parts out.
+//! - [`xlsx_scan`]: the pre-analysis of a workbook (cells, formulas, saved values, volatile functions, whole-column references), one cheap
+//!   pass before any engine runs, and the limits it holds a workbook to.
+//! - [`xlsx_peek`]: the first picture of a workbook from its saved values and styles, without an engine (the view shown while the engine loads).
+//! - [`xlsx_book`] and [`xml_lite`]: the sheets of a workbook, and the tolerant tag reader the first look is built on.
 //! - [`docx`]: a Word document as the small model AzWriter edits, and the writer that makes the `.docx` file.
 //! - [`docx_read`]: Word files read into that model (through `office_oxide`), after the package is checked.
 //! - [`pptx`]: a PowerPoint deck as the small model AzShow edits, and the writer that makes the `.pptx` file.
@@ -24,3 +28,7 @@ pub mod pptx;
 pub mod pptx_read;
 pub mod report;
 pub mod xlsx;
+pub mod xlsx_book;
+pub mod xlsx_peek;
+pub mod xlsx_scan;
+pub mod xml_lite;
