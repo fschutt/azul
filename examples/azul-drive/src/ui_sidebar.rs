@@ -1010,10 +1010,12 @@ fn side_event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: 
             }
         }
         SidebarEventKind::QuickAction => crate::ui_quick::run(info, app, s, event.tag),
-        // The rows carry no pie or collaboration icon; a right click is answered apart.
+        // The rows carry no pie or collaboration icon; a right click is answered apart. The
+        // quick tools stay in the rail, so no group of a tools zone folds.
         SidebarEventKind::RowStatusClicked
         | SidebarEventKind::RowCollabToggled
-        | SidebarEventKind::RowMenuRequested => {}
+        | SidebarEventKind::RowMenuRequested
+        | SidebarEventKind::ToolGroupToggled => {}
     }
 }
 

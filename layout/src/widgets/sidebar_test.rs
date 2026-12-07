@@ -1097,7 +1097,7 @@ fn tools_of_one_group_stand_together_under_the_groups_title() {
         .with_state(SidebarState::Expanded)
         .dom();
     let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
-    let titles: Vec<String> = all(zone, SIDEBAR_TOOLS_TITLE_CLASS).into_iter().map(text_of).collect();
+    let titles: Vec<String> = all(zone, SIDEBAR_TOOLS_TITLE_CLASS).into_iter().map(|t| text_of(t).trim().to_string()).collect();
     assert_eq!(titles, vec!["Character", "Paragraph"], "a group without a name has no title");
     // a title and a row of buttons for each of the two named groups, a row for the last
     assert_eq!(zone.children.as_ref().len(), 5);
@@ -1109,6 +1109,103 @@ fn tools_of_one_group_stand_together_under_the_groups_title() {
         .map(|c| c.children.as_ref().len())
         .collect();
     assert_eq!(rows, vec![2, 1, 1]);
+}
+
+/// Three groups: "Character" (two tools), "Paragraph" (three) and an untitled one (one).
+fn grouped() -> Sidebar {
+    let tool = |name: &str, tag: usize, group: &str| {
+        SidebarQuickAction::create(AzString::from(name), AzString::from("star"))
+            .with_tag(tag)
+            .with_group(AzString::from(group))
+            .with_place(SidebarToolPlace::Zone)
+    };
+    mail()
+        .with_quick_action(tool("Bold", 10, "Character"))
+        .with_quick_action(tool("Italic", 11, "Character"))
+        .with_quick_action(tool("Left", 20, "Paragraph"))
+        .with_quick_action(tool("Centre", 21, "Paragraph"))
+        .with_quick_action(tool("Right", 22, "Paragraph"))
+        .with_quick_action(tool("Undo", 30, ""))
+}
+
+fn tool_names(dom: &Dom) -> Vec<String> {
+    all(dom, SIDEBAR_TOOL_BUTTON_CLASS).into_iter().map(name_of).collect()
+}
+
+#[test]
+fn every_group_of_tools_starts_open() {
+    let dom = grouped().with_state(SidebarState::Expanded).dom();
+    assert_eq!(tool_names(&dom), vec!["Bold", "Italic", "Left", "Centre", "Right", "Undo"]);
+    let titles = all(&dom, SIDEBAR_TOOLS_TITLE_CLASS);
+    for title in titles {
+        let states = title.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
+        assert_eq!(states, vec![AccessibilityState::Expanded], "{}", name_of(title));
+    }
+}
+
+#[test]
+fn a_folded_group_keeps_its_title_and_loses_its_tools() {
+    // bit 1 is the second group: Paragraph
+    let dom = grouped().with_closed_groups(0b10).with_state(SidebarState::Expanded).dom();
+    assert_eq!(tool_names(&dom), vec!["Bold", "Italic", "Undo"]);
+    let titles = all(&dom, SIDEBAR_TOOLS_TITLE_CLASS);
+    assert_eq!(titles.len(), 2, "both titles stay");
+    let states = |d: &Dom| d.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
+    assert_eq!(states(titles[0]), vec![AccessibilityState::Expanded]);
+    assert_eq!(states(titles[1]), vec![AccessibilityState::Collapsed]);
+    assert_eq!(name_of(titles[1]), "Paragraph");
+}
+
+#[test]
+fn a_group_without_a_title_never_folds() {
+    // bit 2 is the untitled group
+    let dom = grouped().with_closed_groups(0b100).with_state(SidebarState::Expanded).dom();
+    assert!(tool_names(&dom).contains(&"Undo".to_string()));
+}
+
+#[test]
+fn the_title_of_a_group_reports_the_groups_place_its_first_tag_and_the_state_asked_for() {
+    let open = grouped().with_state(SidebarState::Expanded).dom();
+    let titles = all(&open, SIDEBAR_TOOLS_TITLE_CLASS);
+    let first = click_event(titles[0]).expect("a title reports");
+    assert_eq!((first.kind, first.index, first.tag, first.expand), (SidebarEventKind::ToolGroupToggled, 0, 10, false), "an open group asks to close");
+    let second = click_event(titles[1]).expect("a title reports");
+    assert_eq!((second.index, second.tag), (1, 20));
+    let folded = grouped().with_closed_groups(0b10).with_state(SidebarState::Expanded).dom();
+    let titles = all(&folded, SIDEBAR_TOOLS_TITLE_CLASS);
+    let again = click_event(titles[1]).expect("a title reports");
+    assert_eq!((again.index, again.expand), (1, true), "a folded group asks to open");
+}
+
+#[test]
+fn a_groups_title_is_as_tall_as_a_row_folded_or_not() {
+    fn min_height(dom: &Dom) -> Option<f32> {
+        dom.root
+            .style
+            .iter_inline_properties()
+            .filter_map(|(p, _)| match p {
+                CssProperty::MinHeight(v) => v.get_property().map(|h| h.inner.number.get()),
+                _ => None,
+            })
+            .last()
+    }
+    for (form, row) in [(FormFactor::Phone, 44.0), (FormFactor::Desktop, 28.0)] {
+        for closed in [0_u64, 0b11] {
+            let dom = grouped().with_closed_groups(closed).with_form(form).with_state(SidebarState::Expanded).dom();
+            for title in all(&dom, SIDEBAR_TOOLS_TITLE_CLASS) {
+                assert_eq!(min_height(title), Some(row), "{form:?}, closed {closed:b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_group_past_the_sixty_fourth_is_never_folded() {
+    assert!(group_closed(u64::MAX, 0));
+    assert!(group_closed(u64::MAX, 63));
+    assert!(!group_closed(u64::MAX, 64));
+    assert!(!group_closed(0, 5));
+    assert!(group_closed(0b100, 2) && !group_closed(0b100, 1));
 }
 
 #[test]

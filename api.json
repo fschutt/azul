@@ -168368,6 +168368,13 @@
                                         "The expanded sidebar draws the tools of its zone as a grid under the list."
                                     ]
                                 },
+                                "closed_groups": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The groups of the tools zone that are folded: bit n is the n-th group, counted from 0.",
+                                        "0 is every group open. Only a group with a title folds."
+                                    ]
+                                },
                                 "label": {
                                     "type": "String",
                                     "doc": [
@@ -168573,6 +168580,20 @@
                                     "type": "f32"
                                 },
                                 "fn_body": "object.phone_content_inset()"
+                            },
+                            "set_closed_groups": {
+                                "doc": [
+                                    "The groups of the tools zone that are folded: bit n is the n-th group, counted from 0."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "closed_groups": "u64"
+                                    }
+                                ],
+                                "fn_body": "object.set_closed_groups(closed_groups)"
                             },
                             "set_dom_id": {
                                 "doc": [
@@ -168829,6 +168850,23 @@
                                     "type": "SidebarState"
                                 },
                                 "fn_body": "object.toggled_state()"
+                            },
+                            "with_closed_groups": {
+                                "doc": [
+                                    "[`Self::set_closed_groups`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "closed_groups": "u64"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Sidebar"
+                                },
+                                "fn_body": "object.with_closed_groups(closed_groups)"
                             },
                             "with_dom_id": {
                                 "doc": [
@@ -171938,6 +171976,14 @@
                                     "doc": [
                                         "Items dragged in the window were dropped on a row that accepts drops",
                                         "([`SidebarRow::accepts_drops`]); `CallbackInfo::get_key_modifiers` says copy or move."
+                                    ]
+                                },
+                                "ToolGroupToggled": {
+                                    "doc": [
+                                        "The title of a group of tools was pressed.",
+                                        "`index` is the group's place among the groups of the tools zone, counted from 0, and `tag` is the tag of its first tool.",
+                                        "`expand` says whether the group should be open now.",
+                                        "The app keeps the answer and hands it back in [`Sidebar::closed_groups`]."
                                     ]
                                 }
                             }

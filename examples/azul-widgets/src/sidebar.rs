@@ -84,6 +84,8 @@ pub(crate) struct SidebarDemo {
     pub(crate) collab: [bool; 2],
     /// Whether the quick-access toggle "Bold" is on.
     pub(crate) bold: bool,
+    /// The folded groups of the tools zone, one bit for each group (the app keeps what the title reports).
+    pub(crate) tool_groups: u64,
     /// Whether the Preview shows its banner.
     pub(crate) banner: bool,
     /// The ribbon's selected tab: 0 File (the location), 1 Home, 2 Share.
@@ -109,6 +111,7 @@ impl Default for SidebarDemo {
             sheet_open: false,
             collab: [false, true],
             bold: false,
+            tool_groups: 0,
             banner: false,
             tab: 0,
             last: String::from("nothing yet"),
@@ -254,6 +257,7 @@ fn the_sidebar(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Sidebar {
                 .with_place(SidebarToolPlace::Both)
                 .with_state(SidebarQuickState::Disabled),
         )
+        .with_closed_groups(demo.tool_groups)
         .with_help("Help")
         .with_label("Places")
         .with_state(state_of(demo))
@@ -720,6 +724,12 @@ extern "C" fn on_sidebar(mut data: RefAny, _: CallbackInfo, event: SidebarEvent)
                     d.bold = event.expand;
                 }
                 d.last = format!("quick action {} (tag {}) asks for {}", event.index, event.tag, event.expand);
+            }
+            SidebarEventKind::ToolGroupToggled => {
+                // three lines: the bit of the group is set when it folds
+                let bit = 1_u64 << event.index.min(63);
+                d.tool_groups = if event.expand { d.tool_groups & !bit } else { d.tool_groups | bit };
+                d.last = format!("tool group {} asks for {}", event.index, event.expand);
             }
             SidebarEventKind::RowMenuRequested => d.last = format!("menu of row {} (tag {})", event.index, event.tag),
             SidebarEventKind::RowDropped => d.last = format!("drop on row {} (tag {})", event.index, event.tag),
