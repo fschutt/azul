@@ -48,7 +48,7 @@ use alloc::{
 };
 
 use azul_core::{
-    a11y::{AccessibilityInfo, AccessibilityRole},
+    a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
     callbacks::{FocusTarget, Update},
     dom::{AttributeType, Dom, DomId, DomNodeId, EventFilter, HoverEventFilter},
     events::{FocusEventFilter, TextFormat},
@@ -1436,7 +1436,19 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
                         "system:accent"
                     }
                 ))
-                .with_accessibility_name(name)
+                // The box takes a click, so it is a check button that says
+                // whether it is ticked. A name without a role reads as an
+                // unknown kind of thing.
+                .with_accessibility_info(AccessibilityInfo {
+                    accessibility_name: Some(AzString::from(name)).into(),
+                    role: AccessibilityRole::CheckButton,
+                    states: AccessibilityStateVec::from_const_slice(if check.checked {
+                        &[AccessibilityState::CheckedTrue]
+                    } else {
+                        &[AccessibilityState::CheckedFalse]
+                    }),
+                    ..AccessibilityInfo::default()
+                })
                 .with_child(Dom::create_icon(icon).with_css("font-size: 20px;"));
             if continued {
                 // The tail of an item the page before holds: its box is there.
