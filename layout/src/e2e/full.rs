@@ -3304,9 +3304,20 @@ pub enum DebugEvent {
     /// reports. The same file of a scenario then runs on a desktop and on a phone. Refuses any
     /// other name.
     ///
+    /// `under_bars` (optional) also puts the window the way a phone's shell does for an app that draws
+    /// under the system bars: `true` sets `extend_into_safe_area`, hides the status bar
+    /// (`system_bars.status = HiddenTransient`) and sets `system_bars.draw_into_cutout`; `false` gives
+    /// the window back to the engine's insets. Absent leaves the three flags as they are. A simulated
+    /// display then reports the status bar as not on screen, and an app that keeps its tab strip in that
+    /// band (`shell::window_draws_under_the_bars`) draws it there, as on a phone.
+    ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8"}'`
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8","under_bars":true}'`
     SetDisplayPreset {
         preset: String,
+        #[serde(default)]
+        under_bars: Option<bool>,
     },
     /// Put the on-screen keyboard up, `height` logical px tall from the window's bottom edge; `0` takes it away.
     ///
@@ -19655,7 +19666,7 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::SetDisplayPreset { preset } => {
+        DebugEvent::SetDisplayPreset { preset, under_bars } => {
             match azul_core::display_features::DisplayPreset::from_name(preset) {
                 None => send_err(
                     request,
@@ -19676,6 +19687,17 @@ fn serve_debug_event(
                     // layout is built again for them.
                     let mut new_state = callback_info.get_current_window_state().clone();
                     new_state.flags.display_preset = wanted;
+                    if let Some(on) = under_bars {
+                        // The flags of a phone's shell for an app that draws under the bars
+                        // (`shell::phone_flags` in azul-appkit).
+                        new_state.flags.extend_into_safe_area = *on;
+                        new_state.flags.system_bars.status = if *on {
+                            azul_core::display_features::SystemBarMode::HiddenTransient
+                        } else {
+                            azul_core::display_features::SystemBarMode::Visible
+                        };
+                        new_state.flags.system_bars.draw_into_cutout = *on;
+                    }
                     callback_info.modify_window_state(new_state);
                     // A phone is a window with one surface: the popups of the app's DOM are shown
                     // inside it, framed by the Dom pass of the engine. The pass runs where the DOM is

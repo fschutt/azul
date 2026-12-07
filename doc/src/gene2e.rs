@@ -653,6 +653,7 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // `WindowFlags::display_preset`: the window behaves as if it sat on the display of a phone (the
     // test hook of the cutout / system bar / fingerprint API), and `get_display_features` reads
     // what the window has. A window flag like any an app sets, so a legitimate drive surface.
+    // `under_bars` also sets the flags of a phone's shell for an app that draws under the bars (status bar hidden).
     ("set_display_preset",        None),
     // The on-screen keyboard a phone's shell reports (`set_keyboard_inset`, a height in px or 0): the window's own writer of the
     // insets, then the focused node is revealed above it. How a scenario puts a keyboard up on a window that has none.
