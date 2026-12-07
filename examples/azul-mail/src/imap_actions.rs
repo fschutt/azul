@@ -301,7 +301,7 @@ pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String
 /// has and about changes it refused: one sentence each, none when nothing of the kind happened.
 #[must_use]
 pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
-    use azul_appkit::l10n::{t_args, Arg};
+    use azul_appkit::l10n::{t, t_args, Arg};
     let mut sentences = Vec::new();
     for folder in &report.folders {
         if folder.removed > 0 {
@@ -349,6 +349,16 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
     }
     if let Some(why) = report.rules_problem.as_deref() {
         sentences.push(t_args("azmail-rules-problem", &[("why", Arg::from(why))]));
+    }
+    match report.sieve.as_ref() {
+        Some(crate::sieve_run::Outcome::Uploaded(_)) => sentences.push(t("azmail-sieve-uploaded")),
+        Some(crate::sieve_run::Outcome::Declined(name)) => {
+            sentences.push(t_args("azmail-sieve-declined", &[("name", Arg::from(name.as_str()))]));
+        }
+        _ => {}
+    }
+    if let Some(why) = report.sieve_problem.as_deref() {
+        sentences.push(t_args("azmail-sieve-problem", &[("why", Arg::from(why))]));
     }
     sentences
 }

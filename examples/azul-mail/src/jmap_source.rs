@@ -169,6 +169,16 @@ impl JmapSource {
         store: MailStore,
         now: i64,
     ) -> Result<JmapSource, SyncError> {
+        JmapSource::from_session(JmapSource::connect_client(account, secret, transport)?, store, now)
+    }
+
+    /// Signs in at the account's server and reads the session, without the mirror of its mail: what a command that
+    /// is no part of Send / Receive (the rules' Sieve script) needs.
+    ///
+    /// # Errors
+    ///
+    /// The connection or the sign-in failed, or the server has no mail.
+    pub fn connect_client(account: &Account, secret: &Secret, transport: Arc<dyn Transport>) -> Result<Jmap, SyncError> {
         let Protocol::Jmap { session_url } = &account.protocol else {
             return Err(SyncError::Protocol(String::from("this is not a JMAP account")));
         };
@@ -180,8 +190,7 @@ impl JmapSource {
             AuthKind::Xoauth2 => Credentials::bearer(Secret::new(crate::oauth::access_token(secret.expose()))),
             AuthKind::Password => Credentials::basic(&account.username, secret.clone()),
         };
-        let client = Jmap::connect(transport, &url, &credentials).map_err(failed)?;
-        JmapSource::from_session(client, store, now)
+        Jmap::connect(transport, &url, &credentials).map_err(failed)
     }
 
     /// A source over a session that is signed in: [`JmapSource::connect`]'s end, and where a test starts.

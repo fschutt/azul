@@ -662,6 +662,89 @@ fn keywords_and_the_word_on_spam_are_kept_by_a_jmap_server() {
     keywords_are_kept_by_the_server(Kind::Jmap, 18);
 }
 
+fn sieve_target<'a>(account: &'a Account, secret: &'a Secret, ca: &'a std::path::Path) -> crate::sieve_run::Target<'a> {
+    crate::sieve_run::Target {
+        account,
+        secret,
+        roots: None,
+        extra_ca: Some(ca),
+        port: port("AZMAIL_STALWART_SIEVE_PORT"),
+        transport: Arc::new(LoopbackHttp),
+    }
+}
+
+/// The rules of an account are put on the server as a Sieve script, and the server files the next mail itself: the
+/// mail comes into the folder with the mark, and the Inbox never holds it. A script of the person's own that is
+/// active is left alone.
+fn rules_on_the_server(kind: Kind, n: u32, sender_n: u32, other_n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-sieve-{kind:?}"));
+    let root = root_dir.folder();
+    let (me, sender, other) = (account(kind, n), account(Kind::Imap, sender_n), account(Kind::Imap, other_n));
+    let (secret, ca) = (secret(), ca());
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    sync(&me, &store);
+    let rules = RuleSet {
+        rules: vec![rule(
+            "r1",
+            Condition::Subject { how: Match::Contains, value: String::from("Sieve invoice") },
+            vec![Action::MoveTo { folder: String::from("Receipts") }, Action::MarkRead],
+        )],
+        ..RuleSet::default()
+    };
+    let outcome = crate::sieve_run::after_sync(&sieve_target(&me, &secret, &ca), &store, &rules)
+        .unwrap_or_else(|e| panic!("{kind:?}: the script was refused: {e}"));
+    assert!(matches!(outcome, crate::sieve_run::Outcome::Uploaded(_)), "{kind:?}: {outcome:?}");
+    // The same rules: nothing is put again.
+    let again = crate::sieve_run::after_sync(&sieve_target(&me, &secret, &ca), &store, &rules);
+    assert_eq!(again, Ok(crate::sieve_run::Outcome::Current), "{kind:?}");
+    // Mail that comes now is filed by the server (no rule runs here: this Send / Receive has none).
+    let subject = format!("Sieve invoice {kind:?}");
+    let sender_root = TempDir::new(&format!("stalwart-sieve-{kind:?}-sender"));
+    let status = send_from(&sender_root.folder(), &sender, &letter(&sender, &me, &subject));
+    assert!(matches!(status, SendStatus::Sent { .. }), "{kind:?}: {status:?}");
+    let mut filed = None;
+    for _ in 0..30 {
+        sync(&me, &store);
+        filed = store.folders().into_iter().find(|f| f != "inbox" && index(&store, f).iter().any(|e| e.subject == subject));
+        if filed.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let folder = filed.unwrap_or_else(|| panic!("{kind:?}: the server did not file the mail: {:?}", store.folders()));
+    let mail = entry(&store, &folder, &subject);
+    assert!(has(&mail, "\\Seen"), "{kind:?}: {mail:?}");
+    assert!(index(&store, "inbox").iter().all(|e| e.subject != subject), "{kind:?}: the Inbox never held it");
+
+    // Another account has a script of its own that runs: AzMail leaves it as it is.
+    account::save(&root, &other).unwrap();
+    let other_store = MailStore::new(account::mail_root(&root, &other));
+    {
+        let target = sieve_target(&other, &secret, &ca);
+        let mut session = crate::sieve_run::managesieve_session(&target)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("the server has ManageSieve");
+        session.put("mine", "keep;").unwrap();
+        session.set_active("mine").unwrap();
+        session.logout();
+    }
+    let declined = crate::sieve_run::after_sync(&sieve_target(&other, &secret, &ca), &other_store, &rules);
+    assert_eq!(declined, Ok(crate::sieve_run::Outcome::Declined(String::from("mine"))), "{kind:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn the_rules_of_an_imap_account_are_put_on_the_server_over_managesieve_and_it_files_the_mail() {
+    rules_on_the_server(Kind::Imap, 19, 20, 21);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn the_rules_of_a_jmap_account_are_put_on_the_server_and_it_files_the_mail() {
+    rules_on_the_server(Kind::Jmap, 22, 23, 24);
+}
+
 #[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
 #[test]
 fn a_wrong_password_and_a_closed_port_are_told_for_every_kind() {

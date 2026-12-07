@@ -296,6 +296,11 @@ pub struct SyncReport {
     /// Why the rules did not run, or stopped, this time: the rules file cannot be used, or the server refused a command.
     /// The next Send / Receive tries again. `None`: they ran, or there are none.
     pub rules_problem: Option<String>,
+    /// An IMAP or JMAP account's: what the pass that puts the rules on the server as a Sieve script did
+    /// ([`crate::sieve_run`]). `None`: it did not run.
+    pub sieve: Option<crate::sieve_run::Outcome>,
+    /// Why the server did not take the script: it refused it, or the sign-in. The next Send / Receive tries again.
+    pub sieve_problem: Option<String>,
 }
 
 impl SyncReport {

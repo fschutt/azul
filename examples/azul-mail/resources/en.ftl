@@ -792,6 +792,9 @@ azmail-rules-then-forward = forward it to { $address }
 azmail-rules-summary = If the message { $when }, { $then }.
 azmail-rules-done = Rules: { $moved } filed, { $marked } marked, { $deleted } deleted.
 azmail-rules-problem = The rules did not run: { $why }
+azmail-sieve-uploaded = The server runs your rules now: it files new mail itself.
+azmail-sieve-declined = The server already runs a script of its own ({ $name }). AzMail leaves it as it is, and your rules run on this computer.
+azmail-sieve-problem = The server did not take your rules: { $why }
 
 # ---- File > Info > Spam check (beta) ----
 azmail-spam-reason-sender-allowed = You said mail of this sender is not spam.

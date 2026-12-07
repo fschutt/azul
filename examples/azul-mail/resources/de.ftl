@@ -792,6 +792,9 @@ azmail-rules-then-forward = an { $address } weiterleiten
 azmail-rules-summary = Wenn die Nachricht { $when }: { $then }.
 azmail-rules-done = Regeln: { $moved } abgelegt, { $marked } markiert, { $deleted } gelöscht.
 azmail-rules-problem = Die Regeln liefen nicht: { $why }
+azmail-sieve-uploaded = Der Server führt deine Regeln jetzt selbst aus: Er sortiert neue Post von sich aus.
+azmail-sieve-declined = Der Server führt schon ein eigenes Skript aus ({ $name }). AzMail lässt es, wie es ist, und deine Regeln laufen auf diesem Computer.
+azmail-sieve-problem = Der Server hat deine Regeln nicht angenommen: { $why }
 
 # ---- Datei > Informationen > Spam-Prüfung (Beta) ----
 azmail-spam-reason-sender-allowed = Du hast gesagt, dass E-Mails dieses Absenders kein Spam sind.

@@ -297,6 +297,7 @@ export AZMAIL_STALWART_POP3_TLS_PORT=%(pop3s)d
 export AZMAIL_STALWART_SUBMISSION_PORT=%(submission)d
 export AZMAIL_STALWART_SUBMISSIONS_PORT=%(submissions)d
 export AZMAIL_STALWART_SMTP_PORT=%(smtp)d
+export AZMAIL_STALWART_SIEVE_PORT=%(sieve)d
 export AZMAIL_STALWART_HTTP_PORT=%(http)d
 export AZMAIL_STALWART_CA=%(cert)s
 export AZMAIL_STALWART_INBOX=%(inbox)d

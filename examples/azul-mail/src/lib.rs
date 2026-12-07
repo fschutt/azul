@@ -95,6 +95,7 @@ mod mail_commands;
 pub mod pop3_source;
 pub mod chips;
 pub mod rules_run;
+pub mod sieve_run;
 mod sources;
 pub mod spam_run;
 mod ui_bar;
@@ -1615,7 +1616,8 @@ enum SyncEvent {
         unsaved: Option<String>,
     },
     /// The sync's result, and what the outbox retry did (sent, still queued, failed).
-    Finished(Result<SyncReport, SyncError>, (usize, usize, usize)),
+    /// The report is boxed: it is large, and the other events are small.
+    Finished(Result<Box<SyncReport>, SyncError>, (usize, usize, usize)),
     /// An Azlin account's drive status said a ban (ban contract v1), or none: before the
     /// outbox and the folders.
     Ban(Option<azcloud_kit::Ban>),
@@ -1680,7 +1682,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         &mut sender,
         job.thread,
         &job.account.id,
-        SyncEvent::Finished(outcome, outbox),
+        SyncEvent::Finished(outcome.map(Box::new), outbox),
     );
 }
 
@@ -2042,7 +2044,24 @@ fn run_sync(
         delivered && !stop
     };
     let rules = rules_run::read_rules(&job.azmail_root, &job.account.id);
-    sources::sync(&mut *source, &job.account, &store, &options, &rules, &mut on_progress)
+    let mut report = sources::sync(&mut *source, &job.account, &store, &options, &rules, &mut on_progress)?;
+    // The rules go to the server as a Sieve script, so that it files new mail itself from now on.
+    if let Ok(set) = &rules {
+        let roots = azul_appkit::ui::trusted_roots_pem();
+        let target = sieve_run::Target {
+            account: &job.account,
+            secret: &job.secret,
+            roots: Some(&roots),
+            extra_ca: job.extra_ca.as_deref(),
+            port: sieve_run::PORT,
+            transport: sources::jmap_transport(),
+        };
+        match sieve_run::after_sync(&target, &store, set) {
+            Ok(outcome) => report.sieve = Some(outcome),
+            Err(why) => report.sieve_problem = Some(why),
+        }
+    }
+    Ok(report)
 }
 
 fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncEvent) -> bool {
