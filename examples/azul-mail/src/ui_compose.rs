@@ -65,6 +65,13 @@ use crate::{
     with_app, MailApp,
 };
 
+#[path = "ui_compose_phone.rs"]
+mod phone;
+
+/// How far the desktop window's link and attachment rows keep from the left edge: the width of the
+/// Send button beside the header fields, px.
+const DESKTOP_ROW_INSET: u32 = 96;
+
 /// The settings.json value that remembers the From line typed without an account (the next
 /// message window starts with it).
 pub(crate) const SET_LOCAL_FROM: &str = "local_from";
@@ -114,6 +121,11 @@ pub(crate) struct Compose {
     /// The window's close came while the mail was being sent: the send's answer comes to this
     /// window, so the close waits for it (`closes_after_send`).
     pub(crate) close_after_send: bool,
+    /// A phone's window shows the Cc and Bcc rows (they show whenever one holds a recipient).
+    pub(crate) recipients_open: bool,
+    /// What a phone's two toolbars measured (`ui_compose_phone.rs`), so the tools that fit stay in them.
+    pub(crate) fit_top: azul_appkit::pieces::ToolbarFit,
+    pub(crate) fit_bottom: azul_appkit::pieces::ToolbarFit,
 }
 
 /// A file to attach, read when the mail is saved or sent (on the thread).
@@ -393,6 +405,9 @@ fn open_compose_from(
         asking_close: false,
         close_after_save: false,
         close_after_send: false,
+        recipients_open: false,
+        fit_top: azul_appkit::pieces::ToolbarFit::default(),
+        fit_bottom: azul_appkit::pieces::ToolbarFit::default(),
     });
     let mut window = WindowCreateOptions::create(layout_compose);
     window.window_state.layout_callback.ctx = OptionRefAny::Some(RefAny::new(ComposeKey(id)));
@@ -511,6 +526,38 @@ fn compose_id_of(info: &LayoutCallbackInfo) -> Option<u64> {
     id
 }
 
+/// The desktop's message window: the title row over the ribbon (Basic Text, Include, Save), the
+/// header block with Send beside the fields, the text and the status line.
+fn desktop_column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
+    let mut document = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
+    if c.is_local() {
+        document.add_child(local_bar(c));
+    } else if azlin {
+        document.add_child(azlin_bar(c));
+    }
+    document.add_child(header_block(c, app));
+    if c.show_link {
+        document.add_child(link_bar(c, app, DESKTOP_ROW_INSET));
+    }
+    if !c.attachments.is_empty() {
+        document.add_child(attachments_row(c, app, DESKTOP_ROW_INSET));
+    }
+    document.add_child(editor_dom(c, app));
+    let shell = DocumentShell::create(document)
+        .office_shell()
+        .with_ribbon(compose_ribbon(c, app))
+        .with_status_bar(status_bar(c));
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+        .with_child(
+            Titlebar::create(compose::window_title(&c.subject))
+                .without_border_bottom()
+                .dom(),
+        )
+        .with_child(shell.dom())
+}
+
 /// A compose window's layout.
 pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
@@ -527,37 +574,16 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
         return Dom::create_body()
             .with_child(Dom::create_span_with_text(label("azmail-compose-closed")));
     };
-    let mut document = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
-    if c.is_local() {
-        document.add_child(local_bar(c));
-    } else if s
+    let azlin = s
         .accounts
         .iter()
-        .any(|a| a.id == c.account_id && a.is_azlin())
-    {
-        document.add_child(azlin_bar(c));
-    }
-    document.add_child(header_block(c, &app));
-    if c.show_link {
-        document.add_child(link_bar(c, &app));
-    }
-    if !c.attachments.is_empty() {
-        document.add_child(attachments_row(c, &app));
-    }
-    document.add_child(editor_dom(c, &app));
-    let shell = DocumentShell::create(document)
-        .office_shell()
-        .with_ribbon(compose_ribbon(c, &app))
-        .with_status_bar(status_bar(c));
-    let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(
-            Titlebar::create(compose::window_title(&c.subject))
-                .without_border_bottom()
-                .dom(),
-        )
-        .with_child(shell.dom());
+        .any(|a| a.id == c.account_id && a.is_azlin());
+    let mut column = if azul_appkit::form::phone_of(s.form) {
+        // on a phone that draws under its bars the tools stay clear of them and rise with the keyboard
+        azul_appkit::shell::clear_of_bars(phone::column(c, &app, azlin), &info)
+    } else {
+        desktop_column(c, &app, azlin)
+    };
     if c.asking_close {
         column.add_child(save_changes_question(c, &app));
     }
@@ -603,6 +629,10 @@ enum ComposeAction {
     ToggleLink,
     InsertLink,
     RemoveAttachment(usize),
+    /// A phone's arrow: the window's close request, which asks "Save changes?" when it must.
+    Back,
+    /// A phone's Cc and Bcc rows open or close.
+    ToggleRecipients,
     /// The "Save changes?" bar: save the draft, then close.
     CloseSave,
     /// The "Save changes?" bar: close without saving.
@@ -875,12 +905,12 @@ fn header_block(c: &Compose, app: &RefAny) -> Dom {
 }
 
 /// Insert Link: the address, and the button that makes the selection (or the address) a link.
-fn link_bar(c: &Compose, app: &RefAny) -> Dom {
+fn link_bar(c: &Compose, app: &RefAny, inset: u32) -> Dom {
     Dom::create_div()
-        .with_css(
+        .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; padding: 0px 14px 6px \
-             96px; flex-shrink: 0;",
-        )
+             {inset}px; flex-shrink: 0;"
+        ))
         .with_child(
             Dom::create_span_with_text(label("azmail-compose-link-address"))
                 .with_css("font-size: 13px; margin-right: 8px;"),
@@ -938,11 +968,11 @@ fn note_server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) {
 }
 
 /// The attached files, each with Remove.
-fn attachments_row(c: &Compose, app: &RefAny) -> Dom {
-    let mut row = Dom::create_div().with_css(
+fn attachments_row(c: &Compose, app: &RefAny, inset: u32) -> Dom {
+    let mut row = Dom::create_div().with_css(format!(
         "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 0px \
-         14px 6px 96px; flex-shrink: 0;",
-    );
+         14px 6px {inset}px; flex-shrink: 0;"
+    ));
     row.add_child(
         Dom::create_span_with_text(label("azmail-compose-attached"))
             .with_css("font-size: 13px; margin-right: 8px;"),
@@ -1314,6 +1344,15 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 if i < c.attachments.len() {
                     c.attachments.remove(i);
                 }
+                Update::RefreshDom
+            }
+            ComposeAction::Back => {
+                info.close_window();
+                Update::DoNothing
+            }
+            ComposeAction::ToggleRecipients => {
+                let c = &mut s.composes[at];
+                c.recipients_open = !c.recipients_open;
                 Update::RefreshDom
             }
             ComposeAction::CloseCancel => {
@@ -1751,6 +1790,9 @@ mod tests {
             asking_close: false,
             close_after_save: false,
             close_after_send: false,
+            recipients_open: false,
+            fit_top: azul_appkit::pieces::ToolbarFit::default(),
+            fit_bottom: azul_appkit::pieces::ToolbarFit::default(),
         }
     }
 
