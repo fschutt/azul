@@ -53,7 +53,6 @@ fpc -Fl. hello-world.pas
 DYLD_LIBRARY_PATH=. ./hello-world # hello-world.exe on Windows
 ```
 
-
 The bindings link the library by name, so `-Fl.` (the library search path) 
 is the only flag you need, except on Linux. You will find the precompiled `.so` and `.dylib` 
 files for various different architectures on the release page, download and 
@@ -185,19 +184,19 @@ From the directory containing `azul.pas`, `hello-world.pas` and the native libra
 
 ```sh
 fpc -Fl. hello-world.pas
-
-# Linux
-fpc -Aas -Fl. hello-world.pas
-
-# macOS
-DYLD_LIBRARY_PATH=. ./hello-world
-# Linux
-LD_LIBRARY_PATH=. ./hello-world
-# Windows
-hello-world.exe
 ```
 
 On Linux the unit has too many sections for the ELF writer of fpc, so `-Aas` has GNU as write them.
+
+```sh
+fpc -Aas -Fl. hello-world.pas
+```
+
+Run with:
+
+- macOS: `DYLD_LIBRARY_PATH=. ./hello-world`
+- Linux: `LD_LIBRARY_PATH=. ./hello-world`
+- Windows: `hello-world.exe`
 
 You should see the window pictured on the [hello-world landing page](../hello-world.md).
 Click the button: the counter should increment, the layout callback then re-runs, and the new value renders.
