@@ -1582,7 +1582,8 @@ fn attempt(
             waiting: true,
         };
     }
-    let wire = match sign(bytes.to_vec(), settings, account_id) {
+    // AzMail's own headers (the category, the tags) never leave this computer.
+    let wire = match sign(crate::categories::strip(bytes), settings, account_id) {
         Ok(wire) => wire,
         Err(why) => {
             // Never unsigned when the account signs: the mail waits for the key.

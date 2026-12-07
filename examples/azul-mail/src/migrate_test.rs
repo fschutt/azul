@@ -231,11 +231,73 @@ fn pull_is_the_default_and_every_method_has_its_word() {
 }
 
 #[test]
-fn the_workspace_apps_id_comes_first_then_the_one_the_person_pasted() {
-    let pasted = AppIds { google: Some(String::from(" pasted-google ")), microsoft: None };
-    let workspace = |p: Provider| (p == Provider::Microsoft).then(|| String::from("ws-microsoft"));
-    assert_eq!(app_id(Provider::Microsoft, &workspace, &pasted).as_deref(), Some("ws-microsoft"));
-    assert_eq!(app_id(Provider::Google, &workspace, &pasted).as_deref(), Some("pasted-google"));
-    assert_eq!(app_id(Provider::Microsoft, &|_| None, &AppIds::default()), None);
-    assert_eq!(app_id(Provider::Google, &|_| Some(String::from("  ")), &AppIds::default()), None, "an empty id is none");
+fn an_app_file_names_the_provider_and_the_id_and_may_name_a_tenant_and_a_redirect() {
+    let microsoft = r#"{ "provider": "Microsoft", "client_id": " 1234-abcd ", "tenant": "common", "redirect": "http://localhost:8765", "extra": [1] }"#;
+    let app = AppSettings::parse(microsoft, Provider::Microsoft).unwrap();
+    assert_eq!(app.client_id, "1234-abcd");
+    assert_eq!(app.tenant.as_deref(), Some("common"));
+    assert_eq!(app.redirect.as_deref(), Some("http://localhost:8765"));
+    // The application ID is the same word; tenant and redirect may be left out.
+    let google = AppSettings::parse(r#"{ "provider": "google", "application_id": "abc.apps.example" }"#, Provider::Google).unwrap();
+    assert_eq!((google.client_id.as_str(), google.tenant, google.redirect), ("abc.apps.example", None, None));
+    for (bad, why) in [
+        (r#"{ "provider": "google", "client_id": "x" }"#, "another provider's file"),
+        (r#"{ "provider": "microsoft" }"#, "no ID"),
+        (r#"{ "provider": "microsoft", "client_id": "a b" }"#, "a space in the ID"),
+        (r#"{ "provider": "microsoft", "client_id": "x", "tenant": "a/b" }"#, "a bad tenant"),
+        (r#"{ "provider": "microsoft", "client_id": "x", "redirect": "ftp://x" }"#, "a bad redirect"),
+        ("not json", "no JSON"),
+    ] {
+        assert!(AppSettings::parse(bad, Provider::Microsoft).is_err(), "{why}");
+    }
+}
+
+#[test]
+fn the_files_are_where_the_drive_keeps_the_mail_settings() {
+    assert_eq!(Provider::Microsoft.file(), ".azlin/mail/settings/microsoft.json");
+    assert_eq!(Provider::Google.file(), ".azlin/mail/settings/google.json");
+}
+
+#[test]
+fn the_drives_file_comes_first_then_the_pasted_id_and_a_bad_file_is_passed_over_with_its_reason() {
+    let dir = TempDir::new("migrate-app-ids");
+    let drive = dir.0.clone();
+    let put = |provider: Provider, text: &[u8]| {
+        let path = drive.join(provider.file());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let pasted = AppIds { google: Some(String::from(" pasted-google ")), microsoft: Some(String::from("pasted-ms")) };
+    // No file: the pasted ID.
+    let (app, problem) = app_for(Provider::Microsoft, Some(drive.as_path()), &pasted);
+    assert_eq!((app.map(|a| a.client_id), problem), (Some(String::from("pasted-ms")), None));
+    // The drive has one: it wins.
+    put(Provider::Microsoft, br#"{ "provider": "microsoft", "client_id": "from-the-drive" }"#);
+    assert_eq!(app_for(Provider::Microsoft, Some(drive.as_path()), &pasted).0.unwrap().client_id, "from-the-drive");
+    assert_eq!(app_for(Provider::Google, Some(drive.as_path()), &pasted).0.unwrap().client_id, "pasted-google", "the other provider has none");
+    // A file that cannot be used: the pasted ID is tried and the reason comes along.
+    put(Provider::Google, b"{ nope");
+    let (app, problem) = app_for(Provider::Google, Some(drive.as_path()), &pasted);
+    assert_eq!(app.unwrap().client_id, "pasted-google");
+    assert!(problem.unwrap().contains("google.json"));
+    // Nothing anywhere, and no drive at all.
+    assert_eq!(app_for(Provider::Microsoft, None, &AppIds::default()), (None, None));
+    assert_eq!(app_for(Provider::Google, None, &AppIds { google: Some(String::from("  ")), microsoft: None }).0, None);
+}
+
+#[test]
+fn an_id_is_kept_for_the_drive_only_when_asked_and_reads_back() {
+    let dir = TempDir::new("migrate-keep-app");
+    let drive = dir.0.as_path();
+    assert_eq!(read_app(drive, Provider::Google), Ok(None), "reading writes nothing");
+    assert!(!drive.join(".azlin").exists(), "and makes no folder");
+    keep_app(drive, Provider::Google, "my-google-id").unwrap();
+    assert!(drive.join(".azlin/mail/settings/google.json").is_file());
+    let kept = read_app(drive, Provider::Google).unwrap().unwrap();
+    assert_eq!((kept.provider.as_str(), kept.client_id.as_str()), ("google", "my-google-id"));
+    assert!(keep_app(drive, Provider::Google, "a b").is_err(), "an ID that is none is not kept");
+    assert!(!drive.join(".azlin/mail/settings/google.json.tmp").exists(), "no half-written file is left");
+    // A folder where the file belongs is no settings file.
+    std::fs::create_dir_all(drive.join(Provider::Microsoft.file())).unwrap();
+    assert!(read_app(drive, Provider::Microsoft).is_err());
 }

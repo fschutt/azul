@@ -90,6 +90,135 @@ pub enum Provider {
     Microsoft,
 }
 
+impl Provider {
+    /// The provider's word, as the settings file names it (`provider`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Provider::Google => "google",
+            Provider::Microsoft => "microsoft",
+        }
+    }
+
+    /// The settings file of the provider's app, in [`SETTINGS_DIR`].
+    pub fn file(self) -> String {
+        format!("{SETTINGS_DIR}/{}.json", self.word())
+    }
+}
+
+/// Where the settings of an account's drive are, below the drive's folder: `<drive>/.azlin/mail/settings/`.
+/// AzWorkspace, the program that manages the drives, puts an OAuth app's ID into the drive folders it manages;
+/// AzMail reads it from there and writes there only when the person pastes an ID and chooses to keep it for the
+/// drive ([`keep_app`]).
+pub const SETTINGS_DIR: &str = ".azlin/mail/settings";
+
+/// An OAuth app of ours at a provider (Microsoft Entra, Google), as its settings file says.
+///
+/// The file is `<drive>/.azlin/mail/settings/<provider>.json` (`google.json`, `microsoft.json`): a small JSON object
+///
+/// ```json
+/// { "provider": "microsoft",
+///   "client_id": "00000000-0000-0000-0000-000000000000",
+///   "tenant": "common",
+///   "redirect": "http://localhost" }
+/// ```
+///
+/// `provider` says whose app it is and must be the file's own provider; `client_id` is the client or application ID
+/// (`application_id` is read as the same word); `tenant` (Microsoft's directory, `common` when it is left out) and
+/// `redirect` (where the sign-in returns to) are optional; any other field is somebody else's and is ignored. The ID
+/// is no secret (an app ID is public), and the file never holds one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub provider: String,
+    #[serde(alias = "application_id")]
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<String>,
+}
+
+impl AppSettings {
+    /// Reads a settings file and checks it is the provider's own and holds something that can be an ID.
+    ///
+    /// # Errors
+    ///
+    /// A sentence that says what is wrong with the file.
+    pub fn parse(text: &str, provider: Provider) -> Result<AppSettings, String> {
+        let app: AppSettings = serde_json::from_str(text).map_err(|e| format!("{} cannot be read ({e})", provider.file()))?;
+        if !app.provider.trim().eq_ignore_ascii_case(provider.word()) {
+            return Err(format!("{} is the settings of {:?}, not of {}", provider.file(), app.provider, provider.word()));
+        }
+        let id = app.client_id.trim();
+        if id.is_empty() || id.len() > 200 || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~@:".contains(c)) {
+            return Err(format!("{}: the client ID is empty or has characters an ID has not", provider.file()));
+        }
+        if let Some(tenant) = &app.tenant {
+            if tenant.is_empty() || !tenant.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) {
+                return Err(format!("{}: the tenant is not a tenant name or ID", provider.file()));
+            }
+        }
+        if let Some(redirect) = &app.redirect {
+            if !(redirect.starts_with("https://") || redirect.starts_with("http://localhost") || redirect.starts_with("http://127.0.0.1"))
+                || redirect.contains(char::is_whitespace)
+            {
+                return Err(format!("{}: the redirect address is no https address (or one on this computer)", provider.file()));
+            }
+        }
+        Ok(AppSettings {
+            client_id: id.to_string(),
+            provider: provider.word().to_string(),
+            ..app
+        })
+    }
+}
+
+/// The most bytes of a settings file that are read.
+const MAX_APP_FILE: u64 = 64 * 1024;
+
+/// The app settings of `provider` in the account's drive folder `drive` (a folder on this computer: the drive layer
+/// keeps `.azlin/` as its own bookkeeping, so the file is read as a file): `Ok(None)` when the drive has none.
+///
+/// # Errors
+///
+/// A file that is there and cannot be read or understood (the settings say so and let the person paste an ID).
+pub fn read_app(drive: &std::path::Path, provider: Provider) -> Result<Option<AppSettings>, String> {
+    let path = drive.join(provider.file());
+    let file = provider.file();
+    match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{file}: {e}")),
+        Ok(meta) if !meta.is_file() || meta.len() > MAX_APP_FILE => {
+            return Err(format!("{file} is no settings file (a folder, or bigger than {MAX_APP_FILE} bytes)"));
+        }
+        Ok(_) => {}
+    }
+    let text = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
+    AppSettings::parse(&String::from_utf8_lossy(&text), provider).map(Some)
+}
+
+/// Keeps an ID the person pasted for the drive: written to the drive's settings file (whole or not at all), and only
+/// when the person said so.
+///
+/// # Errors
+///
+/// The ID is none, or the file cannot be written.
+pub fn keep_app(drive: &std::path::Path, provider: Provider, client_id: &str) -> Result<(), String> {
+    let app = AppSettings::parse(
+        &serde_json::json!({ "provider": provider.word(), "client_id": client_id }).to_string(),
+        provider,
+    )?;
+    let mut text = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())?;
+    text.push('\n');
+    let path = drive.join(provider.file());
+    let file = provider.file();
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| format!("{file}: {e}"))?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, text.as_bytes()).map_err(|e| format!("{file}: {e}"))?;
+    std::fs::rename(&temporary, &path).map_err(|e| format!("{file}: {e}"))
+}
+
 /// The app IDs the person pasted into the settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppIds {
@@ -97,15 +226,28 @@ pub struct AppIds {
     pub microsoft: Option<String>,
 }
 
-/// The OAuth app ID for `provider`: the workspace app's (it holds them centrally; `workspace` asks it), else the one
-/// the person pasted, else none - and the method that needs it says what is missing. The interface is this one
-/// function, so that it can move to the workspace app.
-pub fn app_id(provider: Provider, workspace: &dyn Fn(Provider) -> Option<String>, pasted: &AppIds) -> Option<String> {
-    let non_empty = |id: Option<String>| id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty());
-    non_empty(workspace(provider)).or_else(|| match provider {
-        Provider::Google => non_empty(pasted.google.clone()),
-        Provider::Microsoft => non_empty(pasted.microsoft.clone()),
-    })
+/// The OAuth app for `provider`: the drive's settings file first (what AzWorkspace put there), else the ID the person
+/// pasted, else none - and the method that needs it says what is missing. A settings file that cannot be used is
+/// passed over (the pasted ID is tried), its reason is returned with the answer.
+pub fn app_for(provider: Provider, drive: Option<&std::path::Path>, pasted: &AppIds) -> (Option<AppSettings>, Option<String>) {
+    let mut problem = None;
+    if let Some(drive) = drive {
+        match read_app(drive, provider) {
+            Ok(Some(app)) => return (Some(app), None),
+            Ok(None) => {}
+            Err(why) => problem = Some(why),
+        }
+    }
+    let typed = match provider {
+        Provider::Google => pasted.google.as_deref(),
+        Provider::Microsoft => pasted.microsoft.as_deref(),
+    }
+    .map(str::trim)
+    .filter(|id| !id.is_empty());
+    let app = typed.and_then(|id| {
+        AppSettings::parse(&serde_json::json!({ "provider": provider.word(), "client_id": id }).to_string(), provider).ok()
+    });
+    (app, problem)
 }
 
 /// The journal's file in the new account's mail folder.

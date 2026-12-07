@@ -36,6 +36,7 @@ pub mod autoconfig;
 pub mod azlin;
 pub mod categories;
 pub mod dkim;
+pub mod emlheader;
 pub mod folders;
 pub mod jmap;
 pub mod jmap_submit;

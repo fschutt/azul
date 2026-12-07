@@ -1,13 +1,31 @@
-//! Categories for incoming mail: the chips above the message list (Primary, Purchases, Social, Promotions,
-//! Updates, Forums), and why a message is in one.
+//! Categories for incoming mail: the chips above the message list (Primary with a person, Social with a chat bubble,
+//! Promotions with a megaphone, Updates with a cart, Forums), and why a message is in one.
 //!
 //! Version 1 is rules a person can read, not a model: a message is put in a category by what it says about itself
 //! (a list header, a "bulk" precedence, an automatic sender), by who sent it (a social network, a shop) and by what
 //! its subject says (an order, a receipt, a sale). Every verdict comes with its reasons, in words, so the person can
 //! see why and correct it. A correction is remembered per sender ([`Learned`]) and wins over the rules next time.
 //!
-//! A category is stored where it syncs: as a keyword on the message (`azlin.cat.promotions`), which IMAP servers with
-//! `PERMANENTFLAGS \*` and every JMAP server keep for every device. Primary is no keyword: it is what is left.
+//! # Where a category lives
+//!
+//! In the message's own file. The category and the tags are two header lines at the top of the `.eml`:
+//!
+//! ```text
+//! X-Azlin-Category: promotions
+//! X-Azlin-Tags: garden, invoice 2026
+//! ```
+//!
+//! [`HEADER_CATEGORY`] holds one word of [`Category::word`] (`primary` too: it says the message was looked at and is
+//! Primary); [`HEADER_TAGS`] holds the person's tags, comma separated. The file is self-contained: the local store
+//! needs no index of categories to be right (a cache of them for the list's speed is only a cache), the headers move
+//! with the file when it is moved or copied, and a message that is saved again keeps them. They are written by the
+//! classifier on the first look and by the person when they correct it, with [`with_category`] and [`with_tags`], and
+//! they never leave this computer: [`strip`] takes them out of what is sent.
+//!
+//! A server that holds the message gets the category as a keyword too (`azlin.cat.promotions`) where it allows custom
+//! keywords (every JMAP server, an IMAP server that says `PERMANENTFLAGS \*`), so that the person's other devices
+//! see it ([`keyword_change`]). Reading takes both ([`resolve`]): the header wins on this computer, and the keyword
+//! decides for a message that came from the server without a header.
 //!
 //! No azul types, no network.
 
@@ -15,6 +33,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::rules::Facts;
 
+/// The header that holds a message's category in its own file.
+pub const HEADER_CATEGORY: &str = "X-Azlin-Category";
+/// The header that holds a message's tags in its own file.
+pub const HEADER_TAGS: &str = "X-Azlin-Tags";
+/// The most tags of a message, and the longest tag.
+pub const MAX_TAGS: usize = 20;
+pub const MAX_TAG: usize = 60;
 /// The category keyword's start.
 pub const KEYWORD_PREFIX: &str = "azlin.cat.";
 /// The file of what was learned, in an account's folder.
@@ -28,13 +53,11 @@ pub const MAX_LEARNED: usize = 5000;
 pub enum Category {
     /// People writing to you: what the others are not.
     Primary,
-    /// Orders, receipts, invoices, shipping and payments.
-    Purchases,
     /// Social networks and messengers.
     Social,
     /// Offers, sales and newsletters of shops.
     Promotions,
-    /// Automatic notices: security alerts, statements, confirmations.
+    /// Automatic notices: orders, receipts, shipping, security alerts, statements, confirmations.
     Updates,
     /// Mailing lists and groups.
     Forums,
@@ -42,9 +65,8 @@ pub enum Category {
 
 impl Category {
     /// Every category, in the order of the chips.
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 5] = [
         Category::Primary,
-        Category::Purchases,
         Category::Social,
         Category::Promotions,
         Category::Updates,
@@ -55,7 +77,6 @@ impl Category {
     pub fn word(self) -> &'static str {
         match self {
             Category::Primary => "primary",
-            Category::Purchases => "purchases",
             Category::Social => "social",
             Category::Promotions => "promotions",
             Category::Updates => "updates",
@@ -68,6 +89,12 @@ impl Category {
         (self != Category::Primary).then(|| format!("{KEYWORD_PREFIX}{}", self.word()))
     }
 
+    /// The category a word (`promotions`) stands for, in any case.
+    pub fn of_word(word: &str) -> Option<Category> {
+        let word = word.trim().to_ascii_lowercase();
+        Category::ALL.into_iter().find(|c| c.word() == word)
+    }
+
     /// The category a keyword stands for.
     pub fn of_keyword(keyword: &str) -> Option<Category> {
         let word = keyword.trim().to_ascii_lowercase();
@@ -77,8 +104,112 @@ impl Category {
 
     /// The category a message's flags (or keywords) say it is in; Primary when they say none.
     pub fn of_flags(flags: &[String]) -> Category {
-        flags.iter().find_map(|f| Category::of_keyword(f)).unwrap_or(Category::Primary)
+        Category::in_flags(flags).unwrap_or(Category::Primary)
     }
+
+    /// The category a message's flags name; `None` when they name none.
+    pub fn in_flags(flags: &[String]) -> Option<Category> {
+        flags.iter().find_map(|f| Category::of_keyword(f))
+    }
+}
+
+/// The category the message file says it is in; `None` for a file that says none (not looked at yet).
+pub fn category_in(bytes: &[u8]) -> Option<Category> {
+    crate::emlheader::get(bytes, HEADER_CATEGORY).and_then(|word| Category::of_word(&word))
+}
+
+/// The tags the message file holds, in order, each once.
+pub fn tags_in(bytes: &[u8]) -> Vec<String> {
+    let Some(value) = crate::emlheader::get(bytes, HEADER_TAGS) else {
+        return Vec::new();
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for tag in value.split(',').map(str::trim).filter(|t| valid_tag(t)) {
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) && tags.len() < MAX_TAGS {
+            tags.push(tag.to_string());
+        }
+    }
+    tags
+}
+
+/// Whether `tag` can be a tag: not empty, not long, no comma and no control character.
+pub fn valid_tag(tag: &str) -> bool {
+    !tag.trim().is_empty() && tag.chars().count() <= MAX_TAG && !tag.chars().any(|c| c == ',' || c.is_control())
+}
+
+/// The message file with the category header set to `category` (and nothing else changed).
+pub fn with_category(bytes: &[u8], category: Category) -> Vec<u8> {
+    crate::emlheader::set(bytes, HEADER_CATEGORY, category.word())
+}
+
+/// The message file with its tags set to `tags` (those that are tags, at most [`MAX_TAGS`], each once); no tag at all
+/// takes the header out.
+pub fn with_tags(bytes: &[u8], tags: &[String]) -> Vec<u8> {
+    let mut kept: Vec<String> = Vec::new();
+    for tag in tags.iter().map(|t| t.trim()).filter(|t| valid_tag(t)) {
+        if !kept.iter().any(|t| t.eq_ignore_ascii_case(tag)) && kept.len() < MAX_TAGS {
+            kept.push(tag.to_string());
+        }
+    }
+    if kept.is_empty() {
+        crate::emlheader::remove(bytes, &[HEADER_TAGS])
+    } else {
+        crate::emlheader::set(bytes, HEADER_TAGS, &kept.join(", "))
+    }
+}
+
+/// The message file without AzMail's own headers: what is sent (and what is handed to another program) has none.
+pub fn strip(bytes: &[u8]) -> Vec<u8> {
+    crate::emlheader::remove(bytes, &[HEADER_CATEGORY, HEADER_TAGS])
+}
+
+/// Where a message's category was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The message file's own header.
+    Header,
+    /// A keyword the server keeps (another device set it, or the message came back from the server).
+    Keyword,
+    /// The rules of this module, now: the file says none and no keyword does.
+    Rules,
+}
+
+/// A category, from where, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub category: Category,
+    pub source: Source,
+    pub reasons: Vec<String>,
+}
+
+/// The category of a message: its file's header, else the keyword among its flags, else the rules ([`classify`]).
+/// The caller writes a result of the rules into the file ([`with_category`]) so that the next look is the header's.
+pub fn resolve(bytes: &[u8], flags: &[String], facts: &Facts, learned: &Learned) -> Resolved {
+    if let Some(category) = category_in(bytes) {
+        return Resolved { category, source: Source::Header, reasons: Vec::new() };
+    }
+    if let Some(category) = Category::in_flags(flags) {
+        return Resolved { category, source: Source::Keyword, reasons: Vec::new() };
+    }
+    let verdict = classify(facts, learned);
+    Resolved { category: verdict.category, source: Source::Rules, reasons: verdict.reasons }
+}
+
+/// The keywords to change on a server when a message moves from the category `old` (`None`: it had none) to `new`:
+/// the old category's keyword goes, the new one is set; Primary has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeywordChange {
+    pub add: Option<String>,
+    pub remove: Vec<String>,
+}
+
+pub fn keyword_change(old: Option<Category>, new: Category) -> KeywordChange {
+    let remove = Category::ALL
+        .into_iter()
+        .filter(|c| *c != new && (Some(*c) == old || old.is_none()))
+        .filter_map(Category::keyword)
+        .collect();
+    KeywordChange { add: new.keyword(), remove }
 }
 
 /// A category and the reasons for it.
@@ -183,12 +314,12 @@ pub fn classify(facts: &Facts, learned: &Learned) -> Verdict {
     ];
     if let Some(word) = has_any(&facts.subject, order_words) {
         reasons.push(format!("the subject says \"{word}\""));
-        return Verdict { category: Category::Purchases, reasons };
+        return Verdict { category: Category::Updates, reasons };
     }
     if let Some(name) = SHOPS.iter().find(|n| domain_matches(domain, n)) {
         if !(unsubscribe || bulk) {
             reasons.push(format!("sent by a shop or a payment service ({name})"));
-            return Verdict { category: Category::Purchases, reasons };
+            return Verdict { category: Category::Updates, reasons };
         }
     }
     let sale_words = &[
