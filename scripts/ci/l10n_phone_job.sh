@@ -63,7 +63,8 @@ case "$platform" in
 
     # one cold start, then the title the app tells (the line comes when the window is up: up to a minute on an emulator)
     cold_start() {   # cold_start <row>
-      local row="$1" log="$out/$row.logcat.txt"
+      local row="$1"
+      local log="$out/$row.logcat.txt"
       adb shell am force-stop "$pkg" >/dev/null 2>&1
       adb logcat -c
       adb shell am start -W -S -n "$pkg/$act" >"$out/$row.am.txt" 2>&1
