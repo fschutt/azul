@@ -46,9 +46,8 @@ extern "C" fn content(mut data: RefAny, info: VirtualViewCallbackInfo) -> Virtua
     VirtualViewReturn::with_dom(Dom::create_div().with_css(css), window, window)
 }
 
-/// The font size, in px, the root of the view's content resolves, and the height its callback measured for the item, in a window at the
-/// system text size `scale` whose body has the style `body_css` (the one place a test puts a cap on an ancestor of the host).
-fn laid_out(body_css: &str, content_css: &'static str, scale: f32) -> (f32, f32) {
+/// A layout window at the system text size `scale` with the box the page fills, and the window state it lays out in.
+fn window(scale: f32) -> (LayoutWindow, FullWindowState) {
     let mut style = defaults::android_material_light();
     style.preferences.set_text_scale(scale);
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
@@ -56,26 +55,32 @@ fn laid_out(body_css: &str, content_css: &'static str, scale: f32) -> (f32, f32)
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(300.0, 300.0);
     lw.current_window_state = ws.clone();
-    let measured = Arc::new(AtomicU32::new(0));
-    let dom = Dom::create_body().with_css(body_css).with_child(
-        Dom::create_virtual_view(
-            RefAny::new(Content {
-                css: content_css,
-                measured: Arc::clone(&measured),
-            }),
-            VirtualViewCallback::create(content),
-        )
-        .with_css("position: absolute; left: 0px; top: 0px; width: 300px; height: 300px;"),
-    );
+    (lw, ws)
+}
+
+/// The page: a body in the style `body_css`, and the view of `data` filling it.
+fn page(body_css: &str, data: &RefAny) -> Dom {
+    Dom::create_body().with_css(body_css).with_child(
+        Dom::create_virtual_view(data.clone(), VirtualViewCallback::create(content))
+            .with_css("position: absolute; left: 0px; top: 0px; width: 300px; height: 300px;"),
+    )
+}
+
+/// One pass of the window over `dom`, as the shells run it for a DOM their layout callback has just produced.
+fn lay_out(lw: &mut LayoutWindow, ws: &FullWindowState, dom: Dom) {
     let styled = lw.style_user_dom(dom);
     lw.layout_new_generation(
         styled,
-        &ws,
+        ws,
         &RendererResources::default(),
         &ExternalSystemCallbacks::rust_internal(),
         &mut None,
     )
     .expect("the page lays out");
+}
+
+/// The font size, in px, the root of the content of the page's view resolves.
+fn hosted_root_font(lw: &LayoutWindow) -> f32 {
     let (host, view) = *lw
         .virtual_view_manager
         .all_view_keys()
@@ -87,10 +92,20 @@ fn laid_out(body_css: &str, content_css: &'static str, scale: f32) -> (f32, f32)
         .expect("the view's child DOM");
     let hosted = &lw.layout_results[&child].styled_dom;
     let root = NodeId::new(0);
-    (
-        get_element_font_size(hosted, root, &hosted.get_styled_node_state(&root)),
-        f32::from_bits(measured.load(Ordering::SeqCst)),
-    )
+    get_element_font_size(hosted, root, &hosted.get_styled_node_state(&root))
+}
+
+/// The font size, in px, the root of the view's content resolves, and the height its callback measured for the item, in a window at the
+/// system text size `scale` whose body has the style `body_css` (the one place a test puts a cap on an ancestor of the host).
+fn laid_out(body_css: &str, content_css: &'static str, scale: f32) -> (f32, f32) {
+    let (mut lw, ws) = window(scale);
+    let measured = Arc::new(AtomicU32::new(0));
+    let data = RefAny::new(Content {
+        css: content_css,
+        measured: Arc::clone(&measured),
+    });
+    lay_out(&mut lw, &ws, page(body_css, &data));
+    (hosted_root_font(&lw), f32::from_bits(measured.load(Ordering::SeqCst)))
 }
 
 /// The cap of the host holds the view's text at the size the host's own text has: 20 px at a cap of 2 is 40, not the 60 of the window's 3.0, for
@@ -115,4 +130,20 @@ fn a_view_in_an_uncapped_host_follows_the_window() {
 fn a_view_that_declares_its_own_cap_keeps_it() {
     let (font, _) = laid_out("margin: 0px; --azul-text-scale-max: 2;", "font-size: 20px; --azul-text-scale-max: 1;", 3.0);
     assert_eq!(font, 20.0, "the content's own cap of 1 holds its 20 px");
+}
+
+/// A cap that changes above a view the relayout keeps reaches its content: the host node is the same, so the view is not rendered again, and
+/// what its root declared when it was built must not outlive the cap it was declared for.
+#[test]
+fn a_view_the_relayout_keeps_follows_a_change_of_its_hosts_cap() {
+    let (mut lw, ws) = window(3.0);
+    let data = RefAny::new(Content {
+        css: "font-size: 20px;",
+        measured: Arc::new(AtomicU32::new(0)),
+    });
+    lay_out(&mut lw, &ws, page("margin: 0px; --azul-text-scale-max: 2;", &data));
+    assert_eq!(hosted_root_font(&lw), 40.0, "harness: 20 px at a cap of 2");
+    lay_out(&mut lw, &ws, page("margin: 0px; --azul-text-scale-max: 1.3;", &data));
+    let font = hosted_root_font(&lw);
+    assert!((font - 26.0).abs() < 0.01, "the cap of the host is 1.3 now: 20 px is 26 px, not {font}");
 }
