@@ -1431,6 +1431,26 @@ impl ScrollManager {
         result
     }
 
+    /// One frame of the scroll easings: the step every frame driver takes before it paints.
+    ///
+    /// Moves each easing to where the clock puts it ([`Self::tick`]) and, when one moved, builds the scrollbar
+    /// geometry again, so a press finds the thumb where it is painted. Returns whether a repaint is owed.
+    ///
+    /// `now` is asked for only when an easing is running: the clock hands out a heap-allocated instant, and an
+    /// idle window must not pay for one every frame. Pass the engine's own clock (`Instant::now`, which follows
+    /// the scripted clock of a scenario), not the system's: an easing starts on the engine's clock, so a frame
+    /// that read the system's would never see it move while a scenario waits.
+    pub fn advance_easings(&mut self, now: impl FnOnce() -> Instant) -> bool {
+        if !self.has_active_animations() {
+            return false;
+        }
+        let repaint = self.tick(now()).needs_repaint;
+        if repaint {
+            self.calculate_scrollbar_states();
+        }
+        repaint
+    }
+
     /// Returns `true` if any scroll node has an active easing animation.
     ///
     /// Used by GPU render paths to skip rendering when the UI is completely
@@ -5949,3 +5969,8 @@ mod audit_a6_tests {
         assert_eq!(m.nested_doms[&CHILD].viewports[0].0, view_box);
     }
 }
+
+/// One frame of the scroll easings (`ScrollManager::advance_easings`).
+#[cfg(test)]
+#[path = "scroll_state_easings_test.rs"]
+mod scroll_state_easings_test;
