@@ -225,6 +225,14 @@ NSLocalNetworkUsageDescription = "AzMeet findet die anderen Teilnehmer eines Mee
 NSCameraUsageDescription = "AzMeet shows your camera to the other people in the meeting."
 NSMicrophoneUsageDescription = "AzMeet sends your voice to the other people in the meeting."
 
+# What AzMeet opens: the links of a room (azlin://meet/<room>#<secret>) in a mail, a message or an invitation of AzCalendar. The scheme is
+# shared with the other Azlin apps (azlin://drive/...): `hosts` narrows Android's filter to the `meet` host, and on iOS (no host filter for a
+# custom scheme) the open handler (examples/azul-meet/src/share.rs `room_link_of`) leaves the other hosts alone. AzMeet opens no files: a
+# chat has no attachments yet, so there is no document type.
+[app.links]
+schemes = ["azlin"]
+hosts = ["meet"]
+
 [[app]]
 package = "AzWriter"
 group = "Workspace"

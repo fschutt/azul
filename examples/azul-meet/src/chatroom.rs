@@ -593,9 +593,74 @@ impl ChatRoom {
         }
     }
 
+    /// A room as the scenario files and the pictures show one (`e2e_ops`): `members` are (device,
+    /// name) pairs of whom `me` is one, `lines` are (index of the member who wrote it, text), the last
+    /// `unread` messages of the others are unread. It holds no key and asks no server (its `retry_at`
+    /// never comes), so nothing leaves the device: a way to look at the window, not a room.
+    #[must_use]
+    pub fn sample(
+        room: &str,
+        code: &str,
+        kind: RoomKind,
+        me: &str,
+        members: &[(&str, &str)],
+        lines: &[(usize, &str)],
+        unread: usize,
+    ) -> ChatRoom {
+        let my_name = members.iter().find(|(device, _)| *device == me).map_or("Me", |(_, name)| name);
+        let mut chat = ChatRoom::new("", room, code, kind, None, my_name);
+        chat.state = Membership::Member;
+        chat.retry_at = u64::MAX;
+        for (i, (device, name)) in members.iter().enumerate() {
+            let group = |n: usize| format!("{:05}", (5_881 + 1_111 * i + 7_919 * n) % 100_000);
+            chat.members.insert(
+                (*device).to_string(),
+                Member {
+                    device: (*device).to_string(),
+                    dh: String::new(),
+                    name: (*name).to_string(),
+                    safety_code: format!("{} {} {} {}", group(0), group(1), group(2), group(3)),
+                    ts: 0,
+                    admitted_by: None,
+                },
+            );
+        }
+        let start_ms = 1_700_000_000_000_u64;
+        for (n, (who, text)) in lines.iter().enumerate() {
+            let Some((device, name)) = members.get(*who) else {
+                continue;
+            };
+            chat.messages.push(RoomMessage {
+                id: format!("sample-{n}"),
+                seq: Some(n as u64 + 1),
+                sender: (*device).to_string(),
+                name: (*name).to_string(),
+                text: (*text).to_string(),
+                ts: start_ms + n as u64 * 60_000,
+                mine: *device == me,
+            });
+        }
+        // everything is read but the last `unread` messages of the others
+        let mut read_seq = chat.messages.last().and_then(|m| m.seq).unwrap_or(0);
+        let mut left = unread;
+        for m in chat.messages.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            if !m.mine {
+                left -= 1;
+                read_seq = m.seq.unwrap_or(0).saturating_sub(1);
+            }
+        }
+        chat.read_seq = read_seq;
+        chat
+    }
+
     // ---- what the window reads ----
 
-    /// Whether the service no longer carries this room's messages: they travel over the peers.
+    /// Whether the service no longer carries this room's messages: they travel over the peers (what
+    /// the tests read; the room's own code reads the field).
+    #[cfg(test)]
     #[must_use]
     pub fn peers_only(&self) -> bool {
         self.peers_only
@@ -1025,7 +1090,7 @@ impl ChatRoom {
                 }
             } else if self
                 .last_sync
-                .map_or(true, |at| now_ms.saturating_sub(at) >= 1000)
+                .is_none_or(|at| now_ms.saturating_sub(at) >= 1000)
             {
                 // A key is sealed to the members as the Worker lists them now: read them first.
                 return Some(self.sync_call(me));
@@ -1043,7 +1108,7 @@ impl ChatRoom {
         let due = self.more
             || self
                 .last_sync
-                .map_or(true, |at| now_ms.saturating_sub(at) >= every);
+                .is_none_or(|at| now_ms.saturating_sub(at) >= every);
         due.then(|| self.sync_call(me))
     }
 
@@ -1595,7 +1660,7 @@ impl ChatRoom {
             .filter(|r| {
                 self.departed
                     .get(&r.device)
-                    .map_or(true, |seen| r.ts > *seen)
+                    .is_none_or(|seen| r.ts > *seen)
                     && self.signed_record(r)
             })
             .collect();
@@ -1860,6 +1925,10 @@ fn refused(status: u16, code: &str) -> Text {
             .into(),
     }
 }
+
+#[cfg(test)]
+#[path = "chatroom_sample_test.rs"]
+mod chatroom_sample_test;
 
 #[cfg(test)]
 mod tests {
@@ -2127,7 +2196,7 @@ mod tests {
             let Some(r) = self.rooms.get(room) else {
                 return answer(404, json!({ "error": "not_found" }));
             };
-            if !r.members.get(caller).is_some_and(|m| m.state == "member") {
+            if r.members.get(caller).is_none_or(|m| m.state != "member") {
                 return answer(403, json!({ "error": "not_a_member" }));
             }
             let key_id = text(body, "key_id").unwrap();
@@ -2182,7 +2251,7 @@ mod tests {
             let Some(r) = self.room_mut(room) else {
                 return answer(404, json!({ "error": "not_found" }));
             };
-            if !r.members.get(caller).is_some_and(|m| m.state == "member") {
+            if r.members.get(caller).is_none_or(|m| m.state != "member") {
                 return answer(403, json!({ "error": "not_a_member" }));
             }
             let id = text(body, "id").unwrap();
@@ -3136,7 +3205,7 @@ mod tests {
             }
         }
         assert!(posted && ada.room.peers_only(), "the 410 says the chat is the peers' now");
-        assert!(ada.room.next_call(&ada.me, w.now + 50, 60_000).map_or(true, |c| !matches!(c.what, CallKind::PostMessage(_))));
+        assert!(ada.room.next_call(&ada.me, w.now + 50, 60_000).is_none_or(|c| !matches!(c.what, CallKind::PostMessage(_))));
     }
 
     /// The chat is listed by when each message was written (its id between equal times), not by
@@ -3172,7 +3241,7 @@ mod tests {
         writer.room.send(&writer.me, text, w.now).unwrap();
         settle(writer, w);
         for other in others.iter_mut() {
-            settle(&mut **other, w);
+            settle(other, w);
         }
         let mut records = writer.room.peer_records(&writer.me);
         assert_eq!(records.len(), 1, "{text:?} is sealed for the peers once its key is there");

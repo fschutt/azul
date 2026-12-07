@@ -35,6 +35,9 @@ azmeet-send = Send
 azmeet-nothing-yet = (nothing yet)
 azmeet-copied = Copied
 azmeet-copy-link = Copy link
+azmeet-share-link = Share link
+azmeet-share-link-title = Join my AzMeet room
+azmeet-open-busy = A meeting is on: leave it first to open another room's link.
 azmeet-your-safety-code = Your safety code
 azmeet-compare-codes = Compare it with the code each member sees for you, and theirs with yours, then mark them verified.
 azmeet-sealed-failed = { $before } sealed before you joined, { $failed } that failed a check.
@@ -71,7 +74,6 @@ azmeet-join = Join
 azmeet-schedule-label = Schedule a meeting (your time, minutes)
 azmeet-meeting-server = Meetings service
 azmeet-loading-key = Loading this device's key...
-azmeet-your-rooms = Your rooms
 azmeet-none-yet = None yet.
 azmeet-unread = { $count } unread
 azmeet-start-meeting = Start meeting
@@ -146,7 +148,6 @@ azmeet-room-key = { $count ->
    *[other] Room key { $epoch }, held by the { $count } members now.
  }
 azmeet-room-key-later = A room key is made with the first message.
-azmeet-title-meeting = AzMeet · meeting { $code } · { $name }
 azmeet-chat-encrypted = End-to-end encrypted
 azmeet-chat-sealed-before = { $count ->
     [one] { $count } earlier message sealed before you joined
@@ -175,7 +176,7 @@ azmeet-not-server-address = That is no meetings service address: it starts with 
 azmeet-asking-server = Asking { $server } ...
 azmeet-asking-server-from = Asking { $server } ({ $from }) ...
 azmeet-server-answers = The meeting server answers.
-azmeet-no-server = No meetings service is set: type its address in Settings > Meetings and press Enter, or start AzMeet with --worker <url>.
+azmeet-no-server = No meetings service is set: type its address in Settings > Meetings and press Enter.
 azmeet-left-room = You left the room.
 azmeet-key-not-loaded = This device's key is not loaded yet: a moment, please.
 azmeet-no-random = The system's random source failed: no room can be made.
@@ -309,3 +310,46 @@ azmeet-direct-accept = Accept
 azmeet-direct-decline = Decline
 azmeet-direct-in-call = Direct call · safety words: { $words }
 azmeet-direct-ended = The direct call ended.
+
+## The frame: the sidebar, the location, the ribbon, the Preview, the sheets
+
+azmeet-sidebar-rooms = Rooms
+azmeet-sidebar-people = People
+azmeet-sidebar-label = Rooms and people
+azmeet-waiting-room = Waiting room
+azmeet-location-call = Call
+azmeet-tab-file = File
+azmeet-tab-home = Home
+azmeet-tab-call = Call
+azmeet-tab-view = View
+azmeet-group-new = New
+azmeet-group-room = Room
+azmeet-group-connection = Connection
+azmeet-group-devices = Devices
+azmeet-group-sound = Sound
+azmeet-group-call = Call
+azmeet-group-preview = Preview shows
+azmeet-group-layout = Layout
+azmeet-needs-room = Open a room first.
+azmeet-needs-call = Only in a call.
+azmeet-share-unavailable = Sharing the screen is not available on this device.
+azmeet-preview-pane = Preview
+azmeet-preview-title = Room
+azmeet-preview-participants = Participants
+azmeet-preview-security = Security
+azmeet-preview-link = Invite link
+azmeet-preview-knocks = { $count ->
+    [one] One device asks to join
+   *[other] { $count } devices ask to join
+ }
+azmeet-preview-empty = No room open
+azmeet-preview-empty-detail = Open a room to see who is in it.
+azmeet-sheet-open = Open
+azmeet-file-sheet-title = AzMeet
+azmeet-file-sheet-detail = Settings, direct call, connection
+azmeet-incoming-title = Incoming call
+azmeet-status-link = Link
+azmeet-status-link-detail = Link quality { $percent } %
+azmeet-status-battery = Battery
+azmeet-status-battery-detail = Battery { $percent } %
+azmeet-status-battery-charging = Battery { $percent } %, charging

@@ -1,37 +1,39 @@
-//! What AzMeet's window shows: the start screen, a room's view, the waiting room, the call (on
-//! the S10 `CallShell` of azul's app shells) and the settings (azul-appkit's settings page).
+//! What AzMeet's window shows INSIDE the frame (`ui_frame.rs`: azul's `AppFrame` with the sidebar of the
+//! rooms, the tab strip, the Preview): the start page, a room's conversation, the waiting room, the
+//! call (on the S10 `CallShell` of azul's app shells), the direct-call page and the settings (azul-appkit's
+//! settings page). The sidebar, the location, the ribbon, the Preview and the phone's sheets have a module
+//! of their own each (`ui_sidebar`, `ui_location`, `ui_ribbon`, `ui_preview`, `ui_sheet`).
 //!
-//! - **Start screen** (`lobby`): "New meeting", "New chat room", "Schedule", joining with a link
-//!   or a code, and "Your rooms" with their unread counts. The meetings service is not shown
-//!   here: only a line when it cannot be used, with "Connection settings" (its field is in
-//!   Settings > Meetings). Nothing is captured here: no camera, no microphone.
-//! - **Room view** (`room_view`), a room outside a call: its encrypted chat, its times and link,
-//!   this device's safety code, the members with theirs ("Mark verified"), the devices asking to
-//!   join ("Admit"), "Join call", "Leave room" and Back.
-//! - **Waiting room** (`waiting_room`), between the start screen and the call, for a meeting just
-//!   found or made: this side's camera large (mirrored, as a mirror shows it; the test pattern's
-//!   still in a headless run; the initials while the camera is off), the microphone and camera
-//!   switches under it with the level meter and the sound check ("Test speakers", "Record a test
-//!   clip"), and beside it who is in the meeting already (their
-//!   faces and "Ada is in this meeting" / "No one else is here yet"), the meeting's code and link
-//!   ("Copy link"), the name others see, the microphone, speaker and camera pickers, and "Join
-//!   now" ("Start meeting" for a meeting this side made) or Back. It mounts the one camera widget
-//!   and the one microphone widget the call mounts too: no device is opened twice.
-//! - **Call**: the tiles (`tiles::arrange`): a shared screen or, in the speaker view, the active
-//!   speaker on the shell's stage over a filmstrip, else an even gallery; the side panel shows the
-//!   people, the chat or the statistics; the devices slot the invite link and the level meter;
-//!   the controls bar: microphone, camera, share, deafen, view, leave.
-//! - **Settings**: the gear at the top right of every screen opens azul-appkit's settings page
-//!   (the one AzMail opens from File > Options): AzMeet's categories first ([`APP_CATEGORIES`]:
-//!   Audio & Video, Meetings, Recording), then the kit's Appearance, Data, Shortcuts and About.
-//!   No tabs, no ribbon.
+//! - **Start page** (`start_page`): "New meeting", "New chat room", "Schedule", joining with a link or a
+//!   code. The rooms are the sidebar's, with their unread counts. The meetings service is not shown
+//!   here: only a line when it cannot be used, with "Connection settings" (its field is in Settings >
+//!   Meetings). Nothing is captured here: no camera, no microphone.
+//! - **Conversation** (`conversation`), a room outside a call: its encrypted chat over its field. The
+//!   room's facts (its status, times and link; the members with their safety codes and "Mark verified";
+//!   this device's safety code; the devices asking to join with "Admit") are the Preview's, behind (?)
+//!   buttons; Join call, Copy link and Leave room are the Home tab's.
+//! - **Waiting room** (`waiting_room`), between the start screen and the call, for a meeting just found
+//!   or made: this side's camera large (mirrored, as a mirror shows it; the test pattern's still in a
+//!   headless run; the initials while the camera is off), the microphone and camera switches under it
+//!   with the level meter and the sound check ("Test speakers", "Record a test clip"), and beside it
+//!   who is in the meeting already (their faces and "Ada is in this meeting" / "No one else is here
+//!   yet"), the meeting's code and link ("Copy link"), the name others see, the microphone, speaker and
+//!   camera pickers, and "Join now" ("Start meeting" for a meeting this side made) or Back. It mounts
+//!   the one camera widget and the one microphone widget the call mounts too: no device is opened twice.
+//! - **Call** (`call`): the tiles (`tiles::arrange`): a shared screen or, in the speaker view, the
+//!   active speaker on the shell's stage over a filmstrip, else an even gallery; the devices slot holds
+//!   the level meter; the controls bar: microphone, camera, share, deafen, view, leave. The chat, the
+//!   people and the statistics are the Preview's (the bottom pane on a phone).
+//! - **Settings**: Home > Settings, the sidebar's help row or the location's `...` open azul-appkit's
+//!   settings page (the one AzMail opens from File > Options) as the main view: AzMeet's categories
+//!   first ([`APP_CATEGORIES`]: Audio & Video, Meetings, Recording), then the kit's Appearance, Data,
+//!   Shortcuts and About.
 //!
-//! The window is `NoTitle`; the title row is azul's `Titlebar`, and the top bar under it holds
-//! the notice and the gear. Colours are the system's (`system:text`,
-//! `system:window-background`, ...) and the widgets' own, so the window follows the app theme
-//! (flat / flora) and the mode (light / dark); only the video tiles keep a dark backdrop in both
-//! modes, as every call app does. Everything here is built from a [`CallView`] the app makes from
-//! its state (`lib.rs` `snapshot`); the callbacks are the app's.
+//! The window is `NoTitle`: the tab strip is the title bar, the OS's window controls sit over the
+//! sidebar. Colours are the system's (`system:text`, `system:window-background`, ...) and the widgets'
+//! own, so the window follows the app theme (flat / flora) and the mode (light / dark); only the video
+//! tiles keep a dark backdrop in both modes, as every call app does. Everything here is built from a
+//! [`CallView`] the app makes from its state (`lib.rs` `snapshot`); the callbacks are the app's.
 
 use azul::{
     audio::AudioConfig,
@@ -46,13 +48,14 @@ use azul::{
     option::OptionString,
     prelude::*,
     screen::ScreenCaptureConfig,
-    shells::{CallShell, ShellThemeAccent, ShellThemeScope},
+    shells::CallShell,
     str::String as AzString,
     vec::{DomVec, StringVec, U8VecRef},
     widgets::{
         Avatar, AvatarSize, Badge, Button, ButtonType, CameraWidget, DropDown, LevelMeter,
-        MicrophoneWidget, ScreenCaptureWidget, Segmented, Titlebar,
+        MicrophoneWidget, ScreenCaptureWidget, Segmented,
     },
+    window::PlatformCapability,
 };
 use azul_appkit::{
     l10n::{self, and_list, label, t, t_args, Arg},
@@ -60,7 +63,7 @@ use azul_appkit::{
 };
 use azul_pim::initials::initials;
 
-use crate::{ids, tiles::TileKind};
+use crate::{ids, nav, tiles::TileKind};
 
 // ==== The view model: what the window shows, made by the app from its state ====
 
@@ -109,6 +112,8 @@ pub(crate) struct PersonView {
     pub code: Option<String>,
     /// The user compared it and marked the device verified.
     pub verified: bool,
+    /// Whether the person is here (in the call) or on the way into it; `None`: waiting.
+    pub presence: Option<nav::Presence>,
 }
 
 /// One message of the chat panel.
@@ -126,6 +131,8 @@ pub(crate) struct ChatLine {
 pub(crate) struct RoomRow {
     /// The room id: the row's button opens its view.
     pub room: String,
+    /// A chat room (else a meeting).
+    pub chat: bool,
     /// "Chat room xq4-8kd-2nm", "Meeting xq4-8kd-2nm".
     pub title: String,
     /// "3 members · Fri 9 Oct 2026, 16:00-17:00 · starts in 2 h".
@@ -290,8 +297,6 @@ pub(crate) struct CallView {
     /// Under the chat: "End-to-end encrypted · 2 earlier messages sealed before you joined".
     pub chat_note: String,
     pub screen: UiScreen,
-    /// The window title row's text.
-    pub title: String,
     /// One line under the title: what the meeting server said, why nothing can be reached.
     pub notice: String,
     pub name: String,
@@ -344,6 +349,52 @@ pub(crate) struct CallView {
     pub direct: DirectView,
     /// A direct call coming in: the prompt over every screen.
     pub incoming: Option<IncomingView>,
+    /// What the frame around the screen keeps: the sidebar's state, the tab, the Preview, the sheet.
+    pub frame: FrameView,
+    /// The room the sidebar marks and the location names: the open room's, the waiting room's or the
+    /// call's (its room id, its title).
+    pub selected_room: Option<String>,
+    pub room_title: Option<String>,
+    /// How strong the link is (the status slot's pie).
+    pub link_strength: nav::Strength,
+    /// The battery (`None` where the device has none): the level, whether it charges, low power mode.
+    pub battery: Option<BatteryView>,
+}
+
+/// The battery as the status slot shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BatteryView {
+    pub percent: u8,
+    pub charging: bool,
+    pub low_power: bool,
+}
+
+/// What the frame around the screen keeps (the sidebar's state, the tab, the Preview, the sheet).
+#[derive(Debug, Clone)]
+pub(crate) struct FrameView {
+    /// Desktop or phone: `AZMEET_FORM`, else asked of the window.
+    pub form: azul::widgets::FormFactor,
+    /// The 18 px rail, the expanded sidebar (a phone's drawer) or the 16 px handle.
+    pub sidebar: azul::widgets::SidebarState,
+    /// The ribbon's tab: 0 File (the location), 1 Home, 2 Call, 3 View.
+    pub ribbon_tab: usize,
+    pub show_preview: bool,
+    /// The Preview's size as a drag left it (0: the widget's default).
+    pub preview_size: f32,
+    /// The phone's sheet that is open.
+    pub sheet: Option<SheetView>,
+    /// The window is a phone's (the form and the width it was laid out in): the link buttons say
+    /// "Share link" and open the system's share sheet instead of copying (`share::hand_out_link`).
+    pub phone: bool,
+}
+
+/// What a phone's action sheet is open for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SheetView {
+    /// File's old items (the `...` of the location).
+    File,
+    /// A room of the sidebar (a long press on its row): its room id.
+    Room(String),
 }
 
 /// The direct-call screen's facts (`direct_call::view`).
@@ -410,7 +461,6 @@ pub(crate) struct Actions {
     pub deafen: ButtonOnClickCallbackType,
     pub view: ButtonOnClickCallbackType,
     pub leave: ButtonOnClickCallbackType,
-    pub panel: SegmentedOnChangeCallbackType,
     /// The gear: the settings page.
     pub settings: ButtonOnClickCallbackType,
     pub copy_link: ButtonOnClickCallbackType,
@@ -456,12 +506,9 @@ pub(crate) struct Actions {
     pub schedule: ButtonOnClickCallbackType,
     pub schedule_start: TextInputOnTextInputCallbackType,
     pub schedule_minutes: TextInputOnTextInputCallbackType,
-    /// A room of "Your rooms" (its data is a `RowClick` with the room id): its view.
-    pub open_room: ButtonOnClickCallbackType,
-    /// The room view: Back, "Leave room", "Join call", "Copy link".
+    /// The room view: Back, "Leave room", "Copy link" ("Join call" is `ui_frame::go_room_call`).
     pub room_back: ButtonOnClickCallbackType,
     pub room_leave: ButtonOnClickCallbackType,
-    pub room_call: ButtonOnClickCallbackType,
     pub room_copy: ButtonOnClickCallbackType,
     /// "Admit" beside a knock, "Verified" beside a member (`RowClick`: `<room> <device>`).
     pub admit: ButtonOnClickCallbackType,
@@ -495,16 +542,16 @@ pub(crate) struct Actions {
 // ==== Styles: structure and the few colours of their own (video tiles are dark in both modes) ====
 
 /// The window's body: the screen fills it.
-const BODY: &str = "display: flex; flex-direction: column; height: 100%; margin: 0px; \
+pub(crate) const BODY: &str = "display: flex; flex-direction: column; height: 100%; margin: 0px; \
                     font-family: sans-serif; color: system:text; background: \
                     system:window-background;";
 /// A screen that fills the window: a column.
-const PAGE: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;";
+pub(crate) const PAGE: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;";
 /// The top bar under the title row: the notice, then the gear at the right.
-const TOP_BAR: &str = "display: flex; flex-direction: row; align-items: center; padding: 2px 8px \
+pub(crate) const TOP_BAR: &str = "display: flex; flex-direction: row; align-items: center; padding: 2px 8px \
                        2px 12px;";
 /// The notice line: the room the gear leaves.
-const NOTICE: &str = "flex-grow: 1; min-width: 0px; padding-right: 8px; font-size: 12px; color: \
+pub(crate) const NOTICE: &str = "flex-grow: 1; min-width: 0px; padding-right: 8px; font-size: 0.75rem; color: \
                       system:secondary-text;";
 /// A tile's box: the video (or the initials) fills it, the name label sits on it.
 const TILE: &str = "position: relative; display: flex; flex-direction: column; align-items: \
@@ -524,29 +571,29 @@ const MIRRORED: &str = "transform: scaleX(-1);";
 /// The name label on a tile.
 const TILE_LABEL: &str = "position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; \
                           border-radius: 4px; background: rgba(0, 0, 0, 0.55); color: #ffffff; \
-                          font-size: 12px; white-space: nowrap; @theme(flora) { border-radius: \
+                          font-size: 0.75rem; white-space: nowrap; @theme(flora) { border-radius: \
                           3px; }";
 /// A side-panel column that scrolls.
-const PANEL_SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: \
+pub(crate) const PANEL_SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: \
                             0px; overflow-y: auto; padding: 8px;";
 /// A secondary line of text.
-const SECONDARY: &str = "font-size: 12px; color: system:secondary-text;";
+pub(crate) const SECONDARY: &str = "font-size: 0.75rem; color: system:secondary-text;";
 /// A section title in a side panel or a column.
-const SECTION_TITLE: &str = "font-size: 12px; font-weight: bold; color: \
+pub(crate) const SECTION_TITLE: &str = "font-size: 0.75rem; font-weight: bold; color: \
                              system:secondary-text; margin: 10px 0px 4px 0px;";
 /// One line of the statistics: wraps, never widens the panel.
-const STAT_LINE: &str = "font-size: 12px; padding: 1px 0px; min-width: 0px;";
+const STAT_LINE: &str = "font-size: 0.75rem; padding: 1px 0px; min-width: 0px;";
 /// A row of controls.
-const ROW: &str = "display: flex; flex-direction: row; align-items: center; min-width: 0px;";
+pub(crate) const ROW: &str = "display: flex; flex-direction: row; align-items: center; min-width: 0px;";
 /// A field that fills its row from a zero basis, so its width never follows what is typed.
-const ROW_FIELD: &str = "flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0px; \
+pub(crate) const ROW_FIELD: &str = "flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0px; \
                          margin-right: 6px;";
 /// The start screen's card, beside the device preview (under it in a narrow window).
-const CARD: &str = "display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 1; \
+pub(crate) const CARD: &str = "display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 1; \
                     flex-basis: 380px; min-width: 280px; max-width: 440px; margin: 0px 12px;";
 /// The waiting room's body: the preview and the join column side by side, one over the other in
 /// a narrow window.
-const WAITING_BODY: &str = "display: flex; flex-direction: row; flex-wrap: wrap; justify-content: \
+pub(crate) const WAITING_BODY: &str = "display: flex; flex-direction: row; flex-wrap: wrap; justify-content: \
                             center; align-items: flex-start; flex-grow: 1; min-height: 0px; \
                             overflow-y: auto; padding: 24px 16px;";
 /// The preview's column: as wide as the window lets it be, up to 760 px.
@@ -560,53 +607,7 @@ const JOIN_COLUMN: &str = "display: flex; flex-direction: column; flex-shrink: 0
 const SWITCHES: &str = "display: flex; flex-direction: row; align-items: center; justify-content: \
                         center; padding: 12px 0px 4px 0px;";
 /// A button as wide as its column.
-const WIDE: &str = "width: 100%; margin-top: 8px;";
-
-/// The window: the screen the view asks for, inside the app theme's scope (its ground, ink,
-/// font and accent). `kit_ref` is the participant's azul-appkit kit (the settings page).
-pub(crate) fn meet_view(
-    view: &CallView,
-    data: &RefAny,
-    kit_ref: &RefAny,
-    actions: &Actions,
-) -> Dom {
-    let content = match view.screen {
-        UiScreen::Lobby => lobby(view, data, actions),
-        UiScreen::Room => room_view(view, data, actions),
-        UiScreen::Waiting => waiting_room(view, data, actions),
-        UiScreen::Call => call(view, data, actions),
-        UiScreen::Settings => settings(view, data, kit_ref, actions),
-        UiScreen::Direct => direct_screen(view, data, actions),
-    };
-    // A direct call coming in rings over whatever shows.
-    let content = match &view.incoming {
-        Some(call) => Dom::create_div()
-            .with_css(PAGE)
-            .with_child(incoming_prompt(call, data, actions))
-            .with_child(content),
-        None => content,
-    };
-    Dom::create_body()
-        .with_css(BODY)
-        .with_child(ShellThemeScope::create(content).with_accent(ShellThemeAccent::Blue).dom())
-        // This device's identity comes from the keyring: its answer is a window event.
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::KeyringResult),
-            data.clone(),
-            actions.keyring,
-        )
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::VirtualKeyDown),
-            data.clone(),
-            actions.key,
-        )
-        // A refusal of the camera or the microphone is a window event: it is told where it hides.
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::PermissionChanged),
-            data.clone(),
-            actions.permission,
-        )
-}
+pub(crate) const WIDE: &str = "width: 100%; margin-top: 8px;";
 
 /// A button's data for a row (a room of the list, a member, a knock): the app and the row's key.
 fn row_data(data: &RefAny, key: String) -> RefAny {
@@ -624,8 +625,6 @@ fn keyed_id(prefix: &str, key: &str, len: usize) -> AzString {
 
 /// How many characters of a device id its buttons' ids carry.
 const DEVICE_ID_CHARS: usize = 16;
-/// A room id's characters (all of them: a room's button id is `__azmeet_room_<room id>`).
-const ROOM_ID_CHARS: usize = crate::crypto::ID_LEN;
 
 /// The camera the screen shows is refused by the system (the own tile says so).
 pub(crate) fn camera_refused(view: &CallView) -> bool {
@@ -637,13 +636,10 @@ pub(crate) fn mic_refused(view: &CallView) -> bool {
     view.mic_denied && !view.tone_mic && (view.mic || view.sound_check.records())
 }
 
-/// The title row (the window is `NoTitle`) over the top bar: the notice, and at the right the
-/// gear that opens the settings; a refusal of the camera or the microphone puts "Open settings"
-/// before the gear (a refused permission is not asked again: the system's page is the way back).
-fn header(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
-    let mut bar = Dom::create_div()
-        .with_css(TOP_BAR)
-        .with_child(text(&view.notice, NOTICE));
+/// The line over the screen: what the meeting server said, why nothing can be reached; a refusal of
+/// the camera or the microphone puts "Open settings" before it (a refused permission is not asked
+/// again: the system's page is the way back). `None` when there is nothing to say.
+pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> Option<Dom> {
     let open = if camera_refused(view) {
         Some(actions.open_camera_settings)
     } else if mic_refused(view) {
@@ -651,6 +647,17 @@ fn header(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     } else {
         None
     };
+    // the start screen says that no meetings service is set on its own line, beside the button that sets it
+    let said_below = view.lobby.as_ref().is_some_and(|lobby| lobby.server_unset)
+        && view.notice == l10n::t_text(&crate::data_tree::no_server_notice());
+    let notice = if said_below { "" } else { view.notice.as_str() };
+    if notice.is_empty() && open.is_none() {
+        return None;
+    }
+    let mut bar = Dom::create_div()
+        .with_id(ids::NOTICE_BAR)
+        .with_css(TOP_BAR)
+        .with_child(text(notice, NOTICE));
     if let Some(callback) = open {
         bar = bar.with_child(
             Button::create(label("azmeet-open-settings"))
@@ -660,32 +667,11 @@ fn header(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
                 .with_css("flex-shrink: 0; margin-right: 4px;"),
         );
     }
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column;")
-        .with_child(title_row(view))
-        .with_child(bar.with_child(gear(data, actions)))
-}
-
-/// The window's title row: azul's `Titlebar`.
-fn title_row(view: &CallView) -> Dom {
-    Titlebar::create(AzString::from(view.title.as_str()))
-        .without_border_bottom()
-        .dom()
-}
-
-/// The gear: azul-appkit's settings page (Mod+, opens it too).
-fn gear(data: &RefAny, actions: &Actions) -> Dom {
-    Button::create("")
-        .with_icon("settings")
-        .with_on_click(data.clone(), actions.settings)
-        .dom()
-        .with_id(ids::SETTINGS)
-        .with_accessibility_name(label("azmeet-settings"))
-        .with_css("flex-shrink: 0;")
+    Some(bar)
 }
 
 /// A `<span>` of `s` in `css`.
-fn text(s: &str, css: &str) -> Dom {
+pub(crate) fn text(s: &str, css: &str) -> Dom {
     Dom::create_span_with_text(s).with_css(css)
 }
 
@@ -696,22 +682,22 @@ fn strings(items: &[String]) -> StringVec {
 
 // ==== The call: the shell with the arranged tiles ====
 
-/// The call: the shell with the arranged tiles (the stage over the filmstrip, or the gallery),
-/// the side panel, the devices slot and the controls bar.
-fn call(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+/// The call: the shell with the arranged tiles (the stage over the filmstrip, or the gallery), the
+/// devices slot and the controls bar. The chat, the people and the statistics are the Preview's
+/// (`ui_preview.rs`), the notice the frame's.
+pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let tiles: Vec<Dom> = view
         .tiles
         .iter()
         .map(|t| tile(view, t, data, false))
         .collect();
-    let mut shell = CallShell::create(DomVec::from_vec(tiles), controls(view, data, actions))
-        .with_header(header(view, data, actions))
-        .with_devices(devices(view, data, actions));
+    let mut shell = CallShell::create(DomVec::from_vec(tiles), controls(view, data, actions));
+    // the devices' column is the microphone's level (and its capture): nothing to show, no column
+    if view.mic {
+        shell = shell.with_devices(devices(view, data));
+    }
     if let Some(stage) = &view.stage {
         shell = shell.with_stage(tile(view, stage, data, true));
-    }
-    if let Some(panel) = side_panel(view, data, actions) {
-        shell = shell.with_side_panel(panel);
     }
     shell.dom()
 }
@@ -719,7 +705,7 @@ fn call(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
 /// One tile: the picture (a remote stream's image node, this side's own capture, or the
 /// person's initials), the name label on it, and the speaking ring. On the stage it takes the
 /// stage's room; in a row it is 16:9 at its cell's width.
-fn tile(view: &CallView, t: &TileView, data: &RefAny, on_stage: bool) -> Dom {
+pub(crate) fn tile(view: &CallView, t: &TileView, data: &RefAny, on_stage: bool) -> Dom {
     let size = if on_stage { TILE_ON_STAGE } else { TILE_IN_ROW };
     tile_box(view, t, data, size, on_stage)
 }
@@ -730,7 +716,7 @@ fn tile_box(view: &CallView, t: &TileView, data: &RefAny, size: &str, large: boo
     let picture = if t.me {
         own_picture(view, t, data, large)
     } else {
-        remote_picture(t)
+        remote_picture(t, large)
     };
     let mut css = String::from(TILE);
     css.push_str(size);
@@ -814,7 +800,7 @@ fn avatar(name: &str, large: bool) -> Dom {
 
 /// A remote stream's picture: the image node its frames go into (found by its marker), or the
 /// person's initials while nothing arrives.
-fn remote_picture(t: &TileView) -> Dom {
+fn remote_picture(t: &TileView, large: bool) -> Dom {
     match &t.marker {
         Some(marker) => Dom::create_image(ImageRef::null_image(
             2,
@@ -824,13 +810,17 @@ fn remote_picture(t: &TileView) -> Dom {
         ))
         .with_marker(OptionString::Some(AzString::from(marker.as_str())))
         .with_css(VIDEO),
-        None => avatar(&t.name, false),
+        // centred in the tile, as this side's own initials are
+        None => Dom::create_div()
+            .with_css("display: flex; flex-direction: column; align-items: center;")
+            .with_child(avatar(&t.name, large)),
     }
 }
 
 /// This side's own camera or screen: the capture widget (whose consumers cut every rendition
 /// someone shows - nothing is captured for nobody; the camera mirrored when the settings say
-/// so), the test pattern's still (mirrored the same way), or the initials and "Camera is off".
+/// so), the test pattern's still (mirrored the same way), or the initials (and "Camera is off" in a
+/// large tile).
 fn own_picture(view: &CallView, t: &TileView, data: &RefAny, large: bool) -> Dom {
     match t.kind {
         // A refused camera is told, not shown as a black box.
@@ -864,10 +854,18 @@ fn own_picture(view: &CallView, t: &TileView, data: &RefAny, large: bool) -> Dom
                 .with_accessibility_name(label("azmeet-pattern")),
             None => text(&l10n::t("azmeet-pattern"), SECONDARY),
         },
-        TileKind::Camera => Dom::create_div()
-            .with_css("display: flex; flex-direction: column; align-items: center;")
-            .with_child(avatar(&t.name, large))
-            .with_child(text(&l10n::t("azmeet-camera-is-off"), "font-size: 12px; margin-top: 6px;")),
+        TileKind::Camera => {
+            let mut off = Dom::create_div()
+                .with_css("display: flex; flex-direction: column; align-items: center;")
+                .with_accessibility_name(label("azmeet-camera-is-off"))
+                .with_child(avatar(&t.name, large));
+            // the words only where the tile has room for them: in a phone's small tile they stood on the
+            // name label (the initials alone say it, and the screen reader has the name above)
+            if large {
+                off = off.with_child(text(&l10n::t("azmeet-camera-is-off"), "font-size: 0.75rem; margin-top: 6px;"));
+            }
+            off
+        }
         TileKind::Screen if view.pattern_video => text(&l10n::t("azmeet-screen-pattern"), SECONDARY),
         TileKind::Screen => {
             let mut screen = ScreenCaptureWidget::create(ScreenCaptureConfig {
@@ -898,47 +896,11 @@ fn own_video_css(mirror: bool) -> String {
 
 // ==== The side panel: people, chat, statistics ====
 
-/// The side panel's tabs, in `PanelView` order.
-const PANEL_TABS: [PanelView; 3] = [PanelView::People, PanelView::Chat, PanelView::Statistics];
-
-/// The side panel: tabs over the people, the chat or the statistics; `None` when closed.
-fn side_panel(view: &CallView, data: &RefAny, actions: &Actions) -> Option<Dom> {
-    let selected = PANEL_TABS.iter().position(|p| *p == view.panel)?;
-    let chat_tab = if view.chat_unread > 0 {
-        t_args("azmeet-tab-chat-unread", &[("count", Arg::from(view.chat_unread.to_string()))])
-    } else {
-        t("azmeet-tab-chat")
-    };
-    let tabs = Segmented::create(strings(&[
-        t("azmeet-tab-people"),
-        chat_tab,
-        t("azmeet-tab-statistics"),
-    ]))
-    .with_selected_index(selected)
-    .with_on_change(data.clone(), actions.panel)
-    .dom();
-    let body = match view.panel {
-        PanelView::People => people(view, data, actions),
-        PanelView::Chat => chat(view, data, actions),
-        PanelView::Statistics | PanelView::Closed => statistics(view),
-    };
-    Some(
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-            .with_child(
-                Dom::create_div()
-                    .with_css("padding: 8px 8px 0px 8px;")
-                    .with_child(tabs),
-            )
-            .with_child(body),
-    )
-}
-
 /// A person's row: the initials, the name and what lies under it.
-const PERSON_ROW: &str =
+pub(crate) const PERSON_ROW: &str =
     "display: flex; flex-direction: row; align-items: center; padding: 4px 0px;";
 /// The name column of a person's row.
-const PERSON_TEXT: &str = "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; \
+pub(crate) const PERSON_TEXT: &str = "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; \
                            margin-left: 8px;";
 
 /// "Safety code 05881 39114 50072 66310": what two people compare (CRYPTO.md section 3).
@@ -948,14 +910,14 @@ pub(crate) fn safety_line(code: &str) -> String {
 
 /// Everyone in the call (initials, name, what they do, their safety code), then the devices
 /// asking to join, each with "Admit".
-fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let mut list = Dom::create_div()
         .with_css(PANEL_SCROLL)
         .with_id(ids::PEOPLE);
     for person in &view.people {
         let mut column = Dom::create_div()
             .with_css(PERSON_TEXT)
-            .with_child(text(&shown_name(&person.name, person.me), "font-size: 13px;"))
+            .with_child(text(&shown_name(&person.name, person.me), "font-size: 0.8125rem;"))
             .with_child(text(&person.status, SECONDARY));
         if let Some(code) = &person.code {
             column = column.with_child(text(&safety_line(code), SECONDARY));
@@ -993,7 +955,7 @@ fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
 
 /// A device asking to join: its name, its safety code (compare it before letting it in) and
 /// "Admit".
-fn knock_row(k: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn knock_row(k: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
     Dom::create_div()
         .with_css(PERSON_ROW)
         .with_child(
@@ -1004,7 +966,7 @@ fn knock_row(k: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css(PERSON_TEXT)
-                .with_child(text(&person_name(&k.name), "font-size: 13px;"))
+                .with_child(text(&person_name(&k.name), "font-size: 0.8125rem;"))
                 .with_child(text(&safety_line(&k.code), SECONDARY)),
         )
         .with_child(
@@ -1018,7 +980,7 @@ fn knock_row(k: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
 
 /// A member of the room view's list: its name, its safety code, and "verified" or the button
 /// that marks it so once the user compared the code.
-fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
     let mut row = Dom::create_div()
         .with_css(PERSON_ROW)
         .with_child(
@@ -1029,7 +991,7 @@ fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css(PERSON_TEXT)
-                .with_child(text(&shown_name(&m.name, m.me), "font-size: 13px;"))
+                .with_child(text(&shown_name(&m.name, m.me), "font-size: 0.8125rem;"))
                 .with_child(text(&safety_line(&m.code), SECONDARY)),
         );
     if m.me {
@@ -1050,7 +1012,7 @@ fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom {
 }
 
 /// The chat: the messages, oldest first, over the field and its Send button.
-fn chat(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn chat(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let mut messages = Dom::create_div()
         .with_css(PANEL_SCROLL)
         .with_id(ids::CHAT_MESSAGES);
@@ -1069,8 +1031,8 @@ fn chat(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
         messages = messages.with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; padding: 3px 0px;")
-                .with_child(text(&who, "font-size: 12px; font-weight: bold;"))
-                .with_child(text(&line.text, "font-size: 13px;")),
+                .with_child(text(&who, "font-size: 0.75rem; font-weight: bold;"))
+                .with_child(text(&line.text, "font-size: 0.8125rem;")),
         );
     }
     let field = TextInput::create()
@@ -1098,7 +1060,7 @@ fn chat(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
 }
 
 /// The statistics: one titled section per subject, every line wrapping inside the panel.
-fn statistics(view: &CallView) -> Dom {
+pub(crate) fn statistics(view: &CallView) -> Dom {
     let mut panel = Dom::create_div()
         .with_css(PANEL_SCROLL)
         .with_id(ids::STATISTICS);
@@ -1114,9 +1076,9 @@ fn statistics(view: &CallView) -> Dom {
     panel
 }
 
-/// The devices slot under the side panel: the microphone's level (and the hidden microphone
-/// widget that captures it) and the invite link.
-fn devices(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+/// The devices slot beside the tiles, while the microphone is on: its level and the hidden
+/// microphone widget that captures it. The invite link is the Preview's (behind its (?) in a call).
+pub(crate) fn devices(view: &CallView, data: &RefAny) -> Dom {
     let mut column =
         Dom::create_div().with_css("display: flex; flex-direction: column; padding: 8px;");
     if view.mic && !view.tone_mic {
@@ -1125,35 +1087,33 @@ fn devices(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     if view.mic {
         column = column.with_child(level_meter(view, data));
     }
-    if !view.link.is_empty() {
-        column = column.with_child(link_row(&view.link, view.copied, data, actions));
-    }
     column
 }
 
-/// A meeting's link and "Copy link": the link gives way (an ellipsis), the button keeps its one
-/// line.
-fn link_row(link: &str, copied: bool, data: &RefAny, actions: &Actions) -> Dom {
-    link_row_with(link, copied, data, actions.copy_link, ids::COPY_LINK)
+/// A meeting's link and "Copy link" (the waiting room's; "Share link" on a phone, `share`): the
+/// link gives way (an ellipsis), the button keeps its one line.
+fn link_row(link: &str, copied: bool, data: &RefAny, actions: &Actions, share: bool) -> Dom {
+    link_row_with(link, copied, data, actions.copy_link, ids::COPY_LINK, share)
 }
 
 /// [`link_row`] with its button's callback and id (the room view copies its room's link).
-fn link_row_with(
+pub(crate) fn link_row_with(
     link: &str,
     copied: bool,
     data: &RefAny,
     action: ButtonOnClickCallbackType,
     id: AzString,
+    share: bool,
 ) -> Dom {
     Dom::create_div()
         .with_css(ROW)
         .with_child(text(
             link,
-            "font-size: 12px; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
+            "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
              nowrap; text-overflow: ellipsis;",
         ))
         .with_child(
-            Button::create(label(if copied { "azmeet-copied" } else { "azmeet-copy-link" }))
+            Button::create(label(crate::share::link_button_key(copied, share)))
                 .with_on_click(data.clone(), action)
                 .dom()
                 .with_id(id)
@@ -1161,45 +1121,83 @@ fn link_row_with(
         )
 }
 
-/// The room view's body: the chat beside the room's column, one over the other in a narrow
-/// window.
-const ROOM_BODY: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: \
-                         flex-start; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: \
-                         16px;";
-/// The room view's chat column.
-const ROOM_CHAT: &str = "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; \
-                         flex-basis: 420px; min-width: 280px; height: 480px; margin: 0px 12px \
-                         16px 0px; border-radius: 8px; background: system:control-background; \
-                         @theme(flora) { border-radius: 5px; }";
+/// The room's conversation, the main view of an open room: the encrypted chat, oldest message first,
+/// over its field and its Send button. The room's facts - its title, times, link, this device's
+/// safety code, its members and the devices asking to join - are the Preview's (`ui_preview.rs`);
+/// Join call, Copy link and Leave room are also the Home tab's and the room's sheet.
+pub(crate) fn conversation(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+    Dom::create_div()
+        .with_css(PAGE)
+        .with_id(ids::ROOM_VIEW)
+        .with_child(chat(view, data, actions))
+}
 
-/// The room view: a room outside a call - its chat; beside it the room's title, times and link,
-/// this device's safety code, the members with theirs ("Mark verified"), the devices asking to
-/// join ("Admit"), and "Join call", "Leave room", Back.
-fn room_view(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
-    let Some(page) = &view.room_page else {
-        return lobby(view, data, actions);
-    };
+/// What the Preview says of the open room: how this device stands in it, when it is, and its link
+/// with "Copy link" ("Share link" on a phone, `share`), then Join call and Leave room (in red).
+pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, share: bool) -> Dom {
     let mut facts = Dom::create_div()
-        .with_css(JOIN_COLUMN)
-        .with_child(text(&page.title, "font-size: 20px; margin-bottom: 6px;"))
-        .with_child(text(&page.status, SECONDARY));
+        .with_css("display: flex; flex-direction: column; gap: 6px; padding: 8px 14px; min-width: 0px;")
+        .with_child(text(&page.status, "font-size: 0.875rem; overflow-wrap: anywhere;"));
     if let Some(times) = &page.times {
-        facts = facts.with_child(
-            text(times, "font-size: 13px; margin: 6px 0px;").with_id(ids::MEETING_TIMES),
+        facts = facts.with_child(text(times, "font-size: 0.8125rem;").with_id(ids::MEETING_TIMES));
+    }
+    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 4px;");
+    if page.can_call {
+        buttons = buttons.with_child(
+            Button::with_type(label("azmeet-join-call"), ButtonType::Primary)
+                .with_on_click(data.clone(), crate::ui_frame::go_room_call)
+                .dom()
+                .with_id(ids::ROOM_CALL),
         );
     }
-    facts = facts
-        .with_child(link_row_with(
-            &page.link,
-            page.copied,
-            data,
-            actions.room_copy,
-            ids::ROOM_COPY,
-        ))
+    buttons = buttons.with_child(
+        Button::with_type(label("azmeet-leave-room"), ButtonType::Danger)
+            .with_on_click(data.clone(), actions.room_leave)
+            .dom()
+            .with_id(ids::ROOM_LEAVE),
+    );
+    facts
+        .with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY, share))
+        .with_child(buttons)
+}
+
+/// Behind the participants' (?): the room's members with their safety codes ("Mark verified") and,
+/// when there are any, the devices asking to join ("Admit").
+pub(crate) fn participants(page: &RoomPage, data: &RefAny, actions: &Actions) -> Dom {
+    let mut members = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; max-width: 360px;")
+        .with_id(ids::MEMBERS)
+        .with_child(text(
+            &t_args("azmeet-members-count", &[("count", Arg::from(page.members.len().to_string()))]),
+            SECTION_TITLE,
+        ));
+    for m in &page.members {
+        members = members.with_child(member_row(m, data, actions));
+    }
+    if !page.knocks.is_empty() {
+        members = members.with_child(knocks_dom(&page.knocks, data, actions));
+    }
+    members
+}
+
+/// The devices asking to join, each with its safety code and "Admit".
+pub(crate) fn knocks_dom(knocks: &[MemberRow], data: &RefAny, actions: &Actions) -> Dom {
+    let mut list = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; max-width: 360px;")
+        .with_id(ids::KNOCKS)
+        .with_child(text(&t("azmeet-asking-to-join"), SECTION_TITLE));
+    for k in knocks {
+        list = list.with_child(knock_row(k, data, actions));
+    }
+    list
+}
+
+/// Behind the security (?): this device's safety code and how the room's key stands.
+pub(crate) fn security(page: &RoomPage) -> Dom {
+    let mut facts = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; gap: 4px; max-width: 360px;")
         .with_child(text(&t("azmeet-your-safety-code"), SECTION_TITLE))
-        .with_child(
-            text(&page.my_code, "font-size: 15px; font-weight: bold;").with_id(ids::MY_CODE),
-        )
+        .with_child(text(&page.my_code, "font-size: 0.9375rem; font-weight: bold;").with_id(ids::MY_CODE))
         .with_child(text(&t("azmeet-compare-codes"), SECONDARY))
         .with_child(text(&page.key_line, SECONDARY));
     if page.before_join > 0 || page.unreadable > 0 {
@@ -1214,65 +1212,7 @@ fn room_view(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
             SECONDARY,
         ));
     }
-    let mut members = Dom::create_div()
-        .with_css("display: flex; flex-direction: column;")
-        .with_id(ids::MEMBERS)
-        .with_child(text(
-            &t_args("azmeet-members-count", &[("count", Arg::from(page.members.len().to_string()))]),
-            SECTION_TITLE,
-        ));
-    for m in &page.members {
-        members = members.with_child(member_row(m, data, actions));
-    }
-    facts = facts.with_child(members);
-    if !page.knocks.is_empty() {
-        let mut knocks = Dom::create_div()
-            .with_css("display: flex; flex-direction: column;")
-            .with_id(ids::KNOCKS)
-            .with_child(text(&t("azmeet-asking-to-join"), SECTION_TITLE));
-        for k in &page.knocks {
-            knocks = knocks.with_child(knock_row(k, data, actions));
-        }
-        facts = facts.with_child(knocks);
-    }
-    if page.can_call {
-        facts = facts.with_child(
-            Button::with_type(label("azmeet-join-call"), ButtonType::Primary)
-                .with_on_click(data.clone(), actions.room_call)
-                .dom()
-                .with_id(ids::ROOM_CALL)
-                .with_css(WIDE),
-        );
-    }
-    facts = facts
-        .with_child(
-            Button::with_type(label("azmeet-leave-room"), ButtonType::Danger)
-                .with_on_click(data.clone(), actions.room_leave)
-                .dom()
-                .with_id(ids::ROOM_LEAVE)
-                .with_css(WIDE),
-        )
-        .with_child(
-            Button::create(label("azmeet-back"))
-                .with_on_click(data.clone(), actions.room_back)
-                .dom()
-                .with_id(ids::ROOM_BACK)
-                .with_css(WIDE),
-        );
-    Dom::create_div()
-        .with_css(PAGE)
-        .with_id(ids::ROOM_VIEW)
-        .with_child(header(view, data, actions))
-        .with_child(
-            Dom::create_div()
-                .with_css(ROOM_BODY)
-                .with_child(
-                    Dom::create_div()
-                        .with_css(ROOM_CHAT)
-                        .with_child(chat(view, data, actions)),
-                )
-                .with_child(facts),
-        )
+    facts
 }
 
 /// The microphone: a capture widget with no picture, 1 px.
@@ -1298,7 +1238,7 @@ fn level_meter(view: &CallView, data: &RefAny) -> Dom {
         .with_css(ROW)
         .with_child(text(
             &t("azmeet-mic-level"),
-            "font-size: 12px; margin-right: 8px; white-space: nowrap;",
+            "font-size: 0.75rem; margin-right: 8px; white-space: nowrap;",
         ))
         .with_child(
             LevelMeter::create(view.mic_level)
@@ -1384,78 +1324,169 @@ fn cam_switch(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     device_switch(&said, icon, ids::CAM, view.cam, data, actions.cam)
 }
 
+/// A control of the call's bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarControl {
+    Mic,
+    Camera,
+    Share,
+    Deafen,
+    View,
+    Drop,
+    Leave,
+}
+
+/// The controls of the call's bar, in order. Sharing the screen is only offered where the system
+/// can capture a screen: no phone can yet, and a button that does nothing is not offered.
+pub(crate) fn bar_controls(can_share: bool, in_room: bool, video_debug: bool) -> Vec<BarControl> {
+    let mut bar = vec![BarControl::Mic, BarControl::Camera];
+    if can_share {
+        bar.push(BarControl::Share);
+    }
+    bar.push(BarControl::Deafen);
+    bar.push(BarControl::View);
+    if video_debug {
+        bar.push(BarControl::Drop);
+    }
+    if in_room {
+        bar.push(BarControl::Leave);
+    }
+    bar
+}
+
+/// Whether this system can capture a screen to share (`PlatformCapability::screen_capture`).
+pub(crate) fn can_share_screen() -> bool {
+    PlatformCapability::screen_capture().available
+}
+
 /// The call's controls bar: the microphone and the camera, sharing, deafening, the view, and
-/// Leave (the settings are the gear at the top right).
-fn controls(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
-    let mut row = Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
-             justify-content: center; padding: 8px;",
-        )
-        .with_child(mic_switch(view, data, actions))
-        .with_child(cam_switch(view, data, actions))
-        .with_child(control(
-            &t(if view.screen_on {
-                "azmeet-stop-sharing"
-            } else {
-                "azmeet-share-screen"
-            }),
+/// Leave (the settings are the gear at the top right). On a phone it is one row of icons, each a
+/// finger's size, that never wraps.
+pub(crate) fn controls(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+    let phone = view.frame.phone;
+    let items = bar_controls(can_share_screen(), view.in_room, view.video_debug);
+    let css = if phone {
+        "display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; \
+         justify-content: space-evenly; padding: 8px 4px;"
+    } else {
+        "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
+         justify-content: center; padding: 8px;"
+    };
+    let mut row = Dom::create_div().with_css(css);
+    for item in items {
+        row = row.with_child(if phone {
+            phone_button(view, item, data, actions)
+        } else {
+            desktop_button(view, item, data, actions)
+        });
+    }
+    row
+}
+
+/// A control of the bar on a desktop: words, and the icon too on the two devices.
+fn desktop_button(view: &CallView, item: BarControl, data: &RefAny, actions: &Actions) -> Dom {
+    match item {
+        BarControl::Mic => mic_switch(view, data, actions),
+        BarControl::Camera => cam_switch(view, data, actions),
+        BarControl::Share => control(
+            &t(if view.screen_on { "azmeet-stop-sharing" } else { "azmeet-share-screen" }),
             ids::SHARE,
             view.screen_on,
             data,
             actions.share,
-        ))
-        .with_child(control(
+        ),
+        BarControl::Deafen => control(
             &t(if view.deafened { "azmeet-undeafen" } else { "azmeet-deafen" }),
             ids::DEAFEN,
             view.deafened,
             data,
             actions.deafen,
-        ))
-        .with_child(control(
-            &t(if view.speaker_view {
-                "azmeet-gallery-view"
-            } else {
-                "azmeet-speaker-view"
-            }),
+        ),
+        BarControl::View => control(
+            &t(if view.speaker_view { "azmeet-gallery-view" } else { "azmeet-speaker-view" }),
             ids::VIEW,
             false,
             data,
             actions.view,
-        ));
-    if view.video_debug {
-        row = row.with_child(control(
-            &t("azmeet-drop-packet"),
-            ids::DROP,
-            false,
-            data,
-            actions.drop_packet,
-        ));
+        ),
+        BarControl::Drop => control(&t("azmeet-drop-packet"), ids::DROP, false, data, actions.drop_packet),
+        BarControl::Leave => Button::with_type(label("azmeet-leave"), ButtonType::Danger)
+            .with_on_click(data.clone(), actions.leave)
+            .dom()
+            .with_id(ids::LEAVE)
+            .with_css("margin: 0px 4px 0px 16px; flex-shrink: 0;"),
     }
-    if view.in_room {
-        row = row.with_child(
-            Button::with_type(label("azmeet-leave"), ButtonType::Danger)
-                .with_on_click(data.clone(), actions.leave)
-                .dom()
-                .with_id(ids::LEAVE)
-                .with_css("margin: 0px 4px 0px 16px; flex-shrink: 0;"),
-        );
-    }
-    row
+}
+
+/// A control of the bar on a phone: the icon alone, named for a screen reader, 48 px square. A
+/// device that is off is red, a switch that is on is primary, Leave is red.
+fn phone_button(view: &CallView, item: BarControl, data: &RefAny, actions: &Actions) -> Dom {
+    let (icon, text, id, kind, action) = match item {
+        BarControl::Mic => (
+            if view.mic { "mic" } else { "mic_off" },
+            mic_label(view.mic),
+            ids::MIC,
+            if view.mic { ButtonType::Default } else { ButtonType::Danger },
+            actions.mic,
+        ),
+        BarControl::Camera => (
+            if view.cam { "videocam" } else { "videocam_off" },
+            cam_label(view.cam, view.cam_culled),
+            ids::CAM,
+            if view.cam { ButtonType::Default } else { ButtonType::Danger },
+            actions.cam,
+        ),
+        BarControl::Share => (
+            "screen_share",
+            t(if view.screen_on { "azmeet-stop-sharing" } else { "azmeet-share-screen" }),
+            ids::SHARE,
+            if view.screen_on { ButtonType::Primary } else { ButtonType::Default },
+            actions.share,
+        ),
+        BarControl::Deafen => (
+            if view.deafened { "volume_off" } else { "volume_up" },
+            t(if view.deafened { "azmeet-undeafen" } else { "azmeet-deafen" }),
+            ids::DEAFEN,
+            if view.deafened { ButtonType::Primary } else { ButtonType::Default },
+            actions.deafen,
+        ),
+        BarControl::View => (
+            if view.speaker_view { "grid_view" } else { "person" },
+            t(if view.speaker_view { "azmeet-gallery-view" } else { "azmeet-speaker-view" }),
+            ids::VIEW,
+            ButtonType::Default,
+            actions.view,
+        ),
+        BarControl::Drop => ("delete", t("azmeet-drop-packet"), ids::DROP, ButtonType::Default, actions.drop_packet),
+        BarControl::Leave => ("call_end", t("azmeet-leave"), ids::LEAVE, ButtonType::Danger, actions.leave),
+    };
+    Button::with_type("", kind)
+        .with_icon(icon)
+        .with_on_click(data.clone(), action)
+        .dom()
+        .with_id(id)
+        .with_accessibility_name(text.as_str())
+        .with_css(
+            "min-width: 48px; min-height: 48px; padding: 0px; margin: 0px 2px; flex-shrink: 0; \
+             justify-content: center;",
+        )
 }
 
 // ==== The start screen ====
 
-/// The start screen: "New meeting", "New chat room", "Schedule", joining with a link or a code,
-/// the meeting server (and whether it answers, with Retry when it does not), and "Your rooms",
-/// beside this side's camera and microphone ([`device_preview`]), live from the start.
-fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+/// The start screen's page: "New meeting", "New chat room", joining with a link or a code,
+/// "Schedule", and a line when the meetings service cannot be used ("Connection settings"). The
+/// rooms are the sidebar's. Nothing is captured here: no camera, no microphone (the waiting room
+/// has the camera preview).
+pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions, phone: bool) -> Dom {
+    // a finger's floor: 48 dp for what is pressed or typed into
+    let touch = if phone { "min-height: 48px;" } else { "" };
     let mut card = Dom::create_div()
         .with_css(CARD)
-        .with_child(text(&t("azmeet-lobby-title"), "font-size: 24px; margin-bottom: 4px;"))
+        .with_child(text(&t("azmeet-lobby-title"), "font-size: 1.5rem; margin-bottom: 4px;"))
         .with_child(text(
             &t("azmeet-lobby-intro"),
-            "font-size: 13px; color: system:secondary-text; margin-bottom: 20px;",
+            "font-size: 0.8125rem; color: system:secondary-text; margin-bottom: 20px;",
         ));
     if let Some(lobby) = &view.lobby {
         let join_field = TextInput::create()
@@ -1463,7 +1494,7 @@ fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
             .with_placeholder(label("azmeet-join-placeholder"))
             .with_on_text_input(data.clone(), actions.join_text)
             .dom()
-            .with_css(ROW_FIELD)
+            .with_css(format!("{ROW_FIELD} {touch}").as_str())
             .with_id(ids::JOIN_FIELD);
         let new_meeting = Button::with_type(
             label(if lobby.opening {
@@ -1476,20 +1507,27 @@ fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
         .with_on_click(data.clone(), actions.new_meeting)
         .dom()
         .with_id(ids::NEW_MEETING)
-        .with_css("margin-right: 8px;");
+        .with_css(touch);
         let new_chat_room = Button::create(label("azmeet-new-chat-room"))
             .with_on_click(data.clone(), actions.new_chat_room)
             .dom()
-            .with_id(ids::NEW_CHAT_ROOM);
+            .with_id(ids::NEW_CHAT_ROOM)
+            .with_css(touch);
+        // a phone's start field keeps room for "2026-10-09 14:00" and the row wraps when it must
+        let (schedule_row, start_basis) = if phone {
+            (format!("{ROW} flex-wrap: wrap;"), "flex-basis: 9rem; min-width: 9rem;")
+        } else {
+            (ROW.to_string(), "")
+        };
         let schedule = Dom::create_div()
-            .with_css(ROW)
+            .with_css(schedule_row.as_str())
             .with_child(
                 TextInput::create()
                     .with_text(lobby.schedule_start.as_str())
                     .with_placeholder("2026-10-09 14:00")
                     .with_on_text_input(data.clone(), actions.schedule_start)
                     .dom()
-                    .with_css(ROW_FIELD)
+                    .with_css(format!("{ROW_FIELD} {start_basis} {touch}").as_str())
                     .with_id(ids::SCHEDULE_START),
             )
             .with_child(
@@ -1498,7 +1536,7 @@ fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
                     .with_placeholder(label("azmeet-minutes"))
                     .with_on_text_input(data.clone(), actions.schedule_minutes)
                     .dom()
-                    .with_css("width: 80px; flex-shrink: 0; margin-right: 6px;")
+                    .with_css(format!("width: 80px; flex-shrink: 0; margin-right: 6px; {touch}").as_str())
                     .with_id(ids::SCHEDULE_MINUTES),
             )
             .with_child(
@@ -1506,12 +1544,12 @@ fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
                     .with_on_click(data.clone(), actions.schedule)
                     .dom()
                     .with_id(ids::SCHEDULE)
-                    .with_css("flex-shrink: 0;"),
+                    .with_css(format!("flex-shrink: 0; {touch}").as_str()),
             );
         card = card
             .with_child(
                 Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; margin-bottom: 20px;")
+                    .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-bottom: 20px;")
                     .with_child(new_meeting)
                     .with_child(new_chat_room),
             )
@@ -1524,7 +1562,8 @@ fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
                         Button::create(label("azmeet-join"))
                             .with_on_click(data.clone(), actions.join)
                             .dom()
-                            .with_id(ids::JOIN),
+                            .with_id(ids::JOIN)
+                            .with_css(touch),
                     ),
             ))
             .with_child(labelled(&t("azmeet-schedule-label"), schedule));
@@ -1541,29 +1580,22 @@ fn lobby(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
                             .with_on_click(data.clone(), actions.connection_settings)
                             .dom()
                             .with_id(ids::CONNECTION_SETTINGS)
-                            .with_css("flex-shrink: 0;"),
+                            .with_css(format!("flex-shrink: 0; {touch}").as_str()),
                     ),
             );
         }
         if !lobby.identity_ready {
             card = card.with_child(text(&t("azmeet-loading-key"), SECONDARY));
         }
-        card = card.with_child(rooms_list(&lobby.rooms, data, actions));
     }
     Dom::create_div()
         .with_css(PAGE)
-        .with_child(header(view, data, actions))
-        .with_child(
-            Dom::create_div()
-                .with_css(WAITING_BODY)
-                .with_child(device_preview(view, data, actions))
-                .with_child(card),
-        )
+        .with_child(Dom::create_div().with_css(WAITING_BODY).with_child(card))
 }
 
 /// A line that says something is wrong: flat's accent; flora's clay stone (its colour for a
 /// problem, by day and by night).
-const PROBLEM_LINE: &str = "font-size: 12px; color: system:accent; @theme(flora) { color: \
+const PROBLEM_LINE: &str = "font-size: 0.75rem; color: system:accent; @theme(flora) { color: \
                             #7E4A42; @media (prefers-color-scheme: dark) { color: #B3837A; } }";
 
 /// What the start screen says about the meetings service: nothing while it answers, else one
@@ -1578,41 +1610,11 @@ pub(crate) fn server_problem(lobby: &LobbyView) -> Option<String> {
     }
 }
 
-/// "Your rooms": one button per room (its view), with what it is and its unread count.
-fn rooms_list(rooms: &[RoomRow], data: &RefAny, actions: &Actions) -> Dom {
-    let mut list = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; margin-top: 8px; min-width: 0px;")
-        .with_id(ids::ROOMS)
-        .with_child(text(&t("azmeet-your-rooms"), SECTION_TITLE));
-    if rooms.is_empty() {
-        return list.with_child(text(&t("azmeet-none-yet"), SECONDARY));
-    }
-    for room in rooms {
-        let mut row = Dom::create_div().with_css(PERSON_ROW).with_child(
-            Dom::create_div()
-                .with_css(PERSON_TEXT)
-                .with_child(
-                    Button::create(room.title.as_str())
-                        .with_on_click(row_data(data, room.room.clone()), actions.open_room)
-                        .dom()
-                        .with_id(keyed_id(ids::ROOM_PREFIX, &room.room, ROOM_ID_CHARS)),
-                )
-                .with_child(text(&room.detail, SECONDARY)),
-        );
-        if room.unread > 0 {
-            let unread = t_args("azmeet-unread", &[("count", Arg::from(room.unread.to_string()))]);
-            row = row.with_child(Badge::create(AzString::from(unread.as_str())).dom());
-        }
-        list = list.with_child(row);
-    }
-    list
-}
-
 /// A labelled field.
-fn labelled(label: &str, field: Dom) -> Dom {
+pub(crate) fn labelled(label: &str, field: Dom) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; margin-bottom: 12px; min-width: 0px;")
-        .with_child(text(label, "font-size: 12px; margin-bottom: 4px;"))
+        .with_child(text(label, "font-size: 0.75rem; margin-bottom: 4px;"))
         .with_child(field)
 }
 
@@ -1676,7 +1678,7 @@ fn device_preview(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
 
 /// The waiting room: this side's picture large over the microphone and camera switches and the
 /// level meter; beside it the meeting, the name, the devices and "Join now" / "Start meeting".
-fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let preview = device_preview(view, data, actions);
     let created = view.waiting.as_ref().is_some_and(|w| w.created);
     let knock = view.waiting.as_ref().and_then(|w| w.knock);
@@ -1686,29 +1688,29 @@ fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
         } else {
             "azmeet-ready-to-join"
         }),
-        "font-size: 22px; margin-bottom: 6px;",
+        "font-size: 1.375rem; margin-bottom: 6px;",
     ));
     if let Some(times) = view.waiting.as_ref().and_then(|w| w.times.as_ref()) {
         column = column.with_child(
-            text(times, "font-size: 13px; margin-bottom: 10px;").with_id(ids::MEETING_TIMES),
+            text(times, "font-size: 0.8125rem; margin-bottom: 10px;").with_id(ids::MEETING_TIMES),
         );
     }
     if let Some(people) = view.waiting.as_ref().and_then(|w| w.people.as_ref()) {
         column = column.with_child(who_is_here_row(people));
     }
     if let Some(w) = &view.waiting {
-        column = column.with_child(meeting_facts(w, data, actions));
+        column = column.with_child(meeting_facts(w, data, actions, view.frame.phone));
     }
     if knock.is_some() {
         column = column.with_child(text(
             &t("azmeet-joined-with-code"),
-            "font-size: 12px; color: system:secondary-text; margin-bottom: 10px;",
+            "font-size: 0.75rem; color: system:secondary-text; margin-bottom: 10px;",
         ));
     }
     if view.waiting.as_ref().is_some_and(|w| w.local) {
         column = column
             .with_child(
-                text(&t("azmeet-local-meeting"), "font-size: 12px; color: system:secondary-text; margin-bottom: 6px;")
+                text(&t("azmeet-local-meeting"), "font-size: 0.75rem; color: system:secondary-text; margin-bottom: 6px;")
                     .with_id(ids::LOCAL_MEETING),
             )
             .with_child(
@@ -1741,7 +1743,6 @@ fn waiting_room(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     Dom::create_div()
         .with_css(PAGE)
         .with_id(ids::WAITING)
-        .with_child(header(view, data, actions))
         .with_child(
             Dom::create_div()
                 .with_css(WAITING_BODY)
@@ -1788,7 +1789,7 @@ fn who_is_here_row(people: &[String]) -> Dom {
     }
     row.with_child(text(
         &who_is_here(people),
-        "font-size: 13px; color: system:secondary-text; margin-left: 4px; min-width: 0px;",
+        "font-size: 0.8125rem; color: system:secondary-text; margin-left: 4px; min-width: 0px;",
     ))
 }
 
@@ -1804,8 +1805,9 @@ fn name_field(name: &str, data: &RefAny, actions: &Actions) -> Dom {
         .with_id(ids::NAME)
 }
 
-/// The waiting room's meeting: its code, large, and its link with "Copy link".
-fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions) -> Dom {
+/// The waiting room's meeting: its code, large, and its link with "Copy link" ("Share link" on a
+/// phone, `share`).
+pub(crate) fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions, share: bool) -> Dom {
     let code = if w.code.is_empty() {
         w.link.as_str()
     } else {
@@ -1815,10 +1817,10 @@ fn meeting_facts(w: &WaitingView, data: &RefAny, actions: &Actions) -> Dom {
         .with_css("display: flex; flex-direction: column; margin-bottom: 16px; min-width: 0px;")
         .with_child(text(&t("azmeet-meeting"), SECONDARY))
         .with_child(
-            text(code, "font-size: 18px; font-weight: bold; margin: 2px 0px 6px 0px;")
+            text(code, "font-size: 1.125rem; font-weight: bold; margin: 2px 0px 6px 0px;")
                 .with_id(ids::MEETING_CODE),
         )
-        .with_child(link_row(&w.link, w.copied, data, actions))
+        .with_child(link_row(&w.link, w.copied, data, actions, share))
 }
 
 /// The microphone, speaker and camera pickers (the waiting room and the settings' Audio &
@@ -1922,15 +1924,15 @@ const QR_MODULE: usize = 3;
 
 /// The direct-call screen: this computer's address (as text to copy and as a QR code, in the
 /// form chosen), the Call field, what the call does, the recent calls, Back.
-fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let d = &view.direct;
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_id(ids::DIRECT)
-        .with_child(text(&t("azmeet-direct-title"), "font-size: 24px; margin-bottom: 4px;"))
+        .with_child(text(&t("azmeet-direct-title"), "font-size: 1.5rem; margin-bottom: 4px;"))
         .with_child(text(
             &t("azmeet-direct-intro"),
-            "font-size: 13px; color: system:secondary-text; margin-bottom: 16px; white-space: normal;",
+            "font-size: 0.8125rem; color: system:secondary-text; margin-bottom: 16px; white-space: normal;",
         ))
         .with_child(text(&t("azmeet-direct-your-address"), SECTION_TITLE))
         .with_child(
@@ -1957,7 +1959,7 @@ fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
                 .with_child(
                     text(
                         &d.address,
-                        "font-size: 12px; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
+                        "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
                          nowrap; text-overflow: ellipsis; margin-right: 6px;",
                     )
                     .with_id(ids::DIRECT_ADDRESS),
@@ -2025,7 +2027,7 @@ fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
             list = list.with_child(
                 Dom::create_div()
                     .with_css(PERSON_ROW)
-                    .with_child(text(&line, "font-size: 13px; flex-grow: 1; min-width: 0px;"))
+                    .with_child(text(&line, "font-size: 0.8125rem; flex-grow: 1; min-width: 0px;"))
                     .with_child(
                         Button::create(label("azmeet-direct-call"))
                             .with_on_click(row_data(data, recent.address.clone()), actions.direct_recent)
@@ -2046,13 +2048,12 @@ fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     );
     Dom::create_div()
         .with_css(PAGE)
-        .with_child(header(view, data, actions))
         .with_child(Dom::create_div().with_css(WAITING_BODY).with_child(card))
 }
 
 /// A direct call coming in: who calls, the safety words to read to each other, Accept and
 /// Decline.
-fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Actions) -> Dom {
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; padding: 10px \
@@ -2065,11 +2066,11 @@ fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Actions) -> Dom
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
                 .with_child(text(
                     &t_args("azmeet-direct-calls-you", &[("name", Arg::from(call.name.as_str()))]),
-                    "font-size: 15px; font-weight: bold;",
+                    "font-size: 0.9375rem; font-weight: bold;",
                 ))
                 .with_child(text(
                     &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
-                    "font-size: 13px; margin-top: 2px;",
+                    "font-size: 0.8125rem; margin-top: 2px;",
                 ))
                 .with_child(text(&t("azmeet-direct-words-note"), SECONDARY)),
         )
@@ -2098,11 +2099,10 @@ pub(crate) const APP_CATEGORIES: [&str; 3] = ["Audio & Video", "Meetings", "Reco
 /// The video quality choices, in `Quality` order (keys of AzMeet's resources).
 pub(crate) const QUALITY_LABELS: [&str; 3] = ["azmeet-quality-auto", "azmeet-quality-saver", "azmeet-quality-low"];
 
-/// The settings: the title row over the kit's page (its Back and Escape close it).
-fn settings(view: &CallView, data: &RefAny, kit_ref: &RefAny, actions: &Actions) -> Dom {
+/// The settings: the kit's page (its Back and Escape close it), the main view of the frame.
+pub(crate) fn settings(view: &CallView, data: &RefAny, kit_ref: &RefAny, actions: &Actions) -> Dom {
     Dom::create_div()
         .with_css(PAGE)
-        .with_child(title_row(view))
         .with_child(kit::settings_page(
             kit_ref,
             settings_sections(view, data, actions),
@@ -2185,7 +2185,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_child(kit::note("azmeet-direct-note"))
         .with_child(kit::row(
             "azmeet-device-safety-code",
-            text(&s.identity, "font-size: 13px;"),
+            text(&s.identity, "font-size: 0.8125rem;"),
         ))
         .with_child(kit::note("azmeet-waiting-room-note"))
         .with_child(kit::note("azmeet-encryption-note"));
@@ -2193,7 +2193,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row(
             "azmeet-recordings-go-to",
-            text(&s.recordings, "font-size: 13px;"),
+            text(&s.recordings, "font-size: 0.8125rem;"),
         ))
         .with_child(kit::note("azmeet-recording-note"));
     [audio_video, meetings, recording]
@@ -2213,7 +2213,7 @@ fn connection_server(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom 
     if !s.server_editable {
         return Dom::create_div()
             .with_css("display: flex; flex-direction: column; min-width: 0px;")
-            .with_child(text(&s.server, "font-size: 13px;"))
+            .with_child(text(&s.server, "font-size: 0.8125rem;"))
             .with_child(text(&t("azmeet-server-locked"), SECONDARY));
     }
     let field = TextInput::create()
@@ -2266,7 +2266,7 @@ pub(crate) fn relay_labels() -> Vec<String> {
 fn relay_row(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom {
     let column = Dom::create_div().with_css("display: flex; flex-direction: column; min-width: 0px;");
     if !s.server_editable {
-        return column.with_child(text(&s.relay_shown, "font-size: 13px;"));
+        return column.with_child(text(&s.relay_shown, "font-size: 0.8125rem;"));
     }
     let mut column = column.with_child(choice(
         &relay_labels(),
@@ -2465,10 +2465,10 @@ mod tests {
             keyed_id(ids::ADMIT_PREFIX, device, DEVICE_ID_CHARS).as_str(),
             "__azmeet_admit_0123456789abcdef"
         );
-        assert_eq!(
-            keyed_id(ids::ROOM_PREFIX, "ab", ROOM_ID_CHARS).as_str(),
-            "__azmeet_room_ab"
-        );
         assert_eq!(safety_line("05881 39114"), "Safety code 05881 39114");
     }
 }
+
+#[cfg(test)]
+#[path = "ui_controls_test.rs"]
+mod ui_controls_test;

@@ -5,7 +5,13 @@ use super::*;
 
 /// A keyring answer, by name (never with the secret): a word the window says.
 pub(crate) fn keyring_outcome(result: &KeyringResult) -> Arg {
-    let (key, english) = match result {
+    let (key, english) = outcome_words(result);
+    Arg::word(key, english)
+}
+
+/// The message key and the English word of a keyring answer.
+fn outcome_words(result: &KeyringResult) -> (&'static str, &'static str) {
+    match result {
         KeyringResult::Stored => ("azmeet-keyring-stored", "stored"),
         KeyringResult::Retrieved(_) => ("azmeet-keyring-retrieved", "retrieved"),
         KeyringResult::Deleted => ("azmeet-keyring-deleted", "deleted"),
@@ -22,8 +28,7 @@ pub(crate) fn keyring_outcome(result: &KeyringResult) -> Arg {
         // A protected secret whose enrolment changed is gone for good.
         KeyringResult::Invalidated => ("azmeet-keyring-not-found", "not found"),
         KeyringResult::Error => ("azmeet-keyring-error", "error"),
-    };
-    Arg::word(key, english)
+    }
 }
 
 /// This device's identity: from the identity file (`--identity-file`) at once, else the keyring
@@ -45,6 +50,7 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
             }
         },
         None => {
+            eprintln!("[azmeet] {}: asking the keyring for this device's key", s.name);
             info.keyring_get(identity::KEYRING_KEY);
             s.keyring = Some(KeyringStep::Get);
         }
@@ -55,11 +61,11 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
 pub(crate) fn session_identity(s: &mut MeetState, why: Text) {
     match crypto::Identity::generate() {
         Ok(me) => {
-            s.notice = t_args("azmeet-keyring-session", &[("why", Arg::from(t_text(&why)))]);
+            s.notice = say("azmeet-keyring-session", &[("why", Arg::from(t_text(&why)))]);
             identity_ready(s, me, identity::Source::Session(why), true);
         }
         Err(e) => {
-            s.notice = t_args("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
+            s.notice = say("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
         }
     }
 }
@@ -154,6 +160,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             return Update::DoNothing;
         };
         let s = &mut *guard;
+        eprintln!("[azmeet] {}: the keyring answered: {}", s.name, outcome_words(&result).1);
         match (s.keyring.take(), result) {
             (Some(KeyringStep::Get), KeyringResult::Retrieved(secret)) => {
                 match crypto::Identity::from_secret_json(secret.as_str()) {
@@ -174,7 +181,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                         identity_ready(s, me, identity::Source::Keyring, true);
                     }
                     Err(e) => {
-                        s.notice = t_args("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
+                        s.notice = say("azmeet-no-device-key", &[("why", Arg::from(e.to_string()))]);
                     }
                 }
                 true
@@ -189,7 +196,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             }
             (Some(KeyringStep::Store), other) => {
                 let why: Text = Phrase::new("azmeet-keyring-not-kept").arg("state", keyring_outcome(&other)).into();
-                s.notice = t_args("azmeet-keyring-run-only", &[("why", Arg::from(t_text(&why)))]);
+                s.notice = say("azmeet-keyring-run-only", &[("why", Arg::from(t_text(&why)))]);
                 s.identity_source = Some(identity::Source::Session(why));
                 false
             }
