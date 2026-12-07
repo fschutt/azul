@@ -45,6 +45,7 @@ quality = 72
 max_bytes = 150000
 
 # The bytes of all pictures of one app. The first three apps stay under 1.5 MB together.
+# An [[app]] with many scenes sets its own `app_bytes`.
 [budget]
 app_bytes = 650000
 
@@ -76,12 +77,14 @@ prelude_mobile = [
 [[app.scene]]
 platform = "mobile"
 name = "Document"
+key = "document"
 alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
 open = "scripts/site_screens/samples/docs.md"
 
 [[app.scene]]
 platform = "mobile"
 name = "Checklist"
+key = "checklist"
 alt = "The lists of the trip plan on a phone: what to bring and what to do before the trip."
 open = "scripts/site_screens/samples/docs.md"
 steps = [
@@ -91,6 +94,7 @@ steps = [
 [[app.scene]]
 platform = "mobile"
 name = "Sidebar"
+key = "sidebar"
 alt = "The sidebar on a phone, with the open documents, the outline and the styles."
 open = "scripts/site_screens/samples/docs.md"
 steps = [
@@ -100,12 +104,14 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Document"
+key = "document"
 alt = "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
 open = "scripts/site_screens/samples/docs.md"
 
 [[app.scene]]
 platform = "desktop"
 name = "Home"
+key = "home"
 alt = "The Home tab of the ribbon with the styles gallery above the trip plan."
 open = "scripts/site_screens/samples/docs.md"
 steps = [
@@ -115,6 +121,7 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Pages"
+key = "pages"
 alt = "The trip plan laid out as a page."
 open = "scripts/site_screens/samples/docs.md"
 steps = [
@@ -131,6 +138,7 @@ name = "Azlin Sheets"
 [[app.scene]]
 platform = "mobile"
 name = "Workbook"
+key = "workbook"
 alt = "A budget workbook on a phone: a table of numbers with totals."
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
@@ -147,6 +155,7 @@ steps = [
 [[app.scene]]
 platform = "mobile"
 name = "Monthly"
+key = "monthly"
 alt = "The monthly sheet of the budget workbook on a phone."
 steps = [
   { op = "click", text = "Monthly" },
@@ -155,6 +164,7 @@ steps = [
 [[app.scene]]
 platform = "mobile"
 name = "Sidebar"
+key = "sidebar"
 alt = "The sidebar on a phone, with the open workbooks, the sheets and the names."
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
@@ -163,6 +173,7 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Workbook"
+key = "workbook"
 alt = "A budget workbook with the sheets in the sidebar and the formula band above the grid."
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
@@ -179,6 +190,7 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Home"
+key = "home"
 alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
@@ -196,6 +208,7 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Chart"
+key = "chart"
 alt = "The chart pane beside the workbook, with the chart types and a preview of the selected range."
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
@@ -245,12 +258,14 @@ prelude_mobile = [
 [[app.scene]]
 platform = "mobile"
 name = "Slide"
+key = "slide"
 alt = "A slide deck on a phone: the title slide of a festival plan."
 open = "scripts/site_screens/samples/present.show"
 
 [[app.scene]]
 platform = "mobile"
 name = "Notes"
+key = "notes"
 alt = "The speaker notes on a phone, in a pane under the slide."
 open = "scripts/site_screens/samples/present.show"
 steps = [
@@ -261,6 +276,7 @@ steps = [
 [[app.scene]]
 platform = "mobile"
 name = "Sidebar"
+key = "sidebar"
 alt = "The list of slides on a phone."
 open = "scripts/site_screens/samples/present.show"
 steps = [
@@ -270,12 +286,14 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Title"
+key = "title"
 alt = "A slide deck with the slide list at the left and the title slide in the middle."
 open = "scripts/site_screens/samples/present.show"
 
 [[app.scene]]
 platform = "desktop"
 name = "Notes"
+key = "notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
 open = "scripts/site_screens/samples/present.show"
 steps = [
@@ -286,6 +304,7 @@ steps = [
 [[app.scene]]
 platform = "desktop"
 name = "Sorter"
+key = "sorter"
 alt = "The slides of the deck as a grid of thumbnails."
 open = "scripts/site_screens/samples/present.show"
 steps = [

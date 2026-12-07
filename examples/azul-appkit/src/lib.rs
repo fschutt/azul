@@ -79,6 +79,10 @@
 //!   heading and what it does, two columns, sections, facts).
 //! - `docs_ui` (feature `azul`): the open documents as sidebar rows (sync pie, collaboration icon, the
 //!   "New or open" row) and the decoding of what the sidebar reports about them.
+//! - [`command_bar_rules`]: the rules of the one search and command bar (search by default, a leading `/` switches to commands,
+//!   ranking, Escape order, caps), plain data.
+//! - `command_bar` (feature `azul`): the bar itself, row 3 of every Home tab: the field, the popup of commands, the one shortcut
+//!   (Ctrl or Cmd and F) and `BarHost`, which an app implements for its state.
 //! - `command_line_rules`: what a search line's text asks for, a search or a `/command` the app registered
 //! - `edit_line` (feature `azul`): a line of text that reads like text and edits like a field: no box, a pencil beside it that takes the
 //!   keyboard, three sizes (the selection's address, a name, the thing a band is about)
@@ -111,6 +115,7 @@ pub mod args;
 pub mod arrive;
 pub mod azlin_config;
 pub mod client_health;
+pub mod command_bar_rules;
 pub mod command_line_rules;
 pub mod css;
 pub mod csv;
@@ -150,6 +155,8 @@ mod clickable_tests;
 
 #[cfg(feature = "azul")]
 pub mod backstage;
+#[cfg(feature = "azul")]
+pub mod command_bar;
 #[cfg(feature = "azul")]
 pub mod docs_ui;
 #[cfg(feature = "azul")]

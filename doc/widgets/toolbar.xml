@@ -1,0 +1,12 @@
+<widget class="Toolbar">
+  <field name="accessibility_name" value="Formatting"/>
+  <field name="available_width"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <omit name="item" reason="The items field sets the same toolbar items."/>
+  <field name="items">
+    <widgets:toolbar-item id="bold" label="Bold" icon="format_bold"/>
+    <widgets:toolbar-item id="italic" label="Italic" icon="format_italic"/>
+    <widgets:toolbar-item id="underline" label="Underline" icon="format_underlined"/>
+    <widgets:toolbar-item id="link" label="Link" icon="link"/>
+  </field>
+</widget>

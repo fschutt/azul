@@ -1,0 +1,9 @@
+<widget class="TextInput" stage="320x0">
+  <field name="text" value="azul widgets"/>
+  <field name="placeholder" value="Search the docs"/>
+  <field name="accessibility_name" value="Search the documentation"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="kind" value="Search"/>
+  <field name="name"/>
+  <field name="pattern"/>
+</widget>

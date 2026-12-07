@@ -1,0 +1,11 @@
+<widget class="TabOverview" stage="350x280">
+  <field name="items">
+    <widgets:tab-overview-item icon="folder" name="Documents" path="~/Documents" key="Ctrl1"/>
+    <widgets:tab-overview-item icon="download" name="Downloads" path="~/Downloads" key="Ctrl2"/>
+    <widgets:tab-overview-item icon="photo_library" name="Pictures" path="~/Pictures" key="Ctrl3"/>
+    <widgets:tab-overview-item icon="storage" name="Backup" path="/Volumes/Backup" key="Ctrl4"/>
+  </field>
+  <field name="current" value="0"/>
+  <field name="highlighted"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>

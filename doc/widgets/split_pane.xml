@@ -1,0 +1,21 @@
+<widget class="SplitPane" stage="480x200">
+  <field name="first">
+    <div style="padding:8px">
+      <h3>Folders</h3>
+      <p>Inbox</p>
+      <p>Sent</p>
+      <p>Drafts</p>
+    </div>
+  </field>
+  <field name="second">
+    <div style="padding:8px">
+      <h3>Weekly update</h3>
+      <p>The release is on track for Friday.</p>
+    </div>
+  </field>
+  <field name="direction" value="Horizontal"/>
+  <field name="ratio"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="fixed_first"/>
+  <field name="fixed_second"/>
+</widget>

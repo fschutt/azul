@@ -10,6 +10,13 @@
 #   3. It writes one scenario per scene (scripts/site_screens.py scenarios) and runs each in its app on the headless backend.
 #   4. It packs the pictures as lossy WebP with one screens.json per app, and runs the gate on size, structure and bytes.
 #
+# To look at apps that have no scenes yet, set SITE_SCREENS_EXPLORE=AzMail,AzNotes. The job builds those apps, takes
+# the first picture of each platform and prints the HTML and the accessibility tree of the window into the logs of the
+# scenes (site-screens-work/shots/<app>/<platform>.log). It packs nothing.
+#
+# For a try with a few scenes, set SITE_SCREENS_ONLY (for example docs,sheets/desktop,present/mobile-2) and
+# SITE_SCREENS_JOBS (scenes at the same time). The result of such a run is not for the site.
+#
 # The result is the folder SITE_SCREENS_OUT (default site-screens/): <slug>/<platform>-<n>.webp and <slug>/screens.json.
 # A failed scene fails the job, and the log names the scene.
 # The log has one line `PHASE <name> SECONDS: <n>` for each phase.
@@ -38,6 +45,9 @@ fi
 phase setup
 
 python3 scripts/site_screens.py check-data
+if [ -n "${SITE_SCREENS_ONLY:-}" ]; then
+  echo "site screens: a partial run (SITE_SCREENS_ONLY=$SITE_SCREENS_ONLY): its result is not for the site"
+fi
 
 rm -rf "$WORK" "$OUT"
 mkdir -p "$LINK" "$WORK/shots"
@@ -52,13 +62,25 @@ fi
 phase library
 
 packages=()
-while read -r package; do packages+=(-p "$package"); done < <(python3 scripts/site_screens.py list | cut -f1 | sort -u)
+if [ -n "${SITE_SCREENS_EXPLORE:-}" ]; then
+  # An exploring run: the apps named (AzMail,AzNotes) with no scenes yet. The logs name what a scene can click.
+  IFS=',' read -r -a explored <<< "$SITE_SCREENS_EXPLORE"
+  for package in "${explored[@]}"; do packages+=(-p "$package"); done
+else
+  while read -r package; do packages+=(-p "$package"); done < <(python3 scripts/site_screens.py list | cut -f1 | sort -u)
+fi
 # The build script of azul-dll refuses a libazul in the cargo profile directory. It links the copy in $LINK.
 export AZ_LINK_PATH="$LINK"
 export LD_LIBRARY_PATH="$LINK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cargo build "${packages[@]}"
 phase apps
 
+if [ -n "${SITE_SCREENS_EXPLORE:-}" ]; then
+  python3 scripts/site_screens.py explore "$WORK/scenarios" "$SITE_SCREENS_EXPLORE"
+  python3 scripts/site_screens.py run target/debug "$WORK/scenarios" "$WORK/shots" || true
+  phase explore
+  exit 0
+fi
 python3 scripts/site_screens.py scenarios "$WORK/scenarios"
 status=0
 python3 scripts/site_screens.py run target/debug "$WORK/scenarios" "$WORK/shots" || status=1

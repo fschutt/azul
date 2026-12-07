@@ -7,6 +7,7 @@
 //!
 //! The pages read the same files. A page never names an image by hand. It asks for the screens of
 //! an app and gets them in order: the phone screens first, then the desktop screens.
+//! A feature section asks for a screen by its key. A screen with `strip` false is not in the strip.
 //! [`Screen::width`] and [`Screen::height`] are the CSS size of a picture. The file has
 //! [`Screen::scale`] times as many pixels, so the picture stays sharp on a dense display.
 //!
@@ -17,7 +18,8 @@
 //! `<site>/apps/<slug>/`. The pages carry the texts, so the manifest stays out of the site.
 //!
 //! A local build has no input folder, and the pages leave the strip out.
-//! CI sets `AZ_REQUIRE_SITE_SCREENS=1`. There a missing folder fails the build.
+//! CI asks the tool to require the pictures. There a missing folder fails the build. The caller
+//! passes that in: this module reads no environment.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,9 +28,6 @@ use std::{
 };
 
 use serde_derive::Deserialize;
-
-/// The environment variable that makes missing screenshots an error.
-pub const REQUIRE_VAR: &str = "AZ_REQUIRE_SITE_SCREENS";
 
 /// The `schema` of `screens.json` and of the scene data.
 pub const SCHEMA: u32 = 1;
@@ -66,6 +65,12 @@ pub struct Screen {
     pub name: String,
     /// The alt text of the image.
     pub alt: String,
+    /// A stable word for a feature section of a page, such as `chart`. It is unique on its platform.
+    /// The file names are positional and change when scenes are inserted. A page names a screen by its key.
+    pub key: String,
+    /// Whether the strip of the app shows the picture. A picture made only for a feature section says `false`.
+    #[serde(default = "yes")]
+    pub strip: bool,
     /// The file in the folder of the app.
     pub file: String,
     /// The CSS width of the picture, in px.
@@ -77,6 +82,10 @@ pub struct Screen {
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub bytes: u64,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The screens of one app.
@@ -102,6 +111,18 @@ impl AppScreens {
     /// The desktop screens, in order.
     pub fn desktop(&self) -> impl Iterator<Item = &Screen> {
         self.screens.iter().filter(|s| s.platform == Platform::Desktop)
+    }
+
+    /// The screens of the strip, in order: the phone screens, then the desktop screens.
+    pub fn strip_screens(&self) -> impl Iterator<Item = &Screen> {
+        self.screens.iter().filter(|s| s.strip)
+    }
+
+    /// The screen of a platform with a key, for a feature section.
+    pub fn by_key(&self, platform: Platform, key: &str) -> Option<&Screen> {
+        self.screens
+            .iter()
+            .find(|s| s.platform == platform && s.key == key)
     }
 
     /// The URL of a screen's image on the site, root-relative: `/apps/docs/mobile-1.webp`.
@@ -154,6 +175,9 @@ struct AppData {
     package: String,
     slug: String,
     name: String,
+    /// The bytes of all pictures of this app, over the budget of the data. A page with more scenes needs more.
+    #[serde(default)]
+    app_bytes: Option<u64>,
     #[serde(default, rename = "scene")]
     scenes: Vec<SceneData>,
 }
@@ -163,6 +187,9 @@ struct SceneData {
     platform: Platform,
     name: String,
     alt: String,
+    key: String,
+    #[serde(default = "yes")]
+    strip: bool,
 }
 
 fn data(text: &str) -> Result<Data, String> {
@@ -272,6 +299,9 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
         if screen.name != scene.name || screen.alt != scene.alt || screen.alt.trim().is_empty() {
             problems.push(format!("{who}: the name or the alt text differs from the data"));
         }
+        if screen.key != scene.key || screen.strip != scene.strip {
+            problems.push(format!("{who}: the key or the strip flag differs from the data"));
+        }
         if screen.file != format!("{}.webp", screen.id) {
             problems.push(format!("{who}: the file is {}, not {}.webp", screen.file, screen.id));
         }
@@ -306,8 +336,9 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
             }
         }
     }
-    if app_bytes > data.budget.app_bytes {
-        problems.push(format!("{slug}: {app_bytes} bytes of pictures, the budget of an app is {}", data.budget.app_bytes));
+    let budget = spec.app_bytes.unwrap_or(data.budget.app_bytes);
+    if app_bytes > budget {
+        problems.push(format!("{slug}: {app_bytes} bytes of pictures, the budget of this app is {budget}"));
     }
     let mut files: Vec<String> = match fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
@@ -358,27 +389,14 @@ pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
     if problems.is_empty() { Ok(apps) } else { Err(problems) }
 }
 
-/// Whether the build must have the screenshots (CI): `AZ_REQUIRE_SITE_SCREENS` is set and not `0`.
-pub fn required() -> bool {
-    required_value(std::env::var(REQUIRE_VAR).ok().as_deref())
-}
-
-fn required_value(value: Option<&str>) -> bool {
-    value.is_some_and(|v| !v.is_empty() && v != "0")
-}
-
 /// The screens of the project's input folder. `Ok(None)` when it does not exist.
-/// It is an error when the build requires the folder.
-pub fn load_input(project_root: &Path) -> Result<Option<Vec<AppScreens>>, Vec<String>> {
-    load_input_with(project_root, required())
-}
-
-fn load_input_with(project_root: &Path, required: bool) -> Result<Option<Vec<AppScreens>>, Vec<String>> {
+/// It is an error when the build requires the folder (`required`).
+pub fn load_input(project_root: &Path, required: bool) -> Result<Option<Vec<AppScreens>>, Vec<String>> {
     let root = input_dir(project_root);
     if !root.is_dir() {
         if required {
             return Err(vec![format!(
-                "{} is missing and {REQUIRE_VAR} is set: the website job unpacks the site-app-shots artifact there",
+                "{} is missing and the build requires the screenshots: the website job unpacks the site-app-shots artifact there",
                 root.display()
             )]);
         }
@@ -388,13 +406,10 @@ fn load_input_with(project_root: &Path, required: bool) -> Result<Option<Vec<App
 }
 
 /// Copies the images of the checked folders of the input into `<site_root>/apps/<slug>/`.
-/// Returns the number of images copied, 0 without an input folder.
-pub fn publish(project_root: &Path, site_root: &Path) -> anyhow::Result<usize> {
-    publish_with(project_root, site_root, required())
-}
-
-fn publish_with(project_root: &Path, site_root: &Path, required: bool) -> anyhow::Result<usize> {
-    let apps = match load_input_with(project_root, required) {
+/// Returns the number of images copied, 0 without an input folder. With `required` a missing
+/// folder is an error.
+pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow::Result<usize> {
+    let apps = match load_input(project_root, required) {
         Ok(Some(apps)) => apps,
         Ok(None) => {
             println!("  [--] no app screenshots in {}: the pages have no screenshot strips", input_dir(project_root).display());

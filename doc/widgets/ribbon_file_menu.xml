@@ -1,0 +1,12 @@
+<widget class="RibbonFileMenu">
+  <field name="commands">
+    <widgets:ribbon-file-menu-command icon="open_in_new" label="Open new window"/>
+    <widgets:ribbon-file-menu-command icon="terminal" label="Open command prompt"/>
+    <widgets:ribbon-file-menu-command icon="history" label="Delete history"/>
+    <widgets:ribbon-file-menu-command icon="help" label="Help"/>
+    <widgets:ribbon-file-menu-command icon="close" label="Close" separator_before="true"/>
+  </field>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="command"/>
+  <blank reason="It opens in a window of its own under the File tab, so it draws nothing in the page."/>
+</widget>

@@ -1,0 +1,6 @@
+<widget class="TextArea" stage="320x0">
+  <field name="text" value="Thanks for the update. I will review the draft on Friday and send my notes to the whole team."/>
+  <field name="placeholder"/>
+  <field name="accessibility_name" value="Notes"/>
+  <omit name="theme" reason="The style toggle of the page sets the theme."/>
+</widget>
