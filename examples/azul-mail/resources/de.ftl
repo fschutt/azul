@@ -123,6 +123,7 @@ azmail-notice-outbox-remove-failed = Eine E-Mail konnte nicht aus dem Postausgan
 azmail-notice-select-first = Wähle zuerst eine Nachricht aus.
 azmail-error-download = Diese Nachricht konnte nicht heruntergeladen werden: { $why }
 azmail-notice-marks-wait = Die Lese- und Kennzeichnungsmarkierungen warten auf das nächste Senden/Empfangen: { $why }
+azmail-notice-keywords-not-set = Der Server hat die Markierung nicht angenommen: { $why }
 azmail-notice-moved = { $count ->
     [one] 1 Nachricht nach „{ $folder }“ verschoben.
    *[other] { $count } Nachrichten nach „{ $folder }“ verschoben.

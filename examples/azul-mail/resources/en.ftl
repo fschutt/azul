@@ -123,6 +123,7 @@ azmail-notice-outbox-remove-failed = A mail could not be removed from the Outbox
 azmail-notice-select-first = Select a message first.
 azmail-error-download = Could not download this message: { $why }
 azmail-notice-marks-wait = The read and flag marks wait for the next Send/Receive: { $why }
+azmail-notice-keywords-not-set = The server did not take the mark: { $why }
 azmail-notice-moved = { $count ->
     [one] Moved 1 message to { $folder }.
    *[other] Moved { $count } messages to { $folder }.

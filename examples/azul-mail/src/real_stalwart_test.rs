@@ -570,6 +570,98 @@ fn rules_file_the_new_mail_of_a_jmap_account() {
     rules_file_the_new_mail(Kind::Jmap, 16);
 }
 
+/// The keywords AzMail sets (a category, the word on spam) are the server's: another device sees them, a change takes
+/// the old one off, and a message that is moved takes its keywords along.
+fn keywords_are_kept_by_the_server(kind: Kind, n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-keywords-{kind:?}"));
+    let root = root_dir.folder();
+    let me = account(kind, n);
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    sync(&me, &store);
+    let inbox = index(&store, "inbox");
+    assert!(inbox.len() >= 2, "{kind:?}: the fixture's Inbox");
+    let (first, second) = (inbox[0].clone(), inbox[1].clone());
+    // What another device sees: a new copy of the account each time.
+    let mut devices = Vec::new();
+    let mut elsewhere = |folder: &str, which: &IndexEntry| -> IndexEntry {
+        let dir = TempDir::new(&format!("stalwart-keywords-{kind:?}-device-{}", devices.len()));
+        let other = MailStore::new(dir.folder());
+        devices.push(dir);
+        sync(&me, &other);
+        index(&other, folder)
+            .into_iter()
+            .find(|e| e.subject == which.subject && e.date == which.date)
+            .unwrap_or_else(|| panic!("{kind:?}: {:?} is not in {folder} of the other device", which.subject))
+    };
+    let set = |uid: u32, add: &[&str], remove: &[&str]| {
+        act(
+            &me,
+            &store,
+            ImapAction::SetKeywords {
+                folder: String::from("inbox"),
+                uids: vec![uid],
+                add: add.iter().map(|k| k.to_string()).collect(),
+                remove: remove.iter().map(|k| k.to_string()).collect(),
+            },
+        )
+    };
+    // A category: set, seen by the other device, changed.
+    assert_eq!(set(first.uid, &["azlin.cat.shop"], &[]), 1, "{kind:?}");
+    assert!(has(&entry(&store, "inbox", &first.subject), "azlin.cat.shop"), "{kind:?}");
+    let there = elsewhere("inbox", &first);
+    assert!(has(&there, "azlin.cat.shop"), "{kind:?}: the other device: {there:?}");
+    assert!(!has(&elsewhere("inbox", &second), "azlin.cat.shop"), "{kind:?}: the other message has none");
+    set(first.uid, &["azlin.cat.news"], &["azlin.cat.shop"]);
+    let there = elsewhere("inbox", &first);
+    assert!(has(&there, "azlin.cat.news") && !has(&there, "azlin.cat.shop"), "{kind:?}: {there:?}");
+    // The word on spam: the message is judged to be junk and moved; both words and the category go along.
+    act(&me, &store, ImapAction::CreateFolder { name: String::from("Judged") });
+    let moved = act(
+        &me,
+        &store,
+        ImapAction::Judge {
+            folder: String::from("inbox"),
+            uids: vec![first.uid],
+            junk: true,
+            to: Some(String::from("Judged")),
+        },
+    );
+    assert_eq!(moved, 1, "{kind:?}");
+    assert!(index(&store, "inbox").iter().all(|e| e.uid != first.uid), "{kind:?}: it left the Inbox");
+    let here = entry(&store, "Judged", &first.subject);
+    assert!(has(&here, "$junk") && !has(&here, "$notjunk") && has(&here, "azlin.cat.news"), "{kind:?}: {here:?}");
+    let there = elsewhere("Judged", &first);
+    assert!(has(&there, "$junk") && has(&there, "azlin.cat.news"), "{kind:?}: the other device: {there:?}");
+    // The person leaves the other message where it is: it is marked as not junk, and stays.
+    let kept = act(
+        &me,
+        &store,
+        ImapAction::Judge {
+            folder: String::from("inbox"),
+            uids: vec![second.uid],
+            junk: false,
+            to: None,
+        },
+    );
+    assert_eq!(kept, 1, "{kind:?}");
+    assert!(has(&entry(&store, "inbox", &second.subject), "$notjunk"), "{kind:?}");
+    let there = elsewhere("inbox", &second);
+    assert!(has(&there, "$notjunk") && !has(&there, "$junk"), "{kind:?}: the other device: {there:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn keywords_and_the_word_on_spam_are_kept_by_an_imap_server() {
+    keywords_are_kept_by_the_server(Kind::Imap, 17);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn keywords_and_the_word_on_spam_are_kept_by_a_jmap_server() {
+    keywords_are_kept_by_the_server(Kind::Jmap, 18);
+}
+
 #[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
 #[test]
 fn a_wrong_password_and_a_closed_port_are_told_for_every_kind() {

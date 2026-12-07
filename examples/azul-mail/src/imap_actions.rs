@@ -12,9 +12,15 @@ use std::collections::BTreeSet;
 use crate::{
     folders::{self, LocalMailbox, Role},
     send::LOCAL_UID_FLOOR,
-    store::{self, FolderState, MailStore},
+    spam,
+    store::{self, FolderState, IndexEntry, MailStore},
     sync::{self, MailSource, SyncError, SyncOptions, SyncReport},
 };
+
+/// The longest keyword AzMail sets. RFC 8621 allows 255; the ones AzMail makes are far shorter.
+pub const MAX_KEYWORD: usize = 100;
+/// The most keywords one action sets or takes off.
+pub const MAX_KEYWORDS: usize = 20;
 
 /// A change of an IMAP account's mail the window asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +54,25 @@ pub enum ImapAction {
     /// The local folder `folder` brought up to date with the server: the new mail, the flags, what
     /// is gone (the watch saw it change). Answers how many messages it fetched.
     Refresh { folder: String },
+    /// The keywords `add` set and the keywords `remove` taken off the messages `uids` of `folder`, on the server
+    /// (where every program of the person sees them) and in the lines here. A keyword is a word of printable
+    /// ASCII ([`valid_keyword`]); the server keeps what it can.
+    SetKeywords {
+        folder: String,
+        uids: Vec<u32>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    /// The person's word on spam about the messages `uids` of `folder`: `$junk` (`junk`) or `$notjunk` set, the
+    /// other taken off ([`spam::feedback_keyword`]), and, when `to` is given, the messages moved there. A server
+    /// that takes no keyword does not stop the move: the keyword tells the server's own filter, and nothing else
+    /// depends on it.
+    Judge {
+        folder: String,
+        uids: Vec<u32>,
+        junk: bool,
+        to: Option<String>,
+    },
 }
 
 impl ImapAction {
@@ -64,6 +89,13 @@ impl ImapAction {
             ImapAction::RenameFolder { folder, name } => format!("rename {folder} {name}"),
             ImapAction::DeleteFolder { folder } => format!("delete-folder {folder}"),
             ImapAction::CopyTo { from, to, .. } => format!("copy {from} {to}"),
+            ImapAction::SetKeywords { folder, add, remove, .. } => {
+                format!("keywords {folder} +{} -{}", add.join(","), remove.join(","))
+            }
+            ImapAction::Judge { folder, junk, to, .. } => match to {
+                Some(to) => format!("judge {folder} {} {to}", spam::feedback_keyword(*junk)),
+                None => format!("judge {folder} {}", spam::feedback_keyword(*junk)),
+            },
         }
     }
 }
@@ -196,22 +228,25 @@ pub fn run_with(
             let report = sync::sync_folder(source, store, &mailbox, &options, &mut |_| true)?;
             Ok(report.fetched)
         }
-        ImapAction::Move { from, uids, to } => {
-            let (src, dst) = (find(from)?, find(to)?);
-            let on_server = server_uids(uids);
-            if on_server.is_empty() {
-                return Err(SyncError::Protocol(String::from(
-                    "these messages are only on this computer: the server has none to move",
-                )));
+        ImapAction::Move { from, uids, to } => move_to(source, store, &find(from)?, &find(to)?, uids, &options),
+        ImapAction::SetKeywords { folder, uids, add, remove } => {
+            set_keywords(source, store, &find(folder)?, uids, add, remove)
+        }
+        ImapAction::Judge { folder, uids, junk, to } => {
+            let src = find(folder)?;
+            let dst = to.as_deref().map(find).transpose()?;
+            let set = [spam::feedback_keyword(*junk).to_string()];
+            let off = [spam::feedback_keyword(!*junk).to_string()];
+            let told = set_keywords(source, store, &src, uids, &set, &off);
+            match dst {
+                Some(dst) => {
+                    if let Err(why) = told {
+                        eprintln!("[azmail] the server did not take the spam mark of {folder}: {why}");
+                    }
+                    move_to(source, store, &src, &dst, uids, &options)
+                }
+                None => told,
             }
-            open_checked(source, store, &src)?;
-            source.move_messages(&on_server, &dst.server_name)?;
-            drop_local(store, &src.key, &on_server)?;
-            // The messages show in their new folder at once. They are on the server whatever
-            // this answers: the next Send/Receive brings them.
-            // collapse-ok: the move is done; a failed look at the target is the next sync's.
-            let _ = sync::sync_folder(source, store, &dst, &options, &mut |_| true);
-            Ok(on_server.len() as u64)
         }
         ImapAction::Delete { folder, uids } => {
             let src = find(folder)?;
@@ -577,6 +612,119 @@ fn show_new_folder(
         .find(|mailbox| mailbox.server_name == server_name)
         .ok_or_else(|| SyncError::Protocol(String::from("the server lists no folder of that name")))?;
     sync::sync_folder(source, store, &made, options, &mut |_| true).map(|_| ())
+}
+
+/// The messages `uids` of `src` into `dst`: on the server, then here.
+fn move_to(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    src: &LocalMailbox,
+    dst: &LocalMailbox,
+    uids: &[u32],
+    options: &SyncOptions,
+) -> Result<u64, SyncError> {
+    let on_server = server_uids(uids);
+    if on_server.is_empty() {
+        return Err(SyncError::Protocol(String::from(
+            "these messages are only on this computer: the server has none to move",
+        )));
+    }
+    open_checked(source, store, src)?;
+    source.move_messages(&on_server, &dst.server_name)?;
+    drop_local(store, &src.key, &on_server)?;
+    // The messages show in their new folder at once. They are on the server whatever
+    // this answers: the next Send/Receive brings them.
+    // collapse-ok: the move is done; a failed look at the target is the next sync's.
+    let _ = sync::sync_folder(source, store, dst, options, &mut |_| true);
+    Ok(on_server.len() as u64)
+}
+
+/// Whether `keyword` is one that IMAP and JMAP both take: 1 to [`MAX_KEYWORD`] printable ASCII characters, none of
+/// those a flag list or a quoted string cannot hold (`(`, `)`, `{`, `]`, `%`, `*`, `"`, `\`). A word that starts with
+/// `\` is a system flag (`\Seen`), which has its own commands.
+#[must_use]
+pub fn valid_keyword(keyword: &str) -> bool {
+    !keyword.is_empty()
+        && keyword.len() <= MAX_KEYWORD
+        && keyword
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'(' | b')' | b'{' | b']' | b'%' | b'*' | b'"' | b'\\'))
+}
+
+/// The lists of keywords of one action are all usable and not too long.
+fn check_keywords(add: &[String], remove: &[String]) -> Result<(), SyncError> {
+    if add.len() > MAX_KEYWORDS || remove.len() > MAX_KEYWORDS {
+        return Err(SyncError::Protocol(format!("at most {MAX_KEYWORDS} keywords are changed at once")));
+    }
+    match add.iter().chain(remove).find(|keyword| !valid_keyword(keyword)) {
+        Some(bad) => Err(SyncError::Protocol(format!(
+            "{bad:?} is no keyword: it is 1 to {MAX_KEYWORD} printable characters without ( ) {{ ] % * \" \\"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Sets and takes off keywords of the messages `uids` of `mailbox`: on the server for those it has, then in the
+/// lines here (those written here have no server copy). A keyword in both lists ends up set.
+fn set_keywords(
+    source: &mut dyn MailSource,
+    store: &MailStore,
+    mailbox: &LocalMailbox,
+    uids: &[u32],
+    add: &[String],
+    remove: &[String],
+) -> Result<u64, SyncError> {
+    check_keywords(add, remove)?;
+    let on_server = server_uids(uids);
+    if !on_server.is_empty() && !(add.is_empty() && remove.is_empty()) {
+        open_checked(source, store, mailbox)?;
+        for keyword in remove {
+            source.store_flags(&on_server, keyword, false)?;
+        }
+        for keyword in add {
+            source.store_flags(&on_server, keyword, true)?;
+        }
+    }
+    set_local_keywords(store, &mailbox.key, uids, add, remove)?;
+    Ok(uids.len() as u64)
+}
+
+/// The keywords in the lines of `uids` of `folder` here: those of `remove` off, then those of `add` on (case does
+/// not tell keywords apart). The index is written when a line changed.
+///
+/// # Errors
+///
+/// The index cannot be read or written.
+pub(crate) fn set_local_keywords(
+    store: &MailStore,
+    folder: &str,
+    uids: &[u32],
+    add: &[String],
+    remove: &[String],
+) -> Result<(), SyncError> {
+    check_keywords(add, remove)?;
+    let mut index = sync::read_index(store, folder)?;
+    let mut changed = false;
+    for uid in uids {
+        let Some(entry) = index.get_mut(uid) else {
+            continue;
+        };
+        let before = entry.flags.clone();
+        entry.flags.retain(|f| !remove.iter().any(|r| r.eq_ignore_ascii_case(f)));
+        for keyword in add {
+            if !entry.flags.iter().any(|f| f.eq_ignore_ascii_case(keyword)) {
+                entry.flags.push(keyword.clone());
+            }
+        }
+        changed |= entry.flags != before;
+    }
+    if changed {
+        let lines: Vec<IndexEntry> = index.into_values().collect();
+        store
+            .put(&store::index_key(folder), store::index_to_jsonl(&lines).as_bytes())
+            .map_err(|e| SyncError::Storage(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// The UIDs of `uids` the server has: the others are mail written here.

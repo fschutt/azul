@@ -2930,7 +2930,7 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 Ok(n) => println!("AZMAIL_IMAP_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_IMAP_FAILED {} {e}", action.describe()),
             }
-            ui_main::imap_action_done(s, &mut info, app, action, result)
+            ui_main::imap_action_done(s, action, result)
         }
         IoDone::DriveCreated(result) => {
             // The page has the code now, but the marker that says it may not have been shown is the

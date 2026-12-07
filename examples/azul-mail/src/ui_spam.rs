@@ -6,8 +6,9 @@
 //! on the server and in the local copy ([`crate::ImapAction::Move`]). What the person decides is remembered for the
 //! next look in `spam.json` of the account, one write at a time ([`crate::writes::Writes`]).
 //!
-//! The server is told the person's verdict only where it has a keyword for it; until AzMail sets keywords on a server,
-//! what is learned stays on this computer.
+//! The server is told the person's verdict with a keyword (`$junk`, `$notjunk`) on the message, for its own filter and
+//! for every other program of the person; a server that takes no keyword keeps only the move. What AzMail learns about
+//! the sender stays on this computer.
 
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, str::String as AzString};
 use azul_appkit::{
@@ -245,29 +246,56 @@ extern "C" fn on_decide(mut data: RefAny, mut info: CallbackInfo) -> Update {
     .unwrap_or(Update::DoNothing)
 }
 
+/// Whether a command to the server can start now: Send / Receive does not run (both write the same folders) and the
+/// account is signed in. Otherwise the notice that says what is missing.
+fn server_ready(s: &MailApp, account: &str) -> Result<(), &'static str> {
+    if matches!(s.sync, SyncState::Running { .. }) {
+        Err("azmail-notice-sync-running")
+    } else if ImapContext::of(s, account).is_none() {
+        Err("azmail-spam-send-receive-first")
+    } else {
+        Ok(())
+    }
+}
+
 /// The person decided about the message `uid` of `folder`: follow the suggestion (move it, remember the sender) or
-/// leave it (the suggestion goes away for this look).
+/// leave it (the suggestion goes away, and the server is told the message is where it belongs, so that it is not
+/// suggested again). The server's word is `$junk` or `$notjunk` of the folder the message ends up in
+/// ([`ImapAction::Judge`]).
 fn decide(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, folder: &str, uid: u32, follow: bool) {
     let Some(page) = s.spam_page.as_mut() else {
         return;
     };
     let account = page.account.clone();
-    if !follow {
-        page.take(folder, uid);
-        return;
-    }
     if !page.rows.iter().any(|r| r.folder == folder && r.uid == uid) {
         return;
     }
+    let ready = server_ready(s, &account);
+    if !follow {
+        // Nothing moves, so nothing needs the server: it is told when it can be.
+        let Some(page) = s.spam_page.as_mut() else {
+            return;
+        };
+        page.take(folder, uid);
+        if ready.is_ok() {
+            let junk = folder == spam_run::JUNK;
+            crate::spawn_imap_for(
+                s,
+                info,
+                app,
+                &account,
+                ImapAction::Judge {
+                    folder: folder.to_string(),
+                    uids: vec![uid],
+                    junk,
+                    to: None,
+                },
+            );
+        }
+        return;
+    }
     // The move runs on the server: it needs the account signed in, and Send / Receive not writing the same folders.
-    let refusal = if matches!(s.sync, SyncState::Running { .. }) {
-        Some("azmail-notice-sync-running")
-    } else if ImapContext::of(s, &account).is_none() {
-        Some("azmail-spam-send-receive-first")
-    } else {
-        None
-    };
-    if let Some(key) = refusal {
+    if let Err(key) = ready {
         if let Some(page) = s.spam_page.as_mut() {
             page.notice = t(key);
         }
@@ -284,15 +312,17 @@ fn decide(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, folder: &str, u
     if let Some(json) = s.spam_writes.offer(&account, json) {
         save(s, info, app.clone(), account.clone(), json);
     }
+    let to = spam_run::target_of(row.suggestion);
     crate::spawn_imap_for(
         s,
         info,
         app,
         &account,
-        ImapAction::Move {
-            from: row.folder,
+        ImapAction::Judge {
+            folder: row.folder,
             uids: vec![row.uid],
-            to: spam_run::target_of(row.suggestion).to_string(),
+            junk: to == spam_run::JUNK,
+            to: Some(to.to_string()),
         },
     );
 }

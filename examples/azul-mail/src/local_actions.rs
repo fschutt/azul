@@ -290,6 +290,27 @@ pub fn run(store: &MailStore, action: &ImapAction, now: i64) -> Result<u64, Sync
             take_out(store, from, &moved)?;
             Ok(count)
         }
+        ImapAction::SetKeywords { folder, uids, add, remove } => {
+            crate::imap_actions::set_local_keywords(store, folder, uids, add, remove)?;
+            Ok(uids.len() as u64)
+        }
+        ImapAction::Judge { folder, uids, junk, to } => {
+            let set = [crate::spam::feedback_keyword(*junk).to_string()];
+            let off = [crate::spam::feedback_keyword(!*junk).to_string()];
+            crate::imap_actions::set_local_keywords(store, folder, uids, &set, &off)?;
+            match to {
+                Some(to) => run(
+                    store,
+                    &ImapAction::Move {
+                        from: folder.clone(),
+                        uids: uids.clone(),
+                        to: to.clone(),
+                    },
+                    now,
+                ),
+                None => Ok(uids.len() as u64),
+            }
+        }
         ImapAction::Delete { folder, uids } => {
             settle_marks(store, folder)?;
             if folder == "trash" {
