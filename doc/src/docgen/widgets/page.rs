@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use super::{
+    events::Section,
     groups::{anchor, Group},
     render::Look,
     snippets::Language,
@@ -180,9 +181,64 @@ fn json_str(s: &str) -> String {
     out
 }
 
+/// The "Wiring up" section: its entry in the list of groups, and its HTML. Every event is its
+/// name, a link to the API entry of each enum that has it, and the first sentence of its docs.
+fn events_html(sections: &[Section], version: &str) -> (String, String) {
+    let id = anchor("Wiring up");
+    let mut nav = format!("          <li><a href=\"#{id}\">Wiring up</a>\n            <ul>\n");
+    let mut body = format!(
+        "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">Wiring up</h2>\n"
+    );
+    for s in sections {
+        let sub = anchor(&format!("Wiring up {}", s.title));
+        let _ = writeln!(
+            nav,
+            "              <li><a href=\"#{sub}\">{}</a></li>",
+            esc(&s.title)
+        );
+        let _ = writeln!(
+            body,
+            "            <h3 class=\"wg-event-group\" id=\"{sub}\">{}</h3>\n            <ul class=\"wg-events\">",
+            esc(&s.title)
+        );
+        for row in &s.rows {
+            let mut scopes = String::new();
+            for scope in &row.scopes {
+                let _ = write!(
+                    scopes,
+                    "<a href=\"{UI_PATH}/api/{version}#st.{}\">{}</a> ",
+                    scope.class,
+                    esc(&scope.label)
+                );
+            }
+            let doc = if row.doc.is_empty() {
+                String::new()
+            } else {
+                format!("<span class=\"wg-ev-doc\">{}</span>", inline(&row.doc))
+            };
+            let _ = writeln!(
+                body,
+                "              <li><code class=\"wg-ev-name\">{}</code> <span class=\"wg-ev-scopes\">{}</span>{doc}</li>",
+                esc(&row.name),
+                scopes.trim_end()
+            );
+        }
+        body.push_str("            </ul>\n");
+    }
+    nav.push_str("            </ul>\n          </li>\n");
+    body.push_str("          </section>\n");
+    (nav, body)
+}
+
 /// The whole page.
 #[must_use]
-pub fn page(cards: &[Card], groups: &[Group], langs: &[Language], version: &str) -> String {
+pub fn page(
+    cards: &[Card],
+    groups: &[Group],
+    events: &[Section],
+    langs: &[Language],
+    version: &str,
+) -> String {
     let mut nav = String::new();
     let mut body = String::new();
     for g in groups {
@@ -204,6 +260,9 @@ pub fn page(cards: &[Card], groups: &[Group], langs: &[Language], version: &str)
         }
         body.push_str("            </div>\n          </section>\n");
     }
+    let wiring = events_html(events, version);
+    nav.push_str(&wiring.0);
+    body.push_str(&wiring.1);
     let css = crate::live_templates::get(
         "docs-widgets.css",
         include_str!("../../../templates/docs-widgets.css"),

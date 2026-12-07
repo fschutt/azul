@@ -205,3 +205,20 @@
     .wg-nav ul { display: flex; flex-wrap: wrap; gap: 6px 14px; }
     .wg-nav a { border-left: 0; padding: 4px 0; text-decoration: underline; }
 }
+
+/* ---- the events ---- */
+.wg-event-group { margin: 28px 0 10px; font-size: 18px; line-height: 1.3; scroll-margin-top: 140px; }
+.wg-events { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--fl-bd); }
+.wg-events li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 14px;
+    padding: 8px 4px;
+    border-bottom: 1px solid var(--fl-bd);
+}
+.wg-ev-name { min-width: 11em; font-size: 14px; }
+.wg-ev-scopes { min-width: 12em; font-size: 14px; display: inline-flex; flex-wrap: wrap; gap: 0 10px; }
+.wg-ev-doc { flex: 1 1 22em; font-size: 14px; color: var(--fl-ink); }
+.wg-nav ul ul { margin: 0 0 6px 10px; }
+.wg-nav ul ul a { font-size: 13px; padding: 3px 10px; }

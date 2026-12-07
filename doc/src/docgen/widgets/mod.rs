@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod def;
 pub mod definition;
 pub mod eval;
+pub mod events;
 pub mod groups;
 pub mod images;
 pub mod page;
@@ -66,6 +67,7 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
             .map(|w| w.class.clone())
             .collect::<Vec<_>>(),
     )?;
+    let event_sections = events::sections(version, &events::load(&events::path())?)?;
     let renderer = render::Renderer::new(settings)?;
 
     let mut site = Site::default();
@@ -92,7 +94,7 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    let html = page::page(&cards, &groups, &languages, latest);
+    let html = page::page(&cards, &groups, &event_sections, &languages, latest);
     println!(
         "  [widgets] {} widgets, {} languages, {} pictures ({} bytes), snippets {} bytes, page {} bytes",
         cards.len(),
