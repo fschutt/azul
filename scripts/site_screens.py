@@ -15,12 +15,19 @@
 A scene has a `key`: a stable word that a feature section of a page names. The key is unique on its platform and goes
 into screens.json. The file names are positional and can change when scenes are inserted, so a page uses the key.
 A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
+A scene may name `open` (a file the system hands to the app), `args` (more switches) and `data` (a folder of the repository
+whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in).
+An app that shows the desktop only says `platforms = ["desktop"]`.
 
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
                        for example docs,sheets/desktop,present/mobile-2. SITE_SCREENS_ONLY is the same.
                        A packed folder keeps the pictures of the other scenes. Its screens.json is written when
                        the folder holds a picture of every scene.
+Option of scenarios:
+    --dump end|steps   print the HTML and the accessibility tree of the window into the log before the picture
+                       (SITE_SCREENS_DUMP). With steps the tree is also printed after every step of the scene. For the
+                       try of a new scene: the log names what its next step can click. The result is not for the site.
 Option of run:
     --jobs <n>         run n scenes at the same time (SITE_SCREENS_JOBS). The default is 1. A loaded machine may
                        settle a frame later, so a picture of a busy run can differ from one of a quiet run.
@@ -35,13 +42,17 @@ It never lets a blank or an oversized picture through.
 Python 3.11 or later (tomllib), or the tomli package. `pack` and `check` need Pillow.
 """
 import concurrent.futures
+import contextlib
+import http.server
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 try:
@@ -75,8 +86,8 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "theme", "mode"}
-APP_KEYS = {"package", "slug", "name", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode"}
+APP_KEYS = {"package", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
@@ -157,12 +168,21 @@ def load(path=SCENES):
                     errors.append("%s: a step of %s is a table with an op" % (where, key))
                 elif step["op"] in FORBIDDEN_OPS:
                     errors.append("%s: %s has the step %s, the scenario takes the picture" % (where, key, step["op"]))
+        # An app shows the platforms it names, both unless it says otherwise (`platforms = ["desktop"]`: an app
+        # with no phone build, or a phone layout that has not landed).
+        shown = app.get("platforms", list(PLATFORMS))
+        if not isinstance(shown, list) or not shown or not all(p in PLATFORMS for p in shown):
+            errors.append("%s: platforms is a list of mobile and desktop" % where)
+            shown = list(PLATFORMS)
         counts = {p: 0 for p in PLATFORMS}
         seen_keys = set()
         for scene in app.get("scene", []):
             platform = scene.get("platform")
             if platform not in PLATFORMS:
                 errors.append("%s: a scene has the platform %r (mobile or desktop)" % (where, platform))
+                continue
+            if platform not in shown:
+                errors.append("%s: a %s scene, and the app shows only %s" % (where, platform, " and ".join(shown)))
                 continue
             counts[platform] += 1
             n = counts[platform]
@@ -190,6 +210,8 @@ def load(path=SCENES):
                 errors.append("%s: args are strings" % at)
             if "open" in scene and not (ROOT / scene["open"]).is_file():
                 errors.append("%s: open names %s, which is not a file of the repository" % (at, scene["open"]))
+            if "data" in scene and not (ROOT / scene["data"]).is_dir():
+                errors.append("%s: data names %s, which is not a folder of the repository" % (at, scene["data"]))
             if scene.get("mode", look.get("mode")) not in ("light", "dark"):
                 errors.append("%s: mode is light or dark" % at)
             spec = platforms.get(platform, {})
@@ -208,7 +230,7 @@ def load(path=SCENES):
             scene["height"] = scene["window_height"] - scene["crop_top"] - scene["crop_bottom"]
             scene["pixel_width"] = scene["width"] * scene["scale"]
             scene["pixel_height"] = scene["height"] * scene["scale"]
-        for p in PLATFORMS:
+        for p in shown:
             if counts[p] == 0:
                 errors.append("%s has no %s scene" % (where, p))
     if errors:
@@ -223,6 +245,26 @@ def demo_apps():
     return {a["package"]: a for a in m.get("app", [])}
 
 
+# The command line of the apps that do not take the shared kit's switches. `data` is the switch for the data folder (the
+# kit's apps take --data-dir), `without` are switches the app refuses. A test holds each entry to the app's args.rs.
+APP_CLI = {
+    "AzCalendar": {"data": "--data", "without": ["--size"]},
+    "AzTasks": {"data": "--data", "without": []},
+}
+
+
+def data_switch(package):
+    """The switch that gives the app its data folder."""
+    return APP_CLI.get(package, {}).get("data", "--data-dir")
+
+
+def window_args(package, width, height, theme, mode):
+    """The size, the theme and the mode on the command line. An app that takes no --size gets its window from the
+    scenario (the resize step), which every scenario has."""
+    size = [] if "--size" in APP_CLI.get(package, {}).get("without", []) else ["--size", "%dx%d" % (width, height)]
+    return size + ["--theme", theme, "--mode", mode]
+
+
 def check_data(m):
     """The disagreements between the scene data and the demo list."""
     listed = demo_apps()
@@ -233,6 +275,8 @@ def check_data(m):
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
         elif "linux" not in entry.get("platforms", []):
             errors.append("%s is not built for linux, where the pictures are taken" % app["package"])
+        elif "mobile" in app.get("platforms", PLATFORMS) and not any(p in entry.get("platforms", []) for p in ("android", "ios")):
+            errors.append("%s has no phone build, and the scenes show a phone" % app["package"])
     schema = op_schema()
     if schema is not None:
         errors += lint_steps(m, schema)
@@ -353,8 +397,15 @@ def scenes_of(m, only=None):
     ]
 
 
-def scenario(m, app, scene):
-    """The scenario of one scene: the window, the look, the steps, one picture."""
+DUMPS = ("end", "steps")
+# Ops that only ask: the step after one of them may print its answer, so no settle steps come between.
+ASKING_OPS = ("list_popups", "list_windows", "list_doms", "get_state", "get_app_state")
+
+
+def scenario(m, app, scene, dump=None):
+    """The scenario of one scene: the window, the look, the steps, one picture. With dump "end" the HTML and the
+    accessibility tree of the window are printed into the log before the picture, with "steps" the tree is also printed
+    after every step (a try of a new scene: the log names what the next step can click)."""
     look = m["look"]
     theme = scene.get("theme", look["theme"])
     mode = scene.get("mode", look["mode"])
@@ -373,9 +424,20 @@ def scenario(m, app, scene):
         steps += settle
     # The steps every scene of the app and platform starts with: they bring the app to a clean state (a status notice
     # such as "Opened <file>" is cleared by switching a UI-only state on and off).
-    for step in app.get("prelude_" + scene["platform"], []) + scene.get("steps", []):
-        steps.append(dict(step))
+    for number, step in enumerate(app.get("prelude_" + scene["platform"], []) + scene.get("steps", []), 1):
+        step = dict(step)
+        if step["op"] == "simulate_open" and "files" in step:
+            # the files of a step are named from the root of the repository, as `open` is
+            step["files"] = [str(ROOT / f) for f in step["files"]]
+        steps.append(step)
+        if step["op"] in ASKING_OPS:
+            # an op that asks something is followed by print_response at once: a settle between them would be the answer
+            continue
         steps += settle
+        if dump == "steps":
+            steps += [{"op": "print", "text": "AFTER STEP %d: %s" % (number, json.dumps(step, sort_keys=True))}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
+    if dump:
+        steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
     steps.append({"op": "take_screenshot"})
     return [{
         "name": "site_%s_%s" % (app["slug"], scene["id"]),
@@ -387,27 +449,28 @@ def scenario(m, app, scene):
 def app_args(m, app, scene):
     """The switches of one scene after the data folder: the window, the look and the sample content."""
     look = m["look"]
-    return (["--sample"] if app.get("sample", True) else []) + [
-        "--size", "%dx%d" % (scene["window_width"], scene["window_height"]),
-        "--theme", scene.get("theme", look["theme"]),
-        "--mode", scene.get("mode", look["mode"]),
-    ] + list(scene.get("args", []))
+    return (["--sample"] if app.get("sample", True) else []) + window_args(
+        app["package"], scene["window_width"], scene["window_height"],
+        scene.get("theme", look["theme"]), scene.get("mode", look["mode"]),
+    ) + list(scene.get("args", []))
 
 
-def cmd_scenarios(m, out, only=None):
+def cmd_scenarios(m, out, only=None, dump=None):
     out = pathlib.Path(out)
     plan = []
     for app, scene in scenes_of(m, only):
         folder = out / app["slug"]
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (scene["id"] + ".json")
-        path.write_text(json.dumps(scenario(m, app, scene), indent=1) + "\n", encoding="utf-8")
+        path.write_text(json.dumps(scenario(m, app, scene, dump), indent=1) + "\n", encoding="utf-8")
         plan.append({
             "package": app["package"],
             "slug": app["slug"],
             "scene": scene["id"],
             "scenario": str(path.relative_to(out)),
             "args": app_args(m, app, scene),
+            "data_switch": data_switch(app["package"]),
+            "data": scene.get("data"),
         })
     (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     print("%d scenarios in %s" % (len(plan), out))
@@ -459,7 +522,8 @@ def cmd_explore(m, out, packages, platforms=PLATFORMS):
                 "slug": slug,
                 "scene": platform,
                 "scenario": str(path.relative_to(out)),
-                "args": ["--sample", "--size", "%dx%d" % (spec["width"], spec["height"]), "--theme", m["look"]["theme"], "--mode", m["look"]["mode"]],
+                "args": ["--sample"] + window_args(package, spec["width"], spec["height"], m["look"]["theme"], m["look"]["mode"]),
+                "data_switch": data_switch(package),
             })
     if errors:
         print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
@@ -486,8 +550,12 @@ def run_one(item, bins, out, shots):
         "AZLIN_CONFIG": "off",
     })
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="site-screens-data-") as data:
-        cmd = [str(binary.resolve()), "--data-dir", data] + item["args"]
+    # An app may show its data folder in the status bar (AzTasks does), so the name is a plain one.
+    with tempfile.TemporaryDirectory(prefix="Azlin-") as data:
+        if item.get("data"):
+            # the content the scene starts from: files in the layout the app keeps its data in
+            shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)
+        cmd = [str(binary.resolve()), item.get("data_switch", "--data-dir"), data] + item["args"]
         try:
             done = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SCENE_TIMEOUT, check=False)
             code, text = done.returncode, done.stdout.decode("utf-8", "replace")
@@ -514,12 +582,90 @@ def report_one(result):
     return failure
 
 
+# The word in `args` that stands for the address of the stand-in service.
+SERVICE_WORD = "{service}"
+
+
+# The code a stand-in meeting is given: the Worker's own are nine characters of 2 to 9 and a to z, as 649-9f82-b2b.
+STAND_IN_CODE = "xq4-8kd-2nm"
+
+
+@contextlib.contextmanager
+def stand_in_service():
+    """A meetings service that is there and holds nothing. AzMeet asks GET /health, and shows a red "The meetings
+    service does not answer" on its start screen when a runner (no network) gets no answer. A new meeting is a POST
+    /rooms, which the Worker answers with the room, its code and its link; the stand-in sends back what it was given,
+    with a code. The peers of a room are none. The address is http://127.0.0.1:<port>, the port the system's pick."""
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def send_json(self, value, status=200):
+            body = json.dumps(value).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def sent(self):
+            try:
+                return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            except ValueError:
+                return {}
+
+        def do_GET(self):
+            if self.path.split("?")[0] == "/health":
+                self.send_json({"ok": True})
+            else:
+                self.send_json({"peers": []})
+
+        def do_POST(self):
+            body = self.sent()
+            if self.path.split("?")[0] == "/rooms" and isinstance(body, dict) and body.get("room"):
+                self.send_json({
+                    "room": body["room"], "code": STAND_IN_CODE, "link": "azlin://meet/" + str(body["room"]),
+                    "kind": body.get("kind", "meeting"), "invite_key": body.get("invite_key"),
+                    "starts_at": body.get("starts_at"), "ends_at": body.get("ends_at"),
+                })
+            else:
+                self.send_json({"peers": []})
+
+        def do_PUT(self):
+            self.sent()
+            self.send_json({})
+
+        def do_DELETE(self):
+            self.send_json({})
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield "http://127.0.0.1:%d" % server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def with_service(plan, url):
+    """The plan with the address of the stand-in service in the place of the word {service}."""
+    return [dict(item, args=[a.replace(SERVICE_WORD, url) for a in item["args"]]) for item in plan]
+
+
 def cmd_run(m, bins, out, shots, jobs=1):
     """Runs every scenario of the plan in its app. Each scene gets its own process and a fresh data folder, so scenes
     share no state. `jobs` scenes run at the same time. A failed scene does not stop the others.
     Returns 1 when any failed and names each."""
     bins, out, shots = pathlib.Path(bins), pathlib.Path(out), pathlib.Path(shots)
     plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+    with contextlib.ExitStack() as stack:
+        if any(SERVICE_WORD in a for item in plan for a in item["args"]):
+            plan = with_service(plan, stack.enter_context(stand_in_service()))
+        return run_plan(plan, bins, out, shots, jobs)
+
+
+def run_plan(plan, bins, out, shots, jobs):
     started = time.monotonic()
     results = []
     if jobs <= 1:
@@ -827,6 +973,9 @@ def main(argv):
     cmd = argv[1]
     only_text = take_option(argv, "--only", "SITE_SCREENS_ONLY")
     jobs_text = take_option(argv, "--jobs", "SITE_SCREENS_JOBS")
+    dump = take_option(argv, "--dump", "SITE_SCREENS_DUMP")
+    if dump and dump not in DUMPS:
+        sys.exit("--dump takes one of: " + ", ".join(DUMPS))
     try:
         m = load()
         only = parse_only(m, only_text)
@@ -851,7 +1000,7 @@ def main(argv):
         print("site screens data ok: %d scenes of %d apps" % (len(scenes_of(m)), len(m["app"])))
         return 0
     if cmd == "scenarios" and len(argv) == 3:
-        cmd_scenarios(m, argv[2], only)
+        cmd_scenarios(m, argv[2], only, dump)
         return 0
     if cmd == "run" and len(argv) == 5:
         return cmd_run(m, argv[2], argv[3], argv[4], jobs)

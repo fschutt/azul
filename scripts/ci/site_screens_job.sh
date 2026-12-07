@@ -16,6 +16,8 @@
 #
 # For a try with a few scenes, set SITE_SCREENS_ONLY (for example docs,sheets/desktop,present/mobile-2) and
 # SITE_SCREENS_JOBS (scenes at the same time). The result of such a run is not for the site.
+# SITE_SCREENS_DUMP=end (or steps) prints the HTML and the accessibility tree of the window into each log, before the
+# picture (with steps also after every step): for the try of a new scene, the log shows what its next step can click.
 #
 # The result is the folder SITE_SCREENS_OUT (default site-screens/): <slug>/<platform>-<n>.webp and <slug>/screens.json.
 # A failed scene fails the job, and the log names the scene.
