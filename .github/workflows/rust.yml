@@ -1444,6 +1444,12 @@ jobs:
           cargo test -p AzCode --lib --no-fail-fast 2>&1 | tee azul-code-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-code-tests.txt
 
+      - name: Run azul-password-core tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-password-core --no-fail-fast 2>&1 | tee azul-password-core-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-password-core-tests.txt
+
       - name: Run AzPasswordManager tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi

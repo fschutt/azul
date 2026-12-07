@@ -47,6 +47,7 @@ tested: azul-appkit          # dll_tests (switches, data layout, settings file, 
 tested: AzCalculator         # dll_tests (decimals, the expression engine, programmer ops, units, dates, history, the key model)
 tested: AzContacts           # dll_tests (the photo, the window's ids)
 tested: azul-contacts-core   # dll_tests (vCard 3.0 / 4.0, the contact model, sorting, duplicates and merge, the file layout; no libazul)
+tested: azul-password-core   # dll_tests (the vault container, key slots, the database on turso in memory, merge of two copies, device key and the keychain fake, the upgrade of the JSON file, hostile files; no libazul)
 tested: AzSetup              # dll_tests (the steps, the components, the simulated copying, the command line)
 tested: AzNotes              # dll_tests (the note model, Markdown round trip, front matter, storage jobs)
 tested: AzVideoCut           # dll_tests (edits + undo, compositor, export, decode plan, storage, switches)
