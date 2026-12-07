@@ -5039,13 +5039,15 @@ fn one_band(mut style: Vec<Cond>, grows: bool) -> Vec<Cond> {
     style
 }
 
-/// The block that holds a tab's location in the band, as wide as the band and as tall.
+/// The block that holds a tab's location in the band, as wide as the band and as tall. A location that is taller than the band (the
+/// text size of the system is large, or the phone's controls are) scrolls down inside it, with no scrollbar: what does not fit is
+/// reached, not cut off.
 fn location_host(location: Dom) -> Dom {
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_LOCATION))
         .with_css(
             "display: flex; flex-direction: column; box-sizing: border-box; width: 100%; \
-             height: 100%; flex-shrink: 0; overflow: hidden;",
+             height: 100%; flex-shrink: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none;",
         )
         .with_child(location)
 }
@@ -5088,7 +5090,7 @@ fn lead_host(location: Dom) -> Dom {
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_LOCATION))
         .with_css(&format!(
             "display: flex; flex-direction: column; box-sizing: border-box; width: {width}px; height: 100%; \
-             flex-shrink: 0; overflow: hidden;"
+             flex-shrink: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none;"
         ))
         .with_child(location)
 }
