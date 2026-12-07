@@ -387,6 +387,14 @@ pub fn guess_incoming(email: &str, incoming: Incoming) -> Option<Server> {
     })
 }
 
+/// The port of an `https://host:port/path` URL, when it names one.
+fn port_of_url(url: &str) -> Option<u16> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    host.rsplit_once(':')?.1.parse().ok()
+}
+
 /// The host of an `https://host[:port]/path` URL.
 fn host_of_url(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
@@ -1005,25 +1013,16 @@ impl AccountForm {
 
     /// What the empty fields stand for, from the address.
     pub fn defaults(&self) -> FormDefaults {
-        if self.incoming != Incoming::Imap {
-            return self.defaults_for_other_incoming();
-        }
+        // What discovery found, for the address it was found for.
         if let Some((email, found)) = &self.discovered {
             if email.trim().eq_ignore_ascii_case(self.email.trim()) {
-                let address = self.email.trim().to_string();
-                let local = address.split('@').next().unwrap_or_default().to_string();
-                return FormDefaults {
-                    username: match found.login {
-                        crate::autoconfig::LoginName::Address => address,
-                        crate::autoconfig::LoginName::LocalPart => local,
-                    },
-                    imap_host: found.imap.host.clone(),
-                    imap_port: found.imap.port.to_string(),
-                    smtp_host: found.smtp.host.clone(),
-                    smtp_port: found.smtp.port.to_string(),
-                    note: provider_for(&self.email).map(|p| p.note.to_string()).unwrap_or_default(),
-                };
+                if let Some(defaults) = self.defaults_from(found) {
+                    return defaults;
+                }
             }
+        }
+        if self.incoming != Incoming::Imap {
+            return self.defaults_for_other_incoming();
         }
         let Some((imap, smtp)) = guess_servers(&self.email) else {
             return FormDefaults {
@@ -1042,6 +1041,42 @@ impl AccountForm {
                 .map(|p| p.note.to_string())
                 .unwrap_or_default(),
         }
+    }
+
+    /// The defaults for the protocol of the form from what discovery found; `None` when it found no server of that
+    /// protocol.
+    fn defaults_from(&self, found: &crate::autoconfig::Found) -> Option<FormDefaults> {
+        let address = self.email.trim().to_string();
+        let local = address.split('@').next().unwrap_or_default().to_string();
+        let (host, port) = match self.incoming {
+            Incoming::Imap => (found.imap.host.clone(), found.imap.port),
+            Incoming::Pop3 => {
+                let (server, _) = found.pop3.as_ref()?;
+                (server.host.clone(), server.port)
+            }
+            Incoming::Jmap => {
+                let session = found.jmap.as_ref()?;
+                if session.is_empty() {
+                    (email_domain(&address)?, JMAP_PORT)
+                } else {
+                    (host_of_url(session)?, port_of_url(session).unwrap_or(JMAP_PORT))
+                }
+            }
+        };
+        if host.is_empty() {
+            return None;
+        }
+        Some(FormDefaults {
+            username: match found.login {
+                crate::autoconfig::LoginName::Address => address,
+                crate::autoconfig::LoginName::LocalPart => local,
+            },
+            imap_host: host,
+            imap_port: port.to_string(),
+            smtp_host: found.smtp.host.clone(),
+            smtp_port: if found.smtp.host.is_empty() { String::new() } else { found.smtp.port.to_string() },
+            note: provider_for(&self.email).map(|p| p.note.to_string()).unwrap_or_default(),
+        })
     }
 
     /// The defaults of a POP3 or JMAP form: the provider's server, else the usual name of one on the address's
@@ -1318,6 +1353,8 @@ mod tests {
             smtp: Server { host: String::from("send.example.org"), port: 587 },
             login: LoginName::LocalPart,
             source: Source::Autoconfig,
+            pop3: Some((Server { host: String::from("pop.example.org"), port: 110 }, Security::StartTls)),
+            jmap: None,
         };
         let mut form = AccountForm {
             email: String::from("ada@example.org"),
@@ -1338,6 +1375,58 @@ mod tests {
         form.email = String::from("ada@example.org");
         form.imap_host = String::from("typed.example.org");
         assert_eq!(form.to_account().unwrap().imap.host, "typed.example.org");
+    }
+
+    /// The same discovery fills the form of every protocol; one that the domain does not have falls back to the guess.
+    #[test]
+    fn discovery_fills_the_form_of_the_protocol_that_is_chosen() {
+        use crate::autoconfig::{Found, LoginName, Source};
+        let found = Found {
+            imap: Server { host: String::from("mail.example.org"), port: 993 },
+            imap_security: Security::Tls,
+            smtp: Server { host: String::from("send.example.org"), port: 587 },
+            login: LoginName::Address,
+            source: Source::Autoconfig,
+            pop3: Some((Server { host: String::from("pop.example.org"), port: 110 }, Security::StartTls)),
+            jmap: Some(String::from("https://jmap.example.net:8443/.well-known/jmap")),
+        };
+        let form = |incoming| AccountForm {
+            email: String::from("ada@example.org"),
+            incoming,
+            discovered: Some((String::from("ada@example.org"), found.clone())),
+            ..AccountForm::default()
+        };
+        let pop3 = form(Incoming::Pop3).to_account().unwrap();
+        assert_eq!((pop3.imap.host.as_str(), pop3.imap.port, pop3.security), ("pop.example.org", 110, Security::StartTls));
+        let jmap = form(Incoming::Jmap).to_account().unwrap();
+        assert_eq!((jmap.imap.host.as_str(), jmap.imap.port), ("jmap.example.net", 8443));
+        // A JMAP server that names no SMTP server is no reason for one: the account sends by JMAP.
+        let jmap_only = Found { smtp: Server { host: String::new(), port: 0 }, ..found.clone() };
+        let sends_by_jmap = AccountForm {
+            discovered: Some((String::from("ada@example.org"), jmap_only)),
+            ..form(Incoming::Jmap)
+        }
+        .to_account()
+        .unwrap();
+        assert!(sends_by_jmap.smtp.host.is_empty());
+        // The domain's own JMAP address: the domain itself.
+        let plain_jmap = Found { jmap: Some(String::new()), ..found.clone() };
+        let at_domain = AccountForm {
+            discovered: Some((String::from("ada@example.org"), plain_jmap)),
+            ..form(Incoming::Jmap)
+        }
+        .to_account()
+        .unwrap();
+        assert_eq!((at_domain.imap.host.as_str(), at_domain.imap.port), ("example.org", 443));
+        // No POP3 server found: the usual name.
+        let no_pop = Found { pop3: None, ..found.clone() };
+        let guessed = AccountForm {
+            discovered: Some((String::from("ada@example.org"), no_pop)),
+            ..form(Incoming::Pop3)
+        }
+        .to_account()
+        .unwrap();
+        assert_eq!(guessed.imap.host, "pop.example.org");
     }
 
     #[test]

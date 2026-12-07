@@ -140,6 +140,8 @@ pub(crate) struct AccountEditor {
     pub(crate) bridge: crate::ui_bridge::BridgeView,
     /// The address discovery was last started for (once per address).
     discovery_asked: String,
+    /// The person chose the account type: what discovery finds then leaves it alone.
+    kind_chosen: bool,
 }
 
 impl AccountEditor {
@@ -166,6 +168,7 @@ impl AccountEditor {
             azlin_marker_sent: false,
             bridge: crate::ui_bridge::BridgeView::default(),
             discovery_asked: String::new(),
+            kind_chosen: false,
         }
     }
 
@@ -1363,7 +1366,13 @@ pub(crate) fn discovered(s: &mut MailApp, email: &str, found: Option<azmail_core
         return;
     };
     if editor.form.email.trim().eq_ignore_ascii_case(email) {
-        println!("AZMAIL_DISCOVERED {} {:?}", found.imap.host, found.source);
+        println!("AZMAIL_DISCOVERED {} {:?} {:?}", found.imap.host, found.source, found.preferred());
+        // The account type the domain offers, unless the person chose one: JMAP before IMAP before POP3.
+        if !editor.kind_chosen && !editor.editing && !editor.form.azlin {
+            if let Some(preferred) = found.preferred() {
+                editor.form.incoming = preferred;
+            }
+        }
         editor.form.discovered = Some((email.to_string(), found));
         editor.drawn = editor.form.defaults();
     }
@@ -1407,6 +1416,7 @@ extern "C" fn on_kind(mut data: RefAny, _info: CallbackInfo, state: SegmentedSta
     with_app(&mut data, |s, _| {
         if let Some(editor) = s.editor.as_mut() {
             let before = editor.form.incoming;
+            editor.kind_chosen = true;
             editor.form.azlin = state.selected_index == 3;
             editor.form.incoming = match state.selected_index {
                 1 => Incoming::Pop3,
