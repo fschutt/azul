@@ -103,3 +103,57 @@ fn the_grid_is_laid_out_at_the_persons_zoom_times_the_systems_text_size() {
     let two = a.window_cells();
     assert!(two.0 < one.0 && two.1 < one.1, "{one:?} then {two:?}");
 }
+
+use crate::engine::SheetEngine;
+
+/// A workbook the engine made and saved: `rows` rows of numbers.
+fn workbook_of(rows: i32) -> Vec<u8> {
+    let mut engine = IronCalcEngine::new_empty();
+    for row in 1..=rows {
+        engine.set_cell_input(CellAddr::new(0, row, 1), &row.to_string()).unwrap();
+    }
+    engine.save_xlsx().unwrap()
+}
+
+#[test]
+fn a_light_workbook_gets_no_first_picture_and_a_file_that_is_no_workbook_is_refused() {
+    let light = workbook_of(20);
+    assert!(first_look(&light, None).unwrap().is_none(), "the engine answers before a picture would help");
+    assert!(first_look(b"not a zip", None).is_err());
+}
+
+#[test]
+fn what_a_job_says_it_does_is_named_for_the_status_line() {
+    crate::l10n::in_english();
+    let list = Job::List { drive: Arc::new(LocalDrive::new(std::env::temp_dir())) };
+    assert_eq!((job_label(&list).0, job_label(&list).2), ("kit-job-opening", job_ui::How::Quiet));
+    let import = Job::Import { path: PathBuf::from("/some/where/budget.xlsx"), in_place: false };
+    assert_eq!(job_label(&import), ("kit-job-opening", String::from("budget.xlsx"), job_ui::How::Cancellable));
+    let write = Job::Write { drive: Arc::new(LocalDrive::new(std::env::temp_dir())), key: String::from("exports/budget.pdf"), bytes: Vec::new() };
+    assert_eq!(job_label(&write), ("kit-job-exporting", String::from("budget.pdf"), job_ui::How::Fixed));
+}
+
+#[test]
+fn a_stopped_job_is_a_sentence_of_the_kit() {
+    crate::l10n::in_english();
+    let board = Board::default();
+    let (id, token) = board.start("kit-job-opening", "a.xlsx", None);
+    assert!(stopped(&token).is_ok());
+    board.cancel(id);
+    let said = stopped(&token).unwrap_err();
+    assert_eq!(said, Text::from(Phrase::new("kit-job-cancelled")));
+}
+
+#[test]
+fn a_save_is_a_job_that_leaves_the_board_when_its_message_is_answered() {
+    crate::l10n::in_english();
+    let mut state = AppState::new(std::env::temp_dir());
+    let (job, _) = state.board.start_fixed("kit-job-saving", "book");
+    state.engine_jobs.push((7, job));
+    assert_eq!(state.board.line().map(|l| l.can_cancel), Some(false));
+    state.finish_engine_job(8);
+    assert_eq!(state.board.running(), 1, "another message's answer does not end it");
+    state.finish_engine_job(7);
+    assert_eq!(state.board.running(), 0);
+    assert!(state.engine_jobs.is_empty());
+}

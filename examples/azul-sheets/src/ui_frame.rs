@@ -40,13 +40,13 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
     let body = crate::workbook_body(s, app);
     // A phone has no status bar to keep up: the sheets are in its sidebar and the sums are in the drawer. What the app has to say
-    // (a search that found nothing, an error) is still said, in a bar that exists only while there is something to say.
+    // (a search that found nothing, an error, a workbook that is loading) is still said, in a bar that exists only while there is something to say.
     let footer = if !phone {
         crate::status_bar(s, app)
-    } else if s.message.is_empty() {
+    } else if !crate::has_to_say(s) {
         Dom::create_div()
     } else {
-        crate::message_bar(s)
+        crate::message_bar(s, app)
     };
     let frame = shell.frame(
         header,

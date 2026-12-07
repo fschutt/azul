@@ -1,4 +1,4 @@
-use std::sync::mpsc::channel;
+use std::sync::{mpsc::channel, Arc};
 
 use azoffice::patch::{self, Patch};
 
@@ -38,7 +38,7 @@ struct Session {
 impl Session {
     fn open(bytes: &[u8]) -> Self {
         let mut session = Self { engine: IronCalcEngine::new_empty(), origin: Origin::default(), seq: 0 };
-        let reply = session.send(Command::Load { bytes: bytes.to_vec(), name: "book".into() });
+        let reply = session.send(Command::Load { bytes: Arc::new(bytes.to_vec()), name: "book".into(), peek: None, token: None });
         assert!(reply.result.is_ok(), "{:?}", reply.result);
         session
     }
