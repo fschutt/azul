@@ -82,7 +82,7 @@ fn the_real_map_is_valid() {
 }
 
 #[test]
-fn the_products_have_the_names_and_the_order_of_the_navigation() {
+fn the_products_have_the_names_and_the_order_of_the_navigation_and_the_hidden_one_comes_last() {
     let map = SiteMap::embedded();
     let names: Vec<&str> = map.products.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
@@ -92,7 +92,8 @@ fn the_products_have_the_names_and_the_order_of_the_navigation() {
             "UI Framework",
             "Storage Server",
             "Sync SDK",
-            "WASM CI"
+            "WASM CI",
+            "ShareDot Pages"
         ]
     );
 }
@@ -119,6 +120,7 @@ fn each_product_has_its_own_accent() {
             ("storage", "pink"),
             ("sdk", "red"),
             ("ci", "violet"),
+            ("pages", "black"),
         ]
     );
 }
@@ -632,7 +634,7 @@ fn every_accent_of_the_map_is_mapped_onto_the_stone() {
             );
         }
         assert!(FLORA.contains(&format!(
-            "[data-accent=\"{accent}\"] {{ --tab-acc: var(--site-accent-{accent}); --tab-deep: var(--site-accent-{accent}-deep); --tab-glow: var(--site-accent-{accent}-glow); }}"
+            "[data-accent=\"{accent}\"] {{ --tab-acc: var(--site-accent-{accent}); --tab-deep: var(--site-accent-{accent}-deep); --tab-glow: var(--site-accent-{accent}-glow); --tab-line: var(--site-accent-{accent}); }}"
         )));
     }
 }

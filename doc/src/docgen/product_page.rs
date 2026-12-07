@@ -313,7 +313,8 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
         let Some(product) = map.product(&data.product) else {
             continue;
         };
-        let Some(home) = product.pages().next() else {
+        // A product that is hidden has no public page, and its page is not written.
+        let Some(home) = product.home() else {
             continue;
         };
         out.push((

@@ -212,13 +212,18 @@ fn the_inline_form_fixes_its_product_and_cannot_be_broken_out_of() {
 }
 
 #[test]
-fn the_form_page_lists_the_products_that_are_not_available() {
+fn the_form_page_lists_the_products_that_are_not_available_and_not_hidden() {
     let site = map();
     let html = form_html(Placement::Page, &config("", ""), &site);
     assert!(html.contains("<select id=\"notify-page-form-product\" name=\"product\" required>"));
     for product in &site.products {
         let option = format!("<option value=\"{}\">", product.id);
-        assert_eq!(html.contains(&option), product.beta, "{}", product.id);
+        assert_eq!(
+            html.contains(&option),
+            product.beta && product.is_public(),
+            "{}",
+            product.id
+        );
     }
     assert!(html.contains(&format!("<label for=\"notify-page-form-product\">{PRODUCT_LABEL}</label>")));
 }

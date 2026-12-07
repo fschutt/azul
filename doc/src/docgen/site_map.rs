@@ -21,7 +21,7 @@ use super::SITE_ROOT;
 static EMBEDDED: &str = include_str!("../../site_map.toml");
 
 /// The color sets flora.css defines as `--site-accent-<name>`.
-pub static ACCENTS: &[&str] = &["blue", "green", "pink", "red", "violet"];
+pub static ACCENTS: &[&str] = &["blue", "green", "pink", "red", "violet", "black"];
 
 /// Where a product stands.
 pub static STATUSES: &[&str] = &["available", "beta", "planned"];
