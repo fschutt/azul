@@ -1630,6 +1630,12 @@ def e2e_session(args):
         # AzCalendar and AzMeet have no field on a page of their own: the one of the search bar stands in the Home tab (tab 1), which the scenarios before may have left
         package = str(getattr(args, "package", "") or "")
         tab_op = "azcal_tab" if package.endswith("AzCalendar") else "azmeet_tab" if package.endswith("AzMeet") else None
+        if package.endswith("AzCalendar") and args.platform == "android":
+            # the last scenario leaves the event editor open (a pushed view of its own): Cancel leaves it, and the keyboard goes with it
+            x, y, how = dev.tap_label("Cancel")
+            if x is not None:
+                s.note(f"the event editor of the scenario before is left with Cancel ({how})")
+                dev.settle(1.5)
         if tab_op and not first_field_name():
             try:
                 srv.op(tab_op, index=1)

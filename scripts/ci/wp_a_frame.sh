@@ -145,9 +145,12 @@ run_file() {
       AZLIN_DATA="$data/azlin" AZLIN_CONFIG=off AZCAL_FORM="$form" \
       timeout 600 "$bin" --data "$data/calendar" --worker http://127.0.0.1:9 --mode light --language en > "$out/$label.txt" 2>&1
   else
+    # a phone's first start has no meetings service set (the emulator's run says so): the phone files run the same way here
+    worker=(--worker http://127.0.0.1:9)
+    [ "$form" = phone ] && worker=()
     AZ_E2E="$file" AZ_E2E_SHOT_DIR="$PWD/$out/$label" AZ_BACKEND=headless AZ_LOG=off AZ_BATTERY_STATE_FILE="$data/battery" \
       AZLIN_DATA="$data/azlin" AZLIN_CONFIG=off AZMEET_FORM="$form" \
-      timeout 600 "$bin" --data-dir "$data/meet" --name Ada --worker http://127.0.0.1:9 --relay off --mode light --language en > "$out/$label.txt" 2>&1
+      timeout 600 "$bin" --data-dir "$data/meet" --name Ada "${worker[@]}" --relay off --mode light --language en > "$out/$label.txt" 2>&1
   fi
   local code=$?
   echo "=== scenario $label ($form) exit $code"
