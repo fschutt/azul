@@ -162,7 +162,7 @@ fn the_config_of_the_c_api_carries_the_language_of_the_system() {
     let language =
         |pairs: &[(&str, &str)]| {
             let env = pairs.iter().fold(MapEnv::new(), |env, (name, value)| env.with(name, value));
-            app_config_with(&env).system_style.language
+            app_config_with(&env).system_style.language.clone()
         };
     let german = language(&[("LANG", "de_DE.UTF-8")]);
     assert_eq!(german.id.as_str(), "de-DE");
