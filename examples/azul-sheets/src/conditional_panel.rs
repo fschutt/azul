@@ -113,14 +113,18 @@ fn line(text: &str) -> Dom {
     Dom::create_p_with_text(l10n::label(text)).with_css("font-size: 12px; margin: 2px 0px;")
 }
 
-/// A value's field, named (and its placeholder) by the key `name`.
+/// A value's field, named (and its placeholder) by the key `name`. A text field grows to fill what is left of its line. The
+/// panel is a column, so the field sits in a row of its own: it fills the width and keeps its height.
 fn value_field(app: &RefAny, which: Which, text: &str, name: &str) -> Dom {
-    TextInput::create()
+    let field = TextInput::create()
         .with_text(AzString::from(text))
         .with_placeholder(l10n::label(name))
         .with_on_text_input(cond_ref(app, which), on_value as TextInputOnTextInputCallbackType)
         .with_accessibility_name(l10n::label(name))
-        .dom()
+        .dom();
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-grow: 0; flex-shrink: 0;")
+        .with_child(field)
 }
 
 /// The panel.
