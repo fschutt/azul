@@ -5,7 +5,7 @@
 name = "azlin-sim"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.100"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin sim: the seeded simulation harness that runs the engine's crates together (faults of network, clock, disk and process; named invariants of the plan; failing seeds kept as regression tests)"

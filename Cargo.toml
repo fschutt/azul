@@ -113,10 +113,6 @@ exclude = [
     "examples/azcloud-api",
 ]
 
-[workspace.dependencies]
-glean = "60.5.0"
-gleam = "0.15.1"
-
 [patch.crates-io]
 # NOTE: the former `libudev-sys` and `gpu-video` git patches are GONE — they are
 # now real published crates that dll/ depends on directly by a `package =` rename

@@ -20,7 +20,7 @@
 # All modes except doc, devtest and custom need the generated bindings: pass --codegen to remote.sh.
 #
 # Knobs, as environment variables:
-#   CT_TOOLCHAIN          rustup toolchain, default 1.91.0 (what CI pins)
+#   CT_TOOLCHAIN          rustup toolchain, default 1.100.1 (what CI pins)
 #   CT_CONFIG             cargo --config values, one per line
 #   CT_RUSTFLAGS          RUSTFLAGS
 #   CT_RUSTUP_COMPONENTS  rustup components added to the toolchain, e.g. rustc-codegen-cranelift-preview
@@ -40,7 +40,7 @@ set -uo pipefail
 
 mode="${1:?mode}"; name="${2:-$mode}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$root"
-tc="${CT_TOOLCHAIN:-1.91.0}"
+tc="${CT_TOOLCHAIN:-1.100.1}"
 out="$root/ct-out/$name"; mkdir -p "$out"
 work="${CT_WORK:-$HOME/ct-work}/$name"; mkdir -p "$work"
 
@@ -60,7 +60,7 @@ sudo apt-get update -qq || true
 sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev >/dev/null 2>&1 || true
 
 case "$tc" in
-  1.91.0) ;;
+  1.100.1) ;;
   *) rustup toolchain install "$tc" --profile minimal >/dev/null 2>&1 || rustup toolchain install "$tc" --profile minimal ;;
 esac
 for c in ${CT_RUSTUP_COMPONENTS:-}; do rustup component add "$c" --toolchain "$tc"; done
