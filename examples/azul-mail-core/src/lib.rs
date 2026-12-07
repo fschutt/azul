@@ -41,6 +41,7 @@ pub mod message;
 pub mod mutf7;
 pub mod oauth;
 pub mod pending_code;
+pub mod pop3;
 pub mod search;
 pub mod send;
 pub mod store;
