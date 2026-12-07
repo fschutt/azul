@@ -1406,6 +1406,9 @@ def e2e_session(args):
         s.check("a real swipe to the right comes back to the first column", q.sig_diff(back, todo) < q.sig_diff(doing, todo), f"differs {q.sig_diff(back, todo):.3f} from the first, the second column differed {q.sig_diff(doing, todo):.3f}", required=False)
         # the list leaves the app: File's "..." -> Export as iCalendar writes the file and, once it landed, hands it to the system's share sheet
         mark = dev.now_mark()
+        # Export is greyed while the shown list has no task: Scheduled (the month) has some
+        srv.op("aztasks_show_layout", layout="month", timeout=60)
+        dev.settle(2.0)
         # File is shown by the app's op: where the strip puts the pills of a window with a camera is the strip's
         shown = srv.op("aztasks_show_tab", index=0, timeout=30)
         file_pill = "\"success\":true" in json.dumps(shown).replace(" ", "")

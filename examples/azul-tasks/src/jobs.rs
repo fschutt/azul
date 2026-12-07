@@ -221,7 +221,9 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             for skipped in &loaded.skipped {
                 eprintln!("[aztasks] left out {}: {}", skipped.key, skipped.reason);
             }
-            s.take_loaded(loaded, state::now());
+            // the first list of an empty folder is named in the window's language: a job's answer is no layout pass
+            let first_list = azul_appkit::l10n::translate(&info, "aztasks-tasks", &[]);
+            s.take_loaded(loaded, state::now(), &first_list);
             crate::check_reminders(&mut info, &handle, s);
         }
         Outcome::Loaded(Err(e)) => {
@@ -238,7 +240,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 if result.done.contains(&key) {
                     s.pending_share = None;
                     let path = s.root.join(&key);
-                    let title = azul_appkit::l10n::t("aztasks-tasks");
+                    let title = azul_appkit::l10n::translate(&info, "aztasks-tasks", &[]);
                     let handed = crate::share::share_out(&mut info, &path, &title);
                     println!("AZTASKS_SHARED {} {}", path.display(), handed.word());
                     // where the platform has a sheet and it could not be shown, the notice says why; otherwise the notice of the export stands

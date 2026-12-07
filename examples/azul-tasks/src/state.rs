@@ -1156,9 +1156,9 @@ impl Tasks {
 
     // ==== Loading ====
 
-    /// Takes in what the files said; an empty folder gets a first list ("Tasks"), or the
-    /// sample when `--sample` asked for it.
-    pub fn take_loaded(&mut self, loaded: store::Loaded, now: NaiveDateTime) {
+    /// Takes in what the files said; an empty folder gets a first list named `first_list` ("Tasks" in
+    /// the window's language), or the sample when `--sample` asked for it.
+    pub fn take_loaded(&mut self, loaded: store::Loaded, now: NaiveDateTime, first_list: &str) {
         self.lists = loaded.lists;
         self.tasks = loaded.tasks;
         if let Some(s) = loaded.settings {
@@ -1179,8 +1179,9 @@ impl Tasks {
                 // asked for on the command line (or by the scenario op): it is no news in the window
                 self.notice.clear();
             } else {
-                // The first list's name in its file: in the window's language.
-                self.new_list(&azul_appkit::l10n::t("aztasks-tasks"), "");
+                // The first list's name in its file: in the window's language, said by the caller (a job's answer
+                // is no layout pass: `t` has no language there and would write the key into the file).
+                self.new_list(first_list, "");
             }
         } else if self.sample_requested {
             self.notice = azul_appkit::l10n::t("aztasks-sample-not-added");
@@ -1231,7 +1232,7 @@ mod tests {
             dir.0.clone(),
             View::Smart(Smart::Today),
         );
-        s.take_loaded(loaded, now());
+        s.take_loaded(loaded, now(), "Tasks");
         assert_eq!(s.tasks.len(), 1);
         assert_eq!(s.tasks[0].title, "Book the room");
         let batch = s.queue.take().expect("the old file is queued for a rewrite");
