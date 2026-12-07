@@ -840,6 +840,7 @@ mod tests {
 
     #[test]
     fn the_pins_survive_the_trip_through_the_pins_file() {
+        crate::l10n::in_english();
         let pins = vec![(37.7749, -122.4194), (-33.8688, 151.2093)];
         let text = pins_to_json(&pins);
         assert_eq!(pins_from_json(&text).expect("read back"), pins);
