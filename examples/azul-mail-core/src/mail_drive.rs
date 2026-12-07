@@ -411,10 +411,8 @@ mod tests {
     /// account's drive through the encryption (AzMail and the bridge build on it).
     #[test]
     fn a_default_build_of_the_mail_core_goes_through_the_encryption() {
-        assert!(
-            cfg!(feature = "encryption"),
-            "azul-mail-core's default features take `encryption`"
-        );
+        let encryption = cfg!(feature = "encryption");
+        assert!(encryption, "azul-mail-core's default features take `encryption`");
     }
 
     /// The tests that open drives through the process-wide index provider (its cache root) take
