@@ -318,6 +318,10 @@ kit-office-lost-intro = Not kept from this file: { $list }.
 kit-office-kept-intro = Not shown here: { $list }. They stay in the file while you change the contents of cells only.
 kit-office-legacy-note = This file was read through a conversion. Its text, tables, values and formulas are kept, its formatting only in part.
 kit-office-recovered-note = The end of this file is missing, so it was opened as far as it could be read. The file itself is not changed.
+kit-office-password-title = Password
+kit-office-password-ask = { $name } is protected with a password. Enter the password to open it.
+kit-office-password-field = Password
+kit-office-password-too-long = A password has at most { $max } characters. The rest was left out.
 kit-office-cut = The file has more paragraphs than fits: the first { $max } were opened and { $count } were left out.
 kit-office-lost-notes = { $count ->
     [one] 1 footnote or endnote

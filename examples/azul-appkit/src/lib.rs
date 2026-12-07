@@ -196,6 +196,10 @@ pub mod look;
 #[cfg(feature = "look")]
 pub mod office;
 #[cfg(feature = "look")]
+pub mod office_password;
+#[cfg(feature = "azul")]
+pub mod office_password_ui;
+#[cfg(feature = "look")]
 pub mod pieces;
 #[cfg(feature = "azul")]
 pub mod ribbon;
