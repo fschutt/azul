@@ -55,6 +55,24 @@ features = "dist"
 profile = "prod-release"
 targets = ["linux", "macos-arm64", "macos-intel", "windows"]
 
+[lib.desktop-debug]
+# AzBuilder's own static archive: the shipped desktop libazul plus the engine's debug server. SHIPPED, but private to ONE app: AzBuilder's
+# editor is the page that server serves, and it links this archive (`desktop_lib = "desktop-debug"`) into its executable, so the download is
+# one standalone file that opens its editor with no environment variable, no flag and no terminal. Nothing else links it: `demo_apps.py check`
+# refuses any other app that names a library with `debug-server` (DEBUG_SERVER_APPS), the shared `desktop` library and the DLL stay without
+# the server (dll/tests/run_mode_gate.rs), and the library carries no test hooks (scripts/check_no_test_hooks.py runs on it as on every shipped one).
+# The server answers only requests that carry the key of the run, on 127.0.0.1, on a port the system picks (examples/azul-builder/src/lib.rs).
+# COST (measured on Linux, 2026-12-07; the status table of a run measures it again, "What a library adds to the one without it"):
+# one more library build per desktop target, 4 builds of about 12 minutes, only when AzBuilder is part of the run.
+# The archive is 320 MB against 304 MB for the shared one. AzBuilder's executable is 52.7 MB stripped (21.7 MB gzip) against 43.9 MB
+# (18.9 MB gzip) linked with the shared library: the server and the debugger page add 8.8 MB. Strip takes 5 MB off the linked file
+# (57.9 MB); LTO in the app does not help, it does not link (the archive carries its own std and core: duplicate symbols).
+features = "dist,debug-server"
+profile = "prod-release"
+targets = ["linux", "macos-arm64", "macos-intel", "windows"]
+only_for = ["AzBuilder"]
+reason = "the engine's debug server inside AzBuilder alone, whose editor is the page it serves (the shared libazul and the DLL stay shut)"
+
 [lib.mobile]
 # The lean engine of a phone (the "mobile gate" of dll/Cargo.toml: no db-sqlite, no iroh) plus what the
 # mobile apps ask for: AzMaps the tile worker, AzWriter the PDF export. Android adds android-activity.
@@ -326,11 +344,10 @@ description = "the drag-and-drop GUI builder - opens its editor in your browser"
 # Desktop only: it drives its window from a browser tab on the same machine.
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
-# QUESTION FOR THE OWNER (ledger): AzBuilder sets AZ_DEBUG and talks to the debug server of its libazul, and the shipped
-# libazul (`dist`) has none (a door shut on purpose). Built against it, the demo opens its window and no editor in the
-# browser. A variant of the library with `debug-server` for this one app ([lib.desktop-debug], four more library builds
-# of ~25 minutes) would make it what the guide says; until it is decided the `needs` line below keeps the note (no page shows it).
-needs = ["a libazul with the debug server (AZ_DEBUG) for its browser editor: the shipped libazul has none, so the editor does not open"]
+# Its editor is the debug server's page, so it links the static archive WITH the server ([lib.desktop-debug]) and no other app does
+# (the owner, 2026-12-07: "only for AzBuilder"). One standalone executable per platform; it needs nothing from the user's environment.
+desktop_lib = "desktop-debug"
+needs = []
 
 [[app]]
 package = "AzReview"

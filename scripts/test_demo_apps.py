@@ -207,7 +207,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(wanting, ["AzMeet", "AzCompanion"])
 
     def test_one_library_per_desktop_leg_and_the_windows_one_is_azul_lib(self):
-        legs = [e["leg"] for k in ("libs_linux", "libs_macos", "libs_windows") for e in self.plan[k]]
+        # (AzBuilder's own archive with the debug server is a second library of each leg: DesktopDebugLibTest)
+        legs = [e["leg"] for k in ("libs_linux", "libs_macos", "libs_windows") for e in self.plan[k] if e["variant"] == "desktop"]
         self.assertEqual(sorted(legs), sorted(demo_apps.DESKTOP))
         files = {e["leg"]: e["lib_file"] for k in ("apps_linux", "apps_macos", "apps_windows") for e in self.plan[k]}
         self.assertEqual(files["windows"], "azul.lib")
@@ -514,7 +515,7 @@ class DesktopE2eTest(unittest.TestCase):
         before = demo_apps.plan(self.m)
         after = demo_apps.plan(self.m, e2e=True)
         for key in ("libs_linux", "libs_macos", "libs_windows", "apps_linux", "apps_macos", "apps_windows"):
-            self.assertEqual([e for e in after[key] if e["variant"] in ("", "desktop")], before[key], key)
+            self.assertEqual([e for e in after[key] if e["variant"] in ("", "desktop", "desktop-debug")], before[key], key)
 
     def test_the_features_command_prints_the_features_of_the_qa_lib_of_each_leg(self):
         for leg in ("linux", "macos-arm64"):

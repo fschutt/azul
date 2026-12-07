@@ -39,6 +39,11 @@ on:
         type: boolean
         required: false
         default: false
+      demos_only:
+        description: 'demos only: just these apps (space-separated packages, e.g. "AzBuilder") and the libraries they link; empty: every app'
+        type: string
+        required: false
+        default: ''
       cache_bust:
         description: 'Force-clear all caches'
         type: boolean
@@ -102,6 +107,7 @@ jobs:
     with:
       publish: ${{ inputs.publish_demos }}
       e2e: ${{ inputs.demos_e2e }}
+      only: ${{ inputs.demos_only }}
 
   # CI Jobs run on push, PR, or manual 'ci' mode.
   # Pipeline stages:

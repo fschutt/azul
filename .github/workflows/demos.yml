@@ -33,6 +33,10 @@ on:
         description: 'Also build the QA variants of the phone and desktop libazul with the engine debug server and the apps that ask for it (artifacts demoe2e-*, never published)'
         type: boolean
         default: false
+      only:
+        description: 'Only these apps (space-separated packages, e.g. "AzBuilder"), and so only the libraries they link; empty: every app'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      only: ${{ steps.plan.outputs.only }}
       libs_linux: ${{ steps.plan.outputs.libs_linux }}
       libs_macos: ${{ steps.plan.outputs.libs_macos }}
       libs_windows: ${{ steps.plan.outputs.libs_windows }}
@@ -76,9 +81,11 @@ jobs:
         id: plan
         env:
           E2E: ${{ inputs.e2e }}
+          ONLY: ${{ inputs.only }}
         run: |
           flags=()
           if [ "$E2E" = "true" ]; then flags+=(--e2e); fi
+          if [ -n "$ONLY" ]; then flags+=(--only "$ONLY"); fi
           python3 scripts/demo_apps.py plan "${flags[@]}"
 
   # The generated bindings every azul-dll build reads (the tree rust.yml's codegen jobs make, the same artifact
@@ -122,6 +129,7 @@ jobs:
   lib_linux:
     name: libazul (${{ matrix.id }})
     needs: [plan, codegen_linux]
+    if: ${{ needs.plan.outputs.libs_linux != '{"include":[]}' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.libs_linux) }}
@@ -177,6 +185,7 @@ jobs:
   lib_macos:
     name: libazul (${{ matrix.id }})
     needs: [plan, codegen_macos]
+    if: ${{ needs.plan.outputs.libs_macos != '{"include":[]}' }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -232,6 +241,7 @@ jobs:
   lib_windows:
     name: libazul (${{ matrix.id }})
     needs: [plan, codegen_windows]
+    if: ${{ needs.plan.outputs.libs_windows != '{"include":[]}' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.libs_windows) }}
@@ -307,6 +317,7 @@ jobs:
   lib_android:
     name: libazul (${{ matrix.id }})
     needs: [plan, codegen_linux]
+    if: ${{ needs.plan.outputs.libs_android != '{"include":[]}' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.libs_android) }}
@@ -362,6 +373,7 @@ jobs:
   lib_ios:
     name: libazul (${{ matrix.id }})
     needs: [plan, codegen_macos]
+    if: ${{ needs.plan.outputs.libs_ios != '{"include":[]}' }}
     strategy:
       fail-fast: false
       max-parallel: 1   # beside the two macOS desktop libraries: three macOS jobs at most
@@ -422,6 +434,7 @@ jobs:
   apps_linux:
     name: Apps (${{ matrix.leg }} ${{ matrix.group }}/${{ matrix.groups }})
     needs: [plan, codegen_linux, lib_linux]
+    if: ${{ needs.plan.outputs.apps_linux != '{"include":[]}' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -481,6 +494,7 @@ jobs:
     # against the x86_64 library (macOS runners are the scarce kind: 5 at once on this account).
     name: Apps (${{ matrix.leg }} ${{ matrix.group }}/${{ matrix.groups }})
     needs: [plan, codegen_macos, lib_macos]
+    if: ${{ needs.plan.outputs.apps_macos != '{"include":[]}' }}
     strategy:
       fail-fast: false
       max-parallel: 2   # beside one iOS job (the iOS libraries, the iOS apps or their boot test): three macOS jobs at most
@@ -538,6 +552,7 @@ jobs:
   apps_windows:
     name: Apps (${{ matrix.leg }} ${{ matrix.group }}/${{ matrix.groups }})
     needs: [plan, codegen_windows, lib_windows]
+    if: ${{ needs.plan.outputs.apps_windows != '{"include":[]}' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -610,6 +625,7 @@ jobs:
   apps_android:
     name: Apps (${{ matrix.leg }})
     needs: [plan, codegen_linux, lib_android]
+    if: ${{ needs.plan.outputs.apps_android != '{"include":[]}' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.apps_android) }}
@@ -677,6 +693,7 @@ jobs:
   apps_ios:
     name: Apps (${{ matrix.leg }})
     needs: [plan, codegen_macos, lib_ios]
+    if: ${{ needs.plan.outputs.apps_ios != '{"include":[]}' }}
     strategy:
       fail-fast: false
       # one iOS job at a time beside the two macOS desktop jobs: three macOS jobs at most (the rest of the account's five is for others)
@@ -866,9 +883,12 @@ jobs:
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
           echo "artifacts=$artifacts" >> "$GITHUB_OUTPUT"
       - name: The status table
+        env:
+          ONLY: ${{ needs.plan.outputs.only }}
         run: >-
           python3 scripts/demo_apps.py status demo-all demo-smoke demo-libinfo
           --artifacts=${{ steps.numbers.outputs.artifacts }} --runner_minutes=${{ steps.numbers.outputs.minutes }} --jobs=demo-jobs.json
+          ${ONLY:+"--only=$ONLY"}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

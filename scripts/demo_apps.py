@@ -3,8 +3,10 @@
 
     demo_apps.py check                 the manifest, the workspace, the manifests of the apps and the
                                        release-page generator agree (fails with every disagreement)
-    demo_apps.py plan [--e2e]          the build matrices of a `demos` run, as GITHUB_OUTPUT lines (--e2e: also the
-                                       artifact-only QA variant of the phone libazul and the apps that ask for it)
+    demo_apps.py plan [--e2e] [--only "AzA AzB"]   the build matrices of a `demos` run, as GITHUB_OUTPUT lines (--e2e: also the
+                                       artifact-only QA variant of the phone libazul and the apps that ask for it; --only: just
+                                       these apps, and so just the libraries they link)
+    demo_apps.py desktop-lib <package>      the library variant a desktop app links (desktop, desktop-debug)
     demo_apps.py features <leg> <variant>   the cargo features of one library of the plan (android-x86_64 mobile-e2e, linux desktop-e2e)
     demo_apps.py mobile-lib <package>       the library variant a phone app links (mobile, mobile-iroh)
     demo_apps.py e2e-lib <package>          the QA library variant of its QA build (mobile-e2e, mobile-e2e-iroh)
@@ -60,6 +62,12 @@ LEG_CODEGEN_OS = {"linux": "Linux", "macos-arm64": "macOS", "macos-intel": "macO
 MAX_DESCRIPTION = 110
 DEFAULT_E2E_LIB = "mobile-e2e"
 DEFAULT_E2E_DESKTOP_LIB = "desktop-e2e"
+# The library every desktop app links unless it names another (`desktop_lib`): the shipped libazul, with no debug server.
+DEFAULT_DESKTOP_LIB = "desktop"
+# The apps whose own build carries the engine's debug server (a [lib.*] that is not artifact_only and has `debug-server`): AzBuilder's
+# editor IS the page that server serves. Every other app links the shipped library; a new name here is a decision of the owner
+# (scripts/test_demo_apps.py pins the list, `check` refuses any other app that names such a library).
+DEBUG_SERVER_APPS = ("AzBuilder",)
 # What an app's sources say when it uses the engine's iroh API (azul.iroh: the endpoint of a meeting, the link to AzReview).
 IROH_USE = re.compile(r"\bIroh(?:Endpoint|Config|Connection|Event|RelayMode)\b|\bazul::iroh\b")
 # The Info.plist text iOS wants for what an Android permission stands for (the engine refuses the feature without it, naming the key).
@@ -99,6 +107,7 @@ def load(path=MANIFEST):
         app.setdefault("e2e", False)
         app.setdefault("e2e_lib", DEFAULT_E2E_LIB)
         app.setdefault("e2e_desktop_lib", DEFAULT_E2E_DESKTOP_LIB)
+        app.setdefault("desktop_lib", DEFAULT_DESKTOP_LIB)
         app.setdefault("iroh", False)
     # An app that says `qa_only = true` is no app of the release: it is built only as a QA build, when a run asks for them, and it is no
     # row or link of the page, no release asset, no cell of the status table and no entry of the shipped plan. It is kept apart HERE, in
@@ -162,6 +171,24 @@ def iroh_use(app):
 def has_iroh(lib):
     """Whether a [lib.*] table has the cargo feature `iroh`."""
     return "iroh" in str((lib or {}).get("features", "")).split(",")
+
+
+def has_debug_server(lib):
+    """Whether a [lib.*] table has the cargo feature `debug-server`."""
+    return "debug-server" in str((lib or {}).get("features", "")).split(",")
+
+
+def select(m, only):
+    """`m` with only the apps named in `only` (a list of packages; empty or None: all of them). A name that is no app is an error."""
+    if not only:
+        return m
+    known = {a["package"] for a in m["app"]}
+    unknown = sorted(set(only) - known)
+    if unknown:
+        raise ValueError(f"demo_apps: --only names {unknown}, which are no apps of the release in scripts/demo_apps.toml ({sorted(known)})")
+    chosen = dict(m)
+    chosen["app"] = [a for a in m["app"] if a["package"] in only]
+    return chosen
 
 
 def lib_family(lib):
@@ -261,6 +288,43 @@ def check(m=None):
                 f"or of the desktop legs {list(DESKTOP)}, not a mix")
         if "debug-server" not in str(lib.get("features", "")).split(","):
             err(f"lib {name} is artifact_only (the QA variant with the engine's debug server) and carries no debug-server feature")
+    # A library that is shipped (not artifact_only) and has the engine's debug server is private to the apps that name it, and only the apps of
+    # DEBUG_SERVER_APPS may: the shared `desktop` library and the DLL stay shut (dll/tests/run_mode_gate.rs pins the DLL's recipes).
+    for name, lib in libs.items():
+        if lib.get("artifact_only") or not has_debug_server(lib):
+            continue
+        only_for = lib.get("only_for")
+        if not isinstance(only_for, list) or not only_for:
+            err(f"lib {name} is shipped and has the cargo feature debug-server: it needs `only_for` = the apps that link it")
+            continue
+        if name == DEFAULT_DESKTOP_LIB:
+            err(f"lib {name} is the library every desktop app links by default and it has the debug server: a shut door must stay shut")
+        for p in only_for:
+            if p not in DEBUG_SERVER_APPS:
+                err(f"lib {name} lists {p} in only_for: only {list(DEBUG_SERVER_APPS)} may link a shipped library with the debug server "
+                    f"(scripts/demo_apps.py DEBUG_SERVER_APPS; a new name is the owner's decision)")
+        if lib_family(lib) != "desktop":
+            err(f"lib {name} has the debug server and ships: targets {lib.get('targets')} must be desktop legs {list(DESKTOP)}")
+    for a in apps:
+        p = a["package"]
+        chosen = libs.get(a["desktop_lib"])
+        if a["desktop_lib"] != DEFAULT_DESKTOP_LIB or p in DEBUG_SERVER_APPS:
+            if chosen is None or chosen.get("artifact_only") or lib_family(chosen) != "desktop":
+                err(f"{p}: desktop_lib {a['desktop_lib']!r} must name a shipped desktop lib ({sorted(k for k, v in libs.items() if lib_family(v) == 'desktop' and not v.get('artifact_only'))})")
+            elif has_debug_server(chosen) and p not in (chosen.get("only_for") or []):
+                err(f"{p}: desktop_lib {a['desktop_lib']!r} has the debug server and lists only {chosen.get('only_for')}")
+        if chosen is not None and lib_family(chosen) == "desktop":
+            lacking = [c for c in columns_of(a) if c in DESKTOP and c not in chosen.get("targets", [])]
+            if lacking:
+                err(f"{p}: desktop_lib {a['desktop_lib']!r} is not built for {lacking} (its targets: {chosen.get('targets')})")
+        if p in DEBUG_SERVER_APPS and chosen is not None and not has_debug_server(chosen):
+            err(f"{p}: its editor is the page of the engine's debug server, and desktop_lib {a['desktop_lib']!r} has none")
+        if p not in DEBUG_SERVER_APPS and chosen is not None and has_debug_server(chosen):
+            err(f"{p}: desktop_lib {a['desktop_lib']!r} has the debug server: only {list(DEBUG_SERVER_APPS)} link one")
+    for name, lib in libs.items():
+        for p in lib.get("only_for") or []:
+            if not any(a["package"] == p and a["desktop_lib"] == name for a in apps):
+                err(f"lib {name} lists {p} in only_for and {p} does not name it as desktop_lib")
     assets = {}
     for a in apps:
         p = a["package"]
@@ -447,11 +511,12 @@ def azul_version():
     return m.group(1) if m else ""
 
 
-def plan(m=None, e2e=False):
-    """The matrices of a run. `e2e`: also the artifact-only QA variant (the input of the run asks for it)."""
-    m = m or load()
+def plan(m=None, e2e=False, only=None):
+    """The matrices of a run. `e2e`: also the artifact-only QA variant (the input of the run asks for it). `only`: a list of packages, and
+    the run is those apps and the libraries they link, nothing else (a library is built when an app of the run links it)."""
+    m = select(m or load(), only)
     plan_cfg = m.get("plan", {})
-    out = {"version": azul_version()}
+    out = {"version": azul_version(), "only": " ".join(only or [])}
     libs = m["lib"]
     desktop_targets = {
         "linux": dict(target="", os=LEG_RUNNER["linux"], lib_file="libazul.a"),
@@ -462,12 +527,15 @@ def plan(m=None, e2e=False):
     family = {"linux": "linux", "macos-arm64": "macos", "macos-intel": "macos", "windows": "windows"}
     lib_jobs = {k: [] for k in ("linux", "macos", "windows", "android", "ios")}
     for leg in DESKTOP:
-        if apps_of(m, leg):
+        # one library per variant an app of this leg links: the shipped `desktop` one, and a variant only the app that names it uses
+        # (`desktop_lib`: AzBuilder's static archive with the debug server, which is built when AzBuilder is part of the run)
+        for variant in sorted({a["desktop_lib"] for a in apps_of(m, leg)}, key=lambda v: (v != DEFAULT_DESKTOP_LIB, v)):
             t = desktop_targets[leg]
+            suffix = "" if variant == DEFAULT_DESKTOP_LIB else "-" + variant
             lib_jobs[family[leg]].append(dict(
-                id=f"lib-{leg}", kind="desktop", leg=leg, variant="desktop", features=libs["desktop"]["features"],
-                profile=libs["desktop"].get("profile", "prod-release"), codegen_os=LEG_CODEGEN_OS[leg],
-                artifact=f"demolib-{leg}", **{k: v for k, v in t.items() if k != "lib_file"}))
+                id=f"lib-{leg}{suffix}", kind="desktop", leg=leg, variant=variant, features=libs[variant]["features"],
+                profile=libs[variant].get("profile", "prod-release"), codegen_os=LEG_CODEGEN_OS[leg],
+                artifact=f"demolib-{leg}{suffix}", **{k: v for k, v in t.items() if k != "lib_file"}))
     needed_variants = {}
     for a in m["app"]:
         if any(p in MOBILE for p in a["platforms"]):
@@ -513,13 +581,20 @@ def plan(m=None, e2e=False):
         apps = apps_of(m, leg)
         if not apps:
             continue
-        n = plan_cfg.get("groups", {}).get(leg, 4)
-        groups = pack(apps, n)
-        for i, group in enumerate(groups, 1):
+        # the apps of a leg are packed per library they link (an app builds against ONE library), the shipped one first
+        by_lib = {}
+        for a in apps:
+            by_lib.setdefault(a["desktop_lib"], []).append(a)
+        groups = []
+        for variant in sorted(by_lib, key=lambda v: (v != DEFAULT_DESKTOP_LIB, v)):
+            n = plan_cfg.get("groups", {}).get(leg, 4) if variant == DEFAULT_DESKTOP_LIB else 1
+            groups += [(variant, group) for group in pack(by_lib[variant], n)]
+        for i, (variant, group) in enumerate(groups, 1):
             t = desktop_targets[leg]
+            suffix = "" if variant == DEFAULT_DESKTOP_LIB else "-" + variant
             apps_by_family[family[leg]].append(dict(
                 leg=leg, group=i, groups=len(groups), apps=" ".join(group), os=LEG_RUNNER[leg], os_suffix=OS_SUFFIX[leg],
-                bin_ext=BIN_EXT.get(leg, ""), codegen_os=LEG_CODEGEN_OS[leg], lib_artifact=f"demolib-{leg}",
+                bin_ext=BIN_EXT.get(leg, ""), codegen_os=LEG_CODEGEN_OS[leg], lib_artifact=f"demolib-{leg}{suffix}",
                 lib_file=t["lib_file"], target=t["target"], deployment_target=t.get("deployment_target", ""),
                 artifact=f"demoapps-{leg}-{i}", results_artifact=f"demoresults-{leg}-{i}", variant=""))
     if e2e:   # the QA builds of the desktop apps: one job per leg, against the QA library, in artifacts the shipped-files patterns never match
@@ -824,10 +899,11 @@ def pending_cell(jobs, plan_, app, column, run_open=False):
     return "missing", "the job failed before it wrote a result"
 
 
-def status(dirs, m=None, extra=None, jobs=None):
+def status(dirs, m=None, extra=None, jobs=None, only=None):
     """-> (json-able dict, markdown). `extra`: {"artifacts": n, "runner_minutes": x, "smoke": {...}}. `jobs`: {job name: (status, conclusion)}
-    of the run (read_jobs): what a cell without a result file says (pending, or why it is missing)."""
-    m = m or load()
+    of the run (read_jobs): what a cell without a result file says (pending, or why it is missing). `only`: the apps the run was asked
+    for (plan's `only`); the table lists those and no others."""
+    m = select(m or load(), only)
     extra = extra or {}
     jobs = jobs_by_name(jobs) if isinstance(jobs, list) else (jobs or {})
     plan_ = plan(m) if jobs else {}
@@ -1009,10 +1085,32 @@ def main(argv):
                   f"{sum(len(columns_of(a)) for a in m['app'])} built files")
         return 1 if errors else 0
     if cmd == "plan":
-        out = plan(e2e="--e2e" in rest)
+        only = []
+        if "--only" in rest:
+            at = rest.index("--only")
+            if at + 1 >= len(rest):
+                print('usage: demo_apps.py plan [--e2e] [--only "AzA AzB"]', file=sys.stderr)
+                return 2
+            only = rest[at + 1].split()
+        try:
+            out = plan(e2e="--e2e" in rest, only=only)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
         for line in write_github_output(out):
             print(line)
         return 0
+    if cmd == "desktop-lib":
+        # demo_apps.py desktop-lib <package>: the library variant a desktop app links ([[app]] desktop_lib), for the scripts that build by hand
+        if len(rest) != 1:
+            print("usage: demo_apps.py desktop-lib <package>", file=sys.stderr)
+            return 2
+        for a in load()["app"]:
+            if a["package"] == rest[0] and any(p in DESKTOP for p in a["platforms"]):
+                print(a["desktop_lib"])
+                return 0
+        print(f"demo_apps: {rest[0]} is no desktop app of scripts/demo_apps.toml", file=sys.stderr)
+        return 1
     if cmd == "features":
         # demo_apps.py features <leg> <variant>: the cargo features of one library of the plan (the QA variants included), for the
         # scripts that build one by hand (scripts/ci/ios_build_qa.sh, scripts/ci/desktop_e2e_build.sh)
@@ -1089,9 +1187,10 @@ def main(argv):
         extra = {}
         for flag in (x for x in rest if x.startswith("--")):
             k, _, v = flag[2:].partition("=")
-            extra[k] = json.loads(v) if v[:1] in "[{0123456789" else v
+            extra[k] = v if k == "only" else (json.loads(v) if v[:1] in "[{0123456789" else v)
         jobs_file = extra.pop("jobs", None)
-        data, md = status(dirs, extra=extra, jobs=read_jobs(jobs_file) if jobs_file else None)
+        only = str(extra.pop("only", "")).split()
+        data, md = status(dirs, extra=extra, jobs=read_jobs(jobs_file) if jobs_file else None, only=only)
         pathlib.Path("demo-status.json").write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
         pathlib.Path("demo-status.md").write_text(md, encoding="utf-8")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")

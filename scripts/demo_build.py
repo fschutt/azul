@@ -247,6 +247,20 @@ def check_macos_binary(path, leg, deployment_target):
     return ""
 
 
+def lib_mismatch(app, variant, manifest, info):
+    """Why `app` must not link the library that `info` (its libazul.info.json) describes, or "" when it may. An app links the library its
+    manifest entry names (`desktop_lib`; the artifact-only QA one for a QA build): the shared `desktop` library has no debug server, and
+    AzBuilder's editor needs the one that has. The cargo features the library was built with are compared with the ones of its [lib.*]
+    table, so a wrong pairing of artifact and app fails the build whatever the workflow's matrix said. No info file, no check (a library
+    built by hand)."""
+    name = variant or app["desktop_lib"]
+    want = (manifest.get("lib", {}).get(name) or {}).get("features")
+    have = (info or {}).get("features")
+    if want is None or have is None or want == have:
+        return ""
+    return f"{app['package']} links the library {name} (cargo features {want}) and this library was built with {have}"
+
+
 def run_check(path, seconds=6):
     """Start the staged app under a virtual display for a few seconds: alive at the end is a pass. Informational."""
     if shutil.which("xvfb-run") is None:
@@ -275,11 +289,19 @@ def desktop(args, job):
     if args.deployment_target:
         env["MACOSX_DEPLOYMENT_TARGET"] = args.deployment_target
     checks = {}
+    try:
+        info = json.loads(lib.with_name("libazul.info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = None
     for pkg in args.apps.split():
         app = job.apps[pkg]
         started = time.time()
         variant = args.variant
         tag = f"{pkg}.{leg}" + ("-e2e" if variant else "")
+        wrong = lib_mismatch(app, variant, job.manifest, info)
+        if wrong:
+            job.result(app, leg, args.target, "failed", wrong, first_error=wrong, variant=variant)
+            continue
         cmd = ["cargo", "build", "--release", "-p", pkg, "--bin", pkg, "--message-format=json-render-diagnostics"]
         if args.target:
             cmd += ["--target", args.target]
