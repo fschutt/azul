@@ -321,6 +321,11 @@
     "key": "Return"
    },
    {
+    "op": "wait",
+    "ms": 800,
+    "real": true
+   },
+   {
     "op": "wait_frame"
    },
    {

@@ -747,6 +747,7 @@ pub struct BarState {
     focus_ticks: u8,
     caret_due: bool,
     deferred: Option<Effect>,
+    reopen: bool,
     room_px: Option<f32>,
 }
 
@@ -775,6 +776,7 @@ impl BarState {
             focus_ticks: 0,
             caret_due: false,
             deferred: None,
+            reopen: false,
             room_px: None,
         }
     }
@@ -911,6 +913,23 @@ impl BarState {
     /// The effect the popup left for the main window, once.
     pub fn take_deferred(&mut self) -> Option<Effect> {
         self.deferred.take()
+    }
+
+    /// The effect the popup left said something (a bad argument, a reason, a hint) and the popup is closed: it comes back to show the
+    /// line, after the window has seen it closed ([`Self::take_reopen`]).
+    pub fn reopen_later(&mut self) {
+        self.reopen = true;
+    }
+
+    /// Whether the popup is to come back now. Then it is open again and the answer is `false` until the next [`Self::reopen_later`]. It
+    /// comes back only while the text is still a command line.
+    pub fn take_reopen(&mut self) -> bool {
+        let wanted = core::mem::take(&mut self.reopen);
+        if wanted && self.mode() == Mode::Command {
+            self.closed = false;
+            return true;
+        }
+        false
     }
 
     /// The room between the bar and the window's edge or the keyboard, as the window measured it last.

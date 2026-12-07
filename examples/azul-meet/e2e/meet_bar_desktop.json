@@ -230,6 +230,11 @@
     "key": "Return"
    },
    {
+    "op": "wait",
+    "ms": 800,
+    "real": true
+   },
+   {
     "op": "wait_frame"
    },
    {
@@ -325,6 +330,46 @@
    },
    {
     "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
    }
   ]
  },

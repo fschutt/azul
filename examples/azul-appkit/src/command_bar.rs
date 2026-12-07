@@ -501,6 +501,14 @@ extern "C" fn on_tick<S: BarHost>(mut data: RefAny, info: TimerCallbackInfo) -> 
     };
     let phone = guard.phone();
     let bar = guard.bar_mut();
+    if bar.take_reopen() {
+        // the window has seen the popup closed: the line the command said is shown in a popup again
+        return if bar.focus_wanted() || bar.caret_due() {
+            TimerCallbackReturn::continue_and_refresh_dom()
+        } else {
+            TimerCallbackReturn::terminate_and_refresh_dom()
+        };
+    }
     if bar.focus_wanted() {
         if focus_input(&mut info) {
             bar.focus_given();
@@ -768,9 +776,16 @@ extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo)
         };
         let ctx = context_in(info, s);
         let update = apply(s, info, app, effect, &ctx);
+        let said = s.bar().message().is_some();
+        if said {
+            // the command said something (a bad argument, a reason): the popup is closed now, so it comes back with the line
+            s.bar_mut().reopen_later();
+        }
         if !s.phone() {
             // the popup took the keyboard from the field on its way out
             s.bar_mut().want_focus();
+        }
+        if said || !s.phone() {
             start_ticks::<S>(info, app);
         }
         update
