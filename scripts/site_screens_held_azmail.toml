@@ -81,3 +81,35 @@ strip = false
 alt = "The message list of an inbox on a phone."
 env = { AZMAIL_FORM = "phone" }
 
+# ---------------------------------------------------------------------------------------------------
+# HELD: three scenes of the AzMail block of scripts/site_screens.toml (the showcase inbox). No section of the AzMail page in api.json
+# names them, and the deploy refuses a picture that no page shows. To bring one back, add it to the `azmail` block with a section
+# that names it (device and key) in api.json, in one commit.
+#
+# [[app.scene]]
+# platform = "mobile"
+# name = "Folders"
+# key = "folders"
+# alt = "The sidebar of a phone with the folders of the account."
+# steps = [
+#   { op = "click", selector = ".__azul-native-sidebar-toggle" },
+# ]
+#
+# [[app.scene]]
+# platform = "mobile"
+# name = "Attachment"
+# key = "attachment"
+# alt = "A message with an attached invoice, open under the list."
+# steps = [
+#   { op = "click", text = "Invoice 2026-11" },
+# ]
+#
+# [[app.scene]]
+# platform = "desktop"
+# name = "Thread"
+# key = "thread"
+# alt = "A reply with its quote, in the dark theme."
+# mode = "dark"
+# steps = [
+#   { op = "click", text = "Re: Spring catalogue: proof and paper" },
+# ]
