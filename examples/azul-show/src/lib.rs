@@ -686,6 +686,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     }
     // What the system hands to the app (a `.show` file shared to it, "Open with"): the files open like a file the person picked.
     info.set_open_handler(handle.clone(), on_open);
+    // What the app said stays for the time its length asks, then the timer takes it away.
+    azul_appkit::notice::watch::<AppState>(&handle, &mut info);
     // The app's life: a deck with changes is written when the app leaves the foreground.
     info.set_lifecycle_handler(handle, on_lifecycle);
     println!("AZSHOW_READY");

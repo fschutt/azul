@@ -336,6 +336,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let timer = Timer::create(app.clone(), pagination_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(400)));
     info.add_timer(TimerId::unique(), timer);
+    // What the app said stays for the time its length asks, then the timer takes it away.
+    azul_appkit::notice::watch::<AppState>(&app, &mut info);
     // The app's life: the open document is written when the app leaves the foreground.
     info.set_lifecycle_handler(app.clone(), on_lifecycle);
     // What the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked.

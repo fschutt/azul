@@ -450,6 +450,17 @@ pub struct AppState {
     pub presenter_monitor: PresenterMonitor,
 }
 
+/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
+impl azul_appkit::notice::NoticeHost for AppState {
+    fn notice(&self) -> &str {
+        &self.message
+    }
+
+    fn clear_notice(&mut self) {
+        self.message.clear();
+    }
+}
+
 impl AppState {
     #[must_use]
     pub fn new(args: Args, data_root: PathBuf) -> Self {

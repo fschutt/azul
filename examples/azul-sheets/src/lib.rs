@@ -399,6 +399,17 @@ pub struct AppState {
     pub chart: ui_chart::ChartDraft,
 }
 
+/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
+impl azul_appkit::notice::NoticeHost for AppState {
+    fn notice(&self) -> &str {
+        &self.message
+    }
+
+    fn clear_notice(&mut self) {
+        self.message.clear();
+    }
+}
+
 impl AppState {
     /// A fresh state for the data folder `data_root`, nothing open yet.
     #[must_use]
@@ -3974,6 +3985,8 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         info.set_lifecycle_handler(app.clone(), on_lifecycle);
         // what the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked
         info.set_open_handler(app.clone(), on_open);
+        // what the app said stays for the time its length asks, then the timer takes it away
+        azul_appkit::notice::watch::<AppState>(app, info);
         if let Some(path) = args.open.clone() {
             open_external(info, app, s, path, true);
         } else if args.sample() {
