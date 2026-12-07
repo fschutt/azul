@@ -127,6 +127,7 @@ fn generate(root: &Json) -> String {
 
     let mut construct = String::new();
     let mut apply = String::new();
+    let mut functions = String::new();
     let mut debug_arms = String::new();
     let mut supported = String::new();
     let mut enums_used: BTreeSet<String> = BTreeSet::new();
@@ -169,7 +170,8 @@ fn generate(root: &Json) -> String {
                     &mut enums_used,
                     &mut refs,
                 ) {
-                    construct.push_str(&arm);
+                    construct.push_str(&arm.arm);
+                    functions.push_str(&arm.function);
                     let _ = writeln!(supported, "    ({:?}, {:?}),", class.name, method);
                 }
             }
@@ -186,7 +188,8 @@ fn generate(root: &Json) -> String {
                     &mut enums_used,
                     &mut refs,
                 ) {
-                    apply.push_str(&arm);
+                    apply.push_str(&arm.arm);
+                    functions.push_str(&arm.function);
                     let _ = writeln!(supported, "    ({:?}, {:?}),", class.name, method);
                 }
             }
@@ -236,6 +239,8 @@ fn generate(root: &Json) -> String {
         "/// The enums the arms take, with their variants in api.json order.\npub const ENUM_VARIANTS: &[(&str, &[&str])] = &[\n{enum_table}];\n"
     );
     out.push_str(&enum_fns);
+    out.push('\n');
+    out.push_str(&functions);
     out.push('\n');
     let _ = writeln!(
         out,
@@ -328,6 +333,19 @@ fn kind_of(ty: &str, ctx: &Ctx<'_>) -> Option<Kind> {
     })
 }
 
+/// One function the evaluator can call: its `match` arm and the function the arm calls.
+///
+/// Each function has a body of its own and the arm only calls it. In a debug build every local
+/// of every arm of one big `match` keeps a stack slot of its own, so a `match` with an inline
+/// body per function had a frame of about 490 KiB, and one evaluation took that much stack for
+/// each level of nesting.
+struct Arm {
+    /// The line of the `match`: `("Class", "method") => call(..),`.
+    arm: String,
+    /// The function the line calls.
+    function: String,
+}
+
 /// The `match` arm of one function, or `None` if the evaluator cannot call it.
 fn arm(
     class: &Class<'_>,
@@ -338,7 +356,7 @@ fn arm(
     ctx: &Ctx<'_>,
     enums_used: &mut BTreeSet<String>,
     refs: &mut Vec<String>,
-) -> Option<String> {
+) -> Option<Arm> {
     let fn_args = f["fn_args"].as_array()?;
     let mut args: Vec<(String, Kind)> = Vec::new();
     let mut has_self = false;
@@ -396,13 +414,26 @@ fn arm(
     }
 
     let call_context = format!("{}::{method}", class.name);
+    let fn_name = format!(
+        "{}_{}_{method}",
+        if constructor { "construct" } else { "apply" },
+        class.name
+    );
     let mut s = String::new();
-    let _ = writeln!(s, "        ({:?}, {:?}) => {{", class.name, method);
-    let _ = writeln!(s, "            let mut __a = Args::new(args, {call_context:?});");
+    let _ = writeln!(s, "#[allow(non_snake_case)]\n#[inline(never)]");
+    if constructor {
+        let _ = writeln!(s, "fn {fn_name}(args: Vec<Value>) -> Result<Value, String> {{");
+    } else {
+        let _ = writeln!(
+            s,
+            "fn {fn_name}(recv: Box<dyn core::any::Any>, args: Vec<Value>) -> Result<Value, String> {{"
+        );
+    }
+    let _ = writeln!(s, "    let mut __a = Args::new(args, {call_context:?});");
     if !constructor {
         let _ = writeln!(
             s,
-            "            let object = take::<{external}>(recv, {:?})?;",
+            "    let object = take::<{external}>(recv, {:?})?;",
             class.name
         );
     }
@@ -431,10 +462,14 @@ fn arm(
                 format!("e_{e}(&__a.variant({e:?})?)?")
             }
         };
-        let _ = writeln!(s, "            let {name} = {conv};");
+        let _ = writeln!(s, "    let {name} = {conv};");
     }
-    let _ = writeln!(s, "            __a.finish()?;");
-    let _ = writeln!(s, "            Ok(Value::obj({body}))");
-    let _ = writeln!(s, "        }}");
-    Some(s)
+    let _ = writeln!(s, "    __a.finish()?;");
+    let _ = writeln!(s, "    Ok(Value::obj({body}))");
+    let _ = writeln!(s, "}}");
+    let call = if constructor { format!("{fn_name}(args)") } else { format!("{fn_name}(recv, args)") };
+    Some(Arm {
+        arm: format!("        ({:?}, {:?}) => {call},\n", class.name, method),
+        function: s,
+    })
 }

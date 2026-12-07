@@ -3,7 +3,7 @@
 //! The words and the pictures of every block are in `doc/storage_pages/storage_server.toml`. This
 //! module reads the file, checks it and turns every block into a feature of the product page.
 
-use crate::docgen::product_page::{Feature, Image};
+use crate::docgen::product_page::{Feature, Image, ITEMS_MAX, ITEM_WORDS_MAX};
 use serde_derive::Deserialize;
 
 /// The content file, compiled into the binary.
@@ -27,8 +27,15 @@ pub struct Picture {
 #[serde(deny_unknown_fields)]
 pub struct Block {
     pub name: String,
-    /// One plain sentence.
+    /// One or two short sentences.
     pub text: String,
+    /// A compact list under the text: at most [`ITEMS_MAX`] lines of at most [`ITEM_WORDS_MAX`]
+    /// words.
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// One or two words beside the heading, for example `Preliminary`.
+    #[serde(default)]
+    pub flag: Option<String>,
     /// Absent for a feature AzCtl shows today, `planned` for one that is not built.
     #[serde(default)]
     pub status: Option<String>,
@@ -79,8 +86,23 @@ impl Content {
                 out.push(format!("{what} is listed twice"));
             }
             names.push(&f.name);
-            if f.text.split(". ").count() > 1 || f.text.split_whitespace().count() > 20 {
-                out.push(format!("{what}: one sentence of at most 20 words"));
+            if f.text.split(". ").count() > 2 || f.text.split_whitespace().count() > 40 {
+                out.push(format!("{what}: at most two sentences and 40 words"));
+            }
+            if f.items.len() > ITEMS_MAX {
+                out.push(format!("{what}: at most {ITEMS_MAX} items"));
+            }
+            for item in &f.items {
+                if item.trim().is_empty() || item.split_whitespace().count() > ITEM_WORDS_MAX {
+                    out.push(format!(
+                        "{what}: an item is one line of at most {ITEM_WORDS_MAX} words"
+                    ));
+                }
+            }
+            if let Some(flag) = &f.flag {
+                if flag.trim().is_empty() || flag.split_whitespace().count() > 2 {
+                    out.push(format!("{what}: the flag is one or two words"));
+                }
             }
             match f.status.as_deref() {
                 None | Some("planned") => {}
@@ -102,6 +124,8 @@ impl Content {
             .map(|b| Feature {
                 name: b.name.clone(),
                 text: b.text.clone(),
+                items: b.items.clone(),
+                flag: b.flag.clone(),
                 status: b.status.clone(),
                 image: b.image.as_ref().map(|i| Image {
                     src: format!("/{IMAGE_DIR}/{}", i.file),
@@ -110,7 +134,6 @@ impl Content {
                     height: i.height,
                 }),
                 code: None,
-                ..Feature::default()
             })
             .collect()
     }

@@ -1,7 +1,8 @@
-# The feature blocks of the Storage Server page: a name and one plain sentence each. The owner reads
+# The feature blocks of the Storage Server page: a name and one or two short sentences each. The owner reads
 # every word. `status = "planned"` shows the label "Status: planned". A feature that AzCtl shows
-# today has no status. A picture is a crop of an AzCtl screen that was rendered with made-up data.
-# Keep out prices, security details, hardware numbers and internal names.
+# today has no status. `flag` is one or two words beside the heading, `items` a short list under the text
+# (at most 8 lines of at most 14 words). A picture is a crop of an AzCtl screen that was rendered with made-up data.
+# Information from the planning may be public. Keep out code, keys, secrets, host names and internal names.
 
 # THE DOWNLOADS (the buttons below the title). The files are not in this repository. A job of the private
 # repository builds them and puts them into the public repository `repo`, as the assets of the release `tag`
@@ -29,29 +30,150 @@ files = [
 ]
 
 [[feature]]
-name = "One image for every server"
-text = "Every server boots the same image for its processor type."
-image = { file = "images.webp", width = 675, height = 203, alt = "The Images page lists the versions of one server image, each with its state and its next step." }
+name = "What Storage Server is"
+text = "Storage Server turns your servers and disks into a storage cluster that holds only encrypted data. You run it from one operator app, AzCtl, and can sell the space."
+
+[[feature]]
+name = "What you can do today"
+text = "Download the Storage Server ISO, install it on your own server and connect to it with AzCtl."
+items = [
+  "The ISO is for x86-64 servers: boot a server from it.",
+  "AzCtl runs on macOS with Apple silicon and on Linux with x86-64.",
+  "Then add the server to a cluster in AzCtl.",
+  "Or try the whole cluster on one computer first, with test drives.",
+]
+
+[[feature]]
+name = "Who it is for"
+text = "It is for people who run their own storage and want servers that hold nothing readable."
+items = [
+  "A company that wants its files on servers it chooses, in places it chooses.",
+  "A host that sells encrypted storage in fixed sizes to its own customers.",
+  "A developer who builds encrypted storage into an app, with the planned SDK.",
+  "Planned: one home PC with a few disks, set up from a USB stick.",
+]
+
+[[feature]]
+name = "Servers cannot read your data"
+text = "The apps encrypt every file on your computer before it uploads, and your devices keep the keys. Servers store only encrypted pieces and hold no key."
+
+[[feature]]
+name = "Six parts, any four rebuild it"
+text = "Every piece of data is split into 4 data parts and 2 parity parts on six different disks. Any 4 of the 6 rebuild it, so the cluster stores 1.5 bytes for each byte of data."
+
+[[feature]]
+name = "What your layout survives"
+text = "A signed cluster map limits how many parts of one piece may share a disk, a server or a datacenter. That rule sets what the cluster survives."
+items = [
+  "One server with 12 disks: any 2 dead disks.",
+  "Three servers, one datacenter: 2 dead disks, or 1 server.",
+  "Three servers, three datacenters: 1 server, 1 datacenter or 2 disks.",
+  "Three datacenters with two servers each: 1 datacenter, or any 2 servers.",
+  "There is no two-server layout: the next step after one server is three.",
+]
+
+[[feature]]
+name = "Lost disks heal by themselves"
+text = "When a disk fails, the cluster rebuilds its parts from the other disks, with no replacement needed first. Repair works on encrypted data, so no server needs a key."
+
+[[feature]]
+name = "How long a rebuild takes"
+text = "These times are estimates from the planning, not measurements. They are for 16 TB disks, with repair limited to half of a disk's time while users work."
+items = [
+  "A dead disk heals into the others' free space: 5 to 31 hours.",
+  "A lost server in a three-datacenter cluster: 6 days of copying at 10 Gbit/s.",
+  "Add 1 day for delivery and 3 to 4 days for disk tests.",
+  "Until the rebuild ends, one more lost disk can lose data.",
+  "A lost server restored from an off-site copy: 3 to 10 days.",
+]
+
+[[feature]]
+name = "A copy at another provider"
+text = "A cluster can keep an encrypted copy of all its data at another provider. A lost server is restored from that copy, and AzCtl alerts when the copy falls behind."
+
+[[feature]]
+name = "The first server"
+status = "planned"
+text = "The planned first server has 12 hard disks of 16 TB and a 10 Gbit/s uplink. That is 192 TB raw and 128 TB usable."
+items = [
+  "Enterprise disks only, used without RAID. Shingled disks are refused.",
+  "Free drive bays take 5 more disks, then two more servers.",
+  "Rebuild time caps a server's size: about 1 week for a lost server.",
+]
+
+[[feature]]
+name = "An S3-style interface today"
+text = "Apps and S3 tools reach the cluster today through a part of the S3 interface. It covers objects, listing, multipart uploads and conditional writes."
+
+[[feature]]
+name = "The azlin/1 protocol"
+status = "planned"
+text = "The planned protocol is azlin/1 over QUIC, one operation per stream. Servers then listen on no HTTP or S3 port, and the S3 interface is removed."
+
+[[feature]]
+name = "AzDrive uses it"
+text = "AzDrive can buy a drive from a cluster, encrypt files on the computer, upload them and read them back."
+
+[[feature]]
+name = "Sync SDK and command line"
+status = "planned"
+text = "The Sync SDK will let your own app or service store encrypted data in the cluster. A command-line client with the same login is planned too."
+
+[[feature]]
+name = "Compared with S3: the interface"
+text = "S3 is Amazon's storage service, and its HTTP interface is copied by many products. Storage Server answers a smaller part of it today and plans its own protocol instead."
+items = [
+  "S3 offers versioning, object lock, bucket policies, ACLs and lifecycle rules.",
+  "Storage Server today: put, get, head, delete, copy, list and multipart upload.",
+  "Conditional writes and presigned downloads work.",
+  "Buckets come with a purchase, not with an S3 call.",
+  "Common S3 tools ran against it in tests, within these limits.",
+]
+
+[[feature]]
+name = "Compared with S3: the keys"
+text = "By default, S3 encrypts new objects at rest with keys it manages, and you may encrypt on the client instead. In Storage Server the Azlin apps always encrypt first, and the cluster holds no key."
+
+[[feature]]
+name = "Compared with S3: the servers"
+text = "S3 runs on Amazon's servers, in the region you pick. Storage Server runs on servers you choose and operate, and AzCtl shows every disk."
+items = [
+  "S3 Standard keeps objects in at least three Availability Zones of one region.",
+  "Storage Server places 6 parts of each piece by a rule that AzCtl shows.",
+]
+
+[[feature]]
+name = "Compared with S3: the bill"
+text = "S3 bills for what you use: storage, requests and data sent to the internet, after a free monthly allowance. Storage Server sells fixed sizes at a fixed price, and its price table has no line for requests or downloads."
+
+[[feature]]
+name = "Prices"
+flag = "Preliminary"
+text = "Azlin's own storage is planned in these fixed sizes, by the month or by the year, at gross prices in euro. An operator sets the prices of their own cluster."
+items = [
+  "100 GB: EUR 1.49 a month, or EUR 14.99 a year.",
+  "200 GB: EUR 2.49 a month, or EUR 24.99 a year.",
+  "500 GB: EUR 5.49 a month, or EUR 59.99 a year.",
+  "1 TB: EUR 5.99 a month, or EUR 59.99 a year.",
+  "2 TB: EUR 11.99 a month, or EUR 119.99 a year.",
+  "5 TB: EUR 28.99 a month, or EUR 289.00 a year.",
+  "10 TB: EUR 56.99 a month, or EUR 569.00 a year.",
+  "20 TB: EUR 109.99 a month, or EUR 1,099.00 a year.",
+]
+
+[[feature]]
+name = "No overselling"
+text = "Every size you sell reserves its full space. When a size no longer fits, it shows as temporarily unavailable with a waiting list."
 
 [[feature]]
 name = "Sell storage to your customers"
-text = "Sell storage to your own customers, up to what your disks hold."
+text = "Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations."
 image = { file = "drives.webp", width = 677, height = 211, alt = "The Connections page counts active drives, signups and cancellations, and the devices in use." }
 
 [[feature]]
 name = "White label"
-text = "Offer the storage under your own name and domain."
 status = "planned"
-
-[[feature]]
-name = "Tape for cold data"
-text = "Cold data moves to tape by itself and comes back to disk when read."
-status = "planned"
-
-[[feature]]
-name = "Protection against UDP floods"
-text = "Servers drop flood traffic early, so real clients keep working."
-status = "planned"
+text = "Offer Azlin's apps under your own name and domain, with the storage behind them. Links carry your domain, and Azlin never sees a link's key."
 
 [[feature]]
 name = "The whole fleet in one app"
@@ -59,20 +181,77 @@ text = "The Overview page lists every server with its state, role and release."
 image = { file = "overview.webp", width = 680, height = 255, alt = "The Overview page lists one open problem and three servers with their state, role and release." }
 
 [[feature]]
+name = "Add servers with a preview"
+text = "Add a server in four steps. Before you apply a change, AzCtl shows what the cluster would survive and how long the data takes to move."
+
+[[feature]]
 name = "Every disk at a glance"
-text = "AzCtl draws every disk as a box, colored by its state."
+text = "AzCtl draws every disk as a box, colored by its state. A file lookup shows on which disks and servers its parts lie."
 image = { file = "disks.webp", width = 625, height = 604, alt = "The Disks page draws each disk as a colored box, grouped by server." }
 
 [[feature]]
-name = "A copy at another provider"
-text = "Each cluster copies all stored data to a storage service at another provider."
+name = "See when to add capacity"
+text = "AzCtl shows how full the cluster is and what its layout survives. It warns before you run out, and plans the next step for you to confirm."
+
+[[feature]]
+name = "Check the whole cluster at once"
+text = "One check reads data back from every server, verifies it, and checks redundancy, disk health and an off-site copy. Each finding comes with a fix."
+
+[[feature]]
+name = "One image for every server"
+text = "Every server boots the same signed image for its processor type. The image keeps no state, so swapping it loses nothing."
+image = { file = "images.webp", width = 675, height = 203, alt = "The Images page lists the versions of one server image, each with its state and its next step." }
 
 [[feature]]
 name = "Releases one server at a time"
-text = "A release reaches one test server first, then one server at a time."
+text = "Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback."
 image = { file = "releases.webp", width = 630, height = 522, alt = "The Releases page shows the release each server runs, with buttons to roll out, halt, resume and roll back." }
 
 [[feature]]
 name = "Runbooks beside every page"
-text = "AzCtl comes with runbooks for daily work and for outages."
+text = "AzCtl comes with runbooks for daily work and for outages. A runbook stays in a column beside every page while you tick its steps."
 image = { file = "runbooks.webp", width = 755, height = 219, alt = "The Runbooks page lists runbooks for daily work and for problems, each with a Start button." }
+
+[[feature]]
+name = "Try it on one computer"
+text = "AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back."
+
+[[feature]]
+name = "Tape for large, cold data"
+status = "planned"
+text = "The planned archive class keeps cold data on tape. The cluster moves the coldest files there by itself and copies a file back to disk when someone reads it."
+
+[[feature]]
+name = "Two copies, in two places"
+status = "planned"
+text = "Tape data is written twice, to cartridges in two libraries in two places. Every cartridge is read once a year, and a bad copy is rewritten from the other."
+
+[[feature]]
+name = "Rented tape comes first"
+status = "planned"
+text = "The first archive tier is planned on a rented tape service, to learn how customers restore before libraries are bought. Libraries of your own can follow."
+
+[[feature]]
+name = "Restores wait for a drive"
+status = "planned"
+text = "A restore waits for a free drive, and the app shows its place in the queue. Estimates: 100 TB takes about 3.9 days from one drive and about 1.3 days from three."
+
+[[feature]]
+name = "Silent to scanners, steady under floods"
+status = "planned"
+text = "A server stays silent to anyone who does not know its address, port and key, so a port scan finds nothing. Its goal is to keep serving real clients through about 1 Gbit/s of flood traffic."
+
+[[feature]]
+name = "Refuses data that is not encrypted"
+status = "planned"
+text = "A server will refuse an upload that lacks the encryption header. This catches mistakes, not attackers."
+
+[[feature]]
+name = "What exists today"
+text = "The blocks without a label were built and tested on one computer and in virtual machines."
+items = [
+  "Tested on one computer with test servers and a payment sandbox.",
+  "Tested in one virtual machine with 12 virtual disks.",
+  "Layouts with more servers ran on one computer only.",
+  "Prices, hardware and times on this page are plans or estimates.",
+]
