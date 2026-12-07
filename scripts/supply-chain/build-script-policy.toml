@@ -1708,6 +1708,20 @@ review = "audited"
 reason = "expands #[self_referencing] into the builder, accessors and Drop for a self-referential struct"
 reviewed = ["0.18.5:46e051bf2bbff4369d1f5be582eac74526bc572ef37cb6f39d3e66022904acfb"]
 
+[crate."packed_struct"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs writes one source file into OUT_DIR (the bit and byte types, up to 32, 64 or 256 bytes by feature) from a loop of format! calls; it reads OUT_DIR and its own cfg features only and starts no process"
+reviewed = ["0.10.1:24c970ee43ec3b61ba8421d237bcc290dbf3b6fa8bd5cbde5613d71e874b47af"]
+
+[crate."packed_struct_codegen"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro deriving PackedStruct (bit-exact layouts); parses the struct with syn and writes code with quote, no filesystem, process or env use"
+reviewed = ["0.10.1:70428b1314c45c74f66c2c1b34644b97f285782ea11ebe76e9ebd6ccee192634"]
+
 [crate."parking_lot_core"]  # build-script
 allow = true
 risk = "low"

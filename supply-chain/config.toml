@@ -491,6 +491,11 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.calamine]]
+version = "0.38.0"
+criteria = "safe-to-deploy"
+notes = "Reads old .xls, .xlsb and OpenDocument .ods spreadsheets for AzSheets (through azul-office-core, `open_workbook_auto_from_rs` on bytes, default features off). Not read in full (2026-12-07): 21,600 lines; no unsafe, no build script; the filesystem use is its path-taking open (`open_workbook_auto`, `File::open`), which azul never calls; no network, process or env use. Measured instead on 46 xlsb, 481 xls and 28 ods files from public test collections (ledger_wp_c, office file I/O): about a dozen of them make it panic, hang or allocate gigabytes, all hostile cases from its own test suite. Its changelog lists fixes for those in 0.39.0 and 0.40.0; the bump waits for the 14-day cooldown and a new run over the files."
+
 [[exemptions.calendrical_calculations]]
 version = "0.2.4"
 criteria = "safe-to-deploy"
@@ -622,6 +627,11 @@ criteria = "safe-to-deploy"
 [[exemptions.cocoa-foundation]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.codepage]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "Windows code page tables, used by calamine for old .xls text. Not read in full (2026-12-07): 260 lines; no unsafe, no build script, no filesystem, network, process or env use."
 
 [[exemptions.colorchoice]]
 version = "1.0.5"
@@ -982,6 +992,11 @@ criteria = "safe-to-deploy"
 [[exemptions.downcast-rs]]
 version = "2.0.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.ecb]]
+version = "0.1.2"
+criteria = "safe-to-deploy"
+notes = "ECB block mode of the RustCrypto cipher traits, used by office-crypto (the old Office encryption). 0.2.1 stays for the other users. Not read in full (2026-12-07): 380 lines; `forbid(unsafe_code)`, no build script, no filesystem, network, process or env use."
 
 [[exemptions.ecb]]
 version = "0.2.1"
@@ -2639,6 +2654,11 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.office-crypto]]
+version = "0.4.0"
+criteria = "safe-to-deploy"
+notes = "Decrypts Office files that have a password (Agile and Standard encryption, the RC4 of old .doc and .ppt) for AzWriter, AzSheets and AzShow, through azul-office-core on bytes (`decrypt_from_bytes`). Not read in full (2026-12-07): 2,500 lines; 5 unsafe lines, all `align_to` of the password's UTF-16 bytes; no build script; the filesystem use is its path-taking `from_file`, which azul never calls; no network, process or env use. Measured on 59 hostile compound files from the POI test collection: one makes its OLE directory reader panic (range end index out of bounds in `OleDirentry`); azul reads the compound file with office_oxide first, and a panic of a shipped build is an abort, so this one is to be fixed upstream."
+
 [[exemptions.office_oxide]]
 version = "0.1.17"
 criteria = "safe-to-deploy"
@@ -2835,6 +2855,16 @@ criteria = "safe-to-deploy"
 [[exemptions.pack1]]
 version = "1.1.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.packed_struct]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "Bit-exact structs, used by office-crypto for the record layouts of the Office encryption headers. Not read in full (2026-12-07): 2,300 lines; no unsafe; its build.rs writes one generated source file (bit and byte types) into OUT_DIR and reads only OUT_DIR and its own features (build-script-policy.toml); no filesystem outside OUT_DIR, no network, process or env use at run time."
+
+[[exemptions.packed_struct_codegen]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "The derive macro of packed_struct. Not read in full (2026-12-07): 1,850 lines; no unsafe, no build script; a proc macro (build-script-policy.toml); no filesystem, network, process or env use."
 
 [[exemptions.papaya]]
 version = "0.2.5"
@@ -3116,6 +3146,11 @@ version = "2.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.quick-xml]]
+version = "0.38.4"
+criteria = "safe-to-deploy"
+notes = "XML reader of office-crypto (the encryption descriptor of an Agile-encrypted file). 0.41.0 and 0.42.0 stay for the other users. Not read in full (2026-12-07): 31,500 lines; `forbid(unsafe_code)`, no build script, the only filesystem use is Reader::from_file, which azul never calls; no network, process or env use."
+
+[[exemptions.quick-xml]]
 version = "0.41.0"
 criteria = "safe-to-deploy"
 
@@ -3171,6 +3206,11 @@ criteria = "safe-to-deploy"
 [[exemptions.rayon]]
 version = "1.12.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.rc4]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "The RC4 stream cipher, used by office-crypto for old .doc, .xls and .ppt files with a password. Not read in full (2026-12-07): 187 lines; `forbid(unsafe_code)`, no build script, no filesystem, network, process or env use."
 
 [[exemptions.rclip-bookmark]]
 version = "0.1.0"
