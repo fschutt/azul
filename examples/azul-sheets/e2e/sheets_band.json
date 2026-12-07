@@ -125,7 +125,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:nth-child(1)"
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(3)"
       },
       {
         "op": "wait_frame"

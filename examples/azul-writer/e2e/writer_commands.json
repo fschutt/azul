@@ -280,7 +280,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px.",
+  "description": "AzWriter on a desktop: the same, with the A4 sheet at 794 px and the flow column at 760 px. A picture after the text is typed and one after Enter, before the width is asserted.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -338,6 +338,9 @@
     "timeout_ms": 3000
    },
    {
+    "op": "take_screenshot"
+   },
+   {
     "op": "key_down",
     "key": "Return"
    },
@@ -379,6 +382,9 @@
    {
     "op": "wait_settled",
     "timeout_ms": 3000
+   },
+   {
+    "op": "take_screenshot"
    },
    {
     "op": "assert_layout",
