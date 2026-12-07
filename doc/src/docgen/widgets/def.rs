@@ -87,6 +87,9 @@ pub struct WidgetDef {
     /// A color behind the picture of a widget that overlays another (the dimmed parent of a
     /// modal dialog): `#rrggbb` or `#rrggbbaa`.
     pub backdrop: Option<String>,
+    /// A thin outline around the stage, for a widget that fills the stage with a color that
+    /// can match the page (a map): the picture then shows where the widget ends.
+    pub frame: bool,
     /// The size the preview is laid out in, in CSS pixels: `(width, height)`; 0 means the
     /// widget's own size.
     pub stage: (u32, u32),
@@ -135,6 +138,15 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         Some(other) => {
             return Err(format!(
                 "{source}: surface=\"{other}\" is neither \"widget\" nor \"window\""
+            ))
+        }
+    };
+    let frame = match attr(root, "frame") {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => {
+            return Err(format!(
+                "{source}: frame=\"{other}\" is neither \"true\" nor \"false\""
             ))
         }
     };
@@ -217,6 +229,7 @@ pub fn parse_def(source: &str, text: &str) -> Result<WidgetDef, String> {
         blank,
         surface,
         backdrop,
+        frame,
         stage,
         source: source.to_string(),
     })

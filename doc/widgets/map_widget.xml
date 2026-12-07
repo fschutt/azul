@@ -1,4 +1,4 @@
-<widget class="MapWidget" stage="460x280">
+<widget class="MapWidget" stage="460x280" frame="true">
   <field name="layer">
     <widgets:map-tile-layer theme="Positron"/>
   </field>

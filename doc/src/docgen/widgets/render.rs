@@ -222,6 +222,7 @@ impl Renderer {
         stage: (u32, u32),
         surface: Surface,
         backdrop: Option<&str>,
+        frame: bool,
         look: Look,
     ) -> Result<Rendered, String> {
         // The widget is built for the theme: a widget without a pinned theme follows the scope.
@@ -251,6 +252,10 @@ impl Renderer {
         }
         if let Some(color) = backdrop {
             stage_css.push_str(&format!(" background: {color};"));
+        }
+        if frame {
+            // Half grey over either ground: seen on the light page and on the dark one.
+            stage_css.push_str(" border: 1px solid #80808099;");
         }
         let page = Dom::create_body()
             .with_css(&page_css)

@@ -160,7 +160,7 @@ fn build_widget(
     let stem = catalog::file_stem(&widget.class);
     let mut images = Vec::new();
     let mut shots = Vec::new();
-    let mut blank_looks = 0usize;
+    let mut blank_looks: Vec<&str> = Vec::new();
     for look in render::Look::ALL {
         match renderer
             .render(
@@ -168,11 +168,12 @@ fn build_widget(
                 widget.stage,
                 widget.surface,
                 widget.backdrop.as_deref(),
+                widget.frame,
                 look,
             )
             .map_err(|e| format!("{}: {e}", look.name()))?
         {
-            render::Rendered::Blank => blank_looks += 1,
+            render::Rendered::Blank => blank_looks.push(look.name()),
             render::Rendered::Picture(shot) => {
                 let png = images::encode_png(&shot, PICTURE_COLORS)?;
                 let file = format!("{stem}.{}.png", look.name());
@@ -187,11 +188,12 @@ fn build_widget(
             }
         }
     }
-    match (&widget.blank, blank_looks) {
+    match (&widget.blank, blank_looks.len()) {
         (None, 0) | (Some(_), 4) => {}
         (None, n) => {
             return Err(format!(
-                "the picture is blank in {n} of 4 looks: add <blank reason=\"..\"/> to the definition if the widget draws nothing in the page"
+                "the picture is blank in {n} of 4 looks ({}): add <blank reason=\"..\"/> to the definition if the widget draws nothing in the page",
+                blank_looks.join(", ")
             ));
         }
         (Some(_), n) => {

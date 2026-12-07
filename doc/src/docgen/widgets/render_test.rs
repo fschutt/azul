@@ -48,6 +48,7 @@ fn a_widget_is_drawn_in_each_look_and_the_looks_differ() {
                 button.stage,
                 button.surface,
                 button.backdrop.as_deref(),
+                button.frame,
                 look,
             )
             .expect("renders")
@@ -87,7 +88,7 @@ fn a_dark_picture_is_darker_than_a_light_one() {
     let module = catalog.module(w, false).expect("lowers");
     let mean = |look| {
         let Rendered::Picture(s) = renderer
-            .render(&module, w.stage, w.surface, w.backdrop.as_deref(), look)
+            .render(&module, w.stage, w.surface, w.backdrop.as_deref(), w.frame, look)
             .expect("renders")
         else {
             panic!("{look:?} draws nothing");
@@ -274,7 +275,7 @@ fn every_picture_is_big_enough_and_has_something_in_it() {
     {
         let module = catalog.module(w, false).expect("lowers");
         let Rendered::Picture(shot) = renderer
-            .render(&module, w.stage, w.surface, w.backdrop.as_deref(), look)
+            .render(&module, w.stage, w.surface, w.backdrop.as_deref(), w.frame, look)
             .expect("renders")
         else {
             continue;

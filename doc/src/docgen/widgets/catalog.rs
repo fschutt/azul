@@ -430,6 +430,8 @@ pub struct Widget {
     pub surface: Surface,
     /// A color behind the picture, for a widget that overlays another.
     pub backdrop: Option<String>,
+    /// A thin outline around the stage.
+    pub frame: bool,
     pub stage: (u32, u32),
     /// How many builder methods of the class the XML cannot express (callbacks, styles).
     pub code_only: usize,
@@ -811,6 +813,7 @@ fn resolve_item(
         blank: None,
         surface: Surface::Widget,
         backdrop: None,
+        frame: false,
         stage: (0, 0),
         code_only,
     })
@@ -851,6 +854,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
             blank: None,
             surface: Surface::Widget,
             backdrop: None,
+            frame: false,
             stage: (0, 0),
             code_only: 0,
         });
@@ -1035,6 +1039,7 @@ fn resolve(version: &VersionData, def: &WidgetDef) -> Result<Widget, Vec<String>
         blank: def.blank.clone(),
         surface: def.surface,
         backdrop: def.backdrop.clone(),
+        frame: def.frame,
         stage: def.stage,
         code_only,
     })
