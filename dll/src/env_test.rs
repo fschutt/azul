@@ -171,3 +171,68 @@ fn the_config_of_the_c_api_carries_the_language_of_the_system() {
     assert_eq!(language(&[]).id.as_str(), "en-US", "an environment that names none is English");
     assert_eq!(language(&[("LANG", "C")]).id.as_str(), "en-US");
 }
+
+/// The Java shell of an Android app puts the phone's first language into the environment before the library loads, and
+/// `AppConfig::create` reads it there: the words of `start()` (the load-time constructor, which comes before any JNI call of the Rust
+/// side) are in the phone's language. What the framework reports is a BCP 47 tag, with the codes Java still uses.
+#[test]
+fn the_tag_the_android_shell_hands_over_is_the_language_of_the_start() {
+    use azul_css::env::MapEnv;
+    let language = |tag: Option<&str>| {
+        let env = tag.iter().fold(MapEnv::new(), |env, tag| env.with(SYSTEM_LANGUAGE_VAR, tag));
+        language_from_shell(&env).map(|language| language.id.as_str().to_string())
+    };
+    assert_eq!(language(Some("de-DE")).as_deref(), Some("de-DE"));
+    assert_eq!(language(Some("de")).as_deref(), Some("de"));
+    assert_eq!(language(Some("zh-Hans-CN")).as_deref(), Some("zh-Hans-CN"));
+    assert_eq!(language(Some("sr-Latn-RS")).as_deref(), Some("sr-Latn-RS"));
+    assert_eq!(language(Some("iw-IL")).as_deref(), Some("he-IL"), "the old code of Hebrew");
+    assert_eq!(language(Some("in-ID")).as_deref(), Some("id-ID"), "the old code of Indonesian");
+    assert_eq!(language(Some("de_DE")).as_deref(), Some("de-DE"), "a POSIX spelling is the same language");
+    assert_eq!(language(Some("")), None, "an empty tag names no language");
+    assert_eq!(language(Some("und")), None, "the undetermined language names none");
+    assert_eq!(language(None), None, "a shell that handed none leaves the first window to tell it");
+}
+
+/// iOS lists the languages of the person in their order (`NSLocale.preferredLanguages`: `de-DE`, `en-GB`, `zh-Hans-CN`, or just `de`):
+/// the first that names a language is the one of the start.
+#[test]
+fn the_first_language_of_the_iphone_list_is_the_language_of_the_start() {
+    let first = |tags: &[&str]| first_language(tags, &[]).map(|language| language.id.as_str().to_string());
+    assert_eq!(first(&["de-DE", "en-US"]).as_deref(), Some("de-DE"));
+    assert_eq!(first(&["de", "en"]).as_deref(), Some("de"));
+    assert_eq!(first(&["zh-Hans-CN", "en-US"]).as_deref(), Some("zh-Hans-CN"));
+    assert_eq!(first(&["he-IL"]).as_deref(), Some("he-IL"));
+    assert_eq!(first(&["und", "fr-FR"]).as_deref(), Some("fr-FR"), "an entry that names none is passed over");
+    assert_eq!(first(&["", "pt-BR"]).as_deref(), Some("pt-BR"));
+    assert_eq!(first(&[]), None, "a list with nothing in it names none");
+    // The languages the app knows lend their direction; none known is left to right.
+    let known = [azul_css::system::SystemLanguage::new("ar-EG", true)];
+    let arabic = first_language(&["ar-EG", "en-US"], &known).expect("a language");
+    assert!(arabic.is_rtl, "a known right-to-left language keeps its direction");
+}
+
+/// The Rust side reads what the Java side writes, and the phones' shells use the helpers above: the three ends are pinned in the source,
+/// because a test binary on one host can build neither the Android shell nor the iOS one.
+#[test]
+fn both_phone_shells_hand_the_language_to_the_config_of_the_start() {
+    let java = include_str!("../../scripts/android/AzulActivity.java");
+    assert!(
+        java.contains(&format!("\"{SYSTEM_LANGUAGE_VAR}\"")),
+        "AzulActivity must put the phone's language in {SYSTEM_LANGUAGE_VAR}"
+    );
+    let set = java.find("prepareLanguage();").expect("onCreate calls prepareLanguage");
+    let load = java.find("System.loadLibrary(lib)").expect("onCreate loads the library");
+    assert!(set < load, "the language is in the environment BEFORE System.loadLibrary runs the library's constructor");
+    let app = include_str!("desktop/app.rs");
+    assert!(app.contains("crate::env::language_from_shell(env)"), "the Android arm of system_language_at_start reads the shell's tag");
+    assert!(
+        app.contains("shell2::ios::locale::language_at_start()"),
+        "the iOS arm of system_language_at_start reads the phone's languages"
+    );
+    let ios = include_str!("desktop/shell2/ios/locale.rs");
+    assert!(
+        ios.contains("autoreleasepool(|| language_of_phone(&[]))"),
+        "the iOS read before UIKit runs has its own autorelease pool"
+    );
+}
