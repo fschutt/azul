@@ -100414,9 +100414,11 @@
                                 "location": {
                                     "type": "OptionDom",
                                     "doc": [
-                                        "Optional replacement DOM rendered in the content band instead of `groups` (`with_location`).",
+                                        "Optional DOM rendered in the content band (`with_location`).",
                                         "",
-                                        "Keeps the same band height as command tabs so switching tabs does not shift content below; defaults to `None` (renders `groups`)."
+                                        "A tab with no groups shows it instead of them and keeps the same band height as command tabs, so switching tabs does not",
+                                        "shift content below. A tab with groups shows it first, as a lead at the left of the groups. The lead is as wide as the",
+                                        "`width: Npx` its root declares, else 360 px. The groups are scaled in the room it leaves. Defaults to `None` (renders `groups`)."
                                     ]
                                 },
                                 "icon": {
@@ -100561,8 +100563,8 @@
                             },
                             "set_location": {
                                 "doc": [
-                                    "Makes `location` the content of this tab's band, in place of groups (see",
-                                    "[`Self::location`]); the band is as tall as every tab's."
+                                    "Makes `location` the content of this tab's band: alone it takes the place of the groups, with groups it leads them (see",
+                                    "[`Self::location`]). The band is as tall as every tab's."
                                 ],
                                 "fn_args": [
                                     {
