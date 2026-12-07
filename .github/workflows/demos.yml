@@ -64,6 +64,7 @@ jobs:
       apps_windows: ${{ steps.plan.outputs.apps_windows }}
       apps_android: ${{ steps.plan.outputs.apps_android }}
       apps_ios: ${{ steps.plan.outputs.apps_ios }}
+      proof_linux: ${{ steps.plan.outputs.proof_linux }}
       smoke_taps: ${{ steps.plan.outputs.smoke_taps }}
       smoke_expects: ${{ steps.plan.outputs.smoke_expects }}
       smoke_after: ${{ steps.plan.outputs.smoke_after }}
@@ -489,6 +490,48 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  # The editor of AzBuilder, started the way a user starts it: the downloaded executable (the artifact of the group that built it, linked with
+  # the engine's debug server: [lib.desktop-debug]) under `env -i` with PATH and HOME and nothing else, on a virtual display. The script
+  # (scripts/ci/azbuilder_proof.py) reads the address the app prints, checks the opener was asked for it, the refusals of the server, the
+  # editor in headless Chrome, and takes the pictures. A red proof is a red job; the status table shows the verdict next to the build.
+  editor_proof:
+    name: Editor proof (${{ matrix.app }}, linux)
+    needs: [plan, apps_linux]
+    if: ${{ !cancelled() && needs.plan.outputs.proof_linux != '{"include":[]}' && needs.apps_linux.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.proof_linux) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.artifact }}
+          path: proof-app
+      - name: Install the virtual display and the tools for the pictures
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y xvfb libgl1-mesa-dri fonts-dejavu-core x11-apps imagemagick tesseract-ocr
+      - name: Start ${{ matrix.app }} with nothing set and prove its editor
+        env:
+          DEMO_STAGED: ${{ matrix.staged }}
+        run: |
+          chmod +x "proof-app/$DEMO_STAGED"
+          python3 scripts/ci/azbuilder_proof.py --app "proof-app/$DEMO_STAGED" --out azbuilder-proof
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: demoproof-${{ matrix.app }}-linux
+          path: azbuilder-proof
+          retention-days: 30
+          if-no-files-found: warn
+
   apps_macos:
     # Apple Silicon and Intel on the same runner kind: the Intel apps are built for x86_64 on an arm64 runner,
     # against the x86_64 library (macOS runners are the scarce kind: 5 at once on this account).
@@ -831,7 +874,7 @@ jobs:
   # ------------------------------------------------------------------------------------------------
   report:
     name: Status table
-    needs: [plan, lib_linux, lib_macos, lib_windows, lib_android, lib_ios, apps_linux, apps_macos, apps_windows, apps_android, apps_ios, smoke_android, smoke_ios]
+    needs: [plan, lib_linux, lib_macos, lib_windows, lib_android, lib_ios, apps_linux, apps_macos, apps_windows, apps_android, apps_ios, editor_proof, smoke_android, smoke_ios]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -862,6 +905,12 @@ jobs:
           pattern: demolibinfo-*
           path: demo-libinfo
           merge-multiple: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: always()
+        with:
+          pattern: demoproof-*
+          path: demo-proof
+          merge-multiple: false
       - name: The numbers of the run (runner minutes, artifacts)
         id: numbers
         env:
@@ -886,7 +935,7 @@ jobs:
         env:
           ONLY: ${{ needs.plan.outputs.only }}
         run: >-
-          python3 scripts/demo_apps.py status demo-all demo-smoke demo-libinfo
+          python3 scripts/demo_apps.py status demo-all demo-smoke demo-libinfo demo-proof
           --artifacts=${{ steps.numbers.outputs.artifacts }} --runner_minutes=${{ steps.numbers.outputs.minutes }} --jobs=demo-jobs.json
           ${ONLY:+"--only=$ONLY"}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

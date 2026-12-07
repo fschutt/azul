@@ -29,6 +29,7 @@ import demo_icon  # noqa: E402
 import demo_publish  # noqa: E402
 import demo_status_now  # noqa: E402
 sys.path.insert(0, str(HERE / "ci"))
+import azbuilder_proof  # noqa: E402
 import png_compare  # noqa: E402
 import smoke_verdict  # noqa: E402
 import ui_find  # noqa: E402
@@ -644,6 +645,175 @@ def qa_only_manifest(directory, package="AzPaint"):
     path = pathlib.Path(directory) / "demo_apps.toml"
     path.write_text(head + found + block + sep + tail, encoding="utf-8")
     return demo_apps.load(path)
+
+
+class DesktopDebugLibTest(unittest.TestCase):
+    """AzBuilder alone links a static archive with the engine's debug server ([lib.desktop-debug], `desktop_lib`): one standalone executable
+    whose editor is the page that server serves. Every other app, the shared libazul and the DLL stay without it."""
+
+    def setUp(self):
+        self.m = demo_apps.load()
+        self.app = {a["package"]: a for a in self.m["app"]}
+        self.lib = self.m["lib"]["desktop-debug"]
+
+    def test_the_library_is_shipped_for_every_desktop_leg_and_names_its_one_app(self):
+        self.assertEqual(self.lib["features"], "dist,debug-server")
+        self.assertFalse(self.lib.get("artifact_only"), "a QA library never ships; this one ships inside AzBuilder")
+        self.assertEqual(sorted(self.lib["targets"]), sorted(demo_apps.DESKTOP))
+        self.assertEqual(self.lib["only_for"], ["AzBuilder"])
+        self.assertEqual(demo_apps.DEBUG_SERVER_APPS, ("AzBuilder",))
+
+    def test_only_azbuilder_links_a_library_with_the_debug_server(self):
+        for package, a in self.app.items():
+            lib = self.m["lib"][a["desktop_lib"]]
+            self.assertEqual(demo_apps.has_debug_server(lib), package == "AzBuilder", package)
+        self.assertEqual(self.app["AzBuilder"]["desktop_lib"], "desktop-debug")
+        self.assertEqual([p for p, a in self.app.items() if a["desktop_lib"] != "desktop"], ["AzBuilder"])
+
+    def test_the_shared_libraries_stay_shut(self):
+        for name, lib in self.m["lib"].items():
+            if demo_apps.has_debug_server(lib):
+                # the QA variants (artifact only) and the one private to AzBuilder; the shipped `desktop` and every phone library are not
+                self.assertTrue(lib.get("artifact_only") or name == "desktop-debug", name)
+        self.assertEqual(self.m["lib"]["desktop"]["features"], "dist")
+        self.assertFalse(demo_apps.has_debug_server(self.m["lib"]["desktop"]))
+
+    def test_the_manifest_says_azbuilder_needs_nothing_and_drops_the_question(self):
+        self.assertEqual(self.app["AzBuilder"]["needs"], [])
+        text = (demo_apps.ROOT / "scripts" / "demo_apps.toml").read_text(encoding="utf-8")
+        self.assertNotIn("QUESTION FOR THE OWNER", text)
+
+    def test_azbuilder_has_a_group_of_its_own_per_leg_that_links_the_debug_library(self):
+        plan = demo_apps.plan(self.m)
+        for key in ("apps_linux", "apps_macos", "apps_windows"):
+            for e in plan[key]:
+                apps = e["apps"].split()
+                debug = e["lib_artifact"].endswith("-desktop-debug")
+                self.assertEqual(debug, "AzBuilder" in apps, (e["leg"], apps))
+                if debug:
+                    self.assertEqual(apps, ["AzBuilder"], "nothing else links the library with the debug server")
+                    self.assertEqual(e["lib_artifact"], f"demolib-{e['leg']}-desktop-debug")
+                    self.assertEqual(e["variant"], "", "a shipped build, not a QA one")
+        builds = [(e["leg"], e["lib_artifact"]) for key in ("libs_linux", "libs_macos", "libs_windows") for e in plan[key]
+                  if e["variant"] == "desktop-debug" for e in [dict(e, lib_artifact=e["artifact"])]]
+        self.assertEqual(sorted(leg for leg, _ in builds), sorted(demo_apps.DESKTOP))
+
+    def test_the_library_is_built_when_azbuilder_is_part_of_the_run_and_not_otherwise(self):
+        def variants(only):
+            plan = demo_apps.plan(self.m, only=only)
+            return sorted({e["variant"] for k in ("libs_linux", "libs_macos", "libs_windows", "libs_android", "libs_ios") for e in plan[k]})
+        self.assertEqual(variants(["AzBuilder"]), ["desktop-debug"], "the run of AzBuilder builds its archive and nothing else")
+        self.assertEqual(variants(["AzReview"]), ["desktop"], "no other app asks for the debug server")
+        self.assertEqual(variants(["AzBuilder", "AzReview"]), ["desktop", "desktop-debug"])
+        self.assertIn("desktop-debug", variants(None))
+
+    def test_the_selection_of_a_run_names_apps_that_exist(self):
+        with self.assertRaises(ValueError):
+            demo_apps.plan(self.m, only=["AzNoSuchApp"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(demo_apps.main(["plan", "--only", "AzBuilder"]), 0)
+        self.assertIn("only=AzBuilder", out.getvalue())
+        self.assertIn('libs_android={"include":[]}', out.getvalue())
+
+    def test_another_app_that_names_the_library_is_refused(self):
+        m = copy.deepcopy(self.m)
+        next(a for a in m["app"] if a["package"] == "AzWidgets")["desktop_lib"] = "desktop-debug"
+        errors = demo_apps.check(m)
+        self.assertTrue(any("AzWidgets" in e and "debug server" in e for e in errors), errors)
+
+    def test_a_shipped_library_with_the_debug_server_must_name_its_apps(self):
+        m = copy.deepcopy(self.m)
+        del m["lib"]["desktop-debug"]["only_for"]
+        self.assertTrue(any("only_for" in e for e in demo_apps.check(m)), demo_apps.check(m))
+        m = copy.deepcopy(self.m)
+        m["lib"]["desktop-debug"]["only_for"] = ["AzBuilder", "AzWidgets"]
+        self.assertTrue(any("AzWidgets" in e and "only_for" in e for e in demo_apps.check(m)))
+
+    def test_the_default_library_cannot_get_the_debug_server(self):
+        m = copy.deepcopy(self.m)
+        m["lib"]["desktop"]["features"] = "dist,debug-server"
+        errors = demo_apps.check(m)
+        self.assertTrue(any("desktop" in e and "debug" in e for e in errors), errors)
+
+    def test_azbuilder_on_a_library_without_the_server_is_refused(self):
+        m = copy.deepcopy(self.m)
+        next(a for a in m["app"] if a["package"] == "AzBuilder")["desktop_lib"] = "desktop"
+        self.assertTrue(any("AzBuilder" in e and "debug server" in e for e in demo_apps.check(m)))
+
+    def test_a_build_against_the_wrong_library_fails_whatever_the_matrix_said(self):
+        shared = {"features": "dist", "kind": "desktop"}
+        debug = {"features": "dist,debug-server", "kind": "desktop"}
+        builder, widgets = self.app["AzBuilder"], self.app["AzWidgets"]
+        self.assertEqual(demo_build.lib_mismatch(builder, "", self.m, debug), "")
+        self.assertEqual(demo_build.lib_mismatch(widgets, "", self.m, shared), "")
+        self.assertIn("AzBuilder links the library desktop-debug", demo_build.lib_mismatch(builder, "", self.m, shared))
+        self.assertIn("AzWidgets links the library desktop ", demo_build.lib_mismatch(widgets, "", self.m, debug))
+        self.assertEqual(demo_build.lib_mismatch(builder, "", self.m, None), "", "a library built by hand has no info file")
+
+    def test_the_desktop_lib_command_says_which_library_an_app_links(self):
+        for package, want in (("AzBuilder", "desktop-debug"), ("AzWidgets", "desktop")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(demo_apps.main(["desktop-lib", package]), 0)
+            self.assertEqual(out.getvalue().strip(), want)
+
+    def test_the_status_table_of_a_selected_run_lists_the_selected_apps_only(self):
+        data, md = demo_apps.status([], only=["AzBuilder"])
+        self.assertEqual([r["app"] for r in data["apps"]], ["AzBuilder"])
+        self.assertEqual(sorted(data["apps"][0]["cells"]), sorted(demo_apps.columns_of(self.app["AzBuilder"])))
+        self.assertNotIn("AzWidgets", md)
+
+
+class EditorProofTest(unittest.TestCase):
+    """The editor proof (scripts/ci/azbuilder_proof.py, demos.yml `editor_proof`): the downloaded AzBuilder started with nothing set."""
+
+    def test_the_plan_proves_the_editor_of_the_apps_with_the_debug_server_and_of_no_other(self):
+        plan = demo_apps.plan(demo_apps.load())
+        self.assertEqual([e["app"] for e in plan["proof_linux"]], ["AzBuilder"])
+        entry = plan["proof_linux"][0]
+        self.assertEqual(entry["staged"], "AzBuilder-linux")
+        group = next(e for e in plan["apps_linux"] if e["artifact"] == entry["artifact"])
+        self.assertEqual(group["apps"], "AzBuilder", "the proof downloads the artifact of the group that links the debug library")
+        self.assertEqual(demo_apps.plan(demo_apps.load(), only=["AzReview"])["proof_linux"], [])
+
+    def test_the_workflow_runs_the_proof_after_the_linux_apps_and_the_table_waits_for_it(self):
+        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
+        body = text[text.index("\n  editor_proof:"):text.index("\n  apps_macos:")]
+        self.assertIn("needs: [plan, apps_linux]", body)
+        self.assertIn("scripts/ci/azbuilder_proof.py", body)
+        self.assertIn("name: demoproof-${{ matrix.app }}-linux", body)
+        self.assertRegex(text, r"(?m)^    needs: \[plan,[^\]]*\beditor_proof\b[^\]]*\]\n    if: \$\{\{ !cancelled\(\) \}\}")
+
+    def test_the_address_line_is_found_with_its_port_and_key(self):
+        line = "AzBuilder editor: http://127.0.0.1:41873/?key=0123456789abcdef0123456789abcdef\n"
+        found = azbuilder_proof.ADDRESS.search("noise\n" + line)
+        self.assertEqual((found.group(2), found.group(3)), ("41873", "0123456789abcdef0123456789abcdef"))
+        self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://localhost:8765/\n"))
+        self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://127.0.0.1:41873/?key=short\n"))
+
+    def test_the_cookie_the_browser_sends_back_is_the_one_of_this_port(self):
+        key = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41873={key}; Path=/; HttpOnly"}, 41873, key), f"azul_key_41873={key}")
+        self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41874={key}; Path=/"}, 41873, key), "")
+        self.assertEqual(azbuilder_proof.cookie_of({}, 41873, key), "")
+
+    def test_a_proof_that_failed_says_which_check_in_the_status_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp) / "demoproof-AzBuilder-linux"
+            folder.mkdir()
+            (folder / "proof.json").write_text(json.dumps({"pass": False, "skipped": [], "checks": [
+                {"name": "start: it prints the address", "ok": True, "detail": ""},
+                {"name": "guard: no key, refused", "ok": False, "detail": "200"}]}), encoding="utf-8")
+            proofs = demo_apps.read_proofs([tmp])
+            self.assertEqual(proofs[("AzBuilder", "linux")]["failed"], ["guard: no key, refused"])
+            result = pathlib.Path(tmp) / "r"
+            result.mkdir()
+            (result / "AzBuilder.linux.result.json").write_text(json.dumps({
+                "app": "AzBuilder", "column": "linux", "status": "built", "artifact": "AzBuilder-linux", "size": 5, "seconds": 1}), encoding="utf-8")
+            data, md = demo_apps.status([tmp], only=["AzBuilder"])
+            self.assertIn("EDITOR PROOF FAILED: guard: no key, refused", md)
+            self.assertIn("EDITOR PROOF FAILED", data["apps"][0]["cells"]["linux"]["proof"])
 
 
 class QaOnlyAppTest(unittest.TestCase):

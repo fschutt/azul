@@ -611,6 +611,12 @@ def plan(m=None, e2e=False, only=None):
                     artifact=f"demoe2e-{leg}", results_artifact=f"demoresults-{leg}-e2e", variant=variant))
     for k, v in apps_by_family.items():
         out["apps_" + k] = v
+    # --- the editor proof: the apps that carry the engine's debug server are started the way a user starts them (nothing set), on Linux,
+    # from the artifact of the group that built them (scripts/ci/azbuilder_proof.py)
+    by_package = {a["package"]: a for a in m["app"]}
+    out["proof_linux"] = [dict(app=package, artifact=e["artifact"], staged=staged_name(by_package[package], "linux"))
+                          for e in apps_by_family["linux"] for package in e["apps"].split()
+                          if e["variant"] == "" and package in DEBUG_SERVER_APPS]
     # --- the phone apps: one job per target, every app of it against its own variant of the library
     for kind in ("android", "ios"):
         entries = []
@@ -739,6 +745,25 @@ def read_startchecks(dirs):
                 for package, text in json.loads(f.read_text(encoding="utf-8")).items():
                     found[(package, leg)] = text
             except ValueError:
+                continue
+    return found
+
+
+def read_proofs(dirs):
+    """{(package, leg): {"pass": bool, "checks": n, "failed": [names], "skipped": n}} from the editor proofs of a run
+    (scripts/ci/azbuilder_proof.py: <dir>/demoproof-<package>-<leg>/proof.json)."""
+    found = {}
+    for d in dirs:
+        for f in sorted(pathlib.Path(d).rglob("proof.json")):
+            stem = f.parent.name
+            if not stem.startswith("demoproof-"):
+                continue
+            package, _, leg = stem[len("demoproof-"):].rpartition("-")
+            try:
+                r = json.loads(f.read_text(encoding="utf-8"))
+                found[(package, leg)] = {"pass": bool(r.get("pass")), "checks": len(r.get("checks", [])), "skipped": len(r.get("skipped", [])),
+                                         "failed": [c["name"] for c in r.get("checks", []) if not c.get("ok")]}
+            except (ValueError, TypeError, AttributeError):
                 continue
     return found
 
@@ -913,6 +938,7 @@ def status(dirs, m=None, extra=None, jobs=None, only=None):
     smoke = read_smoke(dirs)
     starts = read_startchecks(dirs)
     symbols = read_symbols(dirs)
+    proofs = read_proofs(dirs)
     rows = []
     total_files = total_bytes = total_shipped = 0
     unexplained = []
@@ -948,6 +974,10 @@ def status(dirs, m=None, extra=None, jobs=None, only=None):
                 cell["start"] = start
             if (a["package"], col) in symbols:
                 cell["symbols"] = symbols[(a["package"], col)]
+            proof = proofs.get((a["package"], col))
+            if proof:    # the editor proof: the app started with nothing set, its editor reached, the refusals checked
+                cell["proof"] = (f"editor proof passes ({proof['checks']} checks" + (f", {proof['skipped']} skipped" if proof["skipped"] else "") + ")"
+                                 if proof["pass"] else "EDITOR PROOF FAILED: " + "; ".join(proof["failed"])[:110])
             if cell["status"] in ("built", "reused"):
                 total_files += 1
                 total_bytes += cell.get("size") or 0
@@ -1003,6 +1033,8 @@ def render_markdown(data):
                 st += ", " + cell["boot"]
             if cell.get("start") and cell["status"] in ("built", "reused"):
                 st += ", starts" if str(cell["start"]).startswith("ok") else ", NO START: " + str(cell["start"])[:60]
+            if cell.get("proof") and cell["status"] in ("built", "reused"):
+                st += ", " + str(cell["proof"]).replace("|", "/")
             cells.append(st)
             secs += int(cell.get("seconds") or 0)
             engine += len(cell.get("engine_crates") or [])
