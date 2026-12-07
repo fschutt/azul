@@ -818,6 +818,39 @@ class Runs(unittest.TestCase):
         self.assertIn("the verdict of the failing step", out)
         self.assertIn("scene docs desktop-2: exit 0, 1 picture(s)", out)
 
+    def test_a_scene_that_fails_once_is_run_again_and_named(self):
+        # the stand-in fails its first run of the scene (a marker file outside the data folder), and passes the second
+        marker = self.tmp / "first-run-done"
+        path = self.bins / "AzWriter"
+        flaky = self.APP.format(python=sys.executable).replace(
+            'if "--fail" in sys.argv:',
+            'if "--once" in sys.argv and not os.path.exists(%r):\n    open(%r, "w").close(); print("no node yet"); sys.exit(3)\nif "--fail" in sys.argv:' % (str(marker), str(marker)), 1)
+        path.write_text(flaky, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        self.m["app"][0]["scene"][1]["args"] = ["--once"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        code, out, err = self.run_all()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("scene docs desktop-1: exit 0, 1 picture(s)", out)
+        self.assertIn("retried: the first run failed, its last line was 'no node yet'", out)
+        log = (self.shots / "docs" / "desktop-1.log").read_text(encoding="utf-8")
+        self.assertIn("---- first run: exit 3 ----", log)
+        self.assertIn("no node yet", log)
+        self.assertEqual(len(list((self.shots / "docs" / "desktop-1").glob("*.png"))), 1)
+        # a scene that passes at once is not marked
+        self.assertNotIn("retried", out.split("scene docs mobile-1")[1].split("\n")[0])
+
+    def test_a_scene_that_fails_twice_fails_the_job(self):
+        self.m["app"][0]["scene"][0]["args"] = ["--fail"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        self.app()
+        code, out, err = self.run_all()
+        self.assertEqual(code, 1)
+        self.assertIn("---- first run: exit 3 ----", out)
+        self.assertIn("FAIL docs mobile-1: exit 3, 0 picture(s)", err)
+
     def test_a_scene_starts_from_the_files_of_its_data_folder(self):
         # the stand-in app writes its picture only when the file of the scene is in the data folder it was given
         path = self.bins / "AzWriter"

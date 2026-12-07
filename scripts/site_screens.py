@@ -534,7 +534,7 @@ def cmd_explore(m, out, packages, platforms=PLATFORMS):
     return 0
 
 
-def run_one(item, bins, out, shots):
+def run_once(item, bins, out, shots):
     """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
     binary = bins / item["package"]
     if not binary.is_file():
@@ -566,6 +566,29 @@ def run_one(item, bins, out, shots):
     return {"item": item, "code": code, "problem": None, "text": text, "seconds": seconds, "pictures": len(list(folder.rglob("*.png")))}
 
 
+def scene_failed(result):
+    return bool(result["problem"]) or result["code"] != 0 or result["pictures"] != 1
+
+
+def run_one(item, bins, out, shots):
+    """One scene, and once more when the first run failed. A scene on a loaded runner can ask for a node before the app has
+    built it, and the engine's settle step does not hold it back. The second run is a fresh process on a fresh data folder.
+    A scene that fails twice fails the job. A scene that passes the second time is named in the log (`retried`), with the
+    first run's log kept in front of the second."""
+    first = run_once(item, bins, out, shots)
+    if not scene_failed(first) or first["problem"]:
+        return first
+    folder = shots / item["slug"] / item["scene"]
+    for picture in folder.rglob("*.png"):
+        picture.unlink()
+    second = run_once(item, bins, out, shots)
+    second["retried"] = first["text"].strip().splitlines()[-1:] or ["no output"]
+    second["text"] = "---- first run: exit %s ----\n%s\n---- second run ----\n%s" % (first["code"], first["text"], second["text"])
+    second["seconds"] += first["seconds"]
+    (shots / item["slug"] / (item["scene"] + ".log")).write_text(second["text"], encoding="utf-8")
+    return second
+
+
 def report_one(result):
     """The line of one scene, the tail of its log when it failed. Returns the failure text or None."""
     item = result["item"]
@@ -574,6 +597,8 @@ def report_one(result):
         print("scene %s: %s" % (who, result["problem"]), flush=True)
         return "%s: %s" % (who, result["problem"])
     lines = ["scene %s: exit %d, %d picture(s), %.1f s" % (who, result["code"], result["pictures"], result["seconds"])]
+    if result.get("retried"):
+        lines[0] += " (retried: the first run failed, its last line was %r)" % result["retried"][0][:160]
     failure = None
     if result["code"] != 0 or result["pictures"] != 1:
         failure = "%s: exit %d, %d picture(s)" % (who, result["code"], result["pictures"])
