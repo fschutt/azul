@@ -746,6 +746,7 @@ pub struct BarState {
     reported: [bool; 3],
     focus_ticks: u8,
     caret_due: bool,
+    deferred: Option<Effect>,
     room_px: Option<f32>,
 }
 
@@ -773,6 +774,7 @@ impl BarState {
             reported: [false; 3],
             focus_ticks: 0,
             caret_due: false,
+            deferred: None,
             room_px: None,
         }
     }
@@ -897,6 +899,18 @@ impl BarState {
     /// The caret is behind the text.
     pub fn caret_done(&mut self) {
         self.caret_due = false;
+    }
+
+    /// A key the popup's window took (a desktop's popup is a window of its own and the shell hands it the keys that move in a list)
+    /// asks for something only the main window can do (run a command, put text into the field). The popup keeps it here and closes. The
+    /// main window hears the close and carries it out.
+    pub fn defer(&mut self, effect: Effect) {
+        self.deferred = Some(effect);
+    }
+
+    /// The effect the popup left for the main window, once.
+    pub fn take_deferred(&mut self) -> Option<Effect> {
+        self.deferred.take()
     }
 
     /// The room between the bar and the window's edge or the keyboard, as the window measured it last.

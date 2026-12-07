@@ -460,3 +460,12 @@ fn the_popup_is_as_tall_as_its_rows_and_never_taller_than_the_room() {
     assert_eq!(popup_height(3, ROW_PX_PHONE, Some(100.0)), 100.0, "the keyboard leaves 100");
     assert_eq!(popup_height(3, ROW_PX_PHONE, Some(10.0)), ROW_PX_PHONE, "one row at the least");
 }
+
+#[test]
+fn an_effect_the_popup_leaves_for_the_main_window_is_taken_once() {
+    let mut bar = BarState::default();
+    assert_eq!(bar.take_deferred(), None);
+    bar.defer(Effect::Run { index: 2, args: "x".to_string() });
+    assert_eq!(bar.take_deferred(), Some(Effect::Run { index: 2, args: "x".to_string() }));
+    assert_eq!(bar.take_deferred(), None, "once");
+}
