@@ -402,6 +402,15 @@ pub trait SheetEngine: Send {
     /// The displayed text: the value with its number format applied.
     fn cell_formatted(&self, at: CellAddr) -> String;
     fn cell_style(&self, at: CellAddr) -> CellStyle;
+    /// The (row, column) of every cell the sheet holds something for (a value, a formula or a style), in any order; `None` when the engine
+    /// cannot say (the caller looks at every cell up to the extent).
+    fn occupied(&self, _sheet: u32) -> Option<Vec<(i32, i32)>> {
+        None
+    }
+    /// The cell's own style, without the conditional formats that match it now. What a file keeps for the cell.
+    fn cell_own_style(&self, at: CellAddr) -> CellStyle {
+        self.cell_style(at)
+    }
     fn update_style(&mut self, area: CellArea, patch: &StylePatch) -> Result<(), EngineError>;
     /// Several style changes of one area as ONE undo step (Format Cells'
     /// OK): undo takes them all back at once.

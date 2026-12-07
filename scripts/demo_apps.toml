@@ -657,6 +657,34 @@ extensions = ["xlsx"]
 mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
 uti = "org.openxmlformats.spreadsheetml.sheet"
 
+[[app.documents]]
+name = "Excel 97 workbook"
+role = "viewer"
+extensions = ["xls", "xlt"]
+mime = ["application/vnd.ms-excel"]
+uti = "com.microsoft.excel.xls"
+
+[[app.documents]]
+name = "Excel workbook with macros"
+role = "viewer"
+extensions = ["xlsm"]
+mime = ["application/vnd.ms-excel.sheet.macroEnabled.12"]
+uti = "org.openxmlformats.spreadsheetml.sheet.macroenabled"
+
+[[app.documents]]
+name = "Excel template"
+role = "viewer"
+extensions = ["xltx"]
+mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.template"]
+uti = "org.openxmlformats.spreadsheetml.template"
+
+[[app.documents]]
+name = "Excel template with macros"
+role = "viewer"
+extensions = ["xltm"]
+mime = ["application/vnd.ms-excel.template.macroEnabled.12"]
+uti = "org.openxmlformats.spreadsheetml.template.macroenabled"
+
 # A CSV or TSV table opens as a new workbook (the app pastes it into an empty one); saving it makes it an .xlsx of the app's own folder.
 [[app.documents]]
 name = "CSV table"
