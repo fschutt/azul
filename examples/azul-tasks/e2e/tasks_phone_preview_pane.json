@@ -1,0 +1,148 @@
+[
+  {
+    "name": "aztasks_phone_the_preview_is_a_bottom_pane_that_follows_the_task_at_the_top_edge",
+    "description": "On a phone the Preview is the bottom pane (detents: collapsed bar, peek, half, full); it shows the task at the top of the list and its (?) buttons stand in its header. The pane follows the list while it scrolls.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aztasks_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "Dismiss"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-bottom"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-grip"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aztasks_detail-title"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-help"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The bottom pane at its peek: the task at the top of the list, the (?) buttons in its header"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-preview-grip"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A tap on the grip: the pane at half height"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-preview-help"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The schedule (?) on a phone: the popover lies inline over the window"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

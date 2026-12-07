@@ -16,17 +16,14 @@ pub enum Screen {
     Shortcuts,
     /// FILE > About.
     About,
-    /// The command palette open over the main window.
-    Palette,
 }
 
 impl Screen {
-    pub const ALL: [(Screen, &'static str); 5] = [
+    pub const ALL: [(Screen, &'static str); 4] = [
         (Screen::Main, "main"),
         (Screen::Settings, "settings"),
         (Screen::Shortcuts, "shortcuts"),
         (Screen::About, "about"),
-        (Screen::Palette, "palette"),
     ];
 }
 
@@ -65,7 +62,7 @@ OPTIONS:
     --sample                 Fill an empty data folder with sample lists and tasks
     --data <DIR>             The data folder (default: AZTASKS_DATA, else AZLIN_DATA, else
                              <data dir>/Azlin)
-    --screen <NAME>          main | settings | shortcuts | about | palette
+    --screen <NAME>          main | settings | shortcuts | about
     --theme <NAME>           flat | flora
     --mode <NAME>            light | dark | system
     --view <NAME>            today | upcoming | scheduled | flagged | all | completed |
@@ -112,7 +109,7 @@ impl Args {
                         .find(|(_, n)| *n == v)
                         .map(|(s, _)| *s)
                         .ok_or_else(|| {
-                            format!("--screen: expected main|settings|shortcuts|about|palette, got {v:?}")
+                            format!("--screen: expected main|settings|shortcuts|about, got {v:?}")
                         })?;
                 }
                 "--theme" => {

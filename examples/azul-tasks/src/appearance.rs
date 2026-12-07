@@ -73,9 +73,11 @@ mod tests {
 
     #[test]
     fn the_command_line_wins_over_the_file_for_one_run() {
-        let mut saved = AppSettings::default();
-        saved.theme = Theme::Flora;
-        saved.mode = ModePref::Dark;
+        let saved = AppSettings {
+            theme: Theme::Flora,
+            mode: ModePref::Dark,
+            ..AppSettings::default()
+        };
         assert_eq!(effective(&Args::default(), &saved), (Theme::Flora, ModePref::Dark));
         let args = Args {
             theme: Some("flat".to_string()),
@@ -107,9 +109,11 @@ mod tests {
     #[test]
     fn the_appearance_is_kept_in_the_apps_own_folder() {
         assert_eq!(settings_key(), "aztasks/settings.json");
-        let mut saved = AppSettings::default();
-        saved.theme = Theme::Flora;
-        saved.mode = ModePref::Dark;
+        let saved = AppSettings {
+            theme: Theme::Flora,
+            mode: ModePref::Dark,
+            ..AppSettings::default()
+        };
         assert_eq!(AppSettings::parse(&saved.to_json()).0, saved);
     }
 }

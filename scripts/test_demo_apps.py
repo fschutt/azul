@@ -389,6 +389,7 @@ class E2eVariantTest(unittest.TestCase):
                           "AzReader",
                           "AzSheets",
                           "AzShow",
+                          "AzTasks",
                           "AzWidgets",
                           "AzWriter"])
         self.assertTrue(self.m["lib"]["mobile-e2e-iroh"]["artifact_only"])
@@ -2099,6 +2100,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzReader",
                                       "AzSheets",
                                       "AzShow",
+                                      "AzTasks",
                                       "AzWidgets",
                                       "AzWriter"])
         self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
@@ -2113,6 +2115,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                                 "AzReader",
                                                 "AzSheets",
                                                 "AzShow",
+                                                "AzTasks",
                                                 "AzWidgets",
                                                 "AzWriter"])
         self.assertEqual(builds["mobile-e2e-iroh"], ["AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh

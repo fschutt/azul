@@ -1,0 +1,197 @@
+[
+ {
+  "name": "aztasks_phone_the_planned_month_is_a_grid_of_days_with_the_picked_days_tasks_under_it",
+  "description": "On a phone (411 x 760) the planned month is no table of text: the weekdays, the weeks with a day's number over a dot per planned task (three at most, then a plus), today on the accent, and under the grid the tasks of the picked day as the list's own rows (today when the month has it). A tap on a busy day picks it; Previous steps the month and the day list follows (the first of the month, or today where it lies in it).",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 411,
+    "height": 760
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "aztasks_load_sample"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "text": "Dismiss"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "aztasks_show_layout",
+    "layout": "month"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_planned-month"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.layout",
+    "equals": "month"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.phone",
+    "equals": true
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_month-day-list"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__aztasks_month-today"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__aztasks_month-busy"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The planned month on a phone: the bar with the month, the weekdays, a day's number over a dot per task, today on the accent, and under the grid today's tasks as rows"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__aztasks_month-busy"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_month-day-list"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.month_day",
+    "not_equals": null
+   },
+   {
+    "op": "print",
+    "text": "SHOT A busy day tapped: the day is picked (its box on the selection) and its tasks stand under the grid"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__aztasks_month-prev"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_planned-month"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Previous month: the grid of the month before, the day list names its first day (or today where the month has it)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]
