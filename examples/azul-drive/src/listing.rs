@@ -708,6 +708,7 @@ mod tests {
 
     #[test]
     fn the_status_counts_big_folders_with_grouped_digits() {
+        crate::l10n::in_english();
         use azul_appkit::l10n::Arg;
 
         let one = count_text(1, true);

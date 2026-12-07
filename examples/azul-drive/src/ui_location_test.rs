@@ -71,6 +71,7 @@ fn a_typed_path_goes_to_its_place() {
 /// file is selected.
 #[test]
 fn an_items_name_goes_to_the_item() {
+    crate::l10n::in_english();
     assert_eq!(
         goal_of("documents", &drives(), &ITEMS),
         Goal::Folder("Documents/".to_string())
@@ -86,6 +87,7 @@ fn an_items_name_goes_to_the_item() {
 /// none there is nothing.
 #[test]
 fn a_part_of_a_name_goes_to_the_one_item_that_holds_it() {
+    crate::l10n::in_english();
     assert_eq!(
         goal_of("down", &drives(), &ITEMS),
         Goal::Folder("Downloads/".to_string())

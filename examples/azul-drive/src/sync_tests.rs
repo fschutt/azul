@@ -52,6 +52,7 @@ fn status_key(
 
 #[test]
 fn the_status_line_says_up_to_date_syncing_paused_read_only_and_conflicts() {
+    crate::l10n::in_english();
     use azul_appkit::l10n::Arg;
 
     let mut states = SyncStates::default();
@@ -290,6 +291,7 @@ fn a_new_pairing_is_a_folder_under_home_named_after_the_drive() {
 /// pairing; the old rule replaced three characters. The one name policy makes the folder name.
 #[test]
 fn x_delta_azdrive_files_32_no_drive_name_makes_the_pairing_folder_leave_azdrive() {
+    crate::l10n::in_english();
     let home = Path::new("/home/me");
     let inside = |name: &str| {
         let folder = sync_view::default_folder(home, name);

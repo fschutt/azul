@@ -49,6 +49,7 @@ fn the_dialog_opens_on_its_two_choices() {
 
 #[test]
 fn connect_lists_the_sources_and_a_source_opens_its_form_back_and_forth() {
+    crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.choose_connect();
     assert_eq!(dialog.page_line(), "sources");
@@ -98,6 +99,7 @@ fn a_filled_form_builds_its_drive_and_typing_forgets_the_last_test() {
 
 #[test]
 fn a_switch_flips_and_a_choice_takes_its_word() {
+    crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     assert!(dialog.open_service("s3"));
     assert!(dialog.bool_value("path_style"));
@@ -610,12 +612,14 @@ fn the_settings_name_another_redirect_token_endpoint_and_scope() {
 
 #[test]
 fn a_source_without_a_sign_in_has_no_plan() {
+    crate::l10n::in_english();
     assert!(sign_in::plan("webdav", &settings(&[])).is_err());
     assert!(sign_in::plan("s3", &settings(&[])).is_err());
 }
 
 #[test]
 fn the_client_ids_come_from_the_shared_config_under_the_environment() {
+    crate::l10n::in_english();
     let dir = azul_storage::testing::TempDir::new("azdrive-sign-in-settings");
     let path = dir.0.join("config.json");
     std::fs::write(
@@ -666,6 +670,7 @@ fn signing_in_dialog(pairs: &'static [(&'static str, &'static str)]) -> Option<A
 
 #[test]
 fn a_sign_in_fills_the_forms_refresh_token_and_client_and_the_drive_keeps_them_apart() {
+    crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[
         ("AZDRIVE_GOOGLE_CLIENT_ID", "id.apps.googleusercontent.com"),
         ("AZDRIVE_GOOGLE_CLIENT_SECRET", "GOCSPX-s"),
@@ -710,6 +715,7 @@ fn a_sign_in_fills_the_forms_refresh_token_and_client_and_the_drive_keeps_them_a
 
 #[test]
 fn a_drive_signed_in_at_another_token_endpoint_keeps_it() {
+    crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[
         ("AZDRIVE_GOOGLE_CLIENT_ID", "id"),
         ("AZDRIVE_GOOGLE_TOKEN_URL", "http://127.0.0.1:8081/oauth/google/token"),
@@ -729,6 +735,7 @@ fn a_drive_signed_in_at_another_token_endpoint_keeps_it() {
 
 #[test]
 fn a_failed_sign_in_says_why_and_choosing_the_source_again_forgets_it() {
+    crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[("AZDRIVE_GOOGLE_CLIENT_ID", "id")]) else {
         return;
     };
@@ -746,6 +753,7 @@ fn a_failed_sign_in_says_why_and_choosing_the_source_again_forgets_it() {
 
 #[test]
 fn the_dialogs_debug_text_shows_no_verifier_and_no_refresh_token() {
+    crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[
         ("AZDRIVE_GOOGLE_CLIENT_ID", "id"),
         ("AZDRIVE_GOOGLE_CLIENT_SECRET", "GOCSPX-secret"),

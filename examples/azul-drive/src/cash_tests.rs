@@ -159,6 +159,7 @@ fn the_slip_names_the_address_the_amount_in_words_and_digits_and_the_activation_
 
 #[test]
 fn a_letter_is_made_from_the_answer_and_again_from_the_keyrings_list() {
+    crate::l10n::in_english();
     let letter = letter();
     assert_eq!(letter.amount_text(), "EUR 11.88");
     assert_eq!(letter.amount_words(), "eleven euros and eighty-eight cents");

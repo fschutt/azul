@@ -954,6 +954,7 @@ mod tests {
 
     #[test]
     fn sizes_read_like_a_file_manager() {
+        crate::l10n::in_english();
         assert_eq!(format_size(None), "");
         assert_eq!(format_size(Some(0)), "0 B");
         assert_eq!(format_size(Some(999)), "999 B");
