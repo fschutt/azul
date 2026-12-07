@@ -1,4 +1,4 @@
-<widget class="Ribbon" stage="520x0">
+<widget class="Ribbon" stage="780x0">
   <field name="tabs">
     <widgets:ribbon-tab label="Home">
       <widgets:ribbon-group label="Clipboard"/>

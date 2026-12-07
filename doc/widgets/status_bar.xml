@@ -1,4 +1,4 @@
-<widget class="StatusBar" stage="520x0">
+<widget class="StatusBar" stage="700x0">
   <field name="segments">
     <widgets:status-bar-segment label="Page 1 of 3"/>
     <widgets:status-bar-segment label="412 words"/>

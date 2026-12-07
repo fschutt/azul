@@ -1,10 +1,13 @@
-<widget class="SplitPane" stage="520x220">
+<widget class="SplitPane" stage="520x260">
   <field name="first">
     <widgets:tree-view>
       <widgets:tree-view-node label="my-app" icon="folder" expanded="true">
         <widgets:tree-view-node label="src" icon="folder" expanded="true">
           <widgets:tree-view-node label="main.rs" icon="description" selected="true"/>
+          <widgets:tree-view-node label="lib.rs" icon="description"/>
         </widgets:tree-view-node>
+        <widgets:tree-view-node label="Cargo.toml" icon="description"/>
+        <widgets:tree-view-node label="README.md" icon="description"/>
       </widgets:tree-view-node>
     </widgets:tree-view>
   </field>

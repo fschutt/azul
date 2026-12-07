@@ -1,6 +1,6 @@
 <widget class="SelectionAdorner">
   <field name="content">
-    <div style="position:relative;width:360px;height:220px;background:#ffffff">
+    <div style="position:relative;width:360px;height:220px;background:#ffffff;color:#1b1b1b">
       <div style="position:absolute;left:24px;top:20px;width:312px;height:48px">
         <h3>Quarterly review</h3>
       </div>
