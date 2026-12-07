@@ -151,3 +151,23 @@ fn the_reader_is_the_process_environment_on_a_desktop() {
         "an unset variable is not set"
     );
 }
+
+/// `AppConfig::create` of the C API runs before `App::create`, so the words an app says in `start()`
+/// (the title of its first document) come with the language of the system: the config carries it.
+/// `App::create` discovers the whole style later and replaces it.
+#[cfg(all(az_desktop, target_os = "linux"))]
+#[test]
+fn the_config_of_the_c_api_carries_the_language_of_the_system() {
+    use azul_css::env::MapEnv;
+    let language =
+        |pairs: &[(&str, &str)]| {
+            let env = pairs.iter().fold(MapEnv::new(), |env, (name, value)| env.with(name, value));
+            app_config_with(&env).system_style.language.clone()
+        };
+    let german = language(&[("LANG", "de_DE.UTF-8")]);
+    assert_eq!(german.id.as_str(), "de-DE");
+    assert!(!german.is_rtl);
+    assert_eq!(language(&[("LANGUAGE", "fr:de"), ("LANG", "de_DE.UTF-8")]).id.as_str(), "fr");
+    assert_eq!(language(&[]).id.as_str(), "en-US", "an environment that names none is English");
+    assert_eq!(language(&[("LANG", "C")]).id.as_str(), "en-US");
+}

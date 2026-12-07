@@ -1065,6 +1065,47 @@ pub(crate) fn discover_system_style(
     discover_system_style_timed(known_languages, env, &StartupTimeline::disabled())
 }
 
+/// The language the platform reports now, before an app exists, with no known languages to
+/// resolve it against: what `AppConfig::create` puts in `system_style.language`, so the words an
+/// app says in `start()` (the title of a blank document) are in the language of the system.
+/// `App::create` discovers the whole style later, from the same source, and replaces it.
+///
+/// `None` where the platform tells it later (Android and iOS: the activity and the scene), or
+/// not at all.
+pub(crate) fn system_language_at_start(
+    env: &dyn azul_css::env::EnvSource,
+) -> Option<azul_css::system::SystemLanguage> {
+    #[cfg(miri)]
+    {
+        let _ = env;
+        None
+    }
+    #[cfg(all(not(miri), target_os = "macos"))]
+    {
+        let _ = env;
+        crate::desktop::shell2::macos::system_style::probe_language(&[])
+    }
+    #[cfg(all(not(miri), target_os = "windows"))]
+    {
+        let _ = env;
+        crate::desktop::shell2::windows::system_style::reported_language(&[])
+    }
+    #[cfg(all(not(miri), target_os = "linux"))]
+    {
+        Some(crate::desktop::shell2::linux::system_style::language_at_start(
+            &crate::desktop::platform_settings::PlatformEnv::from_lookup(env),
+        ))
+    }
+    #[cfg(all(
+        not(miri),
+        not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
+    ))]
+    {
+        let _ = env;
+        None
+    }
+}
+
 /// [`discover_system_style`] for the discovery of the app's start, which marks its steps on the
 /// app's startup timeline (`AZ_STARTUP=1`).
 pub(crate) fn discover_system_style_timed(

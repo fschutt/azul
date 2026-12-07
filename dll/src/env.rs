@@ -54,14 +54,26 @@ impl EnvSource for ProcessEnv {
     }
 }
 
-/// Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`].
+/// Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`], and `system_style.language` from the platform.
 ///
 /// - Unlike `azul_core::resources::AppConfig::create` (which reads no environment variables), reads process environment variables once before `App::create`; caller overrides applied afterward take precedence.
+/// - The language is the one the system reports now (on Linux `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`), so the words an app says in `start()`, before a window exists, are in it. `App::create` discovers the whole style later and replaces it. Android and iOS tell their language later.
 #[must_use]
 pub fn app_config_create() -> azul_core::resources::AppConfig {
+    app_config_with(&ProcessEnv::new())
+}
+
+/// [`app_config_create`] with the environment `env` (a test makes its own).
+#[must_use]
+pub(crate) fn app_config_with(env: &dyn EnvSource) -> azul_core::resources::AppConfig {
     let mut config = azul_core::resources::AppConfig::create();
-    config.text_antialiasing =
-        azul_core::resources::TextAntialiasing::from_lookup(&ProcessEnv::new());
+    config.text_antialiasing = azul_core::resources::TextAntialiasing::from_lookup(env);
+    #[cfg(az_desktop)]
+    {
+        if let Some(language) = crate::desktop::app::system_language_at_start(env) {
+            config.system_style.language = language;
+        }
+    }
     config
 }
 
