@@ -2110,6 +2110,8 @@ pub(crate) const OUTLINE_CLASS_NAME: &str = "__azul-native-cell-grid-outline";
 pub(crate) const FILL_HANDLE_CLASS_NAME: &str = "__azul-native-cell-grid-fill-handle";
 /// The outline of the range a fill drag reaches.
 pub(crate) const FILL_PREVIEW_CLASS_NAME: &str = "__azul-native-cell-grid-fill-preview";
+/// The address of the selection, shown where the headers are off.
+pub(crate) const ADDRESS_CLASS_NAME: &str = "__azul-native-cell-grid-address";
 /// The in-cell editor.
 pub(crate) const EDITOR_CLASS_NAME: &str = "__azul-native-cell-grid-editor";
 /// The editor's caret.
@@ -2128,6 +2130,7 @@ static FILL_HANDLE_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str(FILL_HANDLE_CLASS_NAME))];
 static FILL_PREVIEW_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str(FILL_PREVIEW_CLASS_NAME))];
+static ADDRESS_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(ADDRESS_CLASS_NAME))];
 static EDITOR_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(EDITOR_CLASS_NAME))];
 static CARET_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(CARET_CLASS_NAME))];
 static MERGE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(MERGE_CLASS_NAME))];
@@ -2914,6 +2917,35 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(p)),
         );
     }
+    // Without the column letters and the row numbers the selection has no address anywhere: a small label carries it, right-aligned under
+    // the corner of the selection where the fill handle is (above the corner when there is no room below).
+    if !grid.show_headers && !view.is_editing() {
+        if let Some((x, y, w, h)) = outline_rect {
+            let text = address_text(&current);
+            let width = address_width(&text);
+            let left = (x + w - width).max(0.0);
+            let below = y + h + ADDRESS_GAP;
+            let top = if below + ADDRESS_HEIGHT <= grid.viewport_height {
+                below
+            } else {
+                (y - ADDRESS_GAP - ADDRESS_HEIGHT).max(0.0)
+            };
+            let mut p = part(CELL_GRID_OVERLAY_BASE, &look.header_selected);
+            p.extend(place(left, top, width, ADDRESS_HEIGHT));
+            p.push(simple(CssProperty::const_font_size(StyleFontSize::px(ADDRESS_FONT_PX))));
+            p.push(simple(CssProperty::const_display(LayoutDisplay::Flex)));
+            p.push(simple(CssProperty::const_align_items(LayoutAlignItems::Center)));
+            p.push(simple(CssProperty::const_justify_content(LayoutJustifyContent::Center)));
+            children.push(
+                Dom::create_div()
+                    .with_ids_and_classes(IdOrClassVec::from_const_slice(ADDRESS_CLASS))
+                    .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
+                    .with_child(crate::widgets::widget_p_with_text(AzString::from(text)).with_css_props(
+                        CssPropertyWithConditionsVec::from_const_slice(CELL_GRID_TEXT_BASE),
+                    )),
+            );
+        }
+    }
     if view.is_editing() {
         if let Some((x, y, w, h)) = range_rect(&geo, &CellGridRange::create(view.active)) {
             let chars: Vec<char> = view.edit_text.as_str().chars().collect();
@@ -2971,6 +3003,28 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
         .with_accessibility_info(a11y)
         .with_callbacks(grid_callbacks(&shared).into())
         .with_children(DomVec::from_vec(children))
+}
+
+/// The label of the selection's address: the font size, the height, the gap under the selection, in px.
+pub(crate) const ADDRESS_FONT_PX: f32 = 11.0;
+pub(crate) const ADDRESS_HEIGHT: f32 = 18.0;
+pub(crate) const ADDRESS_GAP: f32 = 4.0;
+
+/// The address of `range` as the label shows it: `B3` for one cell, `B3:D9` for a range.
+pub(crate) fn address_text(range: &CellGridRange) -> String {
+    let first = CellGrid::cell_label(range.first);
+    if range.first == range.last {
+        first.as_str().to_string()
+    } else {
+        alloc::format!("{}:{}", first.as_str(), CellGrid::cell_label(range.last).as_str())
+    }
+}
+
+/// The width of the label for `text`, px: a character of the 11 px face and the room round it.
+pub(crate) fn address_width(text: &str) -> f32 {
+    #[allow(clippy::cast_precision_loss)] // a label is a few characters
+    let chars = text.chars().count() as f32;
+    chars * 7.0 + 12.0
 }
 
 /// The fill handle's centre, when the grid shows one: at the bottom-right
@@ -4614,3 +4668,7 @@ mod cell_grid_dots_test;
 #[cfg(test)]
 #[path = "cell_grid_text_scale_test.rs"]
 mod cell_grid_text_scale_test;
+
+#[cfg(test)]
+#[path = "cell_grid_address_test.rs"]
+mod cell_grid_address_test;
