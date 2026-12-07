@@ -50,7 +50,7 @@ pub struct Method {
     pub is_static: bool,
     pub params: Vec<Param>,
     pub ret: Ret,
-    /// True when the call can fail with a `StorageError`.
+    /// True when the call can fail with a `SyncError`.
     pub fallible: bool,
 }
 
@@ -77,7 +77,7 @@ pub struct Api {
 }
 
 /// The class of the error every failing call returns.
-pub const ERROR_CLASS: &str = "StorageError";
+pub const ERROR_CLASS: &str = "SyncError";
 
 impl Api {
     /// The class with this name.
@@ -112,7 +112,7 @@ pub enum Arg {
 /// The thing a call is made on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recv {
-    /// A function of a type: `StorageClient.connect(..)`.
+    /// A function of a type: `SyncClient.connect(..)`.
     Static(String),
     /// A method of a value: `client.open_space(..)`.
     Var(String),

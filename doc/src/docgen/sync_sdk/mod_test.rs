@@ -57,7 +57,7 @@ fn every_language_of_the_shipped_tier_has_a_printer() {
 #[test]
 fn a_call_that_the_api_does_not_list_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
-    let bad = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect_somewhere(\"a\")\nend\n";
+    let bad = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect_somewhere(\"a\")\nend\n";
     let err = parse::parse_cases(bad, &api).unwrap_err();
     assert!(err.contains("has no `connect_somewhere`"), "{err}");
 }
@@ -65,11 +65,11 @@ fn a_call_that_the_api_does_not_list_is_refused() {
 #[test]
 fn a_wrong_argument_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
-    let too_many = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(\"a\", \"b\")\nend\n";
+    let too_many = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\nend\n";
     assert!(parse::parse_cases(too_many, &api).unwrap_err().contains("takes 1 arguments"));
-    let wrong_type = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(5)\nend\n";
+    let wrong_type = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(5)\nend\n";
     assert!(parse::parse_cases(wrong_type, &api).unwrap_err().contains("wrong type"));
-    let wrong_enum = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(\"a\")\n\
+    let wrong_enum = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\")\n\
                       let space = client.open_space(\"b\")\n\
                       let link = space.create_link(\"f\", LinkAccess.Nobody)\nend\n";
     assert!(parse::parse_cases(wrong_enum, &api).unwrap_err().contains("not a variant"));
@@ -78,7 +78,7 @@ fn a_wrong_argument_is_refused() {
 #[test]
 fn a_use_case_that_is_not_closed_is_refused() {
     let api = parse::parse_api(API_TEXT).unwrap();
-    let open = "usecase x\ntitle T\ntext S\nlet client = StorageClient.connect(\"a\")\n";
+    let open = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\")\n";
     assert!(parse::parse_cases(open, &api).is_err());
 }
 

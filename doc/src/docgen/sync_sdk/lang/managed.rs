@@ -108,7 +108,7 @@ pub fn java(api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("} catch (RuntimeException err) {");
     c.indent();
-    c.line("System.err.println(\"storage error: \" + err.getMessage());");
+    c.line("System.err.println(\"sync error: \" + err.getMessage());");
     c.dedent();
     c.line("}");
     c.dedent();
@@ -193,7 +193,7 @@ pub fn kotlin(api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("} catch (err: RuntimeException) {");
     c.indent();
-    c.line("System.err.println(\"storage error: ${err.message}\")");
+    c.line("System.err.println(\"sync error: ${err.message}\")");
     c.dedent();
     c.line("}");
     c.dedent();
@@ -280,7 +280,7 @@ pub fn scala(api: &Api, case: &Case) -> String {
     c.indent();
     c.line("case err: RuntimeException =>");
     c.indent();
-    c.line("System.err.println(s\"storage error: ${err.getMessage}\")");
+    c.line("System.err.println(s\"sync error: ${err.getMessage}\")");
     c.dedent();
     c.dedent();
     c.line("}");
@@ -364,7 +364,7 @@ pub fn csharp(api: &Api, case: &Case) -> String {
     c.line("catch (Exception err)");
     c.line("{");
     c.indent();
-    c.line("Console.Error.WriteLine($\"storage error: {err.Message}\");");
+    c.line("Console.Error.WriteLine($\"sync error: {err.Message}\");");
     c.dedent();
     c.line("}");
     c.finish()
@@ -450,7 +450,7 @@ pub fn swift(_api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("} catch {");
     c.indent();
-    c.line("print(\"storage error: \\(error)\")");
+    c.line("print(\"sync error: \\(error)\")");
     c.dedent();
     c.line("}");
     c.finish()

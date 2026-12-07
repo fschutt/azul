@@ -12,13 +12,13 @@
 #     method <name>(<arg>: <type>, ...) -> <return>      a method of a value
 # Types of an argument: string, u64 or the name of an enum.
 # Returns: unit, a class name, or "list <class>". A trailing "!" means the call can fail with a
-# StorageError.
+# SyncError.
 
 enum LinkAccess ReadOnly ReadWrite
 enum SpaceRole Reader Writer Admin
 enum SyncMode TwoWay UploadOnly DownloadOnly
 
-class StorageError
+class SyncError
   field message string
 
 class FileInfo
@@ -51,7 +51,7 @@ class StorageSpace
   method grant(principal: string, role: SpaceRole) -> unit!
   method add_sync_folder(local_path: string, path: string, mode: SyncMode) -> SyncFolder!
 
-class StorageClient
-  static connect(profile: string) -> StorageClient!
+class SyncClient
+  static connect(profile: string) -> SyncClient!
   method open_space(name: string) -> StorageSpace!
   method create_space(name: string) -> StorageSpace!

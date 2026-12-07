@@ -122,7 +122,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
         match s {
             Stmt::Let { var, call } if call.fallible => {
                 let ok = ret_class(&call.ret);
-                let res = format!("AzResult{ok}StorageError");
+                let res = format!("AzResult{ok}SyncError");
                 c.line(&format!("{res} {var}_r = {};", c_call(st, call)));
                 c.line(&format!("const Az{ok}* {var};"));
                 c.line(&format!(
@@ -141,7 +141,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
             Stmt::Do { call } => {
                 st.counter += 1;
                 let r = format!("r{}", st.counter);
-                let res = "AzResultVoidStorageError";
+                let res = "AzResultVoidSyncError";
                 c.line(&format!("{res} {r} = {};", c_call(st, call)));
                 c.line(&format!(
                     "if ({r}.Err.tag == {res}_Tag_Err) return fail(&{r}.Err.payload.message);"
@@ -179,7 +179,7 @@ pub fn c(_api: &Api, case: &Case) -> String {
     c.blank();
     c.line("static int fail(const AzString* message) {");
     c.indent();
-    c.line("fputs(\"storage error: \", stderr);");
+    c.line("fputs(\"sync error: \", stderr);");
     c.line("put_string(stderr, message);");
     c.line("fputc('\\n', stderr);");
     c.line("return 1;");
@@ -286,19 +286,19 @@ fn cpp_steps(
                 if std == Std::Cpp23 {
                     c.line(&format!("auto {var} = {text}.toStdExpected();"));
                     c.line(&format!(
-                        "if (!{var}) {{ std::cerr << \"storage error\\n\"; return 1; }}"
+                        "if (!{var}) {{ std::cerr << \"sync error\\n\"; return 1; }}"
                     ));
                     arrow.insert(var.clone());
                 } else if std == Std::Cpp03 {
-                    c.line(&format!("Result{ty}StorageError {var}_r = {text};"));
+                    c.line(&format!("Result{ty}SyncError {var}_r = {text};"));
                     c.line(&format!(
-                        "if ({var}_r.isErr()) {{ std::cerr << \"storage error\\n\"; return 1; }}"
+                        "if ({var}_r.isErr()) {{ std::cerr << \"sync error\\n\"; return 1; }}"
                     ));
                     c.line(&format!("{ty} {var} = {var}_r.unwrap();"));
                 } else {
                     c.line(&format!("auto {var}_r = {text};"));
                     c.line(&format!(
-                        "if (!{var}_r) {{ std::cerr << \"storage error\\n\"; return 1; }}"
+                        "if (!{var}_r) {{ std::cerr << \"sync error\\n\"; return 1; }}"
                     ));
                     c.line(&format!("auto {var} = std::move({var}_r).unwrap();"));
                 }
@@ -319,17 +319,17 @@ fn cpp_steps(
                 if std == Std::Cpp23 {
                     c.line(&format!("auto {r} = {text}.toStdExpected();"));
                     c.line(&format!(
-                        "if (!{r}) {{ std::cerr << \"storage error\\n\"; return 1; }}"
+                        "if (!{r}) {{ std::cerr << \"sync error\\n\"; return 1; }}"
                     ));
                 } else if std == Std::Cpp03 {
-                    c.line(&format!("ResultVoidStorageError {r} = {text};"));
+                    c.line(&format!("ResultVoidSyncError {r} = {text};"));
                     c.line(&format!(
-                        "if ({r}.isErr()) {{ std::cerr << \"storage error\\n\"; return 1; }}"
+                        "if ({r}.isErr()) {{ std::cerr << \"sync error\\n\"; return 1; }}"
                     ));
                 } else {
                     c.line(&format!("auto {r} = {text};"));
                     c.line(&format!(
-                        "if (!{r}) {{ std::cerr << \"storage error\\n\"; return 1; }}"
+                        "if (!{r}) {{ std::cerr << \"sync error\\n\"; return 1; }}"
                     ));
                 }
             }
@@ -483,7 +483,7 @@ pub fn rust(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
     c.line("use azlinfs::prelude::*;");
     c.blank();
-    c.line("fn main() -> Result<(), StorageError> {");
+    c.line("fn main() -> Result<(), SyncError> {");
     c.indent();
     rs_steps(&mut c, &case.steps);
     c.line("Ok(())");
@@ -604,7 +604,7 @@ pub fn ocaml(_api: &Api, case: &Case) -> String {
     c.line("| Ok () -> ()");
     c.line("| Error err ->");
     c.indent();
-    c.line("prerr_endline (\"storage error: \" ^ Azlinfs.StorageError.get_message err)");
+    c.line("prerr_endline (\"sync error: \" ^ Azlinfs.SyncError.get_message err)");
     c.finish()
 }
 
@@ -716,7 +716,7 @@ pub fn zig(api: &Api, case: &Case) -> String {
     c.indent();
     c.line("run() catch |err| {");
     c.indent();
-    c.line("std.debug.print(\"storage error: {s}\\n\", .{@errorName(err)});");
+    c.line("std.debug.print(\"sync error: {s}\\n\", .{@errorName(err)});");
     c.line("std.process.exit(1);");
     c.dedent();
     c.line("};");
@@ -823,7 +823,7 @@ pub fn go(_api: &Api, case: &Case) -> String {
     c.indent();
     c.line("if err := run(); err != nil {");
     c.indent();
-    c.line("fmt.Fprintln(os.Stderr, \"storage error:\", err)");
+    c.line("fmt.Fprintln(os.Stderr, \"sync error:\", err)");
     c.line("os.Exit(1)");
     c.dedent();
     c.line("}");
@@ -864,14 +864,14 @@ fn pas_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usiz
                 let name = pascal(var);
                 let ok = ret_class(&call.ret);
                 if call.fallible {
-                    out.push((format!("{name}R"), format!("TAzResult{ok}StorageError")));
+                    out.push((format!("{name}R"), format!("TAzResult{ok}SyncError")));
                 }
                 out.push((name, format!("TAz{ok}")));
             }
             Stmt::Do { .. } => {
                 *counter += 1;
-                out.push((format!("R{counter}"), "TAzResultVoidStorageError".to_string()));
-                out.push(("Err".to_string(), "TAzStorageError".to_string()));
+                out.push((format!("R{counter}"), "TAzResultVoidSyncError".to_string()));
+                out.push(("Err".to_string(), "TAzSyncError".to_string()));
             }
             Stmt::Each { item, elem, body, .. } => {
                 out.push(("I".to_string(), "Integer".to_string()));
@@ -894,7 +894,7 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
                     "if not AzTryGetOk({name}R, {name}) then raise Exception.Create({});",
                     pas_str(&format!("{} failed", call.method))
                 ));
-                results.push((format!("AzResult{ok}StorageError"), format!("{name}R")));
+                results.push((format!("AzResult{ok}SyncError"), format!("{name}R")));
             }
             Stmt::Let { var, call } => c.line(&format!("{} := {};", pascal(var), pas_call(call))),
             Stmt::Do { call } => {
@@ -904,7 +904,7 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
                 c.line(&format!(
                     "if AzTryGetErr({r}, Err) then raise Exception.Create(azul_string_to(Err.message));"
                 ));
-                c.line(&format!("AzResultVoidStorageError_delete(@{r});"));
+                c.line(&format!("AzResultVoidSyncError_delete(@{r});"));
             }
             Stmt::Each { item, list, body, .. } => {
                 let item = pascal(item);
@@ -973,7 +973,7 @@ pub fn object_pascal(_api: &Api, case: &Case) -> String {
     c.indent();
     c.line("on E: Exception do");
     c.indent();
-    c.line("WriteLn(ErrOutput, 'storage error: ', E.Message);");
+    c.line("WriteLn(ErrOutput, 'sync error: ', E.Message);");
     c.dedent();
     c.dedent();
     c.line("end;");
@@ -1014,7 +1014,7 @@ fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize)
                 if call.fallible {
                     out.push((
                         format!("{var}_r"),
-                        format!("type(AzResult{ok}StorageError), target"),
+                        format!("type(AzResult{ok}SyncError), target"),
                     ));
                 }
                 out.push((var.clone(), format!("type(Az{ok})")));
@@ -1023,9 +1023,9 @@ fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize)
                 *counter += 1;
                 out.push((
                     format!("r{counter}"),
-                    "type(AzResultVoidStorageError), target".to_string(),
+                    "type(AzResultVoidSyncError), target".to_string(),
                 ));
-                out.push(("err".to_string(), "type(AzStorageError)".to_string()));
+                out.push(("err".to_string(), "type(AzSyncError)".to_string()));
             }
             Stmt::Each { item, elem, body, .. } => {
                 out.push(("i".to_string(), "integer".to_string()));
@@ -1248,7 +1248,7 @@ pub fn haskell(_api: &Api, case: &Case) -> String {
     }
     c.line("import System.IO (hPutStrLn, stderr)");
     c.blank();
-    c.line("run :: IO (Either StorageError ())");
+    c.line("run :: IO (Either SyncError ())");
     c.line("run = runExceptT $ do");
     c.indent();
     hs_steps(&mut c, &case.steps, true, &types);
@@ -1256,7 +1256,7 @@ pub fn haskell(_api: &Api, case: &Case) -> String {
     c.dedent();
     c.blank();
     c.line("main :: IO ()");
-    c.line("main = run >>= either (\\_ -> hPutStrLn stderr \"storage error\") pure");
+    c.line("main = run >>= either (\\_ -> hPutStrLn stderr \"sync error\") pure");
     c.finish()
 }
 
@@ -1329,7 +1329,7 @@ pub fn d(_api: &Api, case: &Case) -> String {
     c.line("catch (Exception err)");
     c.line("{");
     c.indent();
-    c.line("stderr.writeln(\"storage error: \", err.msg);");
+    c.line("stderr.writeln(\"sync error: \", err.msg);");
     c.dedent();
     c.line("}");
     c.dedent();
@@ -1397,9 +1397,9 @@ pub fn crystal(_api: &Api, case: &Case) -> String {
     c.indent();
     cr_steps(&mut c, &case.steps);
     c.dedent();
-    c.line("rescue err : Azlinfs::ResultError(Azlinfs::StorageError)");
+    c.line("rescue err : Azlinfs::ResultError(Azlinfs::SyncError)");
     c.indent();
-    c.line("STDERR.puts \"storage error: #{err.message}\"");
+    c.line("STDERR.puts \"sync error: #{err.message}\"");
     c.dedent();
     c.line("end");
     c.finish()

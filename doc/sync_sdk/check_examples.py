@@ -62,7 +62,7 @@ def gen_java(outdir):
             ps = ", ".join(f"{java_ty(t, classes)} {camel(n)}" for n, t in m["params"])
             st = "static " if m["static"] else ""
             body.append(f"  public {st}{java_ty(m['ret'], classes)} {camel(m['name'])}({ps}) {{ throw new UnsupportedOperationException(); }}")
-        ext = " extends RuntimeException" if c == "StorageError" else ""
+        ext = " extends RuntimeException" if c == "SyncError" else ""
         impl = " implements AutoCloseable" if handle else ""
         if handle: body.append("  public void close() {}")
         open(os.path.join(d, c + ".java"), "w").write(f"package com.azlinfs;\npublic class {c}{ext}{impl} {{\n" + "\n".join(body) + "\n}\n")
@@ -98,7 +98,7 @@ def gen_c(outdir):
          "#define AZ_LET_OK(ResT, res_ptr, out, otherwise) if (!ResT##_matchRefOk((res_ptr), &(out))) { otherwise; } else ((void)0)"]
     for e, vs in enums.items():
         o.append("typedef enum { " + ", ".join(f"Az{e}_{v}" for v in vs) + f" }} Az{e};")
-    order = ["StorageError", "FileInfo", "StorageBytes", "ShareLink", "SyncStatus"]
+    order = ["SyncError", "FileInfo", "StorageBytes", "ShareLink", "SyncStatus"]
     for c, info in classes.items():
         if info["methods"]:
             o.append(f"typedef struct {{ void* ptr; }} Az{c};")
@@ -116,16 +116,16 @@ def gen_c(outdir):
     for e in sorted(vecs):
         o.append(f"typedef struct {{ Az{e}* ptr; size_t len; size_t cap; }} Az{e}Vec;")
     for r in sorted(results):
-        n = f"AzResult{r}StorageError"
+        n = f"AzResult{r}SyncError"
         o.append(f"typedef enum {{ {n}_Tag_Ok, {n}_Tag_Err }} {n}_Tag;")
-        o.append(f"typedef union {{ struct {{ {n}_Tag tag; Az{r} payload; }} Ok; struct {{ {n}_Tag tag; AzStorageError payload; }} Err; }} {n};")
+        o.append(f"typedef union {{ struct {{ {n}_Tag tag; Az{r} payload; }} Ok; struct {{ {n}_Tag tag; AzSyncError payload; }} Err; }} {n};")
         o.append(f"bool {n}_matchRefOk(const {n}* r, const Az{r}** out);")
         o.append(f"void {n}_delete({n}* r);")
     for c, info in classes.items():
         for m in info["methods"]:
             ps = [] if m["static"] else [f"const Az{c}* self"]
             ps += [f"{c_ty(t)} {n}" for n, t in m["params"]]
-            if m["fallible"]: ret = f"AzResult{ok_name(m['ret'])}StorageError"
+            if m["fallible"]: ret = f"AzResult{ok_name(m['ret'])}SyncError"
             elif m["ret"] == "unit": ret = "void"
             else: ret = "Az" + ok_name(m["ret"])
             o.append(f"{ret} Az{c}_{camel(m['name'])}({', '.join(ps) or 'void'});")
@@ -162,7 +162,7 @@ def gen_cpp(outdir):
         o.append("class Void { };")
         for c in classes: o.append(f"class {c};")
         for e in vecs: o.append(f"class {e}Vec;")
-        for r in results: o.append(f"typedef Result<{r}, StorageError> Result{r}StorageError;")
+        for r in results: o.append(f"typedef Result<{r}, SyncError> Result{r}SyncError;")
         for c, info in classes.items():
             body = []
             for fn, ft in info["fields"]:
@@ -170,7 +170,7 @@ def gen_cpp(outdir):
             for m in info["methods"]:
                 ps = ", ".join(f"{cpp_param(t)} {nm}" for nm, t in m["params"])
                 st = "static " if m["static"] else ""
-                if m["fallible"]: rt = f"Result{ok_name(m['ret'])}StorageError"
+                if m["fallible"]: rt = f"Result{ok_name(m['ret'])}SyncError"
                 elif m["ret"] == "unit": rt = "void"
                 else: rt = ok_name(m["ret"])
                 body.append(f"{st}{rt} {m['name']}({ps}){'' if m['static'] else ' const'};")
@@ -204,9 +204,9 @@ def gen_d(outdir):
             st = "static " if m["static"] else ""
             r = ty(m["ret"])
             body.append(f"  {st}{r} {camel(m['name'])}({ps}){'' if m['static'] else ' const'} {{ throw new Exception(\"stub\"); }}")
-        kind = "class" if (info["methods"] or c == "StorageError") else "struct"
-        ext = " : Exception" if c == "StorageError" else ""
-        extra = "  this() { super(\"x\"); }\n" if c == "StorageError" else ""
+        kind = "class" if (info["methods"] or c == "SyncError") else "struct"
+        ext = " : Exception" if c == "SyncError" else ""
+        extra = "  this() { super(\"x\"); }\n" if c == "SyncError" else ""
         o.append(f"{kind} {c}{ext} {{\n{extra}" + "\n".join(body) + "\n}")
     open(os.path.join(outdir, "azlinfs.d"), "w").write("\n".join(o) + "\n")
 
@@ -246,9 +246,9 @@ def gen_haskell(outdir):
     top = ["module Azlinfs where", "import Control.Monad.Trans.Except"]
     for e, vs in enums.items():
         top.append(f"data {e} = " + " | ".join(f"{e}_{v}" for v in vs))
-    top.append("data StorageError = StorageError")
+    top.append("data SyncError = SyncError")
     for c, info in classes.items():
-        if c == "StorageError": continue
+        if c == "SyncError": continue
         top.append(f"data {c} = {c}")
     vecs = {m["ret"][5:] for i in classes.values() for m in i["methods"] if m["ret"].startswith("list ")}
     for v in sorted(vecs):
@@ -265,7 +265,7 @@ def gen_haskell(outdir):
         for m in info["methods"]:
             args = ([] if m["static"] else [c]) + [ty(t) for _, t in m["params"]]
             r = ty(m["ret"])
-            if m["fallible"]: r = f"IO (Either StorageError {r})"
+            if m["fallible"]: r = f"IO (Either SyncError {r})"
             else: r = f"IO {r}"
             o.append(f"{camel(m['name'])} :: {' -> '.join(args + [r])}")
             o.append(f"{camel(m['name'])} {' '.join('_' for _ in args)} = undefined")
@@ -294,20 +294,20 @@ def gen_pascal(outdir):
     results = sorted({(("Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"]))) for i in classes.values() for m in i["methods"] if m["fallible"]})
     o.append("  TAzVoid = record p: Pointer; end;")
     for r in results:
-        o.append(f"  TAzResult{r}StorageError = record Tag: Integer; end;")
+        o.append(f"  TAzResult{r}SyncError = record Tag: Integer; end;")
     o.append("function azul_string_from(const S: string): TAzString;")
     o.append("function azul_string_to(const S: TAzString): string;")
     for r in results:
-        o.append(f"function AzTryGetOk(const R: TAzResult{r}StorageError; out V: TAz{r}): Boolean; overload;")
-        o.append(f"procedure AzResult{r}StorageError_delete(R: Pointer); overload;")
-    o.append("function AzTryGetErr(const R: TAzResultVoidStorageError; out E: TAzStorageError): Boolean; overload;")
+        o.append(f"function AzTryGetOk(const R: TAzResult{r}SyncError; out V: TAz{r}): Boolean; overload;")
+        o.append(f"procedure AzResult{r}SyncError_delete(R: Pointer); overload;")
+    o.append("function AzTryGetErr(const R: TAzResultVoidSyncError; out E: TAzSyncError): Boolean; overload;")
     for c, info in classes.items():
         for m in info["methods"]:
             ps = [] if m["static"] else ["Self: Pointer"]
             ps += [f"{n}: {ty(t)}" for n, t in m["params"]]
             if m["fallible"]:
                 rr = "Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"])
-                rt = f"TAzResult{rr}StorageError"
+                rt = f"TAzResult{rr}SyncError"
             else:
                 rt = ty(m["ret"])
             o.append(f"function Az{c}_{camel(m['name'])}({'; '.join(ps)}): {rt};")
@@ -315,16 +315,16 @@ def gen_pascal(outdir):
     o.append("function azul_string_from(const S: string): TAzString; begin end;")
     o.append("function azul_string_to(const S: TAzString): string; begin end;")
     for r in results:
-        o.append(f"function AzTryGetOk(const R: TAzResult{r}StorageError; out V: TAz{r}): Boolean; begin Result := False; end;")
-        o.append(f"procedure AzResult{r}StorageError_delete(R: Pointer); begin end;")
-    o.append("function AzTryGetErr(const R: TAzResultVoidStorageError; out E: TAzStorageError): Boolean; begin Result := False; end;")
+        o.append(f"function AzTryGetOk(const R: TAzResult{r}SyncError; out V: TAz{r}): Boolean; begin Result := False; end;")
+        o.append(f"procedure AzResult{r}SyncError_delete(R: Pointer); begin end;")
+    o.append("function AzTryGetErr(const R: TAzResultVoidSyncError; out E: TAzSyncError): Boolean; begin Result := False; end;")
     for c, info in classes.items():
         for m in info["methods"]:
             ps = [] if m["static"] else ["Self: Pointer"]
             ps += [f"{n}: {ty(t)}" for n, t in m["params"]]
             if m["fallible"]:
                 rr = "Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"])
-                rt = f"TAzResult{rr}StorageError"
+                rt = f"TAzResult{rr}SyncError"
             else:
                 rt = ty(m["ret"])
             o.append(f"function Az{c}_{camel(m['name'])}({'; '.join(ps)}): {rt}; begin end;")
@@ -352,7 +352,7 @@ def gen_fortran(outdir):
         o.append(f"  type :: Az{v}Vec\n    integer :: p\n  end type")
     results = sorted({(("Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"]))) for i in classes.values() for m in i["methods"] if m["fallible"]})
     for r in results:
-        o.append(f"  type :: AzResult{r}StorageError\n    integer :: p\n  end type")
+        o.append(f"  type :: AzResult{r}SyncError\n    integer :: p\n  end type")
     o.append("  interface azul_try_get_ok")
     for r in results:
         o.append(f"    module procedure ok_{r}")
@@ -367,8 +367,8 @@ def gen_fortran(outdir):
     o.append("contains")
     o.append("  function azul_string_value(s) result(r)\n    type(AzString), intent(in) :: s\n    character(len=:), allocatable :: r\n    r = ''\n  end function")
     for r in results:
-        o.append(f"  function ok_{r}(res, v) result(b)\n    type(AzResult{r}StorageError), intent(in) :: res\n    type(Az{r}), intent(out) :: v\n    logical :: b\n    b = .false.\n  end function")
-    o.append("  function err_void(res, e) result(b)\n    type(AzResultVoidStorageError), intent(in) :: res\n    type(AzStorageError), intent(out) :: e\n    logical :: b\n    b = .false.\n  end function")
+        o.append(f"  function ok_{r}(res, v) result(b)\n    type(AzResult{r}SyncError), intent(in) :: res\n    type(Az{r}), intent(out) :: v\n    logical :: b\n    b = .false.\n  end function")
+    o.append("  function err_void(res, e) result(b)\n    type(AzResultVoidSyncError), intent(in) :: res\n    type(AzSyncError), intent(out) :: e\n    logical :: b\n    b = .false.\n  end function")
     for v in vecs:
         o.append(f"  function len_{v}(x) result(n)\n    type(Az{v}Vec), intent(in) :: x\n    integer :: n\n    n = 0\n  end function")
         o.append(f"  function get_{v}(x, i) result(e)\n    type(Az{v}Vec), intent(in) :: x\n    integer, intent(in) :: i\n    type(Az{v}) :: e\n  end function")
@@ -383,7 +383,7 @@ def gen_fortran(outdir):
                 names.append(n)
             if m["fallible"]:
                 rr = "Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"])
-                rt = f"type(AzResult{rr}StorageError)"
+                rt = f"type(AzResult{rr}SyncError)"
             else:
                 rt = ty(m["ret"])
             fname = f"{snake_(c)}_{m['name']}"
@@ -416,7 +416,7 @@ def gen_csharp(outdir):
             st = "static " if m["static"] else ""
             r = ty(m["ret"])
             body.append(f"    public {st}{r} {pas(m['name'])}({ps}) => throw new System.Exception();")
-        ext = " : System.Exception" if c == "StorageError" else (" : System.IDisposable" if info["methods"] else "")
+        ext = " : System.Exception" if c == "SyncError" else (" : System.IDisposable" if info["methods"] else "")
         if info["methods"]: body.append("    public void Dispose() {}")
         o.append(f"  public class {c}{ext} {{\n" + "\n".join(body) + "\n  }")
     o.append("}")
