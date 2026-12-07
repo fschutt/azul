@@ -6,6 +6,8 @@
 #       --artifacts $'target/pictures/wp-a/*/*.png\ntarget/pictures/wp-a/*.txt\ntarget/pictures/wp-a/*.patch'
 #
 # One app only (the other is skipped):  bash scripts/ci/wp_a_frame.sh AzCalendar
+# A fast run (no clippy, no engine tests, no unit tests, no dial call), only the scenario files whose name matches a pattern:
+#   WPA_FAST=1 WPA_FILES='bar' bash scripts/ci/wp_a_frame.sh
 #
 # In order: clippy -D warnings over both apps (and the patch of what `clippy --fix` can do by itself), the engine files this work
 # touches (the shells' tests of azul-layout and the CI's two strict clippy lines over azul-core / azul-css / azul-layout), then a
@@ -32,42 +34,46 @@ mkdir -p "$out"
 # profile directory, so the stub lies in a folder of its own): the findings of `-D warnings`, then the patch of what clippy
 # can fix by itself (`--fix`: the machine-applicable suggestions), taken as a diff and put back, so the build below is of
 # the tree as it was pushed. The patch is an artifact (`target/pictures/wp-a/clippy-fix.patch`): `git apply` it locally.
-stub=$(mktemp -d)
-: > "$stub/libazul.so"
-AZ_LINK_PATH="$stub" cargo clippy -p AzCalendar -p AzMeet --tests --no-deps -- -D warnings > "$out/clippy.txt" 2>&1
-clippy_code=$?
-echo "=== clippy exit $clippy_code ($(grep -c '^error' "$out/clippy.txt") errors)"
-awk '/^(error|warning)/ {msg=$0} /^ *--> examples\// {print msg " @ " $2}' "$out/clippy.txt" | head -400
-if [ "$clippy_code" != 0 ]; then
-  AZ_LINK_PATH="$stub" cargo clippy --fix --allow-dirty --allow-no-vcs -p AzCalendar -p AzMeet --tests --no-deps > "$out/clippy-fix.txt" 2>&1
-  git diff -- examples/azul-meet examples/azul-calendar > "$out/clippy-fix.patch"
-  echo "=== clippy --fix: $(grep -c '^diff --git' "$out/clippy-fix.patch") files, $(wc -c < "$out/clippy-fix.patch") bytes of patch"
-  git checkout -- examples/azul-meet examples/azul-calendar
-fi
+fast="${WPA_FAST:-}"
+clippy_code=0; engine_tests=0; engine_video=0; engine_clippy=0; engine_clippy_features=0
+if [ -z "$fast" ]; then
+  stub=$(mktemp -d)
+  : > "$stub/libazul.so"
+  AZ_LINK_PATH="$stub" cargo clippy -p AzCalendar -p AzMeet --tests --no-deps -- -D warnings > "$out/clippy.txt" 2>&1
+  clippy_code=$?
+  echo "=== clippy exit $clippy_code ($(grep -c '^error' "$out/clippy.txt") errors)"
+  awk '/^(error|warning)/ {msg=$0} /^ *--> examples\// {print msg " @ " $2}' "$out/clippy.txt" | head -400
+  if [ "$clippy_code" != 0 ]; then
+    AZ_LINK_PATH="$stub" cargo clippy --fix --allow-dirty --allow-no-vcs -p AzCalendar -p AzMeet --tests --no-deps > "$out/clippy-fix.txt" 2>&1
+    git diff -- examples/azul-meet examples/azul-calendar > "$out/clippy-fix.patch"
+    echo "=== clippy --fix: $(grep -c '^diff --git' "$out/clippy-fix.patch") files, $(wc -c < "$out/clippy-fix.patch") bytes of patch"
+    git checkout -- examples/azul-meet examples/azul-calendar
+  fi
 
-# E. the engine files this work touches (layout/src/widgets/shells: the CallShell's gallery cells): the shells' tests of the
-# layout crate and the CI's two strict clippy lines over the layout crates (rust.yml, job `clippy`; the feature set is the one of
-# the `test_lib` job). The findings are in target/pictures/wp-a/engine-*.txt.
-engine_features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
-cargo test -p azul-layout --lib --features "$engine_features" shells > "$out/engine-shells.txt" 2>&1
-engine_tests=$?
-echo "=== engine: cargo test -p azul-layout --lib shells exit $engine_tests"
-grep -E '^test result|FAILED|panicked|^error' "$out/engine-shells.txt" | head -40
-grep -E 'call_shell' "$out/engine-shells.txt" | head -20
-# the dll's video codec tests: the codec thread's `prepare` step (what a codec needs from the dynamic loader is loaded by the thread
-# that opens it: under a library constructor, which every Android app starts in, a codec thread that asked the loader never got its lock)
-cargo test -p azul-dll --lib --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" video_codec > "$out/engine-video-codec.txt" 2>&1
-engine_video=$?
-echo "=== engine: cargo test -p azul-dll --lib video_codec exit $engine_video"
-grep -E '^test result|FAILED|panicked|^error|codec_thread' "$out/engine-video-codec.txt" | head -40
-cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings > "$out/engine-clippy.txt" 2>&1
-engine_clippy=$?
-echo "=== engine: clippy (default features) exit $engine_clippy ($(grep -c '^error' "$out/engine-clippy.txt") errors)"
-awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/engine-clippy.txt" | head -60
-cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$engine_features" -- -D warnings > "$out/engine-clippy-features.txt" 2>&1
-engine_clippy_features=$?
-echo "=== engine: clippy (the tests' feature set) exit $engine_clippy_features ($(grep -c '^error' "$out/engine-clippy-features.txt") errors)"
-awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/engine-clippy-features.txt" | head -60
+  # E. the engine files this work touches (layout/src/widgets/shells: the CallShell's gallery cells): the shells' tests of the
+  # layout crate and the CI's two strict clippy lines over the layout crates (rust.yml, job `clippy`; the feature set is the one of
+  # the `test_lib` job). The findings are in target/pictures/wp-a/engine-*.txt.
+  engine_features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
+  cargo test -p azul-layout --lib --features "$engine_features" shells > "$out/engine-shells.txt" 2>&1
+  engine_tests=$?
+  echo "=== engine: cargo test -p azul-layout --lib shells exit $engine_tests"
+  grep -E '^test result|FAILED|panicked|^error' "$out/engine-shells.txt" | head -40
+  grep -E 'call_shell' "$out/engine-shells.txt" | head -20
+  # the dll's video codec tests: the codec thread's `prepare` step (what a codec needs from the dynamic loader is loaded by the thread
+  # that opens it: under a library constructor, which every Android app starts in, a codec thread that asked the loader never got its lock)
+  cargo test -p azul-dll --lib --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" video_codec > "$out/engine-video-codec.txt" 2>&1
+  engine_video=$?
+  echo "=== engine: cargo test -p azul-dll --lib video_codec exit $engine_video"
+  grep -E '^test result|FAILED|panicked|^error|codec_thread' "$out/engine-video-codec.txt" | head -40
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings > "$out/engine-clippy.txt" 2>&1
+  engine_clippy=$?
+  echo "=== engine: clippy (default features) exit $engine_clippy ($(grep -c '^error' "$out/engine-clippy.txt") errors)"
+  awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/engine-clippy.txt" | head -60
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$engine_features" -- -D warnings > "$out/engine-clippy-features.txt" 2>&1
+  engine_clippy_features=$?
+  echo "=== engine: clippy (the tests' feature set) exit $engine_clippy_features ($(grep -c '^error' "$out/engine-clippy-features.txt") errors)"
+  awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/engine-clippy-features.txt" | head -60
+fi
 
 # a compile error (E....) of the apps: nothing to build or run until it is fixed
 if grep -q '^error\[E' "$out/clippy.txt"; then
@@ -92,11 +98,20 @@ status=0
 
 # The unit tests of both apps first, over the same libazul (build-dll holds what the tests need):
 # one library build serves them and the scenarios.
-cargo test -p AzCalendar -p AzMeet --lib --no-fail-fast > "$out/unit-tests.txt" 2>&1
-tests_code=$?
-echo "=== unit tests exit $tests_code"
-awk '/^error/ {p=1} p' "$out/unit-tests.txt" | head -200
-grep -E '^test result|FAILED|panicked|^failures:' "$out/unit-tests.txt" | head -120
+tests_code=0
+if [ -z "$fast" ]; then
+  cargo test -p AzCalendar -p AzMeet --lib --no-fail-fast > "$out/unit-tests.txt" 2>&1
+  tests_code=$?
+  echo "=== unit tests exit $tests_code"
+  awk '/^error/ {p=1} p' "$out/unit-tests.txt" | head -200
+  grep -E '^test result|FAILED|panicked|^failures:' "$out/unit-tests.txt" | head -120
+  # the kit's command bar (azul-appkit): the rules of the bar and the table checks the apps' commands pass
+  cargo test -p azul-appkit --lib command_bar > "$out/appkit-tests.txt" 2>&1
+  appkit_code=$?
+  echo "=== azul-appkit command_bar tests exit $appkit_code"
+  grep -E '^test result|FAILED|panicked|^failures:' "$out/appkit-tests.txt" | head -40
+  [ "$appkit_code" = 0 ] || tests_code=1
+fi
 [ "$tests_code" = 0 ] || status=1
 
 # The file a phone scenario is run from on the host: the phone's steps behind the display of a Pixel 8, on any platform.
@@ -129,6 +144,7 @@ run_file() {
   local app="$1" path="$2" form="$3"
   local stem label bin data file
   stem=$(basename "$path" .json)
+  [ -z "${WPA_FILES:-}" ] || echo "$stem" | grep -Eq "$WPA_FILES" || return 0
   label="$app-$stem"
   bin="$PWD/target/debug/$app"
   data=$(mktemp -d)
@@ -145,9 +161,12 @@ run_file() {
       AZLIN_DATA="$data/azlin" AZLIN_CONFIG=off AZCAL_FORM="$form" \
       timeout 600 "$bin" --data "$data/calendar" --worker http://127.0.0.1:9 --mode light --language en > "$out/$label.txt" 2>&1
   else
+    # a phone's first start has no meetings service set (the emulator's run says so): the phone files run the same way here
+    worker=(--worker http://127.0.0.1:9)
+    [ "$form" = phone ] && worker=()
     AZ_E2E="$file" AZ_E2E_SHOT_DIR="$PWD/$out/$label" AZ_BACKEND=headless AZ_LOG=off AZ_BATTERY_STATE_FILE="$data/battery" \
       AZLIN_DATA="$data/azlin" AZLIN_CONFIG=off AZMEET_FORM="$form" \
-      timeout 600 "$bin" --data-dir "$data/meet" --name Ada --worker http://127.0.0.1:9 --relay off --mode light --language en > "$out/$label.txt" 2>&1
+      timeout 600 "$bin" --data-dir "$data/meet" --name Ada "${worker[@]}" --relay off --mode light --language en > "$out/$label.txt" 2>&1
   fi
   local code=$?
   echo "=== scenario $label ($form) exit $code"
@@ -171,7 +190,7 @@ done
 
 # A real call between two instances of AzMeet on this machine: Ada and Ben dial each other directly over iroh (no meetings service at
 # any point), the words of the call are the same on both sides, and each decodes the other's video (scripts/azmeet_e2e.py, phase dial).
-if [ -z "$only" ] || [ "$only" = AzMeet ]; then
+if [ -z "$fast" ] && { [ -z "$only" ] || [ "$only" = AzMeet ]; }; then
   mkdir -p "$out/dial"
   python3 scripts/azmeet_e2e.py --bin "$PWD/target/debug/AzMeet" --phases dial --out "$out/dial" --timeout 240 > "$out/dial.txt" 2>&1
   dial_code=$?
