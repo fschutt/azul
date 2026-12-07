@@ -363,11 +363,12 @@ pub(crate) fn account_saved(
         crate::remember_dkim_key(s, info, &account.id, key);
     }
     // The key of a relay service typed in the editor: into the keyring and memory.
-    if let Some(key) = s.editor.as_mut().and_then(|e| {
+    let new_relay_key = s.editor.as_mut().and_then(|e| {
         let typed = e.relay_key_typed();
         e.sending.relay_key.clear();
         typed
-    }) {
+    });
+    if let Some(key) = new_relay_key {
         crate::remember_relay_key(s, info, &account.id, key);
     }
     let index = match s.accounts.iter().position(|a| a.id == account.id) {

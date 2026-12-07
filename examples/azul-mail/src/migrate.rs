@@ -328,9 +328,9 @@ fn name_for_new(old: &LocalMailbox, delimiter: &str) -> String {
     crate::mutf7::encode(&old.display.replace('/', delimiter))
 }
 
-/// The messages the new account's local copy has already, by folder key: the keys ([`message_key`]) of the messages
-/// with a Message-ID in each folder's index. A message without a Message-ID is not in it (its key needs its bytes); the
-/// journal catches that message when a run copied it before.
+/// The messages the new account's local copy has already, by folder key: the keys ([`message_key`]) of each folder's
+/// messages. A message with a Message-ID is known by it; one without is read from its file (there are few), and a file
+/// that cannot be read leaves the message out (the journal catches it when a run copied it before).
 pub fn existing_ids(store: &MailStore) -> BTreeMap<String, BTreeSet<String>> {
     let mut existing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for folder in store.folders() {
@@ -339,8 +339,13 @@ pub fn existing_ids(store: &MailStore) -> BTreeMap<String, BTreeSet<String>> {
         };
         let keys: BTreeSet<String> = crate::store::index_from_jsonl(&String::from_utf8_lossy(&text))
             .into_iter()
-            .filter(|entry| !entry.message_id.is_empty())
-            .map(|entry| format!("id:{}", entry.message_id))
+            .filter_map(|entry| {
+                if entry.message_id.is_empty() {
+                    store.get(&entry.path).ok().map(|bytes| message_key(&bytes))
+                } else {
+                    Some(format!("id:{}", entry.message_id))
+                }
+            })
             .collect();
         if !keys.is_empty() {
             existing.insert(folder, keys);

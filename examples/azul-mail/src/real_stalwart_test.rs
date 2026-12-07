@@ -383,6 +383,82 @@ fn three_accounts_of_three_kinds_side_by_side_keep_their_own_mail() {
     }
 }
 
+/// A message with an ID of its own, so that no other account has it.
+fn moving_letter(n: u32) -> Vec<u8> {
+    format!(
+        "Message-ID: <moving-{n}@migrate.example.org>\r\nDate: Wed, 30 Sep 2026 10:{n:02}:00 +0200\r\n\
+         From: Ada <ada@example.net>\r\nTo: tester@example.org\r\nSubject: Moving {n}\r\n\r\nBody {n}\r\n"
+    )
+    .into_bytes()
+}
+
+/// Mail moved from an IMAP account into `new`, which another server speaks for: its folder made, its messages filed
+/// with their read marks, the Inbox the new account has already left alone, and a second run that copies nothing.
+fn moves_mail(old_kind: Kind, old_n: u32, new_kind: Kind, new_n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-move-{old_kind:?}-{new_kind:?}"));
+    let root = root_dir.folder();
+    let (old, new) = (account(old_kind, old_n), account(new_kind, new_n));
+    for a in [&old, &new] {
+        account::save(&root, a).unwrap();
+    }
+    let old_store = MailStore::new(account::mail_root(&root, &old));
+    let new_store = MailStore::new(account::mail_root(&root, &new));
+    // The old account has a folder the new one lacks, with two messages in it.
+    {
+        let mut source = open(&old, &old_store).unwrap();
+        source.create_folder("Moving").unwrap();
+        for n in [1, 2] {
+            source
+                .append("Moving", &moving_letter(n), &["\\Seen"], Some(1_790_000_000 + i64::from(n)))
+                .unwrap();
+        }
+        source.close();
+    }
+    // The new account has been read before: its own Inbox is in its local copy.
+    sync(&new, &new_store);
+    let run = || {
+        let mut from = open(&old, &old_store).unwrap();
+        let mut to = open(&new, &new_store).unwrap();
+        let existing = crate::migrate::existing_ids(&new_store);
+        let report = crate::migrate::copy_all(&mut *from, &mut *to, &new_store, &existing, &mut |_, _| true)
+            .unwrap_or_else(|e| panic!("{old_kind:?} to {new_kind:?}: {e}"));
+        from.close();
+        to.close();
+        report
+    };
+    let first = run();
+    assert!(first.failed.is_empty(), "{old_kind:?} to {new_kind:?}: {first:?}");
+    assert!(first.copied >= 2, "{old_kind:?} to {new_kind:?}: {first:?}");
+    assert!(first.skipped > 0, "the Inbox both accounts have is not copied again: {first:?}");
+    assert_eq!(first.folders_made, vec![String::from("Moving")], "{first:?}");
+    // The new account's next Send / Receive brings the folder and the two messages.
+    sync(&new, &new_store);
+    let folder = new_store
+        .folders()
+        .into_iter()
+        .find(|f| index(&new_store, f).iter().any(|e| e.subject == "Moving 1"))
+        .unwrap_or_else(|| panic!("{new_kind:?}: no folder with the moved mail: {:?}", new_store.folders()));
+    let moved = index(&new_store, &folder);
+    assert_eq!(moved.len(), 2, "{moved:?}");
+    assert!(moved.iter().all(|e| has(e, "\\Seen")), "the read marks went along: {moved:?}");
+    // A second run finds everything there.
+    let again = run();
+    assert_eq!(again.copied, 0, "{again:?}");
+    assert!(again.skipped >= 2, "{again:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn mail_is_moved_from_an_imap_account_into_another_imap_account() {
+    moves_mail(Kind::Imap, 11, Kind::Imap, 12);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn mail_is_moved_from_an_imap_account_into_a_jmap_account() {
+    moves_mail(Kind::Imap, 13, Kind::Jmap, 14);
+}
+
 #[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
 #[test]
 fn a_wrong_password_and_a_closed_port_are_told_for_every_kind() {

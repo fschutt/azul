@@ -180,13 +180,20 @@ fn the_local_copy_of_the_new_account_says_which_messages_it_has() {
     };
     keep("inbox", &[entry(1, "a@example.org"), entry(2, ""), entry(3, "b@example.org")]);
     keep("sent", &[entry(1, "")]);
+    // The message without an ID is known by its bytes, as the copy keys it; the file of the other folder's is not there.
+    let bare = message(2, false);
+    store.put("mail/inbox/2026/09/2.eml", &bare).unwrap();
     let existing = existing_ids(&store);
     assert_eq!(
         existing.get("inbox").cloned().unwrap_or_default(),
-        BTreeSet::from([String::from("id:a@example.org"), String::from("id:b@example.org")]),
-        "a message with an ID is known by the key the copy uses: {existing:?}"
+        BTreeSet::from([
+            String::from("id:a@example.org"),
+            String::from("id:b@example.org"),
+            message_key(&bare)
+        ]),
+        "a message is known by the key the copy uses: {existing:?}"
     );
-    assert!(!existing.contains_key("sent"), "a folder without IDs says nothing: {existing:?}");
+    assert!(!existing.contains_key("sent"), "a message whose file is gone says nothing: {existing:?}");
     assert!(existing_ids(&journal_store("migrate-existing-none").1).is_empty());
 }
 
