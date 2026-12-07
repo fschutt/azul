@@ -52,6 +52,25 @@ pub fn find_next(deck: &Deck, after: Option<Place>, needle: &str, how: TextMatch
         .find(|p| holds_at(deck, *p, needle, how))
 }
 
+/// How many places hold `needle`, and which of them (from 1) `at` is: `(0, 0)` for an empty needle, a current of 0 when `at` holds none.
+#[must_use]
+pub fn tally(deck: &Deck, at: Option<Place>, needle: &str, how: TextMatch) -> (usize, usize) {
+    if needle.is_empty() {
+        return (0, 0);
+    }
+    let mut total = 0;
+    let mut current = 0;
+    for place in places(deck) {
+        if holds_at(deck, place, needle, how) {
+            total += 1;
+            if Some(place) == at {
+                current = total;
+            }
+        }
+    }
+    (total, current)
+}
+
 /// Replaces every match in the texts of `place`; whether anything changed.
 pub fn replace_in(deck: &mut Deck, place: Place, needle: &str, replacement: &str, how: TextMatch) -> bool {
     let Some(slide) = deck.slides.get_mut(place.slide) else {
@@ -166,6 +185,10 @@ fn replace_texts(e: &mut Element, needle: &str, replacement: &str, how: TextMatc
     }
     changed
 }
+
+#[cfg(test)]
+#[path = "find_tally_test.rs"]
+mod tally_test;
 
 #[cfg(test)]
 mod tests {
