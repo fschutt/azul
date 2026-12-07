@@ -107,53 +107,6 @@ directly. The framework handles type-erasure and downcasting behind the scenes.
 Enums use leading-dot syntax (`.primary`, `.refreshDom`) and Swift `String`s 
 converts natively.
 
-## Missing values and errors in callbacks
-
-Every optional value of the API is a Swift optional: a parameter takes `nil`, a 
-field or a return value is a `T?`, and a failure is a thrown error. A callback 
-may `throw`: its error is logged and the callback does nothing, so `try` works 
-inside it the way `?` does in Rust.
-
-A folder picker. Before, the downcast was spelled `downcast_` and an error 
-inside a callback needed its own `do` / `catch`:
-
-```swift
-func onPickFolder(_ model: Model, _ info: CallbackInfo, _ result: RefAny) -> Update {
-    guard let picked = FileOpenResult.downcast_(result), let path = picked.path else {
-        return .doNothing
-    }
-    do {
-        model.link = try Url.parse(path.inner).toString()
-    } catch {
-        return .doNothing
-    }
-    return .refreshDom
-}
-```
-
-Now:
-
-```swift
-func onChooseFolder(_ model: Model, _ info: CallbackInfo) -> Update {
-    _ = FileDialog.openDirectory("Choose a folder", defaultPath: nil, data: model, onResult: onPickFolder)
-    return .doNothing
-}
-
-func onPickFolder(_ model: Model, _ info: CallbackInfo, _ result: RefAny) -> Update {
-    guard let path = FileOpenResult.downcast(result)?.path else {
-        return .doNothing // not a folder pick, or cancelled
-    }
-    model.folder = path.inner
-    return .refreshDom
-}
-
-func onOpenLink(_ model: Model, _ info: CallbackInfo) throws -> Update {
-    let url = try Url.parse(model.link) // an error is logged, the callback does nothing
-    model.link = url.toString()
-    return .refreshDom
-}
-```
-
 ## Build and run
 
 Compile the `Azul` module first, then compile your application against it. 
@@ -166,7 +119,7 @@ Linux:
 ```sh
 # compile
 swiftc -emit-library \
-       -emit-module \
+       -emit-module \ 
        -module-name Azul \
        -parse-as-library -j8 \
        -I. Azul/*.swift \
@@ -211,14 +164,13 @@ DYLD_LIBRARY_PATH=. ./hello-world
 Windows (use the Git Bash, ideally):
 
 ```sh
-# compile (a static library, see below)
-swiftc -emit-library -static \
-       -use-ld=lld-link \
+# compile
+swiftc -emit-library \
        -emit-module \
        -module-name Azul \
        -parse-as-library -j8 \
-       -I. Azul/*.swift \
-       -o AzulSwift.lib
+       -I. Azul/*.swift azul.dll.lib \
+       -o AzulSwift.dll
 
 # link
 swiftc -I. hello-world.swift \
@@ -227,16 +179,6 @@ swiftc -I. hello-world.swift \
 
 ./hello-world.exe
 ```
-
-On Windows the `Azul` module is a static library, not a DLL. It declares more
-than the 65,535 symbols one DLL can export (the compiler writes about 77,000
-export directives for it), so building `AzulSwift.dll` stops with
-`LINK : fatal error LNK1189: library limit of 65535 objects exceeded`; an
-archive has no export table. `-use-ld=lld-link` makes the driver archive the
-objects with the LLVM linker of the Swift toolchain: without it the driver runs
-`link /LIB` from `PATH`, which in the Git Bash is its own `link` command and
-fails with `extra operand '/OUT:AzulSwift.lib'`. `azul.dll` is still loaded when
-the program starts, so keep it next to `hello-world.exe` (or on `PATH`).
 
 You should see the window pictured on the [hello-world landing page](../hello-world.md). 
 Click the button: the counter should increment, the layout callback then re-runs, and the new value renders.
