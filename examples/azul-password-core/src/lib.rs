@@ -26,6 +26,9 @@ pub mod container;
 pub mod crypto;
 pub mod db;
 pub mod engine;
+pub mod file;
+pub mod keychain;
+pub mod merge;
 pub mod model;
 pub mod schema;
 
@@ -36,6 +39,16 @@ mod crypto_tests;
 #[cfg(test)]
 mod db_tests;
 #[cfg(test)]
+mod file_tests;
+#[cfg(test)]
+mod hostile_tests;
+#[cfg(test)]
+mod keychain_tests;
+#[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod scenario_tests;
 #[cfg(test)]
 mod testkit;

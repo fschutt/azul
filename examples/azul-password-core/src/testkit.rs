@@ -3,6 +3,7 @@
 
 use crate::container::Limits;
 use crate::crypto::KdfParams;
+use crate::file::{self, CreateSpec, FileState};
 use crate::model::{Field, Item, Kind, PastPassword, Vault};
 
 pub const NOW: u64 = 1_790_000_000;
@@ -47,4 +48,37 @@ pub fn sample_vault() -> Vault {
         item.id = format!("00000000-0000-4000-8000-00000000000{n}");
     }
     v
+}
+
+pub fn create_file(password: &str, vault: &Vault) -> (Vec<u8>, FileState) {
+    file::create(
+        CreateSpec {
+            id: ID,
+            name: &vault.name,
+            password,
+            kdf: cheap(),
+            now: NOW,
+        },
+        vault,
+        &limits(),
+    )
+    .expect("a new vault file")
+}
+
+pub fn unlock_password(bytes: &[u8], password: &str) -> (FileState, Vault) {
+    file::unlock(bytes, file::Unlock::Password(password), &limits()).expect("unlocks")
+}
+
+/// A xorshift random source: the same bytes on every run.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
 }
