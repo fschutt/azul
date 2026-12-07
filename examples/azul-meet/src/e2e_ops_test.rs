@@ -41,6 +41,7 @@ fn the_sample_has_the_card_s_rooms_with_two_unread_messages_in_the_meeting() {
 
 #[test]
 fn the_sample_waits_for_the_identity_and_then_fills_the_rooms_of_this_device_once() {
+    crate::l10n::in_english();
     let mut s = state();
     assert_eq!(load_sample(&mut s), None, "no identity yet: asked again next turn");
     s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
@@ -55,6 +56,7 @@ fn the_sample_waits_for_the_identity_and_then_fills_the_rooms_of_this_device_onc
 
 #[test]
 fn a_sample_room_opens_without_the_network_and_its_view_names_it() {
+    crate::l10n::in_english();
     let mut s = state();
     s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
     assert!(!open_room(&mut s, "design"), "not loaded yet");
@@ -72,6 +74,7 @@ fn a_sample_room_opens_without_the_network_and_its_view_names_it() {
 
 #[test]
 fn the_demo_call_is_the_call_screen_with_the_people_as_participants_and_a_direct_link() {
+    crate::l10n::in_english();
     let mut s = state();
     s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
     load_sample(&mut s);
@@ -106,6 +109,7 @@ fn a_panel_is_named_by_its_word_and_nothing_else_is_a_panel() {
 
 #[test]
 fn a_reset_leaves_the_call_the_room_and_the_sheet_but_keeps_the_rooms() {
+    crate::l10n::in_english();
     let mut s = state();
     s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
     load_sample(&mut s);
