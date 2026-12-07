@@ -303,7 +303,7 @@ A few escape hatches when the discovery isn't enough:
 - **Subtree override via component CSS**: stack a second `Css` via
   `Dom::style(css)`. Later rule blocks win at equal
   `(priority, specificity)`. See [DOM › Component-level
-  stylesheets](../dom.md#component-level-stylesheets).
+  stylesheets](../dom.md).
 
 ## Controlling end-user customization
 

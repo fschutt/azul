@@ -569,7 +569,7 @@ fn the_section_is_a_list_of_columns_with_a_link_for_each_binary_and_nothing_else
     for not_on_the_page in [
         "<table", "<td", "<th", "<tr", "<p>", "<p ", "<h3", "<h4", "<img", "<small", "<div",
         "title=", "aria-label", "demo-none", "demo-cell", "demo-app", "tabindex", "not available",
-        "not built", "Needs ", "unsigned", "self-contained", "Dockerfile</a>", "AzBuilder",
+        "not built", "Needs ", "unsigned", "self-contained", "Dockerfile</a>", "release-builder",
     ] {
         assert!(
             !html.contains(not_on_the_page),
@@ -828,25 +828,25 @@ fn the_release_page_has_no_text_of_its_own_under_demos() {
     // the AzBuilder block, the sentences and the table were taken off the page: the Demos
     // section is the generator above and the heading, nothing else
     let deploy_source = include_str!("deploy.rs");
-    for junk in [
-        "release-builder",
-        "AzBuilder",
-        "demo-table",
-        "release-demo-table",
-        "One row per demo app",
-        "A dash means",
-    ] {
-        assert!(
-            !deploy_source.contains(junk),
-            "deploy.rs has {junk:?} again"
-        );
+    let template = include_str!("../../templates/release-page.template.html");
+    for (file, text) in [("deploy.rs", deploy_source), ("release-page.template.html", template)] {
+        for junk in [
+            "release-builder",
+            "AzBuilder",
+            "demo-table",
+            "release-demo-table",
+            "One row per demo app",
+            "A dash means",
+        ] {
+            assert!(!text.contains(junk), "{file} has {junk:?} again");
+        }
     }
     let css = include_str!("../../templates/docs-release.css");
     for junk in ["release-builder", "release-demo-table", "demo-na", "demo-reason"] {
         assert!(!css.contains(junk), "docs-release.css has {junk:?} again");
     }
     assert!(
-        deploy_source.contains("<h2 id='demos'>Demos</h2>\n              {demos_section}\n"),
+        template.contains("<h2 id='demos'>Demos</h2>\n              $$demos_section$$\n"),
         "the heading is followed by the section and nothing else"
     );
 }
@@ -1253,9 +1253,11 @@ fn the_release_page_and_the_deploy_keep_no_list_of_apps_of_their_own() {
         }
     }
     let deploy_source = include_str!("deploy.rs");
+    let template = include_str!("../../templates/release-page.template.html");
     assert!(
         deploy_source.contains("demo_apps::demos_section_html(")
-            && deploy_source.contains("{demos_section}"),
+            && deploy_source.contains("(\"demos_section\", &demos_section)")
+            && template.contains("$$demos_section$$"),
         "the release page does not take its Demos section from the manifest"
     );
 }
