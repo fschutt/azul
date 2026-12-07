@@ -166,6 +166,11 @@
     "key": "Return"
    },
    {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
     "op": "wait_frame"
    },
    {
