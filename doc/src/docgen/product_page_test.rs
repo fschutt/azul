@@ -198,6 +198,17 @@ fn a_feature_is_one_or_two_short_sentences() {
     assert!(broken(&long).iter().any(|p| p.contains("40 words")));
 }
 
+/// WASM CI deploys through AzDrive, so its page has a button to the page of that app.
+#[test]
+fn the_ci_page_leads_to_the_azdrive_page() {
+    let written = pages(&map());
+    let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
+    assert!(
+        html.contains("<a class=\"btn btn-primary\" href=\"/apps/azdrive\">Download AzDrive</a>"),
+        "{html}"
+    );
+}
+
 // ---- a hidden product -------------------------------------------------------------------------
 
 /// A product whose pages are all planned is hidden. ShareDot Pages is built and hidden until link

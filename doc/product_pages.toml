@@ -1,17 +1,32 @@
 # The pages of the products that are not shipped. A page has one block for each feature: a name and
-# one plain sentence. `status = "planned"` shows the label "Status: planned". Take the line off a
-# feature when it ships. The nav and the other shell elements hold no text of their own.
+# one or two short sentences. `status = "planned"` shows the label "Status: planned". Take the line
+# off a feature when it ships. The nav and the other shell elements hold no text of their own.
 #
-# A feature may also carry a picture (`image`: `src`, `alt`, `width`, `height`) and code (`code`: HTML
-# that is already rendered). Keep the sentences short, and keep out prices, security details,
-# hardware numbers and internal names.
+# A feature may also carry a compact list (`items`, at most 8 lines of at most 14 words), a flag of one
+# or two words beside its heading (`flag`, for example Preliminary), a picture (`image`: `src`, `alt`,
+# `width`, `height`) and code (`code`: HTML that is already rendered). Keep the sentences short.
+# Information from the planning may be public. Keep out code, keys, secrets, host names and internal names.
 
 [[page]]
 product = "ci"
 
+[[page.button]]
+label = "Download AzDrive"
+href = "/apps/azdrive"
+
+[[page.feature]]
+name = "What WASM CI is"
+text = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free."
+status = "planned"
+
+[[page.feature]]
+name = "The deploy runs through AzDrive"
+text = "WASM CI deploys through AzDrive. Download AzDrive to use it."
+status = "planned"
+
 [[page.feature]]
 name = "Your own devices first"
-text = "Jobs run on the servers, desktops and phones of your own team."
+text = "Jobs run on the servers, desktops and phones of your own team. Phones take part only while they charge on Wi-Fi, and heavy steps go to desktops and servers."
 status = "planned"
 
 [[page.feature]]
@@ -20,13 +35,28 @@ text = "When none of your machines is free, a job moves to a cloud runner."
 status = "planned"
 
 [[page.feature]]
-name = "Your pipelines, unchanged"
-text = "It reads GitHub Actions and GitLab CI files and runs them as they are."
+name = "Your pipeline files, unchanged"
+text = "It reads GitHub Actions and GitLab CI files, and the CI files of both work with no change."
+status = "planned"
+
+[[page.feature]]
+name = "Only what can run"
+text = "A job is offered only when every step resolves to a tool in the store. A job that needs a container image or another operating system is never offered."
+status = "planned"
+
+[[page.feature]]
+name = "How a job is placed"
+text = "The plan lists every step with the cores, memory and time it needs. A scheduler places each step by that: heavy steps on desktops and servers, light steps on phones, cloud runners last."
+status = "planned"
+
+[[page.feature]]
+name = "Steps can run on different machines"
+text = "The files and values a waiting step needs travel to its machine when the step that makes them ends. They are checked against their hash while they arrive."
 status = "planned"
 
 [[page.feature]]
 name = "Everything at once"
-text = "Steps start together and wait only for the files they need."
+text = "Steps start together, and a step that needs a missing file or value waits with its state saved to disk. A step that read stale data runs again, so the result matches a sequential run."
 status = "planned"
 
 [[page.feature]]
@@ -36,20 +66,192 @@ status = "planned"
 
 [[page.feature]]
 name = "Tools as WebAssembly"
-text = "Compilers and shells come as WebAssembly modules from one tools store."
+text = "Compilers and shells come as WebAssembly modules from one signed tools store, pinned by hash in a lockfile. Companies can add private tools."
 status = "planned"
 
 [[page.feature]]
-name = "Only what can run"
-text = "A job goes to a machine only when every step of it can run there."
+name = "Tools are built twice"
+text = "Each tool is built twice on different runners, and both builds must give the same bytes. Every tool has a review record."
 status = "planned"
 
-# The content of the next two pages is written elsewhere. Until it lands, they show the title.
+[[page.feature]]
+name = "Jobs never get your login"
+text = "A job gets a key for only the storage and the time it needs, never your login. Each job runs in its own sandbox, and scratch space is wiped when it ends."
+status = "planned"
+
+[[page.feature]]
+name = "What a job can reach"
+text = "On cloud runners, no connection can come in, and a job connects out only to hosts its tools declare, such as a package registry. Your own machines follow your network rules."
+status = "planned"
+
+[[page.feature]]
+name = "Private while it runs"
+text = "On cloud runners, a job runs in a confidential virtual machine. The keys for its data go only to an engine that proves which build it runs."
+status = "planned"
+items = [
+  "Azlin never holds the key to your data",
+  "A device of yours checks the proof",
+  "Outputs and caches are encrypted before they leave the job",
+  "On your own machines no proof is needed: they are yours",
+]
+
+[[page.feature]]
+name = "AzDrive spots your workflows"
+text = "AzDrive finds git repositories in your synced folders and checks on your device whether their workflows can run on WASM CI, with the reason if not. It sends nothing to Azlin."
+status = "planned"
+
+[[page.feature]]
+name = "How cloud time is paid"
+text = "Cloud runner time is paid in the same credits as storage, by the runner minute. The amounts are not set yet."
+status = "planned"
+flag = "Preliminary"
+items = [
+  "Credits are bought ahead and never billed afterward",
+  "Prepaid cash by post stays possible",
+]
+
+# The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]
 product = "storage"
 
 [[page]]
 product = "sdk"
+
+[[page.feature]]
+name = "What the Sync SDK is"
+text = "The Sync SDK adds encrypted backup and sync to your own app or service, from the language you already use."
+status = "planned"
+
+[[page.feature]]
+name = "What you can build"
+text = "Use it for backups, for sync between devices, and for files and logs that leave a server."
+status = "planned"
+items = [
+  "Back up a database dump every night",
+  "Keep a folder in sync between machines",
+  "Store the logs of a service, in order",
+  "Keep an app's database file, with versions",
+  "Publish a large file once, fetch only the changes",
+  "Give each customer a space with its own keys",
+  "Send settings to a fleet of devices",
+  "Keep an agent's working folder between runs",
+]
+
+[[page.feature]]
+name = "Use it from any language"
+text = "The library has a C interface and bindings for many languages. It is small and links no window or graphics code."
+status = "planned"
+
+[[page.feature]]
+name = "One login for apps and code"
+text = "The SDK signs in with the same account as AzDrive and the azlin command line. A login is a profile, device keys and a recovery code."
+status = "planned"
+items = [
+  "The profile names the cluster and the account",
+  "Device keys sit in the system keychain",
+  "On a server, a file or a secret store holds them",
+  "The recovery code is a paper key",
+]
+
+[[page.feature]]
+name = "Storage from Azlin or your own"
+text = "Buy storage from Azlin or run your own cluster. The SDK and the login work the same with both, and only the profile differs."
+status = "planned"
+
+[[page.feature]]
+name = "Storage and login in the examples"
+text = "The examples connect to storage.azlin.io with a login that is already set up. The login ID shown in them is made up."
+status = "planned"
+
+[[page.feature]]
+name = "Encrypted before it leaves the machine"
+text = "The library encrypts every file on the machine. It has no call that uploads plain bytes, and the servers store only encrypted data."
+status = "planned"
+
+[[page.feature]]
+name = "Keys stay on devices"
+text = "Keys are made on the devices of a space's members. Azlin's servers store only encrypted pieces and cannot open them."
+status = "planned"
+
+[[page.feature]]
+name = "Every space is a team drive"
+text = "Each space has its own keys, members, groups and roles. Audit, retention and offboarding come with it, managed in AzWorkspace."
+status = "planned"
+items = [
+  "Roles: manager, editor, viewer and uploader",
+  "Access for a person, a group or one app, limited to one space",
+  "One space for each customer, with its own keys and quota",
+  "Removing a member ends access at once, and new data uses a new key",
+  "Single sign-on and group sync from your identity provider",
+]
+
+[[page.feature]]
+name = "Only changed chunks travel"
+text = "A new version of a file uploads only the chunks that changed, and other devices fetch only what they miss. Speed figures follow once they are measured."
+status = "planned"
+items = [
+  "A large file is cut into chunks",
+  "A change in the middle touches only the chunks around it",
+  "Small files are packed together",
+  "Equal chunks in one space are stored once",
+  "Uploads run in parallel and resume after a stop",
+]
+
+[[page.feature]]
+name = "Know when files change"
+text = "Your app gets an event when a local file changes and when a change arrives from another device. Your app picks the spaces it wants events for."
+status = "planned"
+
+[[page.feature]]
+name = "Conflicts keep both versions"
+text = "Sync works both ways. When two devices change the same file, the saved version keeps its name, and the other becomes a copy named with the device and the date."
+status = "planned"
+items = [
+  "A conflict never overwrites a file",
+  "An edit beats a delete, and time never decides",
+  "A first sync of two non-empty sides deletes nothing",
+]
+
+[[page.feature]]
+name = "Restore as of a time"
+text = "Every change is kept as a version, and how far back you can go depends on the plan. Bring back a file, or a whole space, as it was at an earlier time."
+status = "planned"
+
+[[page.feature]]
+name = "Share by link"
+text = "A link opens one file, a selection or a folder. Its key sits after the # sign, so no server sees it, and Azlin never holds it."
+status = "planned"
+items = [
+  "Who may open it: anyone, signed-in users, members or named people",
+  "A password, an end date, or a limit on opens and downloads",
+  "Download or preview only, where the app can hold to it",
+  "Changing the link's key stops the old address at once",
+  "Each option shows who enforces it: the keys, the server or the app",
+]
+
+[[page.feature]]
+name = "Replace a leaked login"
+text = "One call makes a new device key, revokes the old device and changes the keys of the spaces it could read. Data that was already downloaded stays downloaded."
+status = "planned"
+items = [
+  "Every server gets its own device login",
+  "A leaked server is revoked alone",
+  "The recovery code or a second device can revoke all devices",
+]
+
+[[page.feature]]
+name = "How you pay"
+text = "Credits are bought ahead and never billed afterward. The amounts are not set yet."
+status = "planned"
+flag = "Preliminary"
+items = [
+  "Plans are the same fixed sizes as in AzDrive",
+  "An account holds a balance of credits",
+  "Buy by card, other methods, or prepaid cash by post",
+  "An optional auto top-up buys credits each period",
+  "At zero: a grace period, then read-only, then archive",
+  "Nothing is deleted without notice",
+]
 
 # ShareDot Pages is hidden until link sharing works (doc/site_map.toml). Its blocks stay here.
 [[page]]
