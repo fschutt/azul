@@ -61,9 +61,10 @@ pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u64) 
     save_at(st, info, app, index, tag);
 }
 
-/// Saves open document `index` (the Markdown it is now) under its key.
-fn save_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize, tag: u64) {
-    let Some(doc) = st.open.get(index) else {
+/// Saves open document `index` (the Markdown it is now) under its key. A document that is the first page of a file that is still
+/// opening is not saved: it is a part of the file (`crate::opening`).
+pub(crate) fn save_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize, tag: u64) {
+    let Some(doc) = st.open.get(index).filter(|d| !d.is_read_only()) else {
         return;
     };
     let markdown = doc.markdown();
@@ -192,14 +193,20 @@ fn looks_like_office(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK") || bytes.starts_with(&azoffice::package::OLE_MAGIC)
 }
 
+/// Whether a file is a Word file: its name says so (by its extension), or its bytes are an Office file and not text.
+#[must_use]
+pub fn is_word(name: &str, bytes: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    WORD_EXTENSIONS.iter().any(|ext| lower.ends_with(&format!(".{ext}"))) || looks_like_office(bytes)
+}
+
 /// A Markdown or Word file's bytes as a document (a Word file by its name or by its bytes, else
-/// UTF-8 Markdown).
+/// UTF-8 Markdown). It reads the Word file on the calling thread: the window opens a Word file with `crate::opening`, in two jobs.
 ///
 /// # Errors
 /// The sentence the person reads (a Word file that is damaged, too big, protected, or no Word file).
 pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, String> {
-    let lower = name.to_ascii_lowercase();
-    if WORD_EXTENSIONS.iter().any(|ext| lower.ends_with(&format!(".{ext}"))) || looks_like_office(bytes) {
+    if is_word(name, bytes) {
         crate::docx::from_docx_bytes(bytes)
     } else {
         Ok(crate::docx::Imported {
@@ -236,7 +243,8 @@ pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<c
 
 /// The read of a file to import answered (`crate::on_files_done`, tag
 /// `IMPORT`): the file becomes a new document of the data tree, saved at
-/// once (the shown one saved first when it has changes).
+/// once (the shown one saved first when it has changes). A Word file opens in two jobs, its first page at once and the whole file
+/// behind it (`crate::opening`); a Markdown file is read here.
 pub fn finish_import(
     st: &mut AppState,
     info: &mut CallbackInfo,
@@ -244,6 +252,14 @@ pub fn finish_import(
     name: &str,
     result: Result<Option<Vec<u8>>, String>,
 ) {
+    let result = match result {
+        Ok(Some(bytes)) if is_word(name, &bytes) => {
+            save_if_dirty(st, info, app);
+            crate::opening::begin(st, info, app, name, bytes);
+            return;
+        }
+        other => other,
+    };
     match imported(name, result) {
         Ok(imported) => {
             save_if_dirty(st, info, app);
@@ -341,6 +357,11 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
 /// [`run`] on the state itself, for a caller that holds it already (the command bar runs its commands this way). `handle` is the app's
 /// own reference.
 pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
+    // the first page of a file that is still opening is read-only (`crate::opening`)
+    if st.doc().is_some_and(DocumentModel::is_read_only) && crate::opening::needs_whole_document(&cmd) {
+        st.notice = azul_appkit::l10n::t("azwriter-read-only-opening");
+        return Update::RefreshDom;
+    }
     match cmd {
         Command::Rich(rich) => rich_commands(st, info, handle, vec![rich]),
         Command::Quick(quick) => {
@@ -431,7 +452,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         Command::ExportPdf => export(st, info, handle, Export::Pdf),
         Command::ExportMarkdown => export(st, info, handle, Export::Markdown),
         Command::ExportWord => export(st, info, handle, Export::Word),
-        Command::SaveCopyWord => save_copy_word(st, info, handle),
+        Command::SaveCopyWord => crate::exporting::save_copy_word(st, info, handle),
         Command::ExportOf(index, kind) => {
             if matches!(switch_to(st, info, handle, index), Update::DoNothing) {
                 return Update::DoNothing;
@@ -522,77 +543,6 @@ fn rich_commands(
     Update::RefreshDom
 }
 
-/// How the Word file of the shown document came about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Word {
-    /// The file the document was made from: the document is as it was.
-    Same,
-    /// The file the document was made from, with the text that changed put in place: everything else of the file is as it was.
-    Patched,
-    /// Written from the document: what the editor does not show is not in it.
-    Rewritten,
-}
-
-/// The shown document as a Word file, and how it came about. `Err` is the sentence the user reads.
-fn word_file(doc: &DocumentModel) -> Result<(Vec<u8>, Word), String> {
-    if let Some(origin) = &doc.docx_origin {
-        if *doc.doc() == origin.doc {
-            return Ok((origin.bytes.as_ref().clone(), Word::Same));
-        }
-        // a change of text in the runs of paragraphs is made in the file itself
-        let patched = crate::docx::text_edits(&origin.doc, doc.doc()).and_then(|edits| azoffice::text_patch::patch(&origin.bytes, &edits).ok());
-        if let Some(bytes) = patched {
-            return Ok((bytes, Word::Patched));
-        }
-    }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let word = crate::office::to_office(doc.doc(), &doc.title(), now, &|_| None);
-    azoffice::docx::write(&word)
-        .map(|bytes| (bytes, Word::Rewritten))
-        .map_err(|why| azul_appkit::l10n::t_args("azwriter-word-failed", &[("why", azul_appkit::l10n::Arg::from(why))]))
-}
-
-/// The shown document as a Word file. `Err` is the sentence the user reads.
-fn word_bytes(doc: &DocumentModel) -> Result<Vec<u8>, String> {
-    word_file(doc).map(|(bytes, _)| bytes)
-}
-
-/// The MIME type of a Word document.
-const DOCX_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-
-/// The person answered the "Save a copy" dialog (a cancel says nothing).
-extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
-    let Some(mut st) = data.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    st.notice = azul_appkit::share::copy_sentence(&answer);
-    Update::RefreshDom
-}
-
-/// File > Export > "Save a Word file...": the shown document as a Word file, where the person chooses.
-fn save_copy_word(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) -> Update {
-    sync_doc(st, info);
-    let Some(doc) = st.doc() else {
-        return Update::DoNothing;
-    };
-    match word_file(doc) {
-        Ok((bytes, how)) => {
-            let name = format!("{}.docx", storage::safe_file_name(&doc.title()));
-            // the person is told when the file is written from the document, which does not have everything the Word file had
-            let rewritten = how == Word::Rewritten && doc.docx_origin.is_some();
-            azul_appkit::share::save_copy(&name, DOCX_MIME, bytes, app.clone(), on_copy_saved);
-            if rewritten {
-                st.notice = azul_appkit::l10n::t("azwriter-word-rewritten");
-            }
-        }
-        Err(sentence) => st.notice = sentence,
-    }
-    Update::RefreshDom
-}
-
 /// Writes the shown document as PDF, Markdown or Word into the data
 /// tree's exports (`writer/exports/<title>.<ext>`), on a Thread.
 fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export) -> Update {
@@ -609,13 +559,8 @@ fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export
             (storage::export_key(&doc.title(), "pdf"), bytes)
         }
         Export::Markdown => (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes()),
-        Export::Word => match word_bytes(doc) {
-            Ok(bytes) => (storage::export_key(&doc.title(), "docx"), bytes),
-            Err(sentence) => {
-                st.notice = sentence;
-                return Update::RefreshDom;
-            }
-        },
+        // the Word file is written on a thread, as a job of the board (`crate::exporting`)
+        Export::Word => return crate::exporting::export_word(st, info, app),
     };
     spawn(st, info, app, vec![FileJob::Put { key, bytes }], storage::tag::EXPORT);
     Update::RefreshDom
@@ -627,6 +572,13 @@ fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export
 fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
     if index >= st.open.len() {
         return Update::DoNothing;
+    }
+    // the first page of a file that is still opening: closing it cancels the opening
+    if st.open[index].is_read_only() {
+        let id = st.open[index].id.clone();
+        if crate::opening::cancel_document(st, &id) {
+            return Update::RefreshDom;
+        }
     }
     if index == st.active {
         sync_doc(st, info);

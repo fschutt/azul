@@ -130,47 +130,62 @@ pub fn to_office(doc: &RichTextDoc, title: &str, modified_unix: u64, picture: &d
     out
 }
 
-/// The editor's document of a Word model, and the pictures its image blocks name.
+/// The pictures of a Word model, named as the image blocks of the editor name them.
 #[must_use]
-pub fn from_office(doc: &w::Document) -> (RichTextDoc, Vec<Picture>) {
-    let pictures: Vec<Picture> = doc
-        .images
+pub fn pictures_of(doc: &w::Document) -> Vec<Picture> {
+    doc.images
         .iter()
         .enumerate()
         .map(|(i, image)| Picture { src: format!("media/image{}.{}", i + 1, image.format.extension()), bytes: image.bytes.clone() })
-        .collect();
-    let mut blocks: Vec<RichBlock> = Vec::with_capacity(doc.blocks.len().max(1));
-    for block in &doc.blocks {
-        let runs: Vec<RichRun> = block.runs.iter().filter(|r| !r.text.is_empty()).map(run_in).collect();
-        let kind = match &block.kind {
-            w::Kind::Paragraph => RichBlockKind::Paragraph,
-            w::Kind::Heading(level) => RichBlockKind::Heading((*level).clamp(1, 6)),
-            w::Kind::Bullet(level) => RichBlockKind::Bullet((*level).min(8)),
-            w::Kind::Numbered(level) => RichBlockKind::Numbered((*level).min(8)),
-            w::Kind::Check { indent, checked } => RichBlockKind::Check(RichCheck { indent: (*indent).min(8), checked: *checked }),
-            w::Kind::Code => RichBlockKind::Code(AzString::from("")),
-            w::Kind::Rule => RichBlockKind::Rule,
-            w::Kind::PageBreak => RichBlockKind::PageBreak,
-            w::Kind::Image { index, alt, .. } => match pictures.get(*index) {
-                Some(p) => RichBlockKind::Image(RichImage { src: AzString::from(p.src.as_str()), alt: AzString::from(alt.as_str()) }),
-                None => RichBlockKind::Paragraph,
-            },
-            w::Kind::Table(table) => {
-                let rows: Vec<RichTableRow> = table.rows.iter().map(|row| RichTableRow::create(row.iter().map(|c| AzString::from(c.as_str())).collect::<Vec<_>>())).collect();
-                if rows.is_empty() {
-                    continue;
-                }
-                RichBlockKind::Table(RichTable::create(rows, table.header))
+        .collect()
+}
+
+/// The editor's block of one block of a Word model; `None` for a table without rows, which the editor has no block for.
+/// `pictures` is what [`pictures_of`] gave for the model the block is of.
+#[must_use]
+pub fn block_in(block: &w::Block, pictures: &[Picture]) -> Option<RichBlock> {
+    let runs: Vec<RichRun> = block.runs.iter().filter(|r| !r.text.is_empty()).map(run_in).collect();
+    let kind = match &block.kind {
+        w::Kind::Paragraph => RichBlockKind::Paragraph,
+        w::Kind::Heading(level) => RichBlockKind::Heading((*level).clamp(1, 6)),
+        w::Kind::Bullet(level) => RichBlockKind::Bullet((*level).min(8)),
+        w::Kind::Numbered(level) => RichBlockKind::Numbered((*level).min(8)),
+        w::Kind::Check { indent, checked } => RichBlockKind::Check(RichCheck { indent: (*indent).min(8), checked: *checked }),
+        w::Kind::Code => RichBlockKind::Code(AzString::from("")),
+        w::Kind::Rule => RichBlockKind::Rule,
+        w::Kind::PageBreak => RichBlockKind::PageBreak,
+        w::Kind::Image { index, alt, .. } => match pictures.get(*index) {
+            Some(p) => RichBlockKind::Image(RichImage { src: AzString::from(p.src.as_str()), alt: AzString::from(alt.as_str()) }),
+            None => RichBlockKind::Paragraph,
+        },
+        w::Kind::Table(table) => {
+            let rows: Vec<RichTableRow> = table.rows.iter().map(|row| RichTableRow::create(row.iter().map(|c| AzString::from(c.as_str())).collect::<Vec<_>>())).collect();
+            if rows.is_empty() {
+                return None;
             }
-        };
-        let text_less = matches!(kind, RichBlockKind::Rule | RichBlockKind::PageBreak | RichBlockKind::Image(_) | RichBlockKind::Table(_));
-        let runs = if text_less { Vec::new() } else { runs };
-        blocks.push(RichBlock::create(kind, runs).with_align(align_in(block.align)).with_quote_depth(block.quote_depth));
-    }
+            RichBlockKind::Table(RichTable::create(rows, table.header))
+        }
+    };
+    let text_less = matches!(kind, RichBlockKind::Rule | RichBlockKind::PageBreak | RichBlockKind::Image(_) | RichBlockKind::Table(_));
+    let runs = if text_less { Vec::new() } else { runs };
+    Some(RichBlock::create(kind, runs).with_align(align_in(block.align)).with_quote_depth(block.quote_depth))
+}
+
+/// The editor's document of `blocks`; a document of none is one empty paragraph, the caret's place.
+#[must_use]
+pub fn doc_of_blocks(mut blocks: Vec<RichBlock>) -> RichTextDoc {
     if blocks.is_empty() {
         blocks.push(RichBlock::create_paragraph(AzString::from("")));
     }
-    (RichTextDoc::create_from_blocks(blocks), pictures)
+    RichTextDoc::create_from_blocks(blocks)
+}
+
+/// The editor's document of a Word model, and the pictures its image blocks name.
+#[must_use]
+pub fn from_office(doc: &w::Document) -> (RichTextDoc, Vec<Picture>) {
+    let pictures = pictures_of(doc);
+    let blocks: Vec<RichBlock> = doc.blocks.iter().filter_map(|block| block_in(block, &pictures)).collect();
+    (doc_of_blocks(blocks), pictures)
 }
 
 #[cfg(test)]
