@@ -1617,14 +1617,33 @@ def e2e_session(args):
             # AzCalendar: the left 4 % of the width is the sidebar rail (it does not scroll); its day grid starts right of it, so the finger goes down on the grid
             on_calendar = str(getattr(args, "package", "") or "").endswith("AzCalendar")
             sx = w * (0.6 if on_calendar else 0.04)
-            dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
+            # The finger stays on the scroller for both swipes. AzCalendar's day grid fills the lower half of the window only (the
+            # band, the notice and the navigation row are above it), so its swipes run between 85 % and 55 % of the height. A swipe
+            # that starts above the grid scrolls nothing. The grid is nearly one color, so the picture hardly differs after a scroll:
+            # the scroller's own offset counts as well.
+            y_start, y_end = (0.85, 0.55) if on_calendar else (0.7, 0.3)
+
+            def page_offset():
+                try:
+                    return max((x.get("scroll_y", 0) or 0) for x in la.scroll_states(srv.op("get_scroll_states")))
+                except Exception:  # noqa: BLE001
+                    return None
+
+            offset0 = page_offset()
+            dev.swipe(sx, h * y_start, sx, h * y_end, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
-            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}", required=not short_sample)
-            dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
+            offset1 = page_offset()
+            moved_down = offset0 is not None and offset1 is not None and offset1 - offset0 > 20
+            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW or moved_down,
+                    f"differs {q.sig_diff(down, after):.3f}, offset {offset0} -> {offset1}", required=not short_sample)
+            dev.swipe(sx, h * y_end, sx, h * y_start, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
-            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}", required=not short_sample)
+            offset2 = page_offset()
+            moved_back = offset1 is not None and offset2 is not None and offset1 - offset2 > 20
+            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW or moved_back,
+                    f"differs {q.sig_diff(back, down):.3f}, offset {offset1} -> {offset2}", required=not short_sample)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)
 
