@@ -2108,6 +2108,36 @@ fn generate_asset_card(version: &str, asset: &AssetInfo) -> String {
     }
 }
 
+/// Fills the places `$$name$$` of a template with the values, in ONE pass: a value is never searched for names again.
+/// A place that has no value is left as it is, so a typo shows on the page.
+pub(crate) fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 4096);
+    let mut rest = template;
+    while let Some(at) = rest.find("$$") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        match after.find("$$") {
+            Some(end) if !after[..end].is_empty() && after[..end].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                match values.iter().find(|(name, _)| *name == &after[..end]) {
+                    Some((_, value)) => out.push_str(value),
+                    None => {
+                        out.push_str("$$");
+                        out.push_str(&after[..end]);
+                        out.push_str("$$");
+                    }
+                }
+                rest = &after[end + 2..];
+            }
+            _ => {
+                out.push_str("$$");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &ReleaseAssets) -> String {
     let versiondata = api_data.get_version(version).unwrap();
     let prism_script = crate::docgen::get_prism_script();
@@ -2404,134 +2434,38 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
         "",
     );
 
-    let main_html = format!(
-        "<section class='docs-hero'>
-      <div class='container'>
-        <h1>v{version}</h1>
-        <p class='docs-lede'>Released {date} &middot; <a href='https://github.com/fschutt/azul/commit/{git}'>git {git}</a></p>
-      </div>
-    </section>
-    <section class='docs-body'>
-      <div class='container'>
-        <div class='docs-layout'>
-        <div class='docs-content'>
-              <div id='releasenotes'>
-              {releasenotes}
-              </div>
-
-              <nav class='release-jump' aria-label='Release sections'>
-                <strong class='docs-jump-label'>Jump to:</strong>
-                <ul>
-                  <li><a href='#demos'>Demos</a></li>
-                  <li><a href='#native-libraries'>Native libraries</a></li>
-                  <li><a href='#debug-libraries'>Debug libraries</a></li>
-                  <li><a href='#linux-packages'>Linux packages</a></li>
-                  <li><a href='#bindings'>Bindings</a></li>
-                  <li><a href='#language-bindings'>Installation</a></li>
-                  <li><a href='#docs-guide'>Docs &amp; Guide</a></li>
-                  <li><a href='#agentic'>Agentic</a></li>
-                  <li><a href='#statistics'>Statistics</a></li>
-                  <li><a href='#license'>License</a></li>
-                  <li><a href='#source'>Source</a></li>
-                </ul>
-              </nav>
-
-              <h2 id='demos'>Demos</h2>
-              {demos_section}
-
-              <h2 id='native-libraries'>Native libraries</h2>
-              <h3>Windows</h3>
-              <div class='docs-card-grid'>
-                {windows_assets}
-              </div>
-              <h3>Linux</h3>
-              <div class='docs-card-grid'>
-                {linux_assets}
-              </div>
-              <h3>macOS</h3>
-              <div class='docs-card-grid'>
-                {macos_assets}
-              </div>
-              {cross_arch_section}
-
-              <h2 id='debug-libraries'>Debug libraries</h2>
-              <p class='release-note'>For debugging desktop applications, see the <a href='{UI_PATH}/guide/debugging'>Debugging guide</a>.</p>
-              <div class='docs-card-grid'>
-                {debug_library_links}
-              </div>
-
-              <h3>Mobile (iOS &amp; Android): drop-in libraries</h3>
-              <p class='release-note'>For shipping on mobile, see the <a href='{UI_PATH}/guide/deploying/mobile'>mobile deploy guide</a>.</p>
-              <div class='docs-card-grid'>
-                {mobile_library_cards}
-              </div>
-
-              <h3>C / C++ headers</h3>
-              <div class='docs-card-grid'>
-                {c_header_link}
-                {cpp_header_links}
-              </div>
-
-              <h2 id='linux-packages'>Linux packages</h2>
-              <div class='docs-card-grid'>
-                {package_links}
-              </div>
-
-              <h2 id='bindings'>Bindings</h2>
-              <div class='docs-card-grid'>
-                {bundle_links}
-              </div>
-
-              <h2 id='language-bindings'>Installation instructions</h2>
-              <div class='docs-card-grid'>
-                {binding_links}
-              </div>
-              <p>For detailed installation instructions please see the main <a href='{UI_PATH}/'>/ui page</a>.</p>
-
-              <h2 id='docs-guide'>Docs &amp; Guide</h2>
-              <div class='docs-card-grid'>
-                <a class='docs-card' href='{UI_PATH}/api/{version}'><h4>API documentation</h4></a>
-                <a class='docs-card' href='{UI_PATH}/guide'><h4>Online guide</h4></a>
-                {pdf_link}
-                {api_json_link}
-                {examples_zip_link}
-              </div>
-
-              <h2 id='agentic'>Agentic</h2>
-              <div class='docs-card-grid'>
-                <a class='docs-card' href='{UI_PATH}/skill.md'><h4>skill.md</h4></a>
-                <a class='docs-card' href='{UI_PATH}/llms.txt'><h4>llms.txt</h4></a>
-                <a class='docs-card' href='{UI_PATH}/llms-full.txt'><h4>llms-full.txt</h4></a>
-              </div>
-
-              <h3>Web Apps (experimental)</h3>
-              <p><a href='{UI_PATH}/guide/deploying/web'>Guide: deploying azul web apps</a></p>
-              <pre><code class='language-bash'>docker pull ghcr.io/fschutt/azul:{version}</code></pre>
-
-              <h2 id='statistics'>Statistics</h2>
-              <ul>
-                {stats_links}
-              </ul>
-
-              <h2 id='license'>License</h2>
-              <div class='docs-card-grid'>
-                {mit_card}
-                {license_links}
-              </div>
-
-              <h2 id='source'>Source</h2>
-              <ul>
-                <li><a href='https://github.com/fschutt/azul'>Git repository</a></li>
-                <li><a href='https://github.com/fschutt/azul/tree/{version}'>Source tree at tag {version}</a></li>
-                <li><a href='https://github.com/fschutt/azul/releases/tag/{version}'>GitHub release page</a></li>
-              </ul>
-        </div>
-        <aside class='docs-search-rail'>
-          <div id='azul-search-mount' data-azs-inline></div>
-        </aside>
-        </div>
-      </div>
-    </section>"
+    // The fixed words of the release page are in doc/templates/release-page.template.html (the owner's text, locked by
+    // scripts/docs_lock.py). The generator only fills the places named $$name$$.
+    let main_html = fill_template(
+        &crate::live_templates::get(
+            "release-page.template.html",
+            include_str!("../../templates/release-page.template.html"),
+        ),
+        &[
+            ("UI_PATH", UI_PATH),
+            ("version", version),
+            ("date", date),
+            ("git", git),
+            ("releasenotes", &releasenotes),
+            ("demos_section", &demos_section),
+            ("windows_assets", &windows_assets),
+            ("linux_assets", &linux_assets),
+            ("macos_assets", &macos_assets),
+            ("cross_arch_section", &cross_arch_section),
+            ("debug_library_links", &debug_library_links),
+            ("mobile_library_cards", &mobile_library_cards),
+            ("c_header_link", &c_header_link),
+            ("cpp_header_links", &cpp_header_links),
+            ("package_links", &package_links),
+            ("bundle_links", &bundle_links),
+            ("binding_links", &binding_links),
+            ("pdf_link", &pdf_link),
+            ("api_json_link", &api_json_link),
+            ("examples_zip_link", &examples_zip_link),
+            ("stats_links", &stats_links),
+            ("mit_card", &mit_card),
+            ("license_links", &license_links),
+        ],
     );
 
     // Self-truthing download tiles (2026-07-04 audit: 38 dead links looked
@@ -3033,6 +2967,10 @@ fn generate_nfpm_yaml_content(version: &str, package: &crate::api::PackageConfig
 
     yaml
 }
+
+#[cfg(test)]
+#[path = "release_page_test.rs"]
+mod release_page_tests;
 
 #[cfg(test)]
 mod tests {

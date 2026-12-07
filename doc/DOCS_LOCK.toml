@@ -103,3 +103,5 @@
 "doc/guide/en/widgets/maps.md" = "094da665dce2da25ca5cc750b52cf5375e50659122b1e82eb1bff97380081287"
 "doc/guide/en/widgets/structural.md" = "684cdd0e14ad5034a4113da36a98eedd10c746fd6fa95e81ad6b02ffcabae7b6"
 "doc/templates/index.template.html" = "0ab4cacbb926b638ac5fe9ce21070d937c149eeb49346b43c169f23b975073bf"
+"doc/templates/release-demos.toml" = "e3c175d08ae8d270e44a942da17d682944660c7f6fedc3222aeeed45f7d1dfc2"
+"doc/templates/release-page.template.html" = "13bb493a781a2b907cde37a9b5f97d76868ac851a0115bafa4e45dcae721d8fc"
