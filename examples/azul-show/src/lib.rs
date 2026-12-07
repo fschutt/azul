@@ -732,6 +732,13 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
+/// The deck a start with nothing to open makes: one title slide in the default theme, titled
+/// "Presentation" in the language of the thread (`start` runs before a window exists).
+fn blank_deck(st: &AppState) -> model::Deck {
+    let theme = themes::theme(st.new_theme, st.new_variant, st.new_fonts);
+    model::Deck::new(&commands::new_deck_id(), &t("azshow-presentation"), theme, st.new_size)
+}
+
 /// Starts AzShow on azul-appkit: the kit reads the settings file (the app
 /// theme and the mode the user picked last time), the data root and the
 /// switches; the window is the kit's (`NoTitle`, `--size`, a minimum).
@@ -766,8 +773,7 @@ pub fn start(args: Args) {
         // Nothing to open: a blank presentation, as File > New > Create makes it (one title
         // slide, the default theme), so there is always a deck to type into. It is written when
         // it is saved, not before - an untouched start leaves nothing in the data folder.
-        let theme = themes::theme(st.new_theme, st.new_variant, st.new_fonts);
-        let deck = model::Deck::new(&commands::new_deck_id(), &t("azshow-presentation"), theme, st.new_size);
+        let deck = blank_deck(&st);
         commands::open_deck(&mut st, deck, HashMap::new(), false);
     }
     match args.screen {
