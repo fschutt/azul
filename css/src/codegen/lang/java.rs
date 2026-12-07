@@ -15,9 +15,12 @@ use core::fmt::Write;
 
 use crate::codegen::{
     doc::{render, Doc},
-    ir::{capitalize, lower_first, snake_to_lower_camel, EnumShape, Ident, Item, Module, Prim},
+    ir::{capitalize, lower_first, snake_to_lower_camel, EnumShape, Expr, Ident, Item, Module, Prim},
     lang::{
-        dom::{is_dom_item, one_line, registration_note, WrapperDom, WrapperDomSyntax},
+        dom::{
+            is_dom_item, one_line, optional_or_unit_limitation, registration_note,
+            wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
+        },
         escape_quoted, item_comments, item_doc, unicode_utf16, variant_ctor_method, ConcatPart,
         ExprSyntax, MethodLayout,
     },
@@ -176,6 +179,23 @@ fn java_str(s: &str) -> String {
     format!("\"{}\"", escape_quoted(s, &[], &unicode_utf16))
 }
 
+/// The api.json classes of the DOM lowering that have no wrapper class in the Java binding (it wraps
+/// a class with a `_delete` export or an instance method): a plain struct, built by the raw
+/// function of the `AzulNative<Module>` class of its api.json module, which returns the value its
+/// methods take (`AzCodeViewPosition.ByValue`). Kotlin and Scala call the same classes.
+///
+/// A test of the docgen (`java_wraps_exactly_the_classes_with_a_wrapper_rule`) keeps this list equal
+/// to the classes of the widgets that the shared wrapper rule gives no class.
+pub static NO_WRAPPER_CLASSES: &[&str] = &[
+    "AdornerGuide",
+    "AudioConfig",
+    "CellGridCellRef",
+    "CellGridSize",
+    "ChartPoint",
+    "CodeViewPosition",
+    "DatePickerState",
+];
+
 /// The DOM through the wrapper classes (`Dom`, `SmallAriaInfo`).
 #[derive(Debug, Copy, Clone, Default)]
 struct JavaDom;
@@ -190,6 +210,14 @@ impl WrapperDomSyntax for JavaDom {
     }
 
     fn factory(&self, class: &str, method: &str, args: Vec<Doc>, broken: bool) -> Doc {
+        if NO_WRAPPER_CLASSES.contains(&class) {
+            // a plain struct without a wrapper class: the raw function returns the value its methods take
+            return Doc::call(
+                format!("{}.INSTANCE.Az{class}_{}", native_class(class), snake_to_lower_camel(method)),
+                args,
+                broken,
+            );
+        }
         Doc::call(format!("{class}.{}", snake_to_lower_camel(method)), args, broken)
     }
 
@@ -198,6 +226,25 @@ impl WrapperDomSyntax for JavaDom {
             recv,
             Doc::call(format!(".{}", snake_to_lower_camel(method)), args, layout.args_tall),
         )
+    }
+
+    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, _broken: bool) -> Doc {
+        match (shape, variant) {
+            (EnumShape::CLike, _) => Doc::text(format!("{ty}.{variant}.value")),
+            (_, "Some") => args.into_iter().next().unwrap_or_else(|| Doc::text("null")),
+            _ => Doc::text("null"),
+        }
+    }
+
+    fn list(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
+        if items.is_empty() {
+            return Doc::text(format!("{ty}.create()"));
+        }
+        Doc::call(format!("{ty}.of"), items, broken)
+    }
+
+    fn limitation(&self, e: &Expr) -> Option<String> {
+        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     fn param(&self, name: &Ident) -> Doc {
@@ -367,7 +414,7 @@ impl CodegenBackend for Java {
     }
 
     fn aliases(&self) -> &'static [&'static str] {
-        &["jvm", "scala"]
+        &["jvm"]
     }
 
     fn display_name(&self) -> &'static str {

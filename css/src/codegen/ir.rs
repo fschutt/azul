@@ -385,6 +385,40 @@ impl Expr {
         }
     }
 
+    /// Visit every node for change, parents before children.
+    pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Self)) {
+        f(self);
+        match self {
+            Self::Call { args, .. } | Self::Variant { args, .. } => {
+                for a in args {
+                    a.walk_mut(f);
+                }
+            }
+            Self::Struct { fields, .. } => {
+                for (_, e) in fields {
+                    e.walk_mut(f);
+                }
+            }
+            Self::Vec { items, .. } | Self::Concat(items) | Self::ItemCall { args: items, .. } => {
+                for e in items {
+                    e.walk_mut(f);
+                }
+            }
+            Self::Method { recv, args, .. } => {
+                recv.walk_mut(f);
+                for a in args {
+                    a.walk_mut(f);
+                }
+            }
+            Self::Int { .. }
+            | Self::Float { .. }
+            | Self::Bool(_)
+            | Self::Str(_)
+            | Self::Param(_)
+            | Self::Unsupported { .. } => {}
+        }
+    }
+
     /// Visit every node, parents before children.
     pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Self)) {
         f(self);

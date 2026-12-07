@@ -19,6 +19,7 @@ const LANGS: &[(&str, &str)] = &[
     ("csharp", "cs"),
     ("java", "java"),
     ("kotlin", "kt"),
+    ("scala", "scala"),
     ("go", "go"),
     ("swift", "swift"),
     ("node", "js"),

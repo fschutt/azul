@@ -14,11 +14,11 @@ use core::fmt::Write;
 
 use crate::codegen::{
     doc::{render, Doc},
-    ir::{snake_to_lower_camel, snake_to_upper_camel, EnumShape, Ident, Item, Module, Prim},
+    ir::{snake_to_lower_camel, snake_to_upper_camel, EnumShape, Expr, Ident, Item, Module, Prim},
     lang::{
         dom::{
-            chained_dot_at_line_end, is_dom_item, one_line, registration_note, WrapperDom,
-            WrapperDomSyntax,
+            chained_dot_at_line_end, is_dom_item, one_line, optional_or_unit_limitation,
+            registration_note, wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
         },
         escape_quoted, item_comments, item_doc, unicode_u4, uses_nonfinite_float, ConcatPart,
         ExprSyntax, MethodLayout,
@@ -178,6 +178,49 @@ impl WrapperDomSyntax for GoDom {
 
     fn method(&self, recv: Doc, _class: &str, method: &str, args: Vec<Doc>, layout: MethodLayout) -> Doc {
         chained_dot_at_line_end(recv, go_call(snake_to_upper_camel(method), args, layout.args_tall))
+    }
+
+    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, _broken: bool) -> Doc {
+        match (shape, variant) {
+            (EnumShape::CLike, _) => Doc::text(format!("azul.{ty}_{variant}")),
+            (_, "Some") => args.into_iter().next().unwrap_or_else(|| Doc::text("nil")),
+            _ => Doc::text("nil"),
+        }
+    }
+
+    /// `azul.StringVecFromList([]string{"a", "b"})`.
+    fn list(&self, ty: &str, elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
+        if items.is_empty() {
+            return Doc::text(format!("azul.{ty}Create()"));
+        }
+        let item_ty = match elem {
+            "String" => "string".to_string(),
+            "u8" => "uint8".to_string(),
+            "i8" => "int8".to_string(),
+            "u16" => "uint16".to_string(),
+            "i16" => "int16".to_string(),
+            "u32" => "uint32".to_string(),
+            "i32" => "int32".to_string(),
+            "u64" => "uint64".to_string(),
+            "i64" => "int64".to_string(),
+            "usize" => "uintptr".to_string(),
+            "f32" => "float32".to_string(),
+            "f64" => "float64".to_string(),
+            other => format!("*azul.{other}"),
+        };
+        Doc::cat(vec![
+            Doc::text(format!("azul.{ty}FromList([]{item_ty}")),
+            Doc::list("{", items, ", ", "}", false, broken, true),
+            Doc::text(")"),
+        ])
+    }
+
+    fn list_string(&self, s: &str) -> Doc {
+        Doc::text(go_str(s))
+    }
+
+    fn limitation(&self, e: &Expr) -> Option<String> {
+        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     fn param(&self, name: &Ident) -> Doc {

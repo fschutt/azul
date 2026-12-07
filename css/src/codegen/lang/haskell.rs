@@ -19,10 +19,10 @@ use crate::codegen::{
     lang::{
         concat_parts,
         dom::{
-            chained_infix, is_dom_item, one_line, registration_note, unused_params,
-            wrapper_dom_limitation, DOM_CLASSES,
+            chained_infix, is_dom_item, one_line, optional_or_unit_limitation, registration_note,
+            unused_params, wrapper_classes, wrapper_struct_limitation,
         },
-        escape_quoted, is_droppable_vec, item_comments, kept_items, module_any,
+        escape_quoted, is_droppable_vec, item_comments, kept_items,
         swift::swift_camel,
         unicode_u4, ConcatPart, ExprSyntax,
     },
@@ -278,7 +278,7 @@ impl HsDom {
 
     /// `e`, or why the Haskell bindings cannot build it.
     fn value(&mut self, e: &Expr) -> Result<HsVal, String> {
-        if let Some(reason) = wrapper_dom_limitation(e) {
+        if let Some(reason) = optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e)) {
             return Err(reason);
         }
         match e {
@@ -328,10 +328,36 @@ impl HsDom {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(HsVal::Io(Doc::text(hs_apply(hs_ident(item.lower_camel()), &args))))
             }
-            // Rejected by `wrapper_dom_limitation` above.
-            Expr::Variant { ty, .. } | Expr::Struct { ty, .. } | Expr::Vec { ty, .. } => Err(format!(
-                "a raw {ty} value: the Haskell class modules take native values"
-            )),
+            // An enum constructor of `Azul.Types` (`ButtonType_Primary`), or a `Maybe`.
+            Expr::Variant {
+                ty,
+                shape,
+                variant,
+                args,
+            } => match (shape, variant.as_str()) {
+                (EnumShape::CLike, _) => Ok(HsVal::Pure(format!("{ty}_{variant}"))),
+                (_, "Some") => {
+                    let inner = match args.first() {
+                        Some(a) => self.arg(a)?,
+                        None => String::from("()"),
+                    };
+                    Ok(HsVal::Pure(format!("(Just {inner})")))
+                }
+                _ => Ok(HsVal::Pure(String::from("Nothing"))),
+            },
+            // A list: the class module's `fromList` of a Haskell list, an `IO` action.
+            Expr::Vec { ty, items, .. } => {
+                if items.is_empty() {
+                    return Ok(HsVal::Io(Doc::text(format!("{ty}.create"))));
+                }
+                let items = items
+                    .iter()
+                    .map(|a| self.arg(a))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(HsVal::Io(Doc::text(format!("{ty}.fromList [{}]", items.join(", ")))))
+            }
+            // Rejected by the limitation above.
+            Expr::Struct { ty, .. } => Err(format!("a raw {ty} struct literal")),
         }
     }
 }
@@ -405,16 +431,8 @@ const NO_REGISTRATION: &str = "the Haskell bindings cannot fill one: ComponentDe
 
 /// The DOM classes the module's items construct (sorted), for the
 /// qualified imports of their class modules.
-fn dom_classes(m: &Module) -> Vec<&'static str> {
-    DOM_CLASSES
-        .iter()
-        .copied()
-        .filter(|c| {
-            module_any(m, &|e| {
-                matches!(e, Expr::Call { class, .. } | Expr::Method { class, .. } if class == c)
-            })
-        })
-        .collect()
+fn dom_classes(m: &Module) -> Vec<String> {
+    wrapper_classes(m)
 }
 
 /// The app's `Main.hs` around a DOM module (`m.app`) in `Ui.hs`. The class

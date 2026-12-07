@@ -14,5 +14,8 @@ fun renderCard(title: String = "Hello", tag: String = "New"): Dom {
         .withChild(renderBadge(tag))
 }
 
-// not expressible with the Kotlin bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
-fun renderUi(): Dom? = null
+fun renderUi(): Dom {
+    return Dom.createBody()
+        .withChild(renderCard("Hi", "Beta"))
+        .withChild(Button.create("OK").dom())
+}

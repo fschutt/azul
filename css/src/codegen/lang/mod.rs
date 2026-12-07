@@ -48,6 +48,7 @@ pub mod racket;
 pub mod red;
 pub mod ruby;
 pub mod rust;
+pub mod scala;
 pub mod smalltalk;
 pub mod swift;
 pub mod v;
@@ -74,6 +75,12 @@ pub trait ExprSyntax {
     fn vec(&self, ty: &str, elem: &str, items: Vec<Doc>, broken: bool) -> Doc;
     /// A value the bindings cannot express (only reached outside a Vec).
     fn unsupported(&self, what: &str) -> Doc;
+
+    /// A text item of a list (`StringVec`): the language's own string, where
+    /// [`Self::string`] makes the binding's string class (`azul.Str(..)`).
+    fn list_string(&self, s: &str) -> Doc {
+        self.string(s)
+    }
 
     /// Why this language's bindings cannot build the node `e` itself (not its
     /// children), e.g. "the Python bindings cannot build a Vec of 2+ items".
@@ -159,6 +166,151 @@ pub trait ExprSyntax {
             _ => self.concat(parts),
         }
     }
+}
+
+// ------------------------------------------------------------------ markers
+
+/// The words of the line that opens the widget part of a program. The page crops between the
+/// two markers, a person copies what is between them, the check compiles the whole program.
+pub const WIDGET_BEGIN: &str = "azul-widget:begin";
+/// The words of the line that closes the widget part of a program.
+pub const WIDGET_END: &str = "azul-widget:end";
+
+/// How a language writes a comment that fills a line.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum CommentStyle {
+    /// `// text` (Rust, C-family, C#, Java, Kotlin, Scala, Go, Swift, Zig, D, Node, PHP, Odin, V).
+    Slashes,
+    /// `# text` (Python, Ruby, Perl, Julia, Crystal, Nim, PowerShell, Red).
+    Hash,
+    /// `-- text` (Lua, Haskell, Ada, ...).
+    Dashes,
+    /// `/* text */` (C, C++ where a line comment is not wanted).
+    CBlock,
+    /// `(* text *)` (OCaml).
+    ParenStar,
+    /// `{ text }` (Pascal).
+    Braces,
+    /// `; text` (Lisp, Racket).
+    Semicolon,
+    /// `! text` (Fortran).
+    Bang,
+    /// `' text` (FreeBASIC, VB).
+    Apostrophe,
+    /// `"text"` (Smalltalk).
+    Quotes,
+    /// `*> text` (free-form COBOL).
+    StarGreater,
+}
+
+/// `text` as a comment line of `style`, without a line break.
+#[must_use]
+pub fn comment_line(style: CommentStyle, text: &str) -> String {
+    match style {
+        CommentStyle::Slashes => format!("// {text}"),
+        CommentStyle::Hash => format!("# {text}"),
+        CommentStyle::Dashes => format!("-- {text}"),
+        CommentStyle::CBlock => format!("/* {text} */"),
+        CommentStyle::ParenStar => format!("(* {text} *)"),
+        CommentStyle::Braces => format!("{{ {text} }}"),
+        CommentStyle::Semicolon => format!("; {text}"),
+        CommentStyle::Bang => format!("! {text}"),
+        CommentStyle::Apostrophe => format!("' {text}"),
+        CommentStyle::Quotes => format!("\"{text}\""),
+        CommentStyle::StarGreater => format!("*> {text}"),
+    }
+}
+
+/// The comment style of the language with id `lang` (see [`CodegenBackend::lang`]).
+#[must_use]
+pub fn comment_style_of(lang: &str) -> CommentStyle {
+    match lang {
+        "python" | "ruby" | "perl" | "julia" | "crystal" | "nim" | "powershell" | "algol68" => {
+            CommentStyle::Hash
+        }
+        "lua" | "haskell" | "ada" => CommentStyle::Dashes,
+        "ocaml" => CommentStyle::ParenStar,
+        "pascal" => CommentStyle::Braces,
+        "lisp" | "racket" | "red" => CommentStyle::Semicolon,
+        "fortran" => CommentStyle::Bang,
+        "freebasic" | "vb6" => CommentStyle::Apostrophe,
+        "smalltalk" => CommentStyle::Quotes,
+        "cobol" => CommentStyle::StarGreater,
+        _ => CommentStyle::Slashes,
+    }
+}
+
+/// `full` with the widget part marked: the lines of `full` that its `frame` (the same program
+/// without any item) does not have, between the begin and the end marker. Without such lines (a
+/// frame that is not a prefix and a suffix of the program) `full` comes back unmarked.
+#[must_use]
+pub fn mark_widget(style: CommentStyle, full: &str, frame: &str) -> String {
+    let full_lines: Vec<&str> = full.lines().collect();
+    let frame_lines: Vec<&str> = frame.lines().collect();
+    let prefix = full_lines
+        .iter()
+        .zip(&frame_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = full_lines
+        .iter()
+        .rev()
+        .zip(frame_lines.iter().rev())
+        .take(frame_lines.len().saturating_sub(prefix))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = full_lines.len().saturating_sub(suffix);
+    if prefix >= end {
+        return full.to_string();
+    }
+    let mut out = String::new();
+    for line in &full_lines[..prefix] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    let widget = full_lines[prefix..end].join("\n");
+    out.push_str(&marked(style, &widget));
+    for line in &full_lines[end..] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// `code` between the begin and the end marker of the widget part, each on a line of its own
+/// with the indentation of the first line of `code`.
+#[must_use]
+pub fn marked(style: CommentStyle, code: &str) -> String {
+    let indent: String = code
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .into_iter()
+        .flat_map(|l| l.chars().take_while(|c| c.is_whitespace()))
+        .collect();
+    let mut out = format!("{indent}{}\n", comment_line(style, WIDGET_BEGIN));
+    out.push_str(code);
+    if !code.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&indent);
+    out.push_str(&comment_line(style, WIDGET_END));
+    out.push('\n');
+    out
+}
+
+/// The lines between the widget markers (without them), or all of `code` when it has none.
+#[must_use]
+pub fn widget_part(code: &str) -> &str {
+    let Some(begin) = code.find(WIDGET_BEGIN) else {
+        return code;
+    };
+    let from = code[begin..].find('\n').map_or(code.len(), |n| begin + n + 1);
+    let Some(end) = code[from..].find(WIDGET_END) else {
+        return &code[from..];
+    };
+    // the end marker sits at the end of a line: the lines before it
+    let to = code[..from + end].rfind('\n').map_or(from, |n| n + 1);
+    &code[from..to.max(from)]
 }
 
 /// The default [`ExprSyntax::item_call_limitation`].
@@ -477,7 +629,10 @@ fn expr_doc_inner(s: &dyn ExprSyntax, e: &Expr, broken: bool) -> Doc {
             elem,
             kept_items(s, ty, items)
                 .into_iter()
-                .map(|i| expr_doc(s, i))
+                .map(|i| match i {
+                    Expr::Str(x) => s.list_string(x),
+                    other => expr_doc(s, other),
+                })
                 .collect(),
             broken,
         ),
@@ -760,6 +915,7 @@ pub fn all() -> Vec<Box<dyn CodegenBackend>> {
         Box::new(csharp::CSharp),
         Box::new(java::Java),
         Box::new(kotlin::Kotlin),
+        Box::new(scala::Scala),
         Box::new(go::Go),
         Box::new(swift::Swift),
         Box::new(node::Node),
