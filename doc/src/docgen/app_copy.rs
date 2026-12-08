@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use serde_derive::Deserialize;
 
 use super::{
-    apps::{placeholder_screens, short_name, Screen},
+    apps::{short_name, Screen},
     site_map::SiteMap,
 };
 use crate::{
@@ -121,10 +121,73 @@ pub fn card_html(copy: Option<&AppCopy>) -> String {
         .unwrap_or_default()
 }
 
-/// The description on the page of the app.
+/// The parts of a description, which is Markdown lines: the short description before its first list
+/// item, the list items that say what the app does (the sections of the page hold the same words,
+/// with pictures), and the items that start with `Status: planned.`, without that label.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DescriptionParts {
+    pub intro: Vec<String>,
+    pub features: Vec<String>,
+    pub planned: Vec<String>,
+}
+
+/// What a list item starts with when the thing it names is not built yet.
+const PLANNED_LABEL: &str = "Status: planned.";
+
+pub fn description_parts(lines: &[String]) -> DescriptionParts {
+    let mut parts = DescriptionParts::default();
+    let mut in_list = false;
+    for line in lines {
+        if let Some(item) = line.trim_start().strip_prefix("- ") {
+            in_list = true;
+            match item.strip_prefix(PLANNED_LABEL) {
+                Some(rest) => parts.planned.push(rest.trim().to_string()),
+                None => parts.features.push(item.trim().to_string()),
+            }
+        } else if !in_list {
+            parts.intro.push(line.clone());
+        }
+    }
+    while parts.intro.last().is_some_and(|l| l.trim().is_empty()) {
+        parts.intro.pop();
+    }
+    parts
+}
+
+/// The short description on the page of the app: the lines of the description before its list. The
+/// list is not in the header. Its words are in the sections.
 pub fn description_html(copy: Option<&AppCopy>) -> String {
-    copy.map(|c| block("app-copy app-description", &c.description))
+    copy.map(|c| block("app-copy app-description", &description_parts(&c.description).intro))
         .unwrap_or_default()
+}
+
+/// The list items of the description as cards, one sentence each, for an app that has no sections.
+pub fn points_html(copy: Option<&AppCopy>) -> String {
+    let Some(copy) = copy else {
+        return String::new();
+    };
+    let parts = description_parts(&copy.description);
+    if parts.features.is_empty() {
+        return String::new();
+    }
+    let cards: String = parts
+        .features
+        .iter()
+        .map(|f| format!("<div class=\"app-point\">\n{}</div>\n", markdown_html(std::slice::from_ref(f))))
+        .collect();
+    format!("<div class=\"app-points\">\n{cards}</div>\n")
+}
+
+/// The things that are planned, as one short paragraph at the end of the page.
+pub fn planned_html(copy: Option<&AppCopy>) -> String {
+    let Some(copy) = copy else {
+        return String::new();
+    };
+    let parts = description_parts(&copy.description);
+    if parts.planned.is_empty() {
+        return String::new();
+    }
+    block("app-copy app-planned", &[format!("**Planned.** {}", parts.planned.join(" "))])
 }
 
 /// The body of the docs page.
@@ -346,32 +409,23 @@ pub fn wanted_problems(scenes: &Scenes, manifest: &Manifest) -> Vec<String> {
 }
 
 /// The file of a shot, its size and its description: the screen of the job with the same platform
-/// and key, else the flat placeholder of the device, at the size of the pictures of the job, with
-/// no description.
-pub fn shot_source(slug: &str, shot: &SectionShot, screens: &[Screen]) -> (String, u32, u32, String) {
+/// and key. `None` when the job has no such screen yet: the page then leaves the picture out. No
+/// page shows a placeholder.
+pub fn shot_source(slug: &str, shot: &SectionShot, screens: &[Screen]) -> Option<(String, u32, u32, String)> {
     let platform = shot.device.name();
-    let found = screens.iter().find(|s| {
-        s.platform == platform
-            && !s.file.starts_with('/')
-            && s.scene_key() == shot.scene
-    });
-    match found {
-        Some(s) => (format!("/apps/{slug}/{}", s.file), s.width, s.height, shot.alt.clone()),
-        None => {
-            let fallback = placeholder_screens();
-            let p = fallback
-                .iter()
-                .find(|p| p.platform == platform)
-                .unwrap_or(&fallback[0]);
-            (p.file.clone(), p.width, p.height, String::new())
-        }
-    }
+    screens
+        .iter()
+        .find(|s| s.platform == platform && !s.file.starts_with('/') && s.scene_key() == shot.scene)
+        .map(|s| (format!("/apps/{slug}/{}", s.file), s.width, s.height, shot.alt.clone()))
 }
 
-/// The picture of a shot as an `<img>` of a feature section.
+/// The picture of a shot as an `<img>` of a feature section, or nothing for a scene without a
+/// picture.
 fn shot_html(slug: &str, shot: &SectionShot, screens: &[Screen]) -> String {
     let platform = shot.device.name();
-    let (src, width, height, alt) = shot_source(slug, shot, screens);
+    let Some((src, width, height, alt)) = shot_source(slug, shot, screens) else {
+        return String::new();
+    };
     format!(
         "<img class=\"app-feature-shot app-feature-shot-{platform}\" src=\"{}\" alt=\"{}\" \
          width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
@@ -393,8 +447,16 @@ pub fn section_text_html(section: &AppSection) -> String {
 
 fn section_html(slug: &str, index: usize, section: &AppSection, screens: &[Screen]) -> String {
     let side = if index % 2 == 0 { "left" } else { "right" };
+    // Only a picture the job has made is a picture. A section without one has no picture slot.
+    let pictures: Vec<String> = section
+        .shots
+        .iter()
+        .map(|shot| shot_html(slug, shot, screens))
+        .filter(|html| !html.is_empty())
+        .collect();
+    let plain = if pictures.is_empty() { " app-feature-plain" } else { "" };
     let mut out = format!(
-        "<section class=\"app-feature app-feature-text-{side}\" aria-label=\"{}\">\n\
+        "<section class=\"app-feature app-feature-text-{side}{plain}\" aria-label=\"{}\">\n\
          <div class=\"app-feature-text\">\n{}",
         esc(&section.title),
         section_text_html(section)
@@ -407,16 +469,11 @@ fn section_html(slug: &str, index: usize, section: &AppSection, screens: &[Scree
         ));
     }
     out.push_str("</div>\n");
-    let pair = if section.shots.len() > 1 {
-        " app-feature-shots-pair"
-    } else {
-        ""
-    };
-    out.push_str(&format!("<div class=\"app-feature-shots{pair}\">\n"));
-    for shot in &section.shots {
-        out.push_str(&shot_html(slug, shot, screens));
+    if !pictures.is_empty() {
+        let pair = if pictures.len() > 1 { " app-feature-shots-pair" } else { "" };
+        out.push_str(&format!("<div class=\"app-feature-shots{pair}\">\n{}</div>\n", pictures.concat()));
     }
-    out.push_str("</div>\n</section>\n");
+    out.push_str("</section>\n");
     out
 }
 

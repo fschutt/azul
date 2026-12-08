@@ -15,13 +15,13 @@ use indexmap::IndexMap;
 
 use super::{
     app_copy,
-    product_page::{hero_html, pair_section_html, shell, shell_with_head, Feature, Image},
+    product_page::{hero_html, shell, shell_with_head},
     site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
 };
-use crate::api::{AppCopy, Device};
+use crate::api::AppCopy;
 use crate::dllgen::{
-    demo_apps::{cell, columns_of, release_name, web_anchor, App, Cell, Column, Manifest},
+    demo_apps::{builds_of, unavailable_of, App, Column, Manifest},
     deploy::asset_url,
 };
 
@@ -220,75 +220,6 @@ pub const PHONE_SIZE: (u32, u32) = (412, 891);
 /// The size of a desktop picture of the screenshot job, in points.
 pub const DESKTOP_SIZE: (u32, u32) = (1280, 800);
 
-/// The Workspace green of `--site-accent-green` in flora.css, the tint of the placeholders.
-static PLACEHOLDER_TINT: &str = "#396A4E";
-static PLACEHOLDER_MOBILE: &str = "/apps/placeholder-mobile.svg";
-static PLACEHOLDER_DESKTOP: &str = "/apps/placeholder-desktop.svg";
-
-/// A flat picture of exactly the size of the pictures of the screenshot job, in the tint of the
-/// product. It has no text. It keeps the layout final until the job has run.
-pub fn placeholder_svg((width, height): (u32, u32)) -> String {
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
-         viewBox=\"0 0 {width} {height}\"><rect width=\"{width}\" height=\"{height}\" \
-         fill=\"{PLACEHOLDER_TINT}\" fill-opacity=\"0.22\"/></svg>\n"
-    )
-}
-
-/// The files of the placeholders, as (path of the file under the site root, svg).
-pub fn placeholder_files() -> Vec<(String, String)> {
-    vec![
-        (
-            PLACEHOLDER_MOBILE.trim_start_matches('/').to_string(),
-            placeholder_svg(PHONE_SIZE),
-        ),
-        (
-            PLACEHOLDER_DESKTOP.trim_start_matches('/').to_string(),
-            placeholder_svg(DESKTOP_SIZE),
-        ),
-    ]
-}
-
-/// The pictures an app shows until the screenshot job has run: a phone and a desktop placeholder.
-pub fn placeholder_screens() -> Vec<Screen> {
-    vec![
-        Screen {
-            platform: "mobile".to_string(),
-            file: PLACEHOLDER_MOBILE.to_string(),
-            width: PHONE_SIZE.0,
-            height: PHONE_SIZE.1,
-            alt: String::new(),
-            name: String::new(),
-            key: None,
-            strip: true,
-        },
-        Screen {
-            platform: "desktop".to_string(),
-            file: PLACEHOLDER_DESKTOP.to_string(),
-            width: DESKTOP_SIZE.0,
-            height: DESKTOP_SIZE.1,
-            alt: String::new(),
-            name: String::new(),
-            key: None,
-            strip: true,
-        },
-    ]
-}
-
-fn is_placeholder(screen: &Screen) -> bool {
-    screen.file == PLACEHOLDER_MOBILE || screen.file == PLACEHOLDER_DESKTOP
-}
-
-/// The screens of an app: those of the screenshot job, else the placeholders.
-pub fn screens_or_placeholders(root: &Path, slug: &str) -> Vec<Screen> {
-    let found = screens_of(root, slug);
-    if found.is_empty() {
-        placeholder_screens()
-    } else {
-        found
-    }
-}
-
 /// The strip of screenshots of an app: the phone first, then the desktop, in one row that
 /// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it.
 pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
@@ -309,13 +240,7 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
         } else {
             format!("/apps/{slug}/{}", s.file)
         };
-        let alt = if is_placeholder(s) {
-            ""
-        } else if s.alt.is_empty() {
-            name
-        } else {
-            &s.alt
-        };
+        let alt = if s.alt.is_empty() { name } else { &s.alt };
         out.push_str(&format!(
             "<img class=\"shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
             esc(&src),
@@ -328,43 +253,23 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
     out
 }
 
-/// The page of the web build of an app: the Docker instructions on the release page, the one web
-/// build the pipeline has. `None` for an app without one. The address ends in the anchor that the
-/// release page gives those instructions (`demo_apps::web_anchor`), so the button shows only for an
-/// app whose instructions have the anchor.
-fn web_version_href(version: &str, app: &App) -> Option<String> {
-    web_anchor(app).map(|anchor| format!("{UI_PATH}/release/{version}#{anchor}"))
-}
-
-/// The two buttons of an app: `Download` to its page, and `Web version` where there is a web
-/// build. `web_link` is the `Web` link to the web version of the app, or empty.
-fn app_buttons_html(slug: &str, version: &str, app: Option<&App>, web_link: &str) -> String {
-    let web = app
-        .and_then(|a| web_version_href(version, a))
-        .map(|href| {
-            format!(
-                "<a class=\"btn btn-secondary\" href=\"{}\">Web version</a>",
-                esc(&href)
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>{web}{web_link}</p>\n"
-    )
+/// The buttons of an app under its card: `Download` to its page, and the `Web` link to the web
+/// version of the app, or none. An app has one web link, the external one: the Docker commands of
+/// the release page are no button.
+fn app_buttons_html(slug: &str, web_link: &str) -> String {
+    format!("<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>{web_link}</p>\n")
 }
 
 /// The entries of the front page: for each app of `front_app` in the site map one card, with its
 /// text (`text` gives it for a package), its strip of pictures, and below the card the buttons
-/// `Download` and, where the app has a web build, `Web version`, then the `Web` link to the
-/// address `web` gives for a package. A product in beta marks its cards with `Beta`.
+/// `Download` and the `Web` link to the address `web` gives for a package. A product in beta marks its cards with `Beta`.
 pub fn front_cards_html(
     map: &SiteMap,
     screens: &Path,
-    version: &str,
+    _version: &str,
     text: &dyn Fn(&str) -> String,
     web: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    let manifest = Manifest::embedded();
     let beta = map.product("workspace").is_some_and(|p| p.status == "beta");
     let marker = if beta { " <span class=\"pill\">Beta</span>" } else { "" };
     let mut out = String::new();
@@ -379,9 +284,9 @@ pub fn front_cards_html(
             strip_html(
                 &front.name,
                 &front.slug,
-                &screens_or_placeholders(screens, &front.slug)
+                &screens_of(screens, &front.slug)
             ),
-            app_buttons_html(&front.slug, version, manifest.app(&front.package), &web_link),
+            app_buttons_html(&front.slug, &web_link),
             name = esc(&front.name),
         ));
     }
@@ -390,86 +295,12 @@ pub fn front_cards_html(
 
 // ---- the app of the suite on the front page --------------------------------------------------
 
-/// The name of the system of a column, for the button: `Download for macOS`.
-fn os_label(column: Column) -> &'static str {
-    match os_of(column) {
-        "linux" => "Linux",
-        "macos" => "macOS",
-        "windows" => "Windows",
-        "android" => "Android",
-        _ => "iOS",
-    }
-}
-
-/// Picks the build of the visitor's system for the main button. Without script the button keeps
-/// the first build, and the list of builds below is plain links.
-static OS_PICK: &str = r#"<script>(function(){var r=document.currentScript.previousElementSibling;var m=r&&r.querySelector('.ws-main');var s=r&&r.querySelector('.ws-other');if(!m||!s)return;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";var o=os&&s.querySelector('option[data-os="'+os+'"]');if(!o)return;m.href=o.value;m.textContent='Download for '+o.getAttribute('data-label');var f=r.querySelector('.ws-file');if(f)f.textContent=o.getAttribute('data-file');})();</script>
-"#;
-
-/// The right column of the section of the suite app: the toolbar with the list of the other
-/// platforms, and the dark panel with the main button (the build of the visitor's system), the web
-/// version where the entry has one, and the link to the page of the app.
-fn suite_panel_html(suite: &FrontApp, app: &App, version: &str) -> String {
-    let builds: Vec<(Column, String, String)> = columns_of(app)
-        .into_iter()
-        .filter_map(|column| match cell(app, column) {
-            Cell::Download { path } => Some((column, asset_url(version, &path), release_name(app, column))),
-            _ => None,
-        })
-        .collect();
-    let mut out = String::from("<div class=\"ws-download\">\n");
-    out.push_str("<div class=\"tab-bar example-toolbar\">\n<span class=\"ws-title\">Download</span>\n");
-    if !builds.is_empty() {
-        out.push_str(
-            "<select class=\"ws-other\" aria-label=\"Other platforms\" onchange=\"if(this.value){location.href=this.value}\">\n",
-        );
-        out.push_str("<option value=\"\">Other platforms</option>\n");
-        for (column, href, file) in &builds {
-            out.push_str(&format!(
-                "<option value=\"{}\" data-os=\"{}\" data-label=\"{}\" data-file=\"{}\">{}</option>\n",
-                esc(href),
-                os_of(*column),
-                os_label(*column),
-                esc(file),
-                esc(column.heading()),
-            ));
-        }
-        out.push_str("</select>\n");
-    }
-    out.push_str("</div>\n<div class=\"code-panel ws-panel\">\n<div class=\"install-commands ws-steps\">\n");
-    if let Some((column, href, file)) = builds.first() {
-        out.push_str(&format!(
-            "<div class=\"install-step\"><a class=\"btn btn-primary ws-main\" href=\"{}\">Download for {}</a></div>\n\
-             <div class=\"install-step\"><span class=\"command note ws-file\">{}</span></div>\n",
-            esc(href),
-            os_label(*column),
-            esc(file),
-        ));
-    }
-    if let Some(web) = &suite.web {
-        out.push_str(&format!(
-            "<div class=\"install-step\">{}</div>\n",
-            app_copy::web_link_html(&suite.name, web)
-        ));
-    }
-    out.push_str(&format!(
-        "<div class=\"install-step\"><a class=\"ws-more\" href=\"/apps/{}\">More about {}</a></div>\n",
-        suite.slug,
-        esc(&suite.name)
-    ));
-    out.push_str("</div>\n</div>\n</div>\n");
-    if !builds.is_empty() {
-        out.push_str(OS_PICK);
-    }
-    out
-}
-
-/// The section of the front page for the app of the suite, above the cards: the name with the Beta
-/// marker, the card text of the app and its picture at the left, the download panel at the right.
-/// It is the example section of /ui (the shared two-column component). The words and the picture
-/// are the copy of the app in api.json (`card`, and the first desktop picture of its sections),
-/// the downloads are the builds of the demo list. Nothing is drawn when the map has no app of the
-/// suite or the demo list does not have its package.
+/// The section of the front page for the app of the suite, above the cards. It has the layout of the
+/// page of an app: the name with the Beta marker, the description, the row of the downloads, the
+/// web link, then the feature sections with their pictures. The words are the copy of the app in
+/// api.json (`description` before its list, and `sections`), the downloads are the builds of the
+/// demo list. Nothing is drawn when the map has no app of the suite or the demo list does not have
+/// its package.
 pub fn suite_section_html(
     map: &SiteMap,
     manifest: &Manifest,
@@ -483,32 +314,26 @@ pub fn suite_section_html(
     let Some(app) = manifest.app(&suite.package) else {
         return String::new();
     };
-    let text = copy
-        .and_then(|c| c.card.iter().chain(c.description.iter()).find(|l| !l.trim().is_empty()))
-        .cloned()
+    suite_section_with(suite, app, &screens_of(screens, &suite.slug), version, copy)
+}
+
+/// [`suite_section_html`] for the screens of the app, read already.
+fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: &str, copy: Option<&AppCopy>) -> String {
+    let web = suite
+        .web
+        .as_ref()
+        .map(|href| app_copy::web_link_html(&suite.name, href))
         .unwrap_or_default();
-    let image = copy
-        .and_then(|c| {
-            c.sections
-                .iter()
-                .flat_map(|s| s.shots.iter())
-                .find(|shot| shot.device == Device::Desktop)
-        })
-        .map(|shot| {
-            let (src, width, height, alt) =
-                app_copy::shot_source(&suite.slug, shot, &screens_or_placeholders(screens, &suite.slug));
-            Image { src, alt, width, height }
-        });
-    let feature = Feature {
-        name: suite.name.clone(),
-        text,
-        items: Vec::new(),
-        flag: Some("Beta".to_string()),
-        status: None,
-        image,
-        code: Some(suite_panel_html(suite, app, version)),
-    };
-    pair_section_html(&feature)
+    format!(
+        "<section class=\"app-section suite-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
+         <h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n{}{}{web}{}{}</div>\n</section>\n",
+        app_copy::description_html(copy),
+        downloads_row_html(version, app),
+        app_copy::sections_html(copy, &suite.slug, screens),
+        app_copy::planned_html(copy),
+        name = esc(&suite.name),
+        slug = suite.slug,
+    )
 }
 
 // ---- the pages -------------------------------------------------------------------------------
@@ -548,24 +373,67 @@ fn note_of(column: Column) -> Option<&'static str> {
 /// system first.
 fn downloads_html(version: &str, app: &App) -> String {
     let mut tiles = String::new();
-    for column in columns_of(app) {
-        if let Cell::Download { path } = cell(app, column) {
-            let note = note_of(column)
-                .map(|note| format!("<p class=\"docs-card-note\">{note}</p>"))
-                .unwrap_or_default();
-            tiles.push_str(&format!(
-                "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p>{note}</a>\n",
-                os_of(column),
-                esc(&asset_url(version, &path)),
-                column.heading(),
-                esc(&release_name(app, column)),
-            ));
-        }
+    for build in builds_of(app) {
+        let note = note_of(build.column)
+            .map(|note| format!("<p class=\"docs-card-note\">{note}</p>"))
+            .unwrap_or_default();
+        tiles.push_str(&format!(
+            "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p>{note}</a>\n",
+            os_of(build.column),
+            esc(&asset_url(version, &build.path)),
+            build.column.heading(),
+            esc(&build.file),
+        ));
     }
     if tiles.is_empty() {
-        String::new()
-    } else {
-        format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}")
+        return String::new();
+    }
+    format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}{}", missing_html(app))
+}
+
+/// A few lines that move the buttons of the system of the visitor to the front of the row and give
+/// the first one the main look. They hide nothing and add nothing. Without script the row stays in
+/// the order of the list, as plain links.
+static OS_ROW: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);var a=g.children;for(var j=0;j<a.length;j++)a[j].className=j?'btn btn-secondary':'btn btn-primary';})();</script>
+"#;
+
+/// The downloads of an app on its page, all of them up front: one row of buttons, a button for each
+/// file the release has (desktop and phone), named by its platform, in the one order of the list.
+/// The file is the title of the button. The first button is the main one, and the script moves the
+/// buttons of the visitor's system to the front. A platform whose build fails is named under the
+/// row.
+fn downloads_row_html(version: &str, app: &App) -> String {
+    let builds = builds_of(app);
+    if builds.is_empty() {
+        return String::new();
+    }
+    let mut buttons = String::new();
+    for (index, build) in builds.iter().enumerate() {
+        let class = if index == 0 { "btn btn-primary" } else { "btn btn-secondary" };
+        buttons.push_str(&format!(
+            "<a class=\"{class}\" data-os=\"{}\" href=\"{}\" title=\"{}\">{}</a>\n",
+            os_of(build.column),
+            esc(&asset_url(version, &build.path)),
+            esc(&build.file),
+            build.column.heading(),
+        ));
+    }
+    format!(
+        "<div class=\"app-dl-row\" role=\"group\" aria-label=\"Downloads\">\n{buttons}</div>\n{OS_ROW}{}",
+        missing_html(app)
+    )
+}
+
+/// The line under the tiles for a platform the app is built for but whose build fails: no file, and
+/// the page says so, so a missing tile is not mistaken for a page that lists only some of them.
+fn missing_html(app: &App) -> String {
+    let names: Vec<&str> = unavailable_of(app).into_iter().map(|c| c.heading()).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => format!("<p class=\"docs-card-missing\">No file for {one} in this release.</p>\n"),
+        [init @ .., last] => {
+            format!("<p class=\"docs-card-missing\">No file for {} and {last} in this release.</p>\n", init.join(", "))
+        }
     }
 }
 
@@ -609,9 +477,10 @@ pub fn index_html(
     shell("Apps - Azlin", ACCENT, "workspace-apps", &main)
 }
 
-/// `/apps/<slug>`: the app, its description, its feature sections or else its strip of pictures,
-/// its builds and, where there is one, its web version. The description and the sections are the
-/// copy of the app in api.json.
+/// `/apps/<slug>`: the name, the short description, every download in one row, the feature
+/// sections (a picture only where the screenshot job made one), or else the strip and the points
+/// of the app, and the planned things in one paragraph at the end. The words are the copy of the
+/// app in api.json.
 pub fn app_html(
     map: &SiteMap,
     app: &App,
@@ -621,31 +490,20 @@ pub fn app_html(
 ) -> String {
     let slug = slug(map, app);
     let name = name_of(map, app);
-    let downloads = downloads_html(version, app);
-    let downloads = if downloads.is_empty() {
-        String::new()
-    } else {
-        format!("<h2>Downloads</h2>\n{downloads}")
-    };
-    let web = web_version_href(version, app)
-        .map(|href| {
-            format!(
-                "<p class=\"app-actions\"><a class=\"btn btn-secondary\" href=\"{}\">Web version</a></p>\n",
-                esc(&href)
-            )
-        })
-        .unwrap_or_default();
-    // The feature sections show the pictures of the app. An app without sections shows its strip.
+    // The sections show the pictures of the app. An app without sections shows its strip and its
+    // points.
     let sections = app_copy::sections_html(copy, &slug, screens);
-    let strip = if sections.is_empty() {
-        strip_html(name, &slug, screens)
+    let features = if sections.is_empty() {
+        format!("{}{}", strip_html(name, &slug, screens), app_copy::points_html(copy))
     } else {
-        String::new()
+        sections
     };
     let body = format!(
-        "{}{sections}{strip}{downloads}{web}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
+        "{}{}{features}{}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
         app_copy::description_html(copy),
+        downloads_row_html(version, app),
+        app_copy::planned_html(copy),
     );
     let main = format!("{}{}", hero_html(name, &web_of(name, copy)), section(&body));
     app_shell(map, app, &format!("{name} - Azlin"), &main)
@@ -751,7 +609,7 @@ pub fn pages(
                 &map,
                 app,
                 version,
-                &screens_or_placeholders(screens, &slug),
+                &screens_of(screens, &slug),
                 copy.get(&app.package),
             ),
         ));

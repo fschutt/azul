@@ -4035,6 +4035,7 @@ body.nav-open .fl-beta { visibility: hidden; }
 .ws-steps { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 22px 20px; border-bottom: 0; }
 .ws-steps .install-step { margin: 0; max-width: 100%; }
 .ws-steps .ws-file { color: var(--fl-code-fg); opacity: 0.75; }
+.install-step pre.out { opacity: 0.75; }
 .ws-steps a:not(.btn) { color: var(--fl-code-fg); text-decoration: underline; text-underline-offset: 3px; }
 .ws-steps a:not(.btn):hover { color: #FFFDF6; }
 .ws-steps .app-web { margin-left: 0; }
@@ -4058,6 +4059,8 @@ body.nav-open .fl-beta { visibility: hidden; }
     align-items: center;
 }
 .app-feature-text-right { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+/* A section without a picture has no second column: its text stands alone. */
+.app-feature-plain { grid-template-columns: minmax(0, 46em); }
 .app-feature-text-right .app-feature-text { order: 2; }
 .app-feature-text { min-width: 0; }
 .app-feature-text h2 { margin: 0 0 12px; }
@@ -4088,6 +4091,20 @@ body.nav-open .fl-beta { visibility: hidden; }
     .app-feature-text-right { grid-template-columns: minmax(0, 1fr); gap: 20px; }
     .app-feature-text-right .app-feature-text { order: 0; }
 }
+/* The downloads of an app: one row of buttons, every platform in view. */
+.app-dl-row { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 22px 0 8px; }
+/* The suite on the front page has the layout of an app page. */
+.suite-section .suite-title { margin: 0 0 12px; }
+/* The points of an app without sections: one sentence each, in a card. */
+.app-points { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin: 28px 0; }
+.app-point {
+    padding: 14px 18px;
+    background: var(--fl-sur);
+    border: 1px solid var(--fl-bd);
+    border-radius: var(--fl-r2);
+}
+.app-point > :last-child { margin-bottom: 0; }
+.app-planned { margin: 28px 0 0; color: var(--color-text-light); }
 /* Room between the parts of an app page. */
 .app-section .shots { margin: 24px 0 28px; }
 .app-section .app-actions { margin: 4px 0 0; }
@@ -4155,6 +4172,13 @@ a.docs-card:hover {
 
 .docs-card .docs-card-note {
     margin-top: 8px;
+}
+
+/* The line under the grid of downloads for a platform whose build fails: no tile, and the page says why. */
+.docs-card-missing {
+    margin: 14px 0 0;
+    font-size: 15px;
+    color: var(--color-text-light);
 }
 
 .docs-card .docs-card-file {

@@ -433,6 +433,38 @@ pub fn cell<'a>(app: &'a App, column: Column) -> Cell<'a> {
     }
 }
 
+/// One file of an app that the release has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    pub column: Column,
+    /// The name `deploy::asset_url` gets for the file.
+    pub path: String,
+    /// The name of the file on the release.
+    pub file: String,
+}
+
+/// The files of an app that the release has, desktop and phone, in the one order of [`COLUMNS`].
+/// Every page that lists downloads (the tiles of the app page, the panel of the front page) takes
+/// its list from here. A page may move the build of the visitor's system to the top. It never
+/// leaves a build out, and the other columns of the list keep their place.
+pub fn builds_of(app: &App) -> Vec<Build> {
+    columns_of(app)
+        .into_iter()
+        .filter_map(|column| match cell(app, column) {
+            Cell::Download { path } => Some(Build { column, path, file: release_name(app, column) }),
+            Cell::NotBuilt | Cell::Unavailable { .. } => None,
+        })
+        .collect()
+}
+
+/// The columns an app is built for whose build the manifest lists as failing: they have no file.
+pub fn unavailable_of(app: &App) -> Vec<Column> {
+    columns_of(app)
+        .into_iter()
+        .filter(|column| matches!(cell(app, *column), Cell::Unavailable { .. }))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------------------
 // The web (Docker) column
 // ---------------------------------------------------------------------------------------------

@@ -258,15 +258,22 @@ fn a_changelog_needs_an_entry_and_a_date_is_a_day() {
 }
 
 #[test]
-fn a_description_is_markdown_with_a_list() {
+fn a_description_shows_its_intro_in_the_header_and_keeps_the_list_and_the_planned_items_apart() {
     let mut c = copy();
-    c.description = lines(&["An intro.", "", "- one", "- two"]);
+    c.description = lines(&["An intro.", "A second line.", "", "- one", "- two", "- Status: planned. Three.", "- Status: planned. Four."]);
     let html = description_html(Some(&c));
     assert!(html.starts_with("<div class=\"app-copy app-description\">"), "{html}");
-    assert!(html.contains("<p>An intro.</p>"), "{html}");
-    assert_eq!(html.matches("<li>").count(), 2, "{html}");
+    assert!(html.contains("An intro.") && html.contains("A second line."), "{html}");
+    assert!(!html.contains("<li>") && !html.contains("<ul"), "no bullet list in the header: {html}");
+    let parts = description_parts(&c.description);
+    assert_eq!(parts.intro, lines(&["An intro.", "A second line."]));
+    assert_eq!(parts.features, lines(&["one", "two"]));
+    assert_eq!(parts.planned, lines(&["Three.", "Four."]));
+    assert_eq!(planned_html(Some(&c)), "<div class=\"app-copy app-planned\">\n<p><strong>Planned.</strong> Three. Four.</p>\n</div>\n");
+    let points = points_html(Some(&c));
+    assert_eq!(points.matches("<div class=\"app-point\">").count(), 2, "{points}");
+    assert!(!points.contains("<li>") && !points.contains("Three."), "{points}");
 }
-
 #[test]
 fn the_card_and_the_docs_have_their_own_classes() {
     let c = copy();
@@ -686,33 +693,25 @@ fn the_blocks_of_a_page_alternate_and_name_their_pictures() {
 }
 
 #[test]
-fn a_scene_the_job_has_not_made_shows_the_placeholder_of_its_device() {
+fn a_scene_the_job_has_not_made_has_no_picture_and_its_section_has_no_slot() {
     let mut c = copy();
     let mut pair = section("Pages");
     pair.shots = vec![shot("later", Device::Mobile), shot("later", Device::Desktop)];
     c.sections = vec![pair];
     let screens = [screen("desktop-1.webp", "desktop", Some("document"), 1280, 800)];
     let html = sections_html(Some(&c), "docs", &screens);
-    assert!(
-        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""),
-        "{html}"
-    );
-    assert!(
-        html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""),
-        "{html}"
-    );
-    assert!(!html.contains("A page of text"), "a placeholder has no description of a picture");
+    assert!(!html.contains("<img") && !html.contains("placeholder"), "{html}");
+    assert!(!html.contains("app-feature-shots"), "no slot for a picture: {html}");
+    assert!(html.contains("app-feature-plain") && html.contains("<h2>Pages</h2>"), "the text stays: {html}");
 }
-
 #[test]
 fn a_screen_of_the_other_device_is_not_the_scene() {
     let mut c = copy();
     c.sections = vec![section("Pages")];
     let screens = [screen("mobile-1.webp", "mobile", Some("document"), 412, 843)];
     let html = sections_html(Some(&c), "docs", &screens);
-    assert!(html.contains("placeholder-desktop.svg"), "{html}");
+    assert!(!html.contains("<img") && html.contains("app-feature-plain"), "{html}");
 }
-
 #[test]
 fn an_app_without_sections_renders_no_blocks() {
     assert_eq!(sections_html(None, "docs", &[]), "");

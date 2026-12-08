@@ -1,4 +1,5 @@
 use super::*;
+use crate::dllgen::demo_apps::{cell, columns_of, release_name, Cell};
 
 fn manifest() -> Manifest {
     Manifest::embedded()
@@ -223,7 +224,7 @@ fn the_index_lists_the_apps_of_every_group_and_shows_no_label() {
 }
 
 #[test]
-fn the_page_of_an_app_has_its_name_description_and_its_builds() {
+fn the_page_of_an_app_has_its_name_and_one_row_with_every_download() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
@@ -232,13 +233,16 @@ fn the_page_of_an_app_has_its_name_description_and_its_builds() {
     assert!(html.contains("<title>Review - Azlin</title>"));
     assert!(!html.contains("app-label") && !html.contains(">Demo<"), "the title has no chip");
     assert!(
-        html.contains("<h4>Linux</h4><p class=\"docs-card-file\">AzReview-linux.tar.gz</p></a>"),
+        html.contains(
+            "<a class=\"btn btn-primary\" data-os=\"linux\" href=\"https://github.com/fschutt/azul/releases/download/0.2.0/AzReview-linux.tar.gz\" title=\"AzReview-linux.tar.gz\">Linux</a>"
+        ),
         "{html}"
     );
+    assert!(!html.contains("docs-card") && !html.contains("<select"), "no tiles and no dropdown: {html}");
+    assert!(!html.contains("<h2>Downloads</h2>"), "the word Download is not repeated: {html}");
     assert!(html.contains("<a href=\"/apps/review/releases\">Releases</a>"));
     assert!(html.contains("<a href=\"/apps/review/docs\">Docs</a>"));
 }
-
 #[test]
 fn a_page_links_only_builds_that_exist() {
     let m = manifest();
@@ -510,65 +514,25 @@ fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon
     assert!(!include_str!("../../templates/flora.css").contains(".pill-soon"));
 }
 
-/// The only web build the pipeline has is the Docker image of an app with `docker = true`. The
-/// button shows only there.
+/// An app has one web link: the external `Web` link to its address. The Docker commands of the
+/// release page are no button on a card or a page (the anchors on the release page stay).
 #[test]
-fn the_web_version_button_shows_only_for_an_app_with_a_web_build() {
-    let html = cards(&|_| String::new());
-    let m = manifest();
-    for (package, name) in [
-        ("AzWriter", "Azlin Docs"),
-        ("AzSheets", "Azlin Sheets"),
-        ("AzShow", "Azlin Present"),
-    ] {
-        let entry = html
-            .split("<div class=\"app-entry\">")
-            .find(|e| e.contains(&heading(name)))
-            .unwrap();
-        let has_web = entry.contains(">Web version</a>");
-        assert_eq!(has_web, app(&m, package).docker, "{package}");
-        if has_web {
-            assert!(
-                entry.contains(&format!(
-                    "<a class=\"btn btn-secondary\" href=\"/ui/release/0.2.0#demo-web-{package}\">Web version</a>"
-                )),
-                "{entry}"
-            );
-        }
-    }
-}
-
-/// The button goes to `#demo-web-<Package>` of the release page. It shows only when the release
-/// page has that anchor, and the address ends in the anchor the page has.
-#[test]
-fn the_web_version_button_shows_only_for_an_app_whose_anchor_the_release_page_has() {
+fn no_card_and_no_page_of_an_app_has_a_web_version_button() {
     let map = site_map();
     let m = manifest();
-    let release = crate::dllgen::demo_apps::demos_section_html("0.2.0", &m, asset_url);
-    let mut with_button = 0;
-    for a in &m.apps {
-        let anchor = format!("id='demo-web-{}'", a.package);
-        let html = app_html(&map, a, "0.2.0", &[], None);
-        assert_eq!(html.contains(">Web version</a>"), release.contains(&anchor), "{}", a.package);
-        if release.contains(&anchor) {
-            with_button += 1;
-            assert!(
-                html.contains(&format!("href=\"/ui/release/0.2.0#demo-web-{}\">Web version</a>", a.package)),
-                "{}",
-                a.package
-            );
-        }
-    }
-    assert!(with_button > 0, "some app has a web build");
-}
-
-#[test]
-fn the_page_of_an_app_has_the_web_version_button_only_with_a_web_build() {
-    let map = site_map();
-    let m = manifest();
+    let cards = front_cards_html(
+        &map,
+        Path::new("/nonexistent"),
+        "0.2.0",
+        &|_| String::new(),
+        &|package| Some(format!("https://{}.azlin.io", package.to_lowercase())),
+    );
+    assert!(!cards.contains("Web version"), "{cards}");
+    assert!(cards.contains("class=\"app-web\""), "the one Web link stays");
     for a in &m.apps {
         let html = app_html(&map, a, "0.2.0", &[], None);
-        assert_eq!(html.contains(">Web version</a>"), a.docker, "{}", a.package);
+        assert!(!html.contains("Web version"), "{}", a.package);
+        assert!(!html.contains("#demo-web-"), "{}: no link into the Docker rows", a.package);
     }
 }
 
@@ -607,58 +571,34 @@ fn a_name_without_the_az_is_still_unique_in_the_list() {
 // ---- the placeholders ------------------------------------------------------------------------
 
 #[test]
-fn an_app_without_pictures_shows_a_phone_and_a_desktop_placeholder_of_the_size_of_the_job() {
-    let screens = screens_or_placeholders(Path::new("/nonexistent"), "docs");
-    assert_eq!(screens.len(), 2);
-    assert_eq!(screens[0].platform, "mobile");
-    assert_eq!((screens[0].width, screens[0].height), (412, 891));
-    assert_eq!(screens[1].platform, "desktop");
-    assert_eq!((screens[1].width, screens[1].height), (1280, 800));
-    let html = strip_html("Azlin Docs", "docs", &screens);
-    assert!(
-        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""),
-        "{html}"
-    );
-    assert!(
-        html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""),
-        "{html}"
-    );
-    assert!(!html.contains("azwriter-hero"), "not the picture of the repository");
+fn an_app_without_pictures_has_no_screens_and_no_strip() {
+    let screens = screens_of(Path::new("/nonexistent"), "docs");
+    assert!(screens.is_empty());
+    assert_eq!(strip_html("Azlin Docs", "docs", &screens), "");
 }
 
-#[test]
-fn a_placeholder_is_a_flat_surface_of_the_exact_size_with_no_text() {
-    for (path, svg) in placeholder_files() {
-        assert!(path.starts_with("apps/placeholder-") && path.ends_with(".svg"), "{path}");
-        assert!(!svg.contains("<text"), "{svg}");
-        assert_eq!(svg.matches("<rect").count(), 1, "{svg}");
-        assert!(svg.contains(PLACEHOLDER_TINT), "{svg}");
-    }
-    let phone = placeholder_svg(PHONE_SIZE);
-    assert!(phone.contains("width=\"412\" height=\"891\" viewBox=\"0 0 412 891\""), "{phone}");
-    let desktop = placeholder_svg(DESKTOP_SIZE);
-    assert!(desktop.contains("width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\""), "{desktop}");
-}
 
 #[test]
-fn the_tint_of_the_placeholders_is_the_green_of_the_workspace() {
-    let css = include_str!("../../templates/flora.css");
-    assert!(
-        css.contains(&format!("--site-accent-green: {PLACEHOLDER_TINT};")),
-        "the placeholders and flora.css name different greens"
-    );
-}
-
-#[test]
-fn the_page_of_an_app_shows_the_placeholders_until_the_job_has_run() {
+fn no_page_of_an_app_shows_a_placeholder_picture() {
     let map = site_map();
     let m = manifest();
-    let a = app(&m, "AzReview");
-    let screens = screens_or_placeholders(Path::new("/nonexistent"), "review");
-    let html = app_html(&map, a, "0.2.0", &screens, None);
-    assert!(html.contains("placeholder-mobile.svg") && html.contains("placeholder-desktop.svg"));
+    let with_sections = copy_with_sections();
+    for a in &m.apps {
+        for html in [
+            app_html(&map, a, "0.2.0", &[], None),
+            app_html(&map, a, "0.2.0", &[], Some(&with_sections)),
+        ] {
+            assert!(!html.contains("placeholder"), "{}", a.package);
+            assert!(
+                !html.contains("class=\"shot\"") && !html.contains("app-feature-shot"),
+                "{}: no picture without a screen of the job",
+                a.package
+            );
+        }
+    }
+    let cards = front_cards_html(&map, Path::new("/nonexistent"), "0.2.0", &|_| String::new(), &|_| None);
+    assert!(!cards.contains("placeholder") && !cards.contains("class=\"shot\""), "{cards}");
 }
-
 #[test]
 fn every_page_has_the_navigation_once() {
     for (path, html) in pages("0.2.0", "", Path::new("."), Path::new("/nonexistent"), &IndexMap::new())
@@ -698,19 +638,20 @@ fn copy() -> AppCopy {
 }
 
 #[test]
-fn the_description_of_the_page_is_the_copy_of_the_app_and_stands_above_the_pictures() {
+fn the_header_has_the_short_description_and_no_list_and_the_list_is_the_points_of_an_app_without_sections() {
     let map = site_map();
     let m = manifest();
     let c = copy();
-    let screens = screens_or_placeholders(Path::new("/nonexistent"), "review");
+    let screens = screens_of(Path::new("/nonexistent"), "review");
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &screens, Some(&c));
     let text = html.find("A description of the app.").expect("the description");
-    assert!(text < html.find("class=\"shots\"").unwrap(), "{html}");
-    assert!(html.contains("<li>one thing it does</li>"), "{html}");
+    assert!(text < html.find("class=\"app-dl-row\"").unwrap(), "{html}");
+    let header = &html[..html.find("class=\"app-dl-row\"").unwrap()];
+    assert!(!header.contains("<li>") && !header.contains("<ul"), "no bullet list in the header block: {header}");
+    assert!(html.contains("<div class=\"app-point\">\n<p>one thing it does</p>"), "{html}");
     let without = app_html(&map, app(&m, "AzReview"), "0.2.0", &screens, None);
     assert!(!without.contains("app-description"), "no copy, no invented text: {without}");
 }
-
 #[test]
 fn the_card_of_the_front_page_shows_the_card_text_of_the_copy() {
     let c = copy();
@@ -767,7 +708,7 @@ fn the_slugs_of_the_front_page_apps_are_those_of_the_screenshot_job() {
     let scenes = scenes();
     let apps = scenes["app"].as_array().expect("[[app]] in site_screens.toml");
     for front in &site_map().front_apps {
-        // An app the job has no scenes for yet shows the placeholders on its card.
+        // An app the job has no scenes for yet has no picture on its card.
         let Some(scene) = apps
             .iter()
             .find(|a| a["package"].as_str() == Some(front.package.as_str()))
@@ -778,10 +719,8 @@ fn the_slugs_of_the_front_page_apps_are_those_of_the_screenshot_job() {
     }
 }
 
-/// The placeholders have the size of the pictures of the job: the window of a platform in points,
-/// less the bands the picture cuts off.
 #[test]
-fn the_placeholders_have_the_size_of_the_pictures_of_the_job() {
+fn the_sizes_of_the_pictures_are_those_of_the_job() {
     let scenes = scenes();
     let size = |platform: &str| {
         let p = &scenes["platform"][platform];
@@ -794,7 +733,6 @@ fn the_placeholders_have_the_size_of_the_pictures_of_the_job() {
     assert_eq!(size("mobile"), PHONE_SIZE);
     assert_eq!(size("desktop"), DESKTOP_SIZE);
 }
-
 // ---- the feature sections ---------------------------------------------------------------------
 
 fn screen(platform: &str, file: &str, key: &str, strip: bool) -> Screen {
@@ -848,20 +786,20 @@ fn job_screens() -> Vec<Screen> {
 }
 
 #[test]
-fn the_sections_stand_between_the_description_and_the_downloads_and_take_the_place_of_the_strip() {
+fn the_sections_follow_the_description_and_the_downloads_and_take_the_place_of_the_strip() {
     let map = site_map();
     let m = manifest();
     let c = copy_with_sections();
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), Some(&c));
     let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle} in {html}"));
-    assert!(at("A description of the app.") < at("class=\"app-features\""), "{html}");
-    assert!(at("class=\"app-features\"") < at("<h2>Downloads</h2>"), "{html}");
+    assert!(at("A description of the app.") < at("class=\"app-dl-row\""), "{html}");
+    assert!(at("class=\"app-dl-row\"") < at("class=\"app-features\""), "{html}");
     assert!(at("First feature") < at("Second feature"));
     assert!(html.contains("app-feature-text-left") && html.contains("app-feature-text-right"));
     assert!(!html.contains("class=\"shots\""), "the strip is left out: {html}");
     assert!(html.contains("src=\"/apps/review/desktop-1.webp\"") && html.contains("src=\"/apps/review/mobile-1.webp\""));
+    assert!(!html.contains("app-points"), "an app with sections has no points: {html}");
 }
-
 #[test]
 fn an_app_without_sections_keeps_its_strip_and_leaves_out_the_pictures_of_the_sections() {
     let map = site_map();
@@ -878,21 +816,14 @@ fn an_app_without_sections_keeps_its_strip_and_leaves_out_the_pictures_of_the_se
 }
 
 #[test]
-fn a_scene_that_has_no_picture_yet_shows_the_placeholder_of_its_device_at_the_size_of_the_job() {
+fn a_scene_with_no_picture_leaves_out_the_slot_and_the_section_stands_alone() {
     let map = site_map();
     let m = manifest();
     let c = copy_with_sections();
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &[], Some(&c));
-    assert!(
-        html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""),
-        "{html}"
-    );
-    assert!(
-        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""),
-        "{html}"
-    );
+    assert!(html.contains("First feature") && html.contains("app-feature-plain"), "{html}");
+    assert!(!html.contains("app-feature-shot") && !html.contains("placeholder"), "{html}");
 }
-
 // ---- the system of the visitor ------------------------------------------------------------------
 
 #[test]
@@ -982,12 +913,185 @@ fn every_phone_build_of_the_demo_list_that_is_built_has_its_tile_and_no_store_is
     assert!(phone_apps > 0, "the demo list has apps for phones");
 }
 
+// ---- the downloads are one list -----------------------------------------------------------------
+//
+// Every page that lists the downloads of an app takes the list from `builds_of`: desktop and phone,
+// in the order of the columns. The visitor's system moves a tile to the top and hides nothing.
+
+/// The files of the tiles of an app page, in the order of the page.
+fn tile_files(html: &str) -> Vec<String> {
+    const FILE: &str = "<p class=\"docs-card-file\">";
+    html.split("<a class=\"docs-card\" ")
+        .skip(1)
+        .map(|tile| {
+            let from = tile.find(FILE).unwrap_or_else(|| panic!("a tile has no file: {tile}")) + FILE.len();
+            tile[from..][..tile[from..].find("</p>").unwrap()].to_string()
+        })
+        .collect()
+}
+
+fn files_of(package: &str) -> Vec<String> {
+    let m = manifest();
+    tile_files(&downloads_html("0.2.0", app(&m, package)))
+}
+
+/// What release 0.2.0 holds for an app, read from the asset list of the release on 2026-12-08, in
+/// the order of the list of the release (by name).
+const RELEASE_AZREVIEW: [&str; 4] =
+    ["AzReview-linux.tar.gz", "AzReview-macos-intel.tar.gz", "AzReview-macos.tar.gz", "AzReview-windows.exe.tar.gz"];
+const RELEASE_AZCALENDAR: [&str; 8] = [
+    "AzCalendar-android-arm64.apk",
+    "AzCalendar-android-x86_64.apk",
+    "AzCalendar-ios-device.app.zip",
+    "AzCalendar-ios-sim.app.zip",
+    "AzCalendar-linux.tar.gz",
+    "AzCalendar-macos-intel.tar.gz",
+    "AzCalendar-macos.tar.gz",
+    "AzCalendar-windows.exe.tar.gz",
+];
+const RELEASE_AZCOMPANION: [&str; 4] = [
+    "AzCompanion-android-arm64.apk",
+    "AzCompanion-android-x86_64.apk",
+    "AzCompanion-ios-device.app.zip",
+    "AzCompanion-ios-sim.app.zip",
+];
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[test]
+fn an_app_for_desktops_only_lists_its_four_files_in_the_one_order() {
+    assert_eq!(
+        files_of("AzReview"),
+        ["AzReview-linux.tar.gz", "AzReview-macos.tar.gz", "AzReview-macos-intel.tar.gz", "AzReview-windows.exe.tar.gz"]
+    );
+    assert_eq!(sorted(files_of("AzReview")), RELEASE_AZREVIEW, "the page lists what the release holds");
+}
+
+#[test]
+fn an_app_for_desktops_and_phones_lists_all_eight_files_in_the_one_order() {
+    assert_eq!(
+        files_of("AzCalendar"),
+        [
+            "AzCalendar-linux.tar.gz",
+            "AzCalendar-macos.tar.gz",
+            "AzCalendar-macos-intel.tar.gz",
+            "AzCalendar-windows.exe.tar.gz",
+            "AzCalendar-android-arm64.apk",
+            "AzCalendar-android-x86_64.apk",
+            "AzCalendar-ios-device.app.zip",
+            "AzCalendar-ios-sim.app.zip",
+        ]
+    );
+    assert_eq!(sorted(files_of("AzCalendar")), RELEASE_AZCALENDAR, "the page lists what the release holds");
+}
+
+#[test]
+fn an_app_for_phones_only_lists_its_four_files_and_no_desktop_tile() {
+    assert_eq!(
+        files_of("AzCompanion"),
+        [
+            "AzCompanion-android-arm64.apk",
+            "AzCompanion-android-x86_64.apk",
+            "AzCompanion-ios-device.app.zip",
+            "AzCompanion-ios-sim.app.zip",
+        ]
+    );
+    assert_eq!(sorted(files_of("AzCompanion")), RELEASE_AZCOMPANION, "the page lists what the release holds");
+    let m = manifest();
+    let html = downloads_html("0.2.0", app(&m, "AzCompanion"));
+    assert!(!html.contains("data-os=\"linux\"") && !html.contains("data-os=\"macos\"") && !html.contains("data-os=\"windows\""), "{html}");
+    assert!(!html.contains("docs-card-missing"), "a phone-only app is not missing a desktop build: {html}");
+}
+
+#[test]
+fn a_build_that_fails_is_named_under_the_tiles_and_the_other_files_stay() {
+    let m = manifest();
+    let mail = app(&m, "AzMail");
+    assert_eq!(unavailable_of(mail), [Column::Linux, Column::Windows]);
+    let html = downloads_html("0.2.0", mail);
+    assert_eq!(
+        tile_files(&html),
+        [
+            "AzMail-macos.tar.gz",
+            "AzMail-macos-intel.tar.gz",
+            "AzMail-android-arm64.apk",
+            "AzMail-android-x86_64.apk",
+            "AzMail-ios-device.app.zip",
+            "AzMail-ios-sim.app.zip",
+        ]
+    );
+    assert!(html.contains("<p class=\"docs-card-missing\">No file for Linux and Windows in this release.</p>"), "{html}");
+    // an app with every build has no such line
+    assert!(!downloads_html("0.2.0", app(&m, "AzCalendar")).contains("docs-card-missing"));
+}
+
+#[test]
+fn the_tiles_the_panel_and_the_release_page_list_the_same_files_for_every_app() {
+    use crate::dllgen::{demo_apps::demos_section_html, deploy};
+    let m = manifest();
+    let release = demos_section_html("0.2.0", &m, deploy::asset_url);
+    for a in &m.apps {
+        let builds = builds_of(a);
+        assert!(!builds.is_empty(), "{} has no download", a.package);
+        // one list: the order of the columns, no column twice, nothing left out
+        let order: Vec<usize> = builds
+            .iter()
+            .map(|b| crate::dllgen::demo_apps::COLUMNS.iter().position(|c| *c == b.column).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{}: {order:?}", a.package);
+        assert_eq!(
+            builds.len() + unavailable_of(a).len(),
+            columns_of(a).len(),
+            "{}: every column is a file or is named as failing",
+            a.package
+        );
+        // the tiles of the app page
+        let html = downloads_html("0.2.0", a);
+        let files: Vec<String> = builds.iter().map(|b| b.file.clone()).collect();
+        assert_eq!(tile_files(&html), files, "{}", a.package);
+        assert_eq!(html.matches("<a class=\"docs-card\" data-os=\"").count(), builds.len(), "{}", a.package);
+        // the same links are on the release page
+        for b in &builds {
+            let href = esc(&asset_url("0.2.0", &b.path));
+            assert!(release.contains(&format!("href='{href}'")), "{}: the release page has no link for {}", a.package, b.file);
+        }
+    }
+    // the panel of the front page lists every build of its app as an option, in the same order
+    let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
+    let html = suite_section(&map, Some(&suite_copy(true)));
+    let want: Vec<String> = builds_of(app(&m, "AzWorkspace")).iter().map(|b| b.file.clone()).collect();
+    let got: Vec<String> = html
+        .split("data-file=\"")
+        .skip(1)
+        .map(|t| t[..t.find('"').unwrap()].to_string())
+        .collect();
+    assert_eq!(got.iter().take(want.len()).collect::<Vec<_>>(), want.iter().collect::<Vec<_>>(), "{html}");
+    assert!(html.contains(&format!("class=\"btn btn-primary ws-main\" href=\"{}\"", asset_url("0.2.0", &builds_of(app(&m, "AzWorkspace"))[0].path))), "{html}");
+}
+
+#[test]
+fn the_scripts_only_move_a_tile_or_pick_the_main_button_and_never_hide_a_platform() {
+    for (name, script) in [("OS_FIRST", OS_FIRST), ("OS_PICK", OS_PICK)] {
+        for hide in ["display", "hidden", "remove", ".style", "innerHTML", "visibility", "classList", "setAttribute"] {
+            assert!(!script.contains(hide), "{name} must not touch what shows: {hide}");
+        }
+    }
+    assert!(OS_FIRST.contains("insertBefore") && !OS_FIRST.contains("createElement") && !OS_FIRST.contains("cloneNode"));
+    // the list keeps its tiles: the same count of data-os attributes with and without the script
+    let m = manifest();
+    let html = downloads_html("0.2.0", app(&m, "AzCalendar"));
+    assert_eq!(html.matches("<a class=\"docs-card\" data-os=\"").count(), 8);
+}
+
 // ---- the app of the suite ---------------------------------------------------------------------
 //
 // These tests put one front app with `suite = true` in the place of the one of the map: it gives
 // the name, the address, the words, the picture and the downloads.
 
-use crate::api::{AppSection, SectionShot};
+use crate::api::{AppSection, Device, SectionShot};
 
 fn suite_entry(name: &str, slug: &str, web: Option<&str>) -> FrontApp {
     FrontApp {
@@ -1011,7 +1115,7 @@ fn suite_copy(with_picture: bool) -> AppCopy {
     AppCopy {
         card: vec!["Install and update the Azlin apps, and later set up your own servers.".to_string()],
         web: None,
-        description: vec!["Azlin Workspace installs the apps.".to_string()],
+        description: vec!["Install and update the Azlin apps, and later set up your own servers.".to_string()],
         sections: if with_picture {
             vec![AppSection {
                 title: "The window".to_string(),
@@ -1035,7 +1139,7 @@ fn suite_section(map: &SiteMap, copy: Option<&AppCopy>) -> String {
     suite_section_html(map, &manifest(), Path::new("/nonexistent"), "0.2.0", copy)
 }
 
-fn builds_of(package: &str) -> usize {
+fn build_count(package: &str) -> usize {
     let m = manifest();
     let app = app(&m, package);
     columns_of(app)
@@ -1069,44 +1173,50 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
 }
 
 #[test]
-fn the_section_of_the_suite_is_the_two_column_block_with_the_name_the_beta_marker_and_the_card() {
+fn the_section_of_the_suite_has_the_layout_of_an_app_page_with_the_name_the_beta_marker_and_the_description() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
-    assert!(html.contains("<div class=\"ui-example-grid\">"), "{html}");
     assert!(
-        html.contains("<h2 class=\"feature-title\">Azlin Workspace <span class=\"pf-flag\">Beta</span></h2>"),
+        html.contains(
+            "<h2 class=\"suite-title\"><a href=\"/apps/workspace\">Azlin Workspace</a> <span class=\"pill\">Beta</span></h2>"
+        ),
         "{html}"
     );
-    assert!(html.contains("Install and update the Azlin apps, and later set up your own servers."), "{html}");
-    assert!(html.contains("<div class=\"feature-image\">") && html.contains("<div class=\"feature-code\">"), "{html}");
+    let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle} in {html}"));
+    assert!(at("Install and update the Azlin apps") < at("class=\"app-dl-row\""), "{html}");
+    assert!(at("class=\"app-dl-row\"") < at("class=\"app-features\""), "{html}");
+    for old in ["ui-example-grid", "feature-code", "<select", "Download for", "More about", "ws-main"] {
+        assert!(!html.contains(old), "the old panel is gone, `{old}`: {html}");
+    }
     assert!(!html.contains("Status:"), "no status label: {html}");
 }
-
 #[test]
-fn the_picture_is_the_first_desktop_picture_of_the_copy_and_the_slot_is_left_out_without_one() {
+fn the_sections_of_the_suite_show_a_picture_only_where_the_job_made_one() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
-    let html = suite_section(&map, Some(&suite_copy(true)));
-    // the screenshot job has not run: the flat placeholder of the device, with its size and no description
-    assert!(html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""), "{html}");
+    let m = manifest();
+    let suite = map.suite_app().unwrap();
+    let c = suite_copy(true);
+    let made = vec![screen("desktop", "desktop-1.webp", "desktop-1", false)];
+    let html = suite_section_with(suite, app(&m, "AzWorkspace"), &made, "0.2.0", Some(&c));
+    assert!(html.contains("src=\"/apps/workspace/desktop-1.webp\"") && html.contains("width=\"1280\" height=\"800\""), "{html}");
+    let html = suite_section_with(suite, app(&m, "AzWorkspace"), &[], "0.2.0", Some(&c));
+    assert!(!html.contains("app-feature-shot") && !html.contains("placeholder"), "{html}");
+    assert!(html.contains("app-feature-plain") && html.contains("The window"), "the text stays, with no slot: {html}");
     let html = suite_section(&map, Some(&suite_copy(false)));
-    assert!(!html.contains("feature-image") && !html.contains("<img"), "{html}");
-    assert!(html.contains("feature-code"), "the download panel stays: {html}");
+    assert!(!html.contains("app-features") && html.contains("app-dl-row"), "no sections, the row stays: {html}");
 }
-
 #[test]
-fn the_download_panel_has_the_main_button_one_option_for_each_build_and_the_link_to_the_page() {
+fn the_downloads_of_the_suite_are_one_row_with_a_button_for_every_build_and_no_dropdown() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
-    assert!(html.contains("<select class=\"ws-other\" aria-label=\"Other platforms\""), "{html}");
-    assert_eq!(html.matches("data-label=\"").count(), builds_of("AzWorkspace"), "{html}");
-    assert!(builds_of("AzWorkspace") > 0);
-    assert_eq!(html.matches("class=\"btn btn-primary ws-main\"").count(), 1, "{html}");
-    assert!(html.contains(">Download for "), "{html}");
-    assert!(html.contains("<a class=\"ws-more\" href=\"/apps/workspace\">More about Azlin Workspace</a>"), "{html}");
-    // the script that picks the build of the visitor's system, and the options it reads
-    assert!(html.contains("data-os=\"") && html.contains("data-label=\"") && html.contains("<script>"), "{html}");
+    assert_eq!(html.matches("<a class=\"btn btn-").count(), build_count("AzWorkspace"), "{html}");
+    assert!(build_count("AzWorkspace") > 0);
+    assert_eq!(html.matches("class=\"btn btn-primary\"").count(), 1, "one main button: {html}");
+    assert!(!html.contains(">Download<") && !html.contains("<select"), "no repeated word, no dropdown: {html}");
+    assert!(html.contains(">Linux</a>") && html.contains(">Windows</a>"), "{html}");
+    assert!(!html.contains("AzWorkspace-linux.tar.gz</"), "no file name under a button: {html}");
+    assert!(html.contains("<script>") && html.contains("data-os=\""), "{html}");
 }
-
 #[test]
 fn the_web_link_is_there_only_when_the_entry_names_the_web_version() {
     let with = suite_map(suite_entry("Azlin Workspace", "workspace", Some("https://workspace.azlin.io")));
@@ -1124,8 +1234,7 @@ fn the_web_link_is_there_only_when_the_entry_names_the_web_version() {
 fn the_name_and_the_address_follow_the_one_entry() {
     let map = suite_map(suite_entry("Hub", "hub", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
-    assert!(html.contains("<h2 class=\"feature-title\">Hub "), "{html}");
-    assert!(html.contains("href=\"/apps/hub\">More about Hub</a>"), "{html}");
+    assert!(html.contains("<h2 class=\"suite-title\"><a href=\"/apps/hub\">Hub</a> "), "{html}");
     assert!(!html.contains("/apps/workspace") && !html.contains("Azlin Workspace"), "{html}");
     let m = manifest();
     let page = app_html(&map, app(&m, "AzWorkspace"), "0.2.0", &[], Some(&suite_copy(true)));
