@@ -602,7 +602,7 @@ fn image_step() -> SetupStep {
         title: "azctl-setup-step-image",
         help: "azctl-setup-step-image-tip",
         required: true,
-        opens: Opens::Page(Page::Images, 0),
+        opens: Opens::Page(Page::Images, crate::pages::place::IMAGES_IMAGES),
         fetches: images_fetch,
         status: image_status,
     }
@@ -634,7 +634,7 @@ fn first_server_step() -> SetupStep {
         title: "azctl-setup-step-first-server",
         help: "azctl-setup-step-first-server-tip",
         required: true,
-        opens: Opens::Page(Page::Servers, 2),
+        opens: Opens::Page(Page::Servers, crate::pages::place::SERVERS_ADD),
         fetches: map_fetch,
         status: first_server_status,
     }
@@ -655,7 +655,7 @@ fn disk_tests_step() -> SetupStep {
         title: "azctl-setup-step-disk-tests",
         help: "azctl-setup-step-disk-tests-tip",
         required: true,
-        opens: Opens::Page(Page::Servers, 1),
+        opens: Opens::Page(Page::Servers, crate::pages::place::SERVERS_DISKS),
         fetches: map_fetch,
         status: disk_tests_status,
     }
@@ -676,7 +676,7 @@ fn map_step() -> SetupStep {
         title: "azctl-setup-step-map",
         help: "azctl-setup-step-map-tip",
         required: true,
-        opens: Opens::Page(Page::Servers, 0),
+        opens: Opens::Page(Page::Servers, crate::pages::place::SERVERS_MAP),
         fetches: map_fetch,
         status: map_status,
     }
@@ -699,7 +699,7 @@ fn prices_step() -> SetupStep {
         title: "azctl-setup-step-prices",
         help: "azctl-setup-step-prices-tip",
         required: true,
-        opens: Opens::Page(Page::Prices, 0),
+        opens: Opens::Page(Page::Prices, crate::pages::place::PRICES_LADDER),
         fetches: prices_fetch,
         status: prices_status,
     }

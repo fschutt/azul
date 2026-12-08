@@ -3988,6 +3988,14 @@ azctl-setup-alert-class-s3-errors = Uploads und Downloads der Kunden scheitern a
 azctl-setup-alert-class-s3-latency = Ein Block antwortet den Kunden langsam
 azctl-setup-alert-class-endpoint-unreachable = Die Adresse eines Blocks antwortet aus dem Internet nicht
 azctl-setup-alert-class-token-server-unreachable = Der Token-Server antwortet unter seiner Adresse nicht
+azctl-setup-alert-class-offsite-unreadable = Der externen Kopie fehlen Versionen, die ein Server nicht lesen kann
+azctl-setup-alert-class-offsite-purge-burst = Viele gelöschte Versionen warten darauf, die externe Kopie zu verlassen
+azctl-setup-alert-class-late-payment = Das Geld eines Kunden kam an, nachdem die Kasse geschlossen war
+azctl-setup-alert-class-schema-behind = Die Steuerdatenbank ist hinter diesem Release zurück
+azctl-setup-alert-class-offsite-snapshot-stale = Der neueste Snapshot der externen Kopie ist zu alt
+azctl-setup-alert-class-restore-altered = Eine Wiederherstellungsanfrage stimmt nicht oder blieb halb fertig liegen
+azctl-setup-alert-class-restore-unreported = Zu einer Wiederherstellungsanfrage eines Kunden gibt es noch keinen Bericht
+azctl-setup-alert-class-unknown = Eine Warnung unbekannten Typs ist offen
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)
 

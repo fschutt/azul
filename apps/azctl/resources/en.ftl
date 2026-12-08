@@ -3990,6 +3990,14 @@ azctl-setup-alert-class-s3-errors = Customers' uploads and downloads fail on a b
 azctl-setup-alert-class-s3-latency = A block answers customers slowly
 azctl-setup-alert-class-endpoint-unreachable = A block's address does not answer from the internet
 azctl-setup-alert-class-token-server-unreachable = The token server does not answer at its address
+azctl-setup-alert-class-offsite-unreadable = The off-site copy lacks versions that a server cannot read
+azctl-setup-alert-class-offsite-purge-burst = Many purged versions wait to leave the off-site copy
+azctl-setup-alert-class-late-payment = A customer's money arrived after the checkout had closed
+azctl-setup-alert-class-schema-behind = The control database is behind this release
+azctl-setup-alert-class-offsite-snapshot-stale = The newest snapshot of the off-site copy is too old
+azctl-setup-alert-class-restore-altered = A restore request does not verify or was left half done
+azctl-setup-alert-class-restore-unreported = A customer's restore request has no report yet
+azctl-setup-alert-class-unknown = An alert of an unknown type is open
 
 ## stack-card: the Local page's Local stack card (the whole local stack from one card)
 
