@@ -1073,8 +1073,10 @@ pub(crate) fn discover_system_style(
 /// app says in `start()` (the title of a blank document) are in the language of the system.
 /// `App::create` discovers the whole style later, from the same source, and replaces it.
 ///
-/// `None` where the platform tells it later (Android and iOS: the activity and the scene), or
-/// not at all.
+/// Android has no window or activity to ask here: its Java shell puts the phone's first language in
+/// the environment before the library loads (`AZ_SYSTEM_LANGUAGE`). iOS reads
+/// `NSLocale.preferredLanguages`, which needs no window. `None` where the platform tells nothing
+/// (a Java-less Android app, a phone that lists no language): the first window tells it then.
 pub(crate) fn system_language_at_start(
     env: &dyn azul_css::env::EnvSource,
 ) -> Option<azul_css::system::SystemLanguage> {
@@ -1099,9 +1101,24 @@ pub(crate) fn system_language_at_start(
             &crate::desktop::platform_settings::PlatformEnv::from_lookup(env),
         ))
     }
+    #[cfg(all(not(miri), target_os = "android"))]
+    {
+        crate::env::language_from_shell(env)
+    }
+    #[cfg(all(not(miri), target_os = "ios"))]
+    {
+        let _ = env;
+        crate::desktop::shell2::ios::locale::language_at_start()
+    }
     #[cfg(all(
         not(miri),
-        not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
+        not(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "ios"
+        ))
     ))]
     {
         let _ = env;

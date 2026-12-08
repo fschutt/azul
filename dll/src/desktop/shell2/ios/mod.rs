@@ -58,7 +58,7 @@ mod gl;
 /// The GPU path of a window: the lifecycle machine's executor and the frame.
 mod gpu;
 /// The phone's language (`NSLocale.preferredLanguages`).
-mod locale;
+pub(crate) mod locale;
 /// `Url::open`: the iOS hook of the core crate's opener (`UIApplication openURL:options:completionHandler:`).
 mod open_url;
 /// The user's accessibility and display settings, read from UIKit and its siblings.

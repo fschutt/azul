@@ -258498,7 +258498,7 @@
                                     "Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`], and `system_style.language` from the platform.",
                                     "",
                                     "- Unlike `azul_core::resources::AppConfig::create` (which reads no environment variables), reads process environment variables once before `App::create`; caller overrides applied afterward take precedence.",
-                                    "- The language is the one the system reports now (on Linux `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`), so the words an app says in `start()`, before a window exists, are in it. `App::create` discovers the whole style later and replaces it. Android and iOS tell their language later."
+                                    "- The language is the one the system reports now, so the words an app says in `start()`, before a window exists, are in it. Linux reads `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`. Windows and macOS ask the system. iOS reads `NSLocale.preferredLanguages`. Android reads the tag its Java shell put in the environment before the library loaded (`AZ_SYSTEM_LANGUAGE`). `App::create` or the shell discovers the whole style later and replaces it."
                                 ],
                                 "fn_args": [],
                                 "fn_body": "azul_dll::env::app_config_create()"
