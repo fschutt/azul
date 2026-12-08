@@ -28,7 +28,7 @@ On macOS, use `shasum -a 256 -c SHA256SUMS`. The ISO holds the Linux kernel and 
 
 ## Install and set up
 
-**1. Install AzCtl.** AzCtl is one executable and needs nothing else. On Linux, unpack it and start it:
+**1. Install AzCtl.** AzCtl is one program, the window and the command line together. It is one executable and needs nothing else. On Linux, unpack it and start it:
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
@@ -40,9 +40,9 @@ On its first start, AzCtl opens the Setup page. It is a checklist of everything 
 **2. Try it on one computer.** AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back. The same from a terminal:
 
 ```bash
-AzCtl --cli dev up --processes
-AzCtl --cli dev status
-AzCtl --cli dev down --wipe
+azctl dev up --processes
+azctl dev status
+azctl dev down --wipe
 ```
 
 <!-- insert:figure:local -->
@@ -50,7 +50,7 @@ AzCtl --cli dev down --wipe
 **3. Add a server.** Register the server in AzCtl first, on the Servers page. The form has four steps: Details, Costs, Register and start, Check and confirm. AzCtl writes the settings of the server and the instructions to boot it.
 
 ```bash
-AzCtl --cli server add --name <name> --dc <datacenter> --profile <profile>
+azctl server add --name <name> --dc <datacenter> --profile <profile>
 ```
 
 **4. Boot it from the ISO.** Boot the server from the Storage Server ISO, by virtual media or in the rescue mode of your provider. The server reports its hardware, and AzCtl checks the report. When you confirm, the disks of the server go into burn-in.
@@ -59,14 +59,14 @@ AzCtl --cli server add --name <name> --dc <datacenter> --profile <profile>
 
 ## AzCtl
 
-AzCtl is one window with a page for each job. Each page runs a command, and you can run the same command in a terminal as `AzCtl --cli <command>`. Anything that costs money, deletes something or changes the fleet shows its plan first, and runs only after you confirm. The pictures show made-up data.
+AzCtl is one window with a page for each job. Each page runs a command, and you can run the same command in a terminal as `azctl <command>`. Anything that costs money, deletes something or changes the fleet shows its plan first, and runs only after you confirm. The pictures show made-up data.
 
 **Overview.** The whole fleet in one place: every server with its state, role and release.
 
 <!-- insert:figure:overview -->
 
 ```bash
-AzCtl --cli status
+azctl status
 ```
 
 **Connections.** Who is connected: active drives with signups and cancellations, devices in use, open connections and the drive pool.
@@ -74,7 +74,7 @@ AzCtl --cli status
 <!-- insert:figure:drives -->
 
 ```bash
-AzCtl --cli connections
+azctl connections
 ```
 
 **Disks.** Every disk is a colored box, grouped by server. Filters show problems, disks being tested and disks being emptied. A file lookup shows on which disks and servers its parts lie.
@@ -82,7 +82,17 @@ AzCtl --cli connections
 <!-- insert:figure:disks -->
 
 ```bash
-AzCtl --cli disks
+azctl disks
+```
+
+A sample of what it prints, with made-up data:
+
+```text
+3 disks, worst first
+NODE  DISK  WAITING  REPLACED  TEMP   HOURS  ERRORS
+n2    sdd   12       31        47 C   30412  4
+n2    sdb   0        2         41 C   30410  0
+n1    sda   0        0         38 C   8760   0
 ```
 
 **Capacity.** How full the cluster is against its thresholds, and the next step AzCtl proposes. A Plan button shows what that step does before you confirm it.
@@ -90,7 +100,7 @@ AzCtl --cli disks
 <!-- insert:figure:capacity -->
 
 ```bash
-AzCtl --cli capacity
+azctl capacity
 ```
 
 **Health.** One check reads data back from every server and verifies it. It also checks redundancy, disk health and the off-site copy. The verdict has a row for each finding, and each finding comes with a fix.
@@ -98,7 +108,7 @@ AzCtl --cli capacity
 <!-- insert:figure:health -->
 
 ```bash
-AzCtl --cli check
+azctl check
 ```
 
 **Servers.** Add a server in four steps. Before you apply a change, AzCtl shows the data that moves, the time it takes, and what the cluster survives before, during and after.
@@ -106,8 +116,8 @@ AzCtl --cli check
 <!-- insert:figure:preview -->
 
 ```bash
-AzCtl --cli server list
-AzCtl --cli map plan
+azctl server list
+azctl map plan
 ```
 
 **Images.** Every server boots the same signed image for its processor type. The image keeps no state, so swapping it loses nothing. The page lists the versions of an image with their state, key and approvals.
@@ -115,7 +125,7 @@ AzCtl --cli map plan
 <!-- insert:figure:images -->
 
 ```bash
-AzCtl --cli image list
+azctl image list
 ```
 
 **Releases.** Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback.
@@ -123,8 +133,8 @@ AzCtl --cli image list
 <!-- insert:figure:releases -->
 
 ```bash
-AzCtl --cli rollout start v1.0.0 --dry-run
-AzCtl --cli rollout status
+azctl rollout start v1.0.0 --dry-run
+azctl rollout status
 ```
 
 **Runbooks.** AzCtl comes with runbooks for daily work and for outages. A runbook stays in a column beside every page while you tick its steps.
@@ -136,12 +146,12 @@ AzCtl --cli rollout status
 <!-- insert:figure:prices -->
 
 ```bash
-AzCtl --cli prices show
+azctl prices show
 ```
 
 ## Commands
 
-AzCtl is also the command-line tool. Put `AzCtl --cli` before a command.
+AzCtl is also the command line. It is the same program with the same commands, so what the window shows, a command prints. Give it a command in a terminal.
 
 | Command | What it does |
 |---|---|

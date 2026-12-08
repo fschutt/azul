@@ -119,3 +119,14 @@ fn the_script_of_the_commands_copies_the_data_copy_of_the_button() {
     assert!(script.contains("navigator.clipboard.writeText(b.getAttribute('data-copy'))"));
     assert!(script.contains("Copied!"));
 }
+
+#[test]
+fn a_column_of_commands_may_carry_a_sample_output_under_its_rows() {
+    let html = commands_output_column_html(&["azctl disks".to_string()], "3 disks <b>\nrow\n");
+    assert!(html.contains("data-copy=\"azctl disks\">Copy</button>"));
+    let rows = html.find("</div>\n          <pre").unwrap();
+    assert!(html.find("class=\"install-commands\"").unwrap() < rows);
+    assert!(html.contains("<pre class=\"command-output\">3 disks &lt;b&gt;\nrow</pre>"), "{html}");
+    assert_eq!(commands_output_column_html(&["azctl disks".to_string()], "  \n"), commands_column_html(&["azctl disks".to_string()]));
+    assert!(!commands_column_html(&["azctl disks".to_string()]).contains("command-output"));
+}

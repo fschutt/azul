@@ -135,24 +135,6 @@ fn the_sdk_page_loads_the_script_of_the_example_blocks_and_has_no_install_lines(
 }
 
 #[test]
-fn the_two_pages_replace_or_join_the_pages_of_the_product_page() {
-    let map = SiteMap::embedded();
-    let old = vec![
-        ("sdk".to_string(), "old sdk page".to_string()),
-        ("ci".to_string(), "the ci page".to_string()),
-    ];
-    let out = extend(old, &map, &installation()).unwrap();
-    let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
-    assert!(get("sdk").unwrap().contains("example-code-"));
-    assert!(get("storage").unwrap().contains("sp-showcase-head"));
-    assert_eq!(get("ci"), Some("the ci page"));
-    // the two docs pages join them: the long material of the two products
-    assert!(get("storage/docs").unwrap().contains("pd-toc"));
-    assert!(get("sdk/docs").unwrap().contains("pd-toc"));
-    assert_eq!(out.len(), 5);
-}
-
-#[test]
 fn the_tabs_of_the_picker_are_the_languages_of_the_printers() {
     let mut installation = installation();
     let ids = picker_ids(&installation);
@@ -283,4 +265,22 @@ fn the_sdk_page_is_short_has_a_docs_button_and_says_no_status() {
     }
     let docs = &pages.iter().find(|(p, _)| p == "sdk/docs").unwrap().1;
     assert!(docs.contains("Login and storage") && docs.contains("One call replaces a leaked login."));
+}
+
+#[test]
+fn the_two_pages_replace_or_join_the_pages_and_the_storage_page_has_no_showcase_heading() {
+    let map = SiteMap::embedded();
+    let old = vec![
+        ("sdk".to_string(), "old sdk page".to_string()),
+        ("ci".to_string(), "the ci page".to_string()),
+    ];
+    let out = extend(old, &map, &installation()).unwrap();
+    let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
+    assert!(get("sdk").unwrap().contains("example-code-"));
+    let storage = get("storage").unwrap();
+    assert!(storage.contains("class=\"hero\"") && !storage.contains("sp-showcase-head"));
+    assert_eq!(get("ci"), Some("the ci page"));
+    assert!(get("storage/docs").unwrap().contains("pd-toc"));
+    assert!(get("sdk/docs").unwrap().contains("pd-toc"));
+    assert_eq!(out.len(), 5);
 }

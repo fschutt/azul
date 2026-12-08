@@ -130,48 +130,6 @@ fn the_downloads_section_links_every_file_of_the_release_once() {
 }
 
 #[test]
-fn the_storage_docs_hold_the_long_material_the_short_page_dropped() {
-    let html = storage_page();
-    let content = content_part(&html);
-    for held in [
-        "Install and set up",
-        "Any 2 dead disks",
-        "Amazon's servers",
-        "Selling storage",
-        "AzCtl --cli check",
-        "tar -xzf AzCtl-linux-x86_64.tar.gz",
-        "Tape for large, cold data.",
-    ] {
-        assert!(content.contains(held), "`{held}` is not on the docs page");
-    }
-    // what a customer does not need is not on the page: preset names, prices, hardware and security numbers,
-    // rebuild times, protocol names of the planning
-    for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "Rented tape", "preliminary"] {
-        assert!(!content.contains(cut), "`{cut}` is internal and is not on the docs page");
-    }
-}
-
-#[test]
-fn every_command_of_the_docs_is_a_command_of_azctl() {
-    // The first word after `AzCtl --cli` is a command of the command reference of azctl
-    // (iso/docs/COMMANDS.md of the private repository), or one of its global options.
-    let known = [
-        "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",
-        "rollout", "image", "prices", "alerts", "dev", "--env",
-    ];
-    let mut seen = 0;
-    for line in STORAGE_MD.lines() {
-        let Some(rest) = line.trim().strip_prefix("AzCtl --cli ") else {
-            continue;
-        };
-        let word = rest.split_whitespace().next().unwrap();
-        assert!(known.contains(&word), "`{line}`: `{word}` is not a command that the docs know");
-        seen += 1;
-    }
-    assert!(seen >= 10, "the docs show commands to copy: {seen}");
-}
-
-#[test]
 fn the_docs_pages_say_no_status() {
     for html in [storage_page(), sdk_page()] {
         assert!(!html.contains("Status:"));
@@ -279,4 +237,57 @@ fn the_docs_are_called_documentation_in_the_map_and_in_the_navigation() {
     }
     assert!(storage_page().contains(">Documentation</a>"), "the nav popover link");
     assert!(sdk_page().contains(">Documentation</a>"));
+}
+
+#[test]
+fn the_storage_docs_hold_the_long_material_in_the_words_without_cli() {
+    let html = storage_page();
+    let content = content_part(&html);
+    for held in [
+        "Install and set up",
+        "Any 2 dead disks",
+        "Amazon's servers",
+        "Selling storage",
+        "azctl check",
+        "tar -xzf AzCtl-linux-x86_64.tar.gz",
+        "Tape for large, cold data.",
+    ] {
+        assert!(content.contains(held), "`{held}` is not on the docs page");
+    }
+    assert!(!content.contains("--cli"), "AzCtl is one program: a command is written as a subcommand");
+    // what a customer does not need is not on the page: preset names, prices, hardware and security numbers,
+    // rebuild times, protocol names of the planning
+    for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "Rented tape", "preliminary"] {
+        assert!(!content.contains(cut), "`{cut}` is internal and is not on the docs page");
+    }
+}
+
+#[test]
+fn every_command_of_the_docs_is_a_subcommand_of_azctl() {
+    let known = [
+        "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",
+        "rollout", "image", "prices", "alerts", "dev",
+    ];
+    let mut seen = 0;
+    for line in STORAGE_MD.lines() {
+        let Some(rest) = line.trim().strip_prefix("azctl ") else {
+            continue;
+        };
+        if rest.starts_with('<') {
+            continue;
+        }
+        let word = rest.split_whitespace().next().unwrap();
+        assert!(known.contains(&word), "`{line}`: `{word}` is not a command that the docs know");
+        seen += 1;
+    }
+    assert!(seen >= 10, "the docs show commands to copy: {seen}");
+}
+
+#[test]
+fn the_docs_say_azctl_is_the_window_and_the_command_line_and_show_a_sample() {
+    let html = storage_page();
+    assert!(html.contains("the window and the command line together"));
+    assert!(html.contains("the same program with the same commands"));
+    assert!(html.contains("A sample of what it prints, with made-up data:"));
+    assert!(html.contains("3 disks, worst first") && html.contains("NODE  DISK  WAITING"));
 }

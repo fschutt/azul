@@ -1,4 +1,4 @@
-/* The Storage Server page: the picture beside the title, the heading above the showcase of AzCtl, and the
+/* The Storage Server page: the picture beside the title, the sample output of a command, and the
    word on a button whose file is not published yet. The buttons are the house's own (.btn). The blocks,
    the pictures and the command columns are the product page's own. Colors come from the tokens of
    flora.css, so both themes follow. */
@@ -7,25 +7,17 @@
    the words of the screen can be read. */
 .sp-hero-picture { max-width: 580px; }
 
-.sp-showcase-head { padding: 72px 0 0; text-align: center; }
-.sp-showcase-head h2 {
-    font-family: var(--font-display);
-    font-size: 48px;
-    font-weight: bold;
-    letter-spacing: 0.015em;
-    margin: 0 0 16px;
-}
-.sp-showcase-head p {
-    max-width: 640px;
-    margin: 0 auto;
-    font-family: var(--font-serif);
-    font-size: var(--fl-lede);
-    line-height: 1.55;
-    color: var(--color-text-light);
-}
-@media (max-width: 768px) {
-    .sp-showcase-head { padding-top: 48px; }
-    .sp-showcase-head h2 { font-size: 36px; }
+/* The sample output of a command stands under its rows, in the dark panel of the commands. */
+.code-panel .command-output {
+    margin: 0;
+    padding: 12px 16px 14px;
+    background: var(--fl-code-bg);
+    color: var(--fl-code-fg);
+    opacity: 0.85;
+    font: inherit;
+    line-height: 1.5;
+    white-space: pre;
+    overflow-x: auto;
 }
 
 /* The word below the label of a button whose file is not published yet ("Coming soon"). */

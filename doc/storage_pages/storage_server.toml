@@ -139,51 +139,55 @@ width = 855
 height = 246
 alt = "The local test cluster: the parts that start, with the buttons Check it works and Open AzDrive."
 
-# THE SHOWCASE: AzCtl, one block for each thing it does. The words stand on the left with the picture under them,
-# and the commands stand on the right. A command is real: it is in the command reference of azctl, which AzCtl
-# runs as `AzCtl --cli`. Short words: one or two sentences for a block.
-[showcase]
-name = "Inside AzCtl"
-text = "AzCtl is the operator app of your cluster. Each of its pages runs a command, and you can run the same command in a terminal with AzCtl --cli. The pictures show made-up data."
-
+# THE SHOWCASE: AzCtl, one block for each thing it does, with no heading above them. The words stand on the left
+# with the picture under them, and the commands stand on the right. A command is real: it is in the command
+# reference of azctl. AzCtl is one program, the window and the command line, so a command is written without
+# `--cli`. The first block has a sample output with made-up data. Short words: one or two sentences for a block.
 [[showcase.block]]
 name = "Every disk at a glance"
-text = "AzCtl draws every disk as a box, colored by its state. A file lookup shows on which disks and servers its parts lie."
+text = "AzCtl is the window and the command line in one program, with the same commands in both. The sample output is made up."
 picture = "disks"
-commands = ["AzCtl --cli disks"]
+commands = ["azctl disks"]
+output = """
+3 disks, worst first
+NODE  DISK  WAITING  REPLACED  TEMP   HOURS  ERRORS
+n2    sdd   12       31        47 C   30412  4
+n2    sdb   0        2         41 C   30410  0
+n1    sda   0        0         38 C   8760   0
+"""
 
 [[showcase.block]]
 name = "Check the whole cluster at once"
 text = "One check reads data back from every server, verifies it, and checks redundancy, disk health and an off-site copy. Each finding comes with a fix."
 picture = "health"
-commands = ["AzCtl --cli check"]
+commands = ["azctl check"]
 
 [[showcase.block]]
 name = "See when to add capacity"
 text = "AzCtl shows how full the cluster is and what its layout survives. It warns before you run out, and plans the next step for you to confirm."
 picture = "capacity"
-commands = ["AzCtl --cli capacity"]
+commands = ["azctl capacity"]
 
 [[showcase.block]]
 name = "Add servers with a preview"
 text = "Add a server in four steps. Before you apply a change, AzCtl shows what the cluster would survive and how long the data takes to move."
 picture = "preview"
-commands = ["AzCtl --cli server list", "AzCtl --cli map plan"]
+commands = ["azctl server list", "azctl map plan"]
 
 [[showcase.block]]
 name = "Releases one server at a time"
 text = "Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback."
 picture = "releases"
-commands = ["AzCtl --cli rollout start v1.0.0 --dry-run", "AzCtl --cli rollout status"]
+commands = ["azctl rollout start v1.0.0 --dry-run", "azctl rollout status"]
 
 [[showcase.block]]
 name = "Sell storage to your customers"
 text = "Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations."
 picture = "drives"
-commands = ["AzCtl --cli connections"]
+commands = ["azctl connections"]
 
 [[showcase.block]]
 name = "Try it on one computer"
 text = "AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back."
 picture = "local"
-commands = ["AzCtl --cli dev up --processes", "AzCtl --cli dev status"]
+commands = ["azctl dev up --processes", "azctl dev status"]

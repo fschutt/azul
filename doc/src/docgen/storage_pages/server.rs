@@ -2,7 +2,7 @@
 //!
 //! The words and the pictures are in `doc/storage_pages/storage_server.toml`: the sentences under the
 //! title, the downloads, the pictures of AzCtl, and the showcase (one block for each thing AzCtl does,
-//! with its picture and its commands). This module reads the file, checks it and turns the showcase
+//! with its picture, its commands and, for the first block, a sample of what the command prints). This module reads the file, checks it and turns the showcase
 //! into features of the product page. The long material is on the docs page (`docs.rs`).
 
 use super::downloads::{self, Download, File, Settings};
@@ -32,6 +32,10 @@ pub const BLOCK_WORDS_MAX: usize = 40;
 /// The most commands of a block, and the longest command.
 pub const COMMANDS_MAX: usize = 3;
 pub const COMMAND_CHARS_MAX: usize = 80;
+
+/// The longest sample output of a block: lines, and characters in a line.
+pub const OUTPUT_LINES_MAX: usize = 8;
+pub const OUTPUT_CHARS_MAX: usize = 80;
 
 /// A picture of AzCtl. The file is in `doc/storage_pages/img/`.
 #[derive(Debug, Clone, Deserialize)]
@@ -68,13 +72,19 @@ pub struct Block {
     pub picture: String,
     /// The commands in the right column, each one a real command of AzCtl.
     pub commands: Vec<String>,
+    /// What the commands print, as a sample with made-up data. It stands under the commands.
+    #[serde(default)]
+    pub output: String,
 }
 
-/// The showcase of AzCtl: a heading, a sentence or two, and the blocks.
-#[derive(Debug, Clone, Deserialize)]
+/// The showcase of AzCtl: the blocks. The page has no heading above them. `name` and `text` are
+/// not shown any more.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Showcase {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub text: String,
     #[serde(default, rename = "block")]
     pub blocks: Vec<Block>,
@@ -96,6 +106,7 @@ pub struct Content {
     pub hero: Hero,
     #[serde(default, rename = "picture")]
     pub pictures: Vec<Picture>,
+    #[serde(default)]
     pub showcase: Showcase,
 }
 
@@ -165,14 +176,6 @@ impl Content {
         }
 
         let show = &self.showcase;
-        if show.name.trim().is_empty() || show.text.trim().is_empty() {
-            out.push("[showcase] needs a name and words".to_string());
-        }
-        if sentences(&show.text) > HERO_SENTENCES_MAX || words(&show.text) > HERO_WORDS_MAX {
-            out.push(format!(
-                "[showcase]: at most {HERO_SENTENCES_MAX} sentences and {HERO_WORDS_MAX} words"
-            ));
-        }
         if show.blocks.is_empty() {
             out.push("[showcase] has no block".to_string());
         }
@@ -202,15 +205,26 @@ impl Content {
             if b.commands.is_empty() || b.commands.len() > COMMANDS_MAX {
                 out.push(format!("{what}: one to {COMMANDS_MAX} commands"));
             }
+            if b.output.lines().count() > OUTPUT_LINES_MAX
+                || b.output.lines().any(|l| l.chars().count() > OUTPUT_CHARS_MAX)
+                || !b.output.is_ascii()
+            {
+                out.push(format!(
+                    "{what}: the sample output is at most {OUTPUT_LINES_MAX} lines of at most {OUTPUT_CHARS_MAX} ASCII characters"
+                ));
+            }
             for c in &b.commands {
-                if !c.starts_with("AzCtl --cli ") || c.contains('\n') || c.chars().count() > COMMAND_CHARS_MAX {
+                if !(c.starts_with("AzCtl --cli ") || c.starts_with("azctl "))
+                    || c.contains('\n')
+                    || c.chars().count() > COMMAND_CHARS_MAX
+                {
                     out.push(format!(
-                        "{what}: `{c}` is one line of at most {COMMAND_CHARS_MAX} characters that starts with `AzCtl --cli `"
+                        "{what}: `{c}` is one line of at most {COMMAND_CHARS_MAX} characters that starts with `AzCtl --cli ` or `azctl `"
                     ));
                 }
             }
         }
-        for text in std::iter::once(&hero.text).chain(std::iter::once(&show.text)).chain(show.blocks.iter().map(|b| &b.text)) {
+        for text in std::iter::once(&hero.text).chain(show.blocks.iter().map(|b| &b.text)) {
             if !text.is_ascii() {
                 out.push(format!("`{text}` is not ASCII"));
             }
@@ -221,6 +235,14 @@ impl Content {
     /// The blocks of the showcase as features of the product page. `commands_html` makes the right
     /// column of a block from its commands.
     pub fn showcase_features(&self, commands_html: &dyn Fn(&[String]) -> String) -> Vec<Feature> {
+        self.showcase_features_with_output(&|commands, _| commands_html(commands))
+    }
+
+    /// [`Self::showcase_features`] where the right column also gets the sample output of the block.
+    pub fn showcase_features_with_output(
+        &self,
+        commands_html: &dyn Fn(&[String], &str) -> String,
+    ) -> Vec<Feature> {
         self.showcase
             .blocks
             .iter()
@@ -233,7 +255,7 @@ impl Content {
                     width: i.width,
                     height: i.height,
                 }),
-                code: Some(commands_html(&b.commands)),
+                code: Some(commands_html(&b.commands, &b.output)),
                 ..Feature::default()
             })
             .collect()

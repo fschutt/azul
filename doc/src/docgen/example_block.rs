@@ -52,6 +52,12 @@ pub fn code_column_html(tabs: &str, id: &str, code_html: &str, install_style: &s
 /// command in `data-copy`, and [`commands_script_html`] copies it, so the column needs none of the
 /// script of the example blocks.
 pub fn commands_column_html(commands: &[String]) -> String {
+    commands_output_column_html(commands, "")
+}
+
+/// [`commands_column_html`] with the sample output of the commands under the rows, in the same dark
+/// panel. An empty `output` draws no output.
+pub fn commands_output_column_html(commands: &[String], output: &str) -> String {
     let mut rows = String::new();
     for command in commands {
         let command = esc(command);
@@ -60,8 +66,13 @@ pub fn commands_column_html(commands: &[String]) -> String {
              <button class=\"copy-btn\" type=\"button\" data-copy=\"{command}\">Copy</button></div>\n"
         ));
     }
+    let output = if output.trim().is_empty() {
+        String::new()
+    } else {
+        format!("          <pre class=\"command-output\">{}</pre>\n", esc(output.trim_end()))
+    };
     format!(
-        "        <div class=\"code-panel\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>"
+        "        <div class=\"code-panel\">\n          <div class=\"install-commands\">\n{rows}          </div>\n{output}        </div>"
     )
 }
 

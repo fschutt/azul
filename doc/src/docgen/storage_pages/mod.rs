@@ -166,25 +166,16 @@ fn server_hero_html(product: &Product, content: &server::Content, docs_path: &st
     )
 }
 
-/// The heading above the showcase of AzCtl: the name and a sentence or two.
-fn showcase_head_html(content: &server::Content) -> String {
-    format!(
-        "<section class=\"sp-showcase-head\" aria-labelledby=\"showcase-heading\">\n<div class=\"container\">\n\
-         <h2 id=\"showcase-heading\">{}</h2>\n<p>{}</p>\n</div>\n</section>\n",
-        esc(&content.showcase.name),
-        esc(&content.showcase.text)
-    )
-}
-
 /// The page of the Storage Server: the title with a few sentences and the download buttons, then
 /// the showcase of AzCtl. `docs_path` is the address of the docs page.
 pub fn server_page(product: &Product, content: &server::Content, docs_path: &str) -> String {
-    let features = content.showcase_features(&|commands| example_block::commands_column_html(commands));
+    let features = content.showcase_features_with_output(&|commands, output| {
+        example_block::commands_output_column_html(commands, output)
+    });
     let main = format!(
-        "{hero}{head}{blocks}{script}\n",
+        "{hero}{blocks}{script}\n",
         hero = server_hero_html(product, content, docs_path),
-        head = showcase_head_html(content),
-        blocks = product_page::feature_sections_html(&features, &content.showcase.name),
+        blocks = product_page::feature_sections_html(&features, "AzCtl"),
         script = example_block::commands_script_html(),
     );
     product_page::shell(

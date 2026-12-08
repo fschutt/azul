@@ -141,24 +141,6 @@ fn the_pictures_exist_and_stay_small() {
 }
 
 #[test]
-fn the_commands_are_commands_of_azctl() {
-    // The first word after `AzCtl --cli` is a command of the command reference of azctl
-    // (iso/docs/COMMANDS.md of the private repository). A command that is not in the list must be
-    // checked there before it goes on a page.
-    let known = [
-        "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",
-        "rollout", "image", "prices", "alerts", "dev",
-    ];
-    let content = Content::parse(CONTENT).unwrap();
-    for b in &content.showcase.blocks {
-        for c in &b.commands {
-            let word = c["AzCtl --cli ".len()..].split_whitespace().next().unwrap();
-            assert!(known.contains(&word), "`{c}`: `{word}` is not a command of azctl that the page knows");
-        }
-    }
-}
-
-#[test]
 fn the_showcase_blocks_are_features_with_a_picture_and_commands() {
     let content = Content::parse(CONTENT).unwrap();
     let features = content.showcase_features(&|commands| commands.join("|"));
@@ -174,27 +156,6 @@ fn the_showcase_blocks_are_features_with_a_picture_and_commands() {
 }
 
 #[test]
-fn the_page_is_a_hero_a_heading_and_one_section_for_each_block() {
-    let content = Content::parse(CONTENT).unwrap();
-    let html = real_page();
-    assert!(html.contains("<h1 id=\"hero-heading\">Storage Server</h1>"));
-    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", content.hero.text)));
-    let hero = content.picture(&content.hero.picture).unwrap();
-    assert!(html.contains(&format!(
-        "<img class=\"hero-image\" src=\"/storage-pages/img/{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
-        hero.file, hero.alt, hero.width, hero.height
-    )));
-    assert!(html.contains("<section class=\"sp-showcase-head\""));
-    assert!(html.contains(&format!("<h2 id=\"showcase-heading\">{}</h2>", content.showcase.name)));
-    let n = content.showcase.blocks.len();
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), n);
-    assert_eq!(html.matches("class=\"code-panel\"").count(), n, "commands to the right of every block");
-    assert_eq!(html.matches("class=\"copy-btn\"").count(), content.showcase.blocks.iter().map(|b| b.commands.len()).sum::<usize>());
-    assert!(html.contains("data-copy=\"AzCtl --cli check\""));
-    assert!(html.contains("ui-landing.css"), "the two-column section needs the stylesheet of /ui");
-}
-
-#[test]
 fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
     let html = real_page();
     assert!(html.len() < 60_000, "the page is {} bytes: the long material is on the docs page", html.len());
@@ -204,4 +165,67 @@ fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
     for gone in ["What you can do today", "Who it is for", "Compared with S3", "How long a rebuild takes"] {
         assert!(!html.contains(gone), "`{gone}` is on the docs page now");
     }
+}
+
+const KNOWN_COMMANDS: [&str; 15] = [
+    "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",
+    "rollout", "image", "prices", "alerts", "dev",
+];
+
+#[test]
+fn the_commands_of_the_page_are_subcommands_of_azctl_without_cli() {
+    // AzCtl is one program, the window and the command line. A command is `azctl <command>`, and the first word is a
+    // command of the command reference of azctl (iso/docs/COMMANDS.md of the private repository).
+    let content = Content::parse(CONTENT).unwrap();
+    for b in &content.showcase.blocks {
+        for c in &b.commands {
+            assert!(c.starts_with("azctl ") && !c.contains("--cli"), "`{c}` is written as a subcommand");
+            let word = c["azctl ".len()..].split_whitespace().next().unwrap();
+            assert!(KNOWN_COMMANDS.contains(&word), "`{c}`: `{word}` is not a command of azctl that the page knows");
+        }
+    }
+}
+
+#[test]
+fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them() {
+    let content = Content::parse(CONTENT).unwrap();
+    let html = real_page();
+    assert!(html.contains("<h1 id=\"hero-heading\">Storage Server</h1>"));
+    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", content.hero.text)));
+    let hero = content.picture(&content.hero.picture).unwrap();
+    assert!(html.contains(&format!(
+        "<img class=\"hero-image\" src=\"/storage-pages/img/{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
+        hero.file, hero.alt, hero.width, hero.height
+    )));
+    assert!(!html.contains("sp-showcase-head") && !html.contains("showcase-heading") && !html.contains("Inside AzCtl"));
+    let n = content.showcase.blocks.len();
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), n);
+    assert_eq!(html.matches("class=\"code-panel\"").count(), n, "commands to the right of every block");
+    assert_eq!(html.matches("class=\"copy-btn\"").count(), content.showcase.blocks.iter().map(|b| b.commands.len()).sum::<usize>());
+    assert!(html.contains("data-copy=\"azctl check\"") && !html.contains("--cli"));
+    assert!(html.contains("ui-landing.css"), "the two-column section needs the stylesheet of /ui");
+}
+
+#[test]
+fn the_first_block_has_a_sample_output_under_its_command_and_says_what_azctl_is() {
+    let content = Content::parse(CONTENT).unwrap();
+    let first = &content.showcase.blocks[0];
+    assert_eq!(first.commands, ["azctl disks"]);
+    assert!(first.output.lines().count() >= 4, "a header and two or three rows");
+    assert!(first.text.contains("the window and the command line in one program"));
+    let html = real_page();
+    assert_eq!(html.matches("<pre class=\"command-output\">").count(), 1, "one sample, under the main example");
+    let at = html.find("<pre class=\"command-output\">").unwrap();
+    assert!(html[at..].starts_with("<pre class=\"command-output\">3 disks, worst first\nNODE  DISK"), "{}", &html[at..at + 120]);
+    assert!(html.find("data-copy=\"azctl disks\"").unwrap() < at, "the output stands under the command");
+}
+
+#[test]
+fn a_sample_output_is_a_few_short_ascii_lines() {
+    let nine = format!("{MIN}\noutput = \"{}\"\n", "line\\n".repeat(9));
+    assert!(refused(&nine).contains("sample output"));
+    let wide = format!("{MIN}\noutput = \"{}\"\n", "x".repeat(81));
+    assert!(refused(&wide).contains("sample output"));
+    let ok = format!("{MIN}\noutput = \"a\\nb\"\n");
+    assert_eq!(Content::parse(&ok).unwrap().showcase.blocks[0].output, "a\nb");
 }
