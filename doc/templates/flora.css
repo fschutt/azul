@@ -4153,6 +4153,10 @@ a.docs-card:hover {
     margin: 0;
 }
 
+.docs-card .docs-card-note {
+    margin-top: 8px;
+}
+
 .docs-card .docs-card-file {
     font-family: var(--font-mono);
     font-size: 12.5px;

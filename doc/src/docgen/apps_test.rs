@@ -900,6 +900,64 @@ fn one_script_after_the_grid_moves_the_tiles_of_the_visitors_system_to_the_front
     assert!(script.find("iPhone").unwrap() < script.find("/Mac/").unwrap(), "an iPhone is not taken for a Mac");
 }
 
+// ---- the builds for phones ----------------------------------------------------------------------
+
+#[test]
+fn an_app_with_phone_builds_has_a_tile_for_each_and_each_tile_says_what_the_file_is() {
+    let m = manifest();
+    let html = downloads_html("0.2.0", app(&m, "AzCalendar"));
+    let tile = |file: &str| {
+        let at = html.find(&format!("-{file}\"")).unwrap_or_else(|| panic!("no tile for {file}: {html}"));
+        let end = html[at..].find("</a>").unwrap() + at;
+        &html[html[..at].rfind("<a ").unwrap()..end]
+    };
+    let arm64 = tile("android-arm64.apk");
+    assert!(arm64.contains("data-os=\"android\"") && arm64.contains("<h4>Android arm64 APK</h4>"), "{arm64}");
+    assert!(arm64.contains("<p class=\"docs-card-note\">For Android phones. You install the file yourself.</p>"), "{arm64}");
+    let emulator = tile("android-x86_64.apk");
+    assert!(emulator.contains("data-os=\"android\"") && emulator.contains("For the Android emulator."), "{emulator}");
+    let device = tile("ios-device.app.zip");
+    assert!(device.contains("data-os=\"ios\"") && device.contains("<h4>iOS device</h4>"), "{device}");
+    assert!(device.contains("<p class=\"docs-card-note\">Unsigned build. It needs sideloading.</p>"), "{device}");
+    let sim = tile("ios-sim.app.zip");
+    assert!(sim.contains("data-os=\"ios\"") && sim.contains("For the iOS Simulator only."), "{sim}");
+    assert_eq!(html.matches("docs-card-note").count(), 4, "a desktop tile has no line: {html}");
+}
+
+#[test]
+fn a_desktop_app_has_no_phone_tile_and_no_line() {
+    let m = manifest();
+    let html = downloads_html("0.2.0", app(&m, "AzReview"));
+    assert!(!html.contains("data-os=\"android\"") && !html.contains("data-os=\"ios\""), "{html}");
+    assert!(!html.contains("docs-card-note"), "{html}");
+}
+
+#[test]
+fn every_phone_build_of_the_demo_list_that_is_built_has_its_tile_and_no_store_is_claimed() {
+    let m = manifest();
+    let mut phone_apps = 0;
+    for a in &m.apps {
+        let html = downloads_html("0.2.0", a);
+        for column in columns_of(a) {
+            if !matches!(cell(a, column), Cell::Download { .. }) {
+                continue;
+            }
+            let file = release_name(a, column);
+            let phone = matches!(
+                column,
+                Column::AndroidArm64 | Column::AndroidX86_64 | Column::IosDevice | Column::IosSim
+            );
+            assert!(html.contains(&format!("/{file}\"")), "{} has no tile for {file}", a.package);
+            assert_eq!(note_of(column).is_some(), phone, "{column:?}");
+            phone_apps += usize::from(phone);
+        }
+        for store in ["App Store", "Play Store", "Google Play", "TestFlight"] {
+            assert!(!html.contains(store), "{} claims {store}", a.package);
+        }
+    }
+    assert!(phone_apps > 0, "the demo list has apps for phones");
+}
+
 // ---- the app of the suite ---------------------------------------------------------------------
 //
 // These tests put one front app with `suite = true` in the place of the one of the map: it gives
