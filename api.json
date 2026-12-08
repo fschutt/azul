@@ -102713,8 +102713,9 @@
                         "functions": {
                             "dom": {
                                 "doc": [
-                                    "Build the widget's DOM: a single `<img>` node, fed by a background",
-                                    "capture thread started on mount."
+                                    "Build the widget's DOM: an `<img>` node, fed by a background",
+                                    "capture thread started on mount. Until its first frame the tile",
+                                    "shows a dark ground and the glyph of a camera that is off."
                                 ],
                                 "fn_args": [
                                     {
@@ -102947,8 +102948,9 @@
                         "functions": {
                             "dom": {
                                 "doc": [
-                                    "Build the widget's DOM: a single `<img>` node, fed by a background",
-                                    "capture thread started on mount."
+                                    "Build the widget's DOM: an `<img>` node, fed by a background",
+                                    "capture thread started on mount. Until its first frame the tile",
+                                    "shows a dark ground and the glyph of a shared screen."
                                 ],
                                 "fn_args": [
                                     {

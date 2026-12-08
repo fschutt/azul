@@ -53,6 +53,9 @@ struct ScreencapThreadInit {
     floor: Option<(u32, u32)>,
 }
 
+/// The glyph of the screen tile until its first frame: a screen that is shared.
+const IDLE_GLYPH: &str = "screen_share";
+
 /// Default capture size for the test pattern (the real backend reports the
 /// source's actual size).
 const DEFAULT_W: u32 = 1280;
@@ -245,8 +248,9 @@ impl ScreenCaptureWidget {
         self
     }
 
-    /// Build the widget's DOM: a single `<img>` node, fed by a background
-    /// capture thread started on mount.
+    /// Build the widget's DOM: an `<img>` node, fed by a background
+    /// capture thread started on mount. Until its first frame the tile
+    /// shows a dark ground and the glyph of a shared screen.
     ///
     /// # Returns
     ///
@@ -280,7 +284,7 @@ impl ScreenCaptureWidget {
             b"azul-screencap-placeholder".to_vec(),
         );
 
-        Dom::create_image(placeholder)
+        let tile = Dom::create_image(placeholder)
             .with_dataset(OptionRefAny::Some(dataset.clone()))
             .with_marker(Some(marker).into())
             .with_merge_callback(azul_core::dom::DatasetMergeCallback::from_ptr(merge_screencap_state))
@@ -294,7 +298,10 @@ impl ScreenCaptureWidget {
                 EventFilter::Component(ComponentEventFilter::NodeResized),
                 dataset,
                 Callback::from_ptr(screencap_on_resize),
-            )
+            );
+        // Until the first frame the tile is a dark ground with the glyph of a shared screen, not
+        // an empty rectangle; the frame covers both.
+        super::capture_common::idle_look(tile, IDLE_GLYPH)
     }
 }
 
@@ -1111,13 +1118,25 @@ mod autotest_generated {
     }
 
     #[test]
+    fn a_tile_before_its_first_frame_shows_the_glyph_of_a_shared_screen() {
+        let dom = ScreenCaptureWidget::create(DEFAULT_CFG).dom();
+        let glyph_box = &dom.children.as_ref()[0];
+        assert_eq!(glyph_box.children.as_ref().len(), 1, "the box holds the glyph and nothing else");
+        assert_eq!(
+            glyph_box.children.as_ref()[0].root.get_node_type().format().as_deref(),
+            Some("icon(screen_share)")
+        );
+        assert_eq!(super::IDLE_GLYPH, "screen_share");
+    }
+
+    #[test]
     fn dom_wires_exactly_one_after_mount_callback_a_dataset_and_a_merge_callback() {
         let dom = ScreenCaptureWidget::create(DEFAULT_CFG).dom();
 
         assert_eq!(
             dom.children.as_ref().len(),
-            0,
-            "the widget is a single node"
+            1,
+            "the tile is the image node and the box of its idle glyph"
         );
 
         let callbacks = dom.root.get_callbacks();
