@@ -25,7 +25,7 @@ names! {
     /// The window's frame (azul's AppFrame), its ribbon, its sidebar and its Preview.
     FRAME = "frame";
     RIBBON = "ribbon";
-    /// The band of the Home tab: where the person is, the range shown, the four buttons, the search bar.
+    /// The band of the Home tab: the range shown as the title, the four buttons, the search bar.
     BAND = "band";
     SIDEBAR = "sidebar";
     PREVIEW = "preview";

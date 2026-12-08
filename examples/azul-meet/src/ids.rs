@@ -20,7 +20,7 @@ pub const LEAVE: AzString = AzString::from_const_str("__azmeet_leave");
 /// The window's frame, its ribbon (the tab strip), its sidebar and its Preview.
 pub const FRAME: AzString = AzString::from_const_str("__azmeet_frame");
 pub const RIBBON: AzString = AzString::from_const_str("__azmeet_ribbon");
-/// The band of the Home tab: where the person is, the room's name, the four buttons, the search bar.
+/// The band of the Home tab: the room's name as the title, the four buttons, the search bar.
 pub const BAND: AzString = AzString::from_const_str("__azmeet_band");
 pub const SIDEBAR: AzString = AzString::from_const_str("__azmeet_sidebar");
 /// The Preview: the room itself, or the call's chat (the waiting room's own camera preview is `PREVIEW`).

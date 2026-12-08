@@ -85,16 +85,6 @@ pub(crate) fn place(s: &CalState) -> Place {
     nav::place_of(s.view, s.anchor, views::visible_range(s.view, s.anchor), &Words)
 }
 
-/// Where the person is, as the band's first row says it: the trail over the range ("2026 / November"), or the app's name over a place
-/// with no trail.
-#[must_use]
-pub(crate) fn where_of(place: &Place) -> String {
-    if place.crumbs.is_empty() {
-        return String::from("AzCalendar");
-    }
-    place.crumbs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" / ")
-}
-
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
 pub(crate) fn band(s: &CalState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
@@ -104,7 +94,7 @@ pub(crate) fn band(s: &CalState, app: &RefAny, phone: bool, window_width: f32) -
     };
     let band = HomeBand::create(
         ids::BAND.as_str(),
-        Row::Text(where_of(&place)),
+        Row::Hidden,
         Row::Text(place.name.clone()),
         crate::commands::bar_dom(app, window_width),
     )
@@ -240,3 +230,6 @@ extern "C" fn on_file_item(mut data: RefAny, _info: CallbackInfo) -> Update {
 #[cfg(test)]
 #[path = "ui_location_test.rs"]
 mod ui_location_test;
+#[cfg(test)]
+#[path = "ui_band_title_test.rs"]
+mod ui_band_title_test;

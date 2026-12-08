@@ -350,6 +350,14 @@
     "selector": "#__azmeet_band"
    },
    {
+    "op": "assert_exists",
+    "selector": "#__azmeet_band_thing"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_band_context"
+   },
+   {
     "op": "print",
     "text": "picture: Home with a room open on a phone: the band alone, the search and command line under the room's name"
    },

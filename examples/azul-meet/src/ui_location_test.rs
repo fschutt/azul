@@ -43,13 +43,3 @@ fn the_places_words_are_said_in_the_windows_language() {
     assert_eq!(t("azmeet-sidebar-rooms"), "Räume");
     let _language = azul_appkit::l10n::set_locale("en-US");
 }
-
-#[test]
-fn the_band_says_rooms_over_a_room_and_the_apps_name_over_a_place_at_the_top() {
-    let room = place_of(UiScreen::Room, Some("Chat room xq4-8kd-2nm"), &words());
-    assert_eq!(where_of(&room), "Rooms");
-    let call = place_of(UiScreen::Call, None, &words());
-    assert_eq!(where_of(&call), "Rooms", "a call is under Rooms too");
-    assert_eq!(where_of(&place_of(UiScreen::Lobby, None, &words())), "AzMeet");
-    assert_eq!(where_of(&place_of(UiScreen::Settings, None, &words())), "AzMeet");
-}

@@ -4,9 +4,9 @@
 //! the `...` beside the name: a desktop's menu, a phone's action sheet. There is no pen: a room has
 //! the name its code gives it, nobody renames it.
 //!
-//! The Home tab shows the band of the other apps: where the person is, the room's name, four buttons in
-//! a grid of two by two (a new meeting, a new chat room, the link of the open room, the settings) and
-//! the search and command bar.
+//! The Home tab shows the band of the other apps: the room's name as the title (no small line over it),
+//! four buttons in a grid of two by two (a new meeting, a new chat room, the link of the open room, the
+//! settings) and the search and command bar.
 
 use super::*;
 
@@ -26,9 +26,6 @@ use crate::{
     ui::{Actions, CallView, SheetView, UiScreen},
     ui_frame,
 };
-
-/// The app's name: the first row of the band over the places that have no trail.
-const APP_NAME: &str = "AzMeet";
 
 /// What the location says: the trail, and the name under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,13 +82,6 @@ pub(crate) fn place(view: &CallView) -> Place {
     )
 }
 
-/// Where the person is, as the band's first row says it: the trail's last step ("Rooms" over a room), or the app's name over a place
-/// that stands at the top.
-#[must_use]
-pub(crate) fn where_of(place: &Place) -> String {
-    place.crumbs.last().map_or_else(|| String::from(APP_NAME), |(name, _)| name.clone())
-}
-
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
 pub(crate) fn band(view: &CallView, app: &RefAny, actions: &Actions, phone: bool, window_width: f32) -> Dom {
@@ -108,7 +98,7 @@ pub(crate) fn band(view: &CallView, app: &RefAny, actions: &Actions, phone: bool
     );
     let band = HomeBand::create(
         ids::BAND.as_str(),
-        Row::Text(where_of(&place)),
+        Row::Hidden,
         Row::Text(place.name.clone()),
         crate::commands::bar_dom(app, window_width),
     )
@@ -195,3 +185,6 @@ fn open_file_menu(app: &RefAny, info: &mut CallbackInfo) {
 #[cfg(test)]
 #[path = "ui_location_test.rs"]
 mod ui_location_test;
+#[cfg(test)]
+#[path = "ui_band_title_test.rs"]
+mod ui_band_title_test;
