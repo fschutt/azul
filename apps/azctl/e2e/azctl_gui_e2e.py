@@ -88,6 +88,7 @@ else the azul folder next to this repository. The shared Azlin config is a tempo
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,9 @@ APP_DIR = os.path.dirname(HERE)
 REPO = os.path.dirname(os.path.dirname(APP_DIR))
 FAKE = os.path.join(HERE, "fake_azctl.py")
 TAG = "azctl"
+# The window of the run. The pictures of the website are taken in a narrower one (azctl-pictures.yml), so that a
+# card is as wide as the page of the site shows it and its words stay as big as they are on a screen.
+WINDOW_SIZE = os.environ.get("AZCTL_E2E_SIZE") or "1320x900"
 P = "#__azctl_"
 
 # Never the user's shared config: one of the run's own, before the helper is imported.
@@ -208,10 +212,67 @@ GUESTS = {
 }
 
 
+class InViewApp(e2e.App):
+    """The app, whose clicks on a node of the window scroll it into view first, as a person scrolls
+    before a click: the pages are longer than the window's 900 px, and a click at a node below its
+    end would land on whatever is painted there (the Accept and Respond buttons)."""
+
+    def click(self, selector=None, text=None, frames=2, every_dom=False, window=None):
+        if selector and not window:
+            try:
+                self.op("scroll_into_view", selector=selector, block="center", behavior="instant")
+            except Exception:  # not there yet: the click below waits for it
+                pass
+        return super().click(selector=selector, text=text, frames=frames, every_dom=every_dom,
+                             window=window)
+
+    def spot(self, scope, text):
+        """Where the node holding `text` in `scope` (an id) shows on the window: its laid-out centre
+        less the scroll of every scroll container it lies in. The helper's click by the node's
+        index lands at the laid-out centre, which in a page that is scrolled (here by 195 px) is
+        not where the node shows: a click at it hit the scrollbar below the table. Returns
+        (x, y, the text node's index)."""
+        def found():
+            nodes, inside = self._within(scope)
+            by_index = {n["index"]: n for n in nodes}
+            for n in nodes:
+                if n.get("text") == text and inside(n):
+                    at = by_index.get(n.get("parent"))
+                    while at is not None and not at.get("rect"):
+                        at = by_index.get(at.get("parent"))
+                    if at is not None:
+                        return at, by_index, n["index"]
+            return None
+
+        self.until('the text "%s" in %s' % (text, scope), found)
+        self.settle(limit=2.0)
+        at, by_index, index = found() or self.until('the text "%s" in %s' % (text, scope), found)
+        states = (self.value("get_scroll_states") or {}).get("scroll_states") or []
+        scrolled = {st["node_id"]: (st.get("scroll_x", 0.0), st.get("scroll_y", 0.0)) for st in states}
+        dx = dy = 0.0
+        node = at
+        for _ in range(256):
+            if node is None:
+                break
+            sx, sy = scrolled.get(node["index"], (0.0, 0.0))
+            dx, dy = dx + sx, dy + sy
+            node = by_index.get(node.get("parent"))
+        r = at["rect"]
+        return (r["x"] + r["width"] / 2.0 - dx, r["y"] + r["height"] / 2.0 - dy, index)
+
+    def click_within(self, scope, text, frames=2, every_dom=False):
+        """A node of a scrolled page is clicked where it shows (see `spot`)."""
+        if every_dom or not scope.startswith("#"):
+            return super().click_within(scope, text, frames=frames, every_dom=every_dom)
+        x, y, _ = self.spot(scope, text)
+        self.must("click", x=x, y=y)
+        self.frame(frames)
+
+
 def into_view(app, selector):
-    """Scrolls the sidebar so `selector`'s row shows, as a person scrolls before a click: every
-    page's sub-pages are listed, so the sidebar is taller than the window and a click at a row
-    below its end would land on whatever is painted there."""
+    """Scrolls so `selector`'s node shows, as a person scrolls before a click: every page's
+    sub-pages are listed, so the sidebar is taller than the window (and so is a long page), and a
+    click at a node below its end would land on whatever is painted there."""
     app.op("scroll_into_view", selector=selector, block="center", behavior="instant")
     app.settle(limit=2.0)
 
@@ -259,6 +320,22 @@ def re_escape(text):
     return re.escape(text)
 
 
+def pick_option(app, stem, option):
+    """Chooses `option` in the DropDown `stem`: a click opens its menu (a popup of its own, else
+    in the window), and the option is clicked there."""
+    app.click(selector=P + stem)
+    kept = app.deadline
+    app.deadline = min(kept, time.time() + 6)
+    try:
+        popup = app.until("the options of %s" % stem, app.popup)
+    except Failure:
+        popup = None
+    finally:
+        app.deadline = kept
+    app.click_exact(option, window=popup) if popup else app.click_exact(option)
+    app.frame(2)
+
+
 def replace_text(app, stem, text):
     """Replaces a field's text: a click into it, Mod+A, Backspace, then the text."""
     app.click(selector=P + stem)
@@ -277,8 +354,15 @@ def count(app, marker, page_name):
 
 def must_show(app, *texts):
     for t in texts:
-        if not app.until('the text "%s"' % t, lambda t=t: app.shows(t)):
-            raise Failure("the window does not show %r" % t)
+        try:
+            app.until('the text "%s"' % t, lambda t=t: app.shows(t))
+        except Failure as failed:
+            # what the window did show says at once whether the words or the page changed
+            try:
+                seen = " | ".join(x for x in app.texts_within(P + "page") if x.strip())
+            except Exception:  # the app is gone: its own failure says why
+                raise failed
+            raise Failure("%s; the window shows: %s" % (failed, seen[:3000]))
 
 
 def plan_window(app, action):
@@ -366,9 +450,19 @@ def plan_steps(name):
         return json.load(f)["steps"]
 
 
+def words_of_step(step):
+    """What AzCtl shows of a plan's step: it shows no command (`model::strip_commands`), so a step
+    "wait for delivery: `azctl providers status` lists the servers" reads "wait for delivery", and a
+    step that is nothing but commands is not shown (the others are numbered without it)."""
+    return re.split(r":?\s*`azctl", step)[0].strip()
+
+
 def confirm_numbers_the_steps(app, window, steps):
-    """The confirm (azul's MessageBox in the plan's window) numbers the plan's `steps` and shows
-    its Confirm in the danger face: the plan costs money or cannot be undone."""
+    """The confirm (azul's MessageBox in the plan's window) numbers the plan's `steps` (as AzCtl
+    shows them, [`words_of_step`]) and shows its Confirm in the danger face: the plan costs money or
+    cannot be undone."""
+    steps = [w for w in (words_of_step(x) for x in steps) if w]
+
     def shown():
         nodes = app.hierarchy(window)
         said = [n.get("text") for n in nodes if n.get("text")]
@@ -513,8 +607,8 @@ def local_environment(app, fake_log, out):
     app.log("local: wiped, started again with the whole stack")
 
     # the storage view: each node's disks and the moves; a disk added, a disk evacuated
-    app.until("the storage view", lambda: app.has_id(P + "local-storage"))
-    must_show(app, "Rebalancing", "azlin-data2")
+    app.until("the storage view", lambda: app.has(P + "local-storage"))
+    must_show(app, "Spreading data", "azlin-data2")
     app.screenshot(os.path.join(out, "15i-local-storage.png"))
     done_after(app, "dev disk add", lambda: app.click(selector=P + "local-add-disk-n1"))
     if not called(fake_log, "dev", "disk", "add", "--node", "n1"):
@@ -546,7 +640,7 @@ def coverage(app, fake_log, out):
     app.until("the audit trail", lambda: count(app, "LOADED audit", "logs") > 0)
     sub(app, "logs", "audit", "Operator actions")
     must_show(app, "Operator actions", "lb-sync", "1 creates, 0 updates, 0 deletes")
-    sub(app, "logs", "node", "Node log")
+    sub(app, "logs", "node", "Server log")
     replace_text(app, "logs-node", "n1")
     app.click(selector=P + "node-log-show")
     app.until("n1's log", lambda: count(app, "LOADED node-logs", "logs") > 0)
@@ -582,8 +676,8 @@ def coverage(app, fake_log, out):
     app.click_exact("Cancel", window=window)
     app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "cert schedule")
     cancelled(fake_log, "cert schedule", "cert", "schedule")
-    sub(app, "keys", "tokens", "Node tokens")
-    must_show(app, "The nodes' Turso tokens", "1 ending within 7 days")
+    sub(app, "keys", "tokens", "Database tokens")
+    must_show(app, "The servers' database tokens", "1 ending within 7 days")
     # Network: the failover domain's state; the switch is planned, and runs after Confirm
     page(app, "network")
     app.until("the failover domain", lambda: count(app, "LOADED failover", "network") > 0)
@@ -600,8 +694,8 @@ def coverage(app, fake_log, out):
     # Settings: the runtime knobs, a sealed one by its size only
     page(app, "settings", "LOADED config")
     app.until("the knobs", lambda: count(app, "LOADED node-config", "settings") > 0)
-    sub(app, "settings", "knobs", "Node config")
-    must_show(app, "Node config", "sealed (64 bytes)")
+    sub(app, "settings", "knobs", "Server settings")
+    must_show(app, "Server settings", "sealed (64 bytes)")
     # Capacity: the buckets and the cold archive; Connections: the drive pool
     page(app, "capacity", "LOADED capacity")
     app.until("the buckets", lambda: count(app, "LOADED buckets", "capacity") > 0)
@@ -649,7 +743,8 @@ def servers(app, fake_log, out):
     instructions; Check & confirm waits for the node's report, then shows the configuration
     check (green, amber and red rows with their fixes), and Confirm puts the disks into burn-in."""
     page(app, "servers", "LOADED map-editor", "LOADED map-moves", "LOADED disk-life")
-    # the Map sub-page: the cluster-map editor
+    # the Map sub-page: the cluster-map editor (the page opens on the sub-page last shown: Disks)
+    sub(app, "servers", "map", "Map")
     must_show(app, "Servers & disks", "Protection",
               "Each chunk is cut into 4 data pieces and 2 spare pieces", "is fixed for now",
               "ams1-s2", "Unpublished changes",
@@ -660,7 +755,7 @@ def servers(app, fake_log, out):
     # the Disks sub-page: the disks' life
     sub(app, "servers", "disks", "Disks")
     must_show(app, "Disk tests, health, removals",
-              "ams1-s1: safe to remove: Slot 07, serial ZL2ABC07", "17.5 % (write)",
+              "ams1-s1: safe to remove: Slot 07, serial ZL2ABC07", "17.5 % (writing)",
               "SMART 197 (pending sectors) grew by 2 within a week", "not trusted")
     app.screenshot(os.path.join(out, "16g1-servers-disks.png"))
     # a burn-in overwrites a disk: without its serial typed it is not even planned
@@ -712,6 +807,7 @@ def servers(app, fake_log, out):
     must_show(app, "Add a server")
     replace_text(app, "srv-name", "ams1-s2")
     replace_text(app, "srv-dc", "ams1")
+    pick_option(app, "srv-profile", "qemu-x86-v1-virtio")
     replace_text(app, "srv-public-ip", "198.51.100.4")
     replace_text(app, "srv-ipmi-addr", "10.1.2.4")
     app.click_within(P + "servers-steps", "2 Costs")
@@ -719,7 +815,7 @@ def servers(app, fake_log, out):
     replace_text(app, "cost-price", "2499.00")
     replace_text(app, "cost-rent", "514.00")
     app.screenshot(os.path.join(out, "16h-servers-costs.png"))
-    app.click_within(P + "servers-steps", "3 Register & boot")
+    app.click_within(P + "servers-steps", "3 Register & start")
     app.frame(2)
     window = next_plan_window(app, "server add", lambda: app.click(selector=P + "servers-register"))
     done_after(app, "server add", lambda: app.click_exact("Confirm", window=window))
@@ -755,9 +851,10 @@ def health(app, fake_log, out):
     page(app, "health", "LOADED repair-status", "LOADED health-smart")
     if commands(fake_log, "check"):
         raise Failure("the Health page ran `check` before it was asked")
-    must_show(app, "Is everything OK?", "Placement groups", "16,381 of 16,384 placement groups",
-              "Compacting: 42 % - temporarily read via parity", "2 bad pieces found, 3 groups being rebuilt onto it",
-              "Repair & rebalance", "degraded")
+    must_show(app, "Is everything OK?", "Data safety", "16,381 of 16,384 groups have all 6 pieces",
+              "Being cleaned up: 42 %, its data is read from the other disks meanwhile",
+              "2 bad pieces found, 3 groups being rebuilt onto it",
+              "Repairs and data moves", "degraded")
     app.click(selector=P + "health-run")
     app.until("check", lambda: commands(fake_log, "check"))
     must_show(app, "Working, with something to watch", "3 placement groups at 5 of 6",
@@ -788,7 +885,7 @@ def fake_body(args, logs, out):
     fake_log = os.path.join(logs, "fake-azctl.log")
     os.chmod(FAKE, 0o755)
     # English words whatever the system's language: the checks read them
-    app = e2e.App(TAG, binary, ["--data-dir", data_dir, "--size", "1320x900",
+    app = InViewApp(TAG, binary, ["--data-dir", data_dir, "--size", WINDOW_SIZE,
                                 "--mode", "light", "--language", "en"],
                   args.debug_port, logs, args.timeout,
                   extra_env={"AZCTL_E2E_FAKE": FAKE, "AZCTL_FAKE_LOG": fake_log,
@@ -866,11 +963,13 @@ def fake_body(args, logs, out):
 
         # ---- 3. an error document with its hint ----
         page(app, "keys", "LOADED secrets-status", "ERROR not_configured")
-        must_show(app, "8, 9, 10", "in the keychain")
+        must_show(app, "8, 9, 10", "in this computer's key store")
         app.screenshot(os.path.join(out, "08-keys.png"))
         # the error document of `secrets list` shows on the Secrets repo sub-page
-        sub(app, "keys", "repo", "Secrets repo")
-        must_show(app, "Not set up", "no secrets repo")
+        sub(app, "keys", "repo", "Secrets store")
+        must_show(app, "Couldn't load secrets store", "Setup needed")
+        app.click_within(P + "page", "Details")
+        must_show(app, "no secrets repo")
         app.screenshot(os.path.join(out, "08b-keys-repo.png"))
         # the set-up: the repository typed and used (azctl's configuration), a local one planned
         app.text_input(P + "secrets-repo", "/Users/me/azlin-secrets")
@@ -911,10 +1010,13 @@ def fake_body(args, logs, out):
 
         # ---- 5. node provision: Escape declines; rotate and decide after Confirm ----
         sub(app, "capacity", "growth", "Growth")
-        must_show(app, "0: one server")
+        must_show(app, "Survives a lost server", "Order at a provider")
         app.screenshot(os.path.join(out, "03b-capacity-growth.png"))
         app.text_input(P + "prov-server", "2345003")
         app.text_input(P + "prov-block", "b1")
+        # a dedicated server (no type to create) names its boot disk and its data disks
+        app.text_input(P + "prov-boot-disk", "/dev/nvme0n1")
+        app.text_input(P + "prov-data-disks", "/dev/sdb, /dev/sdc")
         app.click(selector=P + "prov-plan")
         plan_window(app, "node provision")
         app.frame(2)
@@ -957,7 +1059,7 @@ def fake_body(args, logs, out):
         # ---- 5b. an admin token (Keys); a payment event and an authority request (Customers) ----
         page(app, "keys", "LOADED secrets-status")
         sub(app, "keys", "keys", "Keys")
-        must_show(app, "03ab77e1", "refused", "anchored", "pending")
+        must_show(app, "03ab77e1", "refused", "Pinned in its settings", "pending")
         window = next_plan_window(app, "secrets rotate",
                                   lambda: app.click(selector=P + "admin-rotate-n1"))
         app.screenshot(os.path.join(out, "13b-plan-admin-rotate.png"))
@@ -976,6 +1078,8 @@ def fake_body(args, logs, out):
         app.frame(2)
         must_show(app, "MD0001", "unlinkable")
         app.screenshot(os.path.join(out, "13c-payment.png"))
+        # the Accept button stands below the event's figures, out of the window's 900 px
+        into_view(app, P + "accept-plan")
         window = next_plan_window(app, "payments accept",
                                   lambda: app.click(selector=P + "accept-plan"))
         done_after(app, "payments accept", lambda: app.click_exact("Confirm", window=window))
@@ -1053,7 +1157,7 @@ def fake_body(args, logs, out):
         # Images: the lines and versions with their state, Verify on the uploaded one, the
         # profiles, the key and the approvers (the GUI never holds the key)
         page(app, "images", "LOADED images", "LOADED profiles", "LOADED release-key", "LOADED approvers")
-        must_show(app, "generic-x86-v1", "verified", "t640-x86-v4-xfs12disk", "v0.6.0")
+        must_show(app, "generic-x86-v1", "Checked", "t640-x86-v4-xfs12disk", "v0.6.0")
         app.screenshot(os.path.join(out, "14j-images.png"))
         app.click(selector=P + "image-verify-0")
         app.until("the verification", lambda: app.last("AZCTL_ACTION") == "image verify done")
@@ -1140,6 +1244,7 @@ def fake_body(args, logs, out):
         must_show(app, "Version 1 (decided)", "temporarily unavailable (full)",
                   "growth alert: add capacity")
         app.screenshot(os.path.join(out, "14h-prices.png"))
+        into_view(app, P + "prices-drafts-table")
         app.click_within(P + "prices-drafts-table", "default")
         app.until("the draft's plan", lambda: count(app, "LOADED prices-plan", "prices") > 0)
         app.frame(2)
@@ -1155,8 +1260,11 @@ def fake_body(args, logs, out):
         app.frame(2)
         must_show(app, "Stage 0 sold out at 100 % fill", "What if: a month")
         app.screenshot(os.path.join(out, "14i-prices-compute.png"))
-        if not called(fake_log, "prices", "compute", "--floor-fill", "30"):
-            raise Failure("the Compute tab did not send its fields as flags")
+        # a field left empty sends no flag (the library's own value counts); a typed one is sent
+        replace_text(app, "prices-floor-fill", "30")
+        app.click(selector=P + "prices-compute")
+        app.until("the typed field as a flag",
+                  lambda: called(fake_log, "prices", "compute", "--floor-fill", "30"))
         app.log("prices: the ladder and its capacity, a draft's plan, Apply after Confirm, "
                 "the ladder function with its charts")
         page(app, "settings", "LOADED dev-status")
@@ -1226,13 +1334,18 @@ def fake_body(args, logs, out):
         app.until("the runbook closed", lambda: app.last("AZCTL_RUNBOOK") == "closed")
         page(app, "overview")
         app.must("set_mode", mode="dark")
-        app.must("wait_settled")
+        app.frame(3)
+        app.settle(limit=4.0)  # (`wait_settled` waits for an idle scrollbar to fade out as well)
         app.screenshot(os.path.join(out, "18-dark.png"))
         # every Cancel of the run, looked at again at its end: a `--yes` that started later counts
         cancel_never_runs_yes(fake_log)
         app.log("PASS (%d azctl calls, %d cancels held)" % (len(calls(fake_log)), len(CANCELLED)))
         return True
     except Failure:
+        try:  # what the window showed when it failed, next to the other pictures
+            app.screenshot(os.path.join(out, "zz-failed.png"))
+        except Exception:  # the app is gone
+            pass
         print("---- stdout ----\n%s---- stderr ----\n%s"
               % (e2e.tail(app.out_path), e2e.tail(app.err_path)))
         raise
@@ -1255,8 +1368,8 @@ def real_body(args, logs, out):
                       "status` answered %r %r" % (probe.stdout[:300], probe.stderr[:300]))
     data_dir = os.path.join(logs, "data")
     os.makedirs(data_dir, exist_ok=True)
-    app = e2e.App(TAG, binary, ["--env", "dev", "--data-dir", data_dir,
-                                "--size", "1320x900", "--mode", "light", "--language", "en"],
+    app = InViewApp(TAG, binary, ["--env", "dev", "--data-dir", data_dir,
+                                "--size", WINDOW_SIZE, "--mode", "light", "--language", "en"],
                   args.debug_port, logs, args.timeout)
     try:
         app.until("AZCTL_READY", lambda: app.last("AZCTL_READY") == "library")

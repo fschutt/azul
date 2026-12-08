@@ -49,8 +49,8 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   done documents after a few progress lines, and `dev disk evacuate` is an action (plan, then
   confirm).
 
-$AZCTL_FAKE_FRESH=1 moves every time of the fixtures (the keys in TIME_KEYS) so that the fixtures' own "now" is
-the real now: an alert is minutes old, not a year. The pictures of the website use it (site_pictures.py). Without
+$AZCTL_FAKE_FRESH=1 moves every time of a fixture (the keys in TIME_KEYS) so that the fixture's own "now" (its `at`)
+is the real now: an alert is minutes old, not a year. The pictures of the website use it (site_pictures.py). Without
 it the fake answers the fixtures as they are, which is what the E2E's own checks rely on.
 
 No network, no real azctl, no secrets: it only reads the fixtures.
@@ -89,9 +89,18 @@ def shift_times(doc, by):
     return doc
 
 
-def fresh_shift():
-    """How far the fixtures move: 0 unless AZCTL_FAKE_FRESH is set."""
-    return int(time.time()) - 3600 - FIXTURE_NOW if FRESH else 0
+def fresh_shift(own_now=FIXTURE_NOW):
+    """How far a fixture moves: 0 unless AZCTL_FAKE_FRESH is set. `own_now` is the document's own "now"."""
+    return int(time.time()) - 3600 - own_now if FRESH else 0
+
+
+def own_now(doc):
+    """The "now" of one document: its own `at`. The finance and price fixtures were made a year after the
+    others, and a single shift would have put their dates in the future."""
+    at = doc.get("at") if isinstance(doc, dict) else None
+    if isinstance(at, int) and not isinstance(at, bool) and 1_735_000_000 <= at <= 1_800_000_000:
+        return at
+    return FIXTURE_NOW
 
 
 # The actions AzCtl drives: the command's words and the fixtures' stem.
@@ -299,7 +308,7 @@ def logs_reads():
 def load(name):
     with open(os.path.join(FIXTURES, name), encoding="utf-8") as f:
         doc = json.load(f)
-    return shift_times(doc, fresh_shift()) if FRESH else doc
+    return shift_times(doc, fresh_shift(own_now(doc))) if FRESH else doc
 
 
 def emit(doc, code=0):

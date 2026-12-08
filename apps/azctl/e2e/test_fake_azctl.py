@@ -45,6 +45,18 @@ class FakeAzctl(unittest.TestCase):
                          "the times keep their distances")
         self.assertGreater(fresh["events"][3]["at"], fresh["events"][2]["at"], "the new event stays the newest")
 
+    def test_fresh_moves_the_price_and_finance_fixtures_by_their_own_now(self):
+        """Those fixtures were made a year after the others: one shift for all would put their dates in the
+        future (a price version "from" next November)."""
+        import time
+        now = time.time()
+        for words in (("prices", "show"), ("finance", "summary")):
+            fresh = self.run_fake(*words, AZCTL_FAKE_FRESH="1")
+            self.assertLess(abs(fresh["at"] - now), 2 * 3600, words)
+        prices = self.run_fake("prices", "show", AZCTL_FAKE_FRESH="1")
+        for draft in prices["drafts"]:
+            self.assertLess(draft["updated_at"], now + 60, draft["name"])
+
     def test_a_kept_environment_after_a_restart_is_down_until_a_start(self):
         down = dict(AZCTL_FAKE_DEV="down")
         quick = self.run_fake("dev", "status", "--quick", **down)
