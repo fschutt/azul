@@ -2037,6 +2037,10 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
                 };
                 println!("AZMAIL_TASK_ADDED {}", task.key());
                 s.task_text.clear();
+                // The line follows the app's text again: the engine is told that the model holds
+                // what was typed, as AzTasks does, or the line keeps the old words.
+                let revision = info.get_document_text_revision();
+                info.mark_text_revision_synced(revision);
                 s.tasks.push(task.clone());
                 vec![task]
             }
