@@ -2415,6 +2415,9 @@ fn main() -> anyhow::Result<()> {
             let site_map = docgen::apps::site_map();
             let mut listed = docgen::site_map::ui_pages_in(&output_dir);
             listed.extend(docgen::site_map::pages_in(&root_dir.join("apps"), "/apps"));
+            // The pages of the hidden demos are written, and are not in the sitemap.
+            let hidden = docgen::apps::hidden_paths();
+            listed.retain(|path| !docgen::apps::is_hidden_path(&hidden, path));
             fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
             fs::write(
                 root_dir.join("robots.txt"),

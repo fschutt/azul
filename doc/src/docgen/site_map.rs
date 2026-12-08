@@ -39,6 +39,27 @@ pub struct SiteMap {
     /// The apps the front page shows a card for.
     #[serde(default, rename = "front_app")]
     pub front_apps: Vec<FrontApp>,
+    /// The groups of apps in the flyover of the Workspace, in order. An app of the demo list that
+    /// is in none of them is a hidden demo: its pages are written and found by address only.
+    #[serde(default, rename = "app_group")]
+    pub app_groups: Vec<AppGroup>,
+}
+
+/// A group of apps in the flyover of the Workspace, the drawer and the list of apps.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppGroup {
+    pub title: String,
+    #[serde(default, rename = "app")]
+    pub apps: Vec<GroupApp>,
+}
+
+/// An app in a group: its package in the demo list and the name the menu shows.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupApp {
+    pub package: String,
+    pub name: String,
 }
 
 /// An app with a card on the front page: its name there, its package in the demo list and the
@@ -222,6 +243,31 @@ impl SiteMap {
                         external: page.external,
                     },
                 );
+            }
+        }
+        let mut group_titles: BTreeSet<&str> = BTreeSet::new();
+        let mut group_packages: BTreeSet<&str> = BTreeSet::new();
+        let mut group_names: BTreeSet<&str> = BTreeSet::new();
+        for group in &self.app_groups {
+            if group.title.trim().is_empty() {
+                problems.push("an app group needs a title".to_string());
+            }
+            if !group_titles.insert(&group.title) {
+                problems.push(format!("the app group `{}` is listed twice", group.title));
+            }
+            if group.apps.is_empty() {
+                problems.push(format!("the app group `{}` has no apps", group.title));
+            }
+            for app in &group.apps {
+                if !group_packages.insert(&app.package) {
+                    problems.push(format!("the app `{}` is in two groups, or twice in one", app.package));
+                }
+                if app.name.trim().is_empty() || !group_names.insert(&app.name) {
+                    problems.push(format!(
+                        "the app `{}` needs a name that no other app has: `{}`",
+                        app.package, app.name
+                    ));
+                }
             }
         }
         let mut paths: BTreeSet<&str> = BTreeSet::new();

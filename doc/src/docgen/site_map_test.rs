@@ -169,6 +169,37 @@ fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_referen
 }
 
 #[test]
+fn the_suite_of_the_workspace_is_overview_workspace_apps_and_faq_and_the_workspace_entry_is_the_home_section() {
+    let map = SiteMap::embedded();
+    let suite = &map.product("workspace").unwrap().groups[0];
+    assert_eq!(suite.title, "The suite");
+    let pages: Vec<(&str, &str)> = suite.pages.iter().map(|p| (p.title.as_str(), p.href.as_str())).collect();
+    assert_eq!(
+        pages,
+        [("Overview", "/"), ("Workspace", "/#apps"), ("Apps", "/apps"), ("FAQ", "/#faq")]
+    );
+}
+
+#[test]
+fn the_five_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
+    let map = SiteMap::embedded();
+    let groups: Vec<(&str, Vec<&str>)> = map
+        .app_groups
+        .iter()
+        .map(|g| (g.title.as_str(), g.apps.iter().map(|a| a.name.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show", "ERP"]),
+            ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
+            ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
+            ("Personal", vec!["Maps", "News", "Player", "Reader"]),
+        ]
+    );
+}
+
+#[test]
 fn the_beta_banner_is_off_for_the_ui_framework_only() {
     let map = SiteMap::embedded();
     for product in &map.products {
@@ -332,6 +363,56 @@ fn a_field_for_a_sentence_is_refused() {
         let problems = broken(at, &format!("{at}\n{field} = \"A sentence.\""));
         assert!(mentions(&problems, "not readable"), "{field}: {problems:?}");
     }
+}
+
+/// `SMALL` with groups of apps added.
+fn with_app_groups(groups: &str) -> Vec<String> {
+    match SiteMap::parse(&format!("{SMALL}\n{groups}")) {
+        Ok(_) => Vec::new(),
+        Err(problems) => problems,
+    }
+}
+
+const ONE_GROUP: &str = r#"
+[[app_group]]
+title = "One"
+
+[[app_group.app]]
+package = "AzA"
+name = "A"
+"#;
+
+#[test]
+fn groups_of_apps_are_valid_when_each_app_is_in_one_group_with_its_own_name() {
+    assert!(with_app_groups(ONE_GROUP).is_empty());
+    let two = format!("{ONE_GROUP}\n[[app_group]]\ntitle = \"Two\"\n\n[[app_group.app]]\npackage = \"AzB\"\nname = \"B\"\n");
+    assert!(with_app_groups(&two).is_empty());
+}
+
+#[test]
+fn an_app_in_two_groups_is_refused() {
+    let two = format!("{ONE_GROUP}\n[[app_group]]\ntitle = \"Two\"\n\n[[app_group.app]]\npackage = \"AzA\"\nname = \"B\"\n");
+    assert!(mentions(&with_app_groups(&two), "is in two groups"));
+}
+
+#[test]
+fn a_group_of_apps_without_a_title_or_apps_or_twice_is_refused() {
+    assert!(mentions(&with_app_groups("[[app_group]]\ntitle = \"Empty\"\n"), "has no apps"));
+    assert!(mentions(&with_app_groups(&ONE_GROUP.replace("title = \"One\"", "title = \" \"")), "needs a title"));
+    let twice = format!("{ONE_GROUP}\n[[app_group]]\ntitle = \"One\"\n\n[[app_group.app]]\npackage = \"AzB\"\nname = \"B\"\n");
+    assert!(mentions(&with_app_groups(&twice), "is listed twice"));
+}
+
+#[test]
+fn two_apps_with_the_same_menu_name_are_refused() {
+    let same = ONE_GROUP.to_string() + "\n[[app_group.app]]\npackage = \"AzB\"\nname = \"A\"\n";
+    assert!(mentions(&with_app_groups(&same), "needs a name that no other app has"));
+}
+
+#[test]
+fn an_unknown_field_in_a_group_of_apps_is_refused() {
+    let odd = ONE_GROUP.replace("name = \"A\"", "name = \"A\"\nsentence = \"words\"");
+    assert!(with_app_groups(&odd).iter().any(|p| p.contains("not readable")));
 }
 
 #[test]

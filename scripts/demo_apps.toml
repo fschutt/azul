@@ -135,7 +135,6 @@ reason = "the engine's debug server for the E2E runs of the desktop apps (never 
 
 [[app]]
 package = "AzWidgets"
-group = "Other"
 status = "demo"
 dir = "examples/azul-widgets"
 description = "every built-in widget in one window"
@@ -147,7 +146,6 @@ e2e = true   # also built against [lib.mobile-e2e] (phones) and [lib.desktop-e2e
 
 [[app]]
 package = "AzMaps"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-maps"
 description = "a maps app: search, places and routes on OpenStreetMap vector tiles; a panel on a desktop, a sheet on a phone"
@@ -203,7 +201,6 @@ schemes = ["geo"]
 
 [[app]]
 package = "AzPaint"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-paint"
 description = "a small paint app - canvas drawing"
@@ -215,7 +212,6 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzMeet"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-meet"
 description = "screenshare, video and audio capture and playback"
@@ -253,7 +249,6 @@ hosts = ["meet"]
 
 [[app]]
 package = "AzWriter"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-writer"
 description = "a document editor - a full application"
@@ -323,7 +318,6 @@ mime = ["application/vnd.oasis.opendocument.text-template"]
 
 [[app]]
 package = "AzCompanion"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-companion"
 name = "AzReview Companion"
@@ -378,7 +372,6 @@ NSCameraUsageDescription = "AzReview Companion liest den Kopplungscode, den AzRe
 
 [[app]]
 package = "AzBuilder"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-builder"
 description = "the drag-and-drop GUI builder - opens its editor in your browser"
@@ -392,7 +385,6 @@ needs = []
 
 [[app]]
 package = "AzReview"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-review"
 description = "ink-first code review for a pen tablet"
@@ -401,7 +393,6 @@ weight = 2
 
 [[app]]
 package = "AzCalculator"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-calculator"
 description = "Standard, Scientific, Programmer, Date and Convert calculators"
@@ -412,7 +403,6 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzCalendar"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-calendar"
 description = "a calendar with a week view and event files; it mints AzMeet links"
@@ -433,7 +423,6 @@ uti = "public.calendar-event"
 
 [[app]]
 package = "AzClock"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-clock"
 description = "alarms, timers, a stopwatch and a world clock"
@@ -444,7 +433,6 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzCode"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-code"
 description = "a code editor: file tree, tabs, syntax colours, find, git, run tasks, a terminal; on a phone too"
@@ -455,7 +443,6 @@ e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e
 
 [[app]]
 package = "AzContacts"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-contacts"
 description = "an address book, one vCard file per contact"
@@ -477,7 +464,6 @@ uti = "public.vcard"
 
 [[app]]
 package = "AzDashboard"
-group = "Other"
 status = "demo"
 dir = "examples/azul-dashboard"
 description = "500,000 orders in a sortable, filterable table, with charts"
@@ -486,7 +472,6 @@ weight = 1
 
 [[app]]
 package = "AzDrive"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-drive"
 description = "an Explorer-like file browser for local folders and S3 drives"
@@ -496,7 +481,6 @@ e2e = true   # the QA variant too (desktop-e2e: linux, macos-arm64): the scenari
 
 [[app]]
 package = "AzERP"
-group = "Other"
 status = "demo"
 dir = "examples/azul-erp"
 description = "asset management: records, depreciation schedules and a maintenance log"
@@ -505,7 +489,6 @@ weight = 2
 
 [[app]]
 package = "AzInstallManager"
-group = "Other"
 status = "demo"
 dir = "examples/azul-installmgr"
 description = "the first-run wizard and update manager of the Azul apps"
@@ -514,7 +497,6 @@ weight = 1
 
 [[app]]
 package = "AzMail"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-mail"
 description = "a mail client: IMAP sync to plain files, folders and messages"
@@ -549,7 +531,6 @@ windows = "AzMail compiles azul-core (the mail connection policy type), whose C 
 
 [[app]]
 package = "AzMonitor"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-monitor"
 description = "processes in a table and CPU, memory, disk and network history"
@@ -558,7 +539,6 @@ weight = 1
 
 [[app]]
 package = "AzMusic"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-music"
 description = "a music player: a library from a folder, album covers, gapless playback"
@@ -567,7 +547,6 @@ weight = 2
 
 [[app]]
 package = "AzNews"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-news"
 description = "an RSS, Atom and JSON Feed reader with OPML import"
@@ -576,7 +555,6 @@ weight = 2
 
 [[app]]
 package = "AzNotes"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-notes"
 description = "notes as Markdown files in notebooks, with tags and a rich-text editor"
@@ -604,7 +582,6 @@ uti = "public.plain-text"
 
 [[app]]
 package = "AzPasswordManager"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-password-manager"
 description = "a password manager: encrypted vault files, TOTP and a generator"
@@ -613,7 +590,6 @@ weight = 3
 
 [[app]]
 package = "AzPdf"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-pdf"
 description = "a PDF viewer with thumbnails, an outline, zoom and search"
@@ -622,7 +598,6 @@ weight = 1
 
 [[app]]
 package = "AzPhoto"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-photo"
 description = "a photo editor on a tiled raster core with layers and blend modes"
@@ -631,7 +606,6 @@ weight = 2
 
 [[app]]
 package = "AzPlayer"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-player"
 description = "a media center: music, pictures and video with a resume point"
@@ -640,7 +614,6 @@ weight = 2
 
 [[app]]
 package = "AzReader"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-reader"
 description = "an EPUB reader with a library, a table of contents and bookmarks"
@@ -674,7 +647,6 @@ uti = "public.html"
 
 [[app]]
 package = "AzSetup"
-group = "Other"
 status = "demo"
 dir = "examples/azul-setup"
 description = "a fake installer: wizard pages, a settings dialog and the standard dialogs"
@@ -683,7 +655,6 @@ weight = 1
 
 [[app]]
 package = "AzSheets"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-sheets"
 description = "a spreadsheet: open workbooks, a range and formula band and a dotted cell grid on the IronCalc engine"
@@ -759,7 +730,6 @@ uti = "public.comma-separated-values-text"
 
 [[app]]
 package = "AzShells"
-group = "Other"
 status = "demo"
 dir = "examples/azul-shells"
 description = "the eleven app shells with placeholder content, flat and flora, light and dark"
@@ -768,7 +738,6 @@ weight = 1
 
 [[app]]
 package = "AzShow"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-show"
 description = "a presentation editor: open decks, thumbnails beside the slide, notes on demand, a presenter view"
@@ -855,7 +824,6 @@ mime = ["application/vnd.oasis.opendocument.presentation-template"]
 
 [[app]]
 package = "AzTasks"
-group = "Workspace"
 status = "demo"
 dir = "examples/azul-tasks"
 description = "to-dos and reminders with smart lists and tags"
@@ -866,7 +834,6 @@ e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e
 
 [[app]]
 package = "AzTerm"
-group = "Utilities"
 status = "demo"
 dir = "examples/azul-term"
 description = "a terminal emulator with tabs of shells on a PTY"
@@ -875,7 +842,6 @@ weight = 3
 
 [[app]]
 package = "AzVideoCut"
-group = "Personal"
 status = "demo"
 dir = "examples/azul-videocut"
 description = "a video editor: media bin, monitors, a timeline and an MP4 export"
@@ -884,7 +850,6 @@ weight = 2
 
 [[app]]
 package = "AzSelfTest"
-group = "Other"
 status = "demo"
 dir = "examples/azul-selftest"
 description = "every device capability, one probe each, on the phone"

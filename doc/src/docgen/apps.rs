@@ -1,9 +1,11 @@
 //! The apps of the demo list: `/apps`, `/apps/<slug>`, `/apps/<slug>/releases` and
 //! `/apps/<slug>/docs`.
 //!
-//! The list, the groups and the label of an app are data in `scripts/demo_apps.toml`. The builds
-//! are the ones the Demos section of the release page links. Nothing on these pages is written by
-//! hand except the names of the sections.
+//! The list of the apps is data in `scripts/demo_apps.toml`. The groups of the menu, their order
+//! and the names of the apps in it are data in `doc/site_map.toml`. An app in no group is a hidden
+//! demo: its pages are written and carry `noindex`, and nothing links them. The builds are the
+//! ones the Demos section of the release page links. Nothing on these pages is written by hand
+//! except the names of the sections.
 
 use std::path::{Path, PathBuf};
 
@@ -13,8 +15,8 @@ use indexmap::IndexMap;
 
 use super::{
     app_copy,
-    product_page::{hero_html, shell},
-    site_map::{Group, Page, SiteMap},
+    product_page::{hero_html, shell, shell_with_head},
+    site_map::{AppGroup, Group, GroupApp, Page, SiteMap},
     UI_PATH,
 };
 use crate::api::AppCopy;
@@ -23,8 +25,8 @@ use crate::dllgen::{
     deploy::asset_url,
 };
 
-/// The groups of the apps page, in order.
-pub static GROUPS: &[&str] = &["Workspace", "Utilities", "Personal", "Other"];
+/// The tag of a hidden demo page: no search engine lists it.
+pub static NOINDEX: &str = "<meta name=\"robots\" content=\"noindex\">";
 
 /// The color set of the apps pages: they belong to the Workspace.
 static ACCENT: &str = "green";
@@ -57,8 +59,51 @@ pub fn slug(map: &SiteMap, app: &App) -> String {
         .map_or_else(|| app.package.to_lowercase(), |f| f.slug.clone())
 }
 
-fn group_of(app: &App) -> &str {
-    app.group.as_deref().unwrap_or("Other")
+/// True when the app is in a group of the site map: it is in the menu, the drawer and the list of
+/// apps. An app that is in none is a hidden demo.
+pub fn is_listed(map: &SiteMap, app: &App) -> bool {
+    map.app_groups
+        .iter()
+        .any(|g| g.apps.iter().any(|a| a.package == app.package))
+}
+
+/// The apps of a group with the name the menu shows, as the demo list has them. A package that
+/// the demo list does not have is left out here and caught by a test.
+fn group_apps<'a>(group: &'a AppGroup, manifest: &'a Manifest) -> Vec<(&'a App, &'a GroupApp)> {
+    group
+        .apps
+        .iter()
+        .filter_map(|a| manifest.app(&a.package).map(|app| (app, a)))
+        .collect()
+}
+
+/// The addresses of the hidden demos, `/apps/<slug>`: the pages of an address below one of them
+/// are not in the sitemap.
+pub fn hidden_paths() -> Vec<String> {
+    let map = site_map();
+    Manifest::embedded()
+        .apps
+        .iter()
+        .filter(|a| !is_listed(&map, a))
+        .map(|a| format!("/apps/{}", slug(&map, a)))
+        .collect()
+}
+
+/// True when `path` is the page of a hidden demo or a page below it (`/apps/<slug>/releases`).
+pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
+    hidden
+        .iter()
+        .any(|h| path == h || path.strip_prefix(h.as_str()).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// The shell of a page of an app. A hidden demo carries `noindex` and lights the Apps entry of the
+/// menu, as it has no entry of its own.
+fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
+    if is_listed(map, app) {
+        shell(title, ACCENT, &format!("app-{}", slug(map, app)), main)
+    } else {
+        shell_with_head(title, ACCENT, "workspace-apps", main, NOINDEX)
+    }
 }
 
 /// The site map with the apps added to the Workspace: a group for each group of the demo list,
@@ -66,19 +111,18 @@ fn group_of(app: &App) -> &str {
 pub fn site_map() -> SiteMap {
     let mut map = SiteMap::embedded();
     let manifest = Manifest::embedded();
-    let groups: Vec<Group> = GROUPS
+    let groups: Vec<Group> = map
+        .app_groups
         .iter()
-        .map(|title| Group {
-            title: (*title).to_string(),
-            pages: manifest
-                .apps
-                .iter()
-                .filter(|a| group_of(a) == *title)
-                .map(|a| {
-                    let slug = slug(&map, a);
+        .map(|group| Group {
+            title: group.title.clone(),
+            pages: group_apps(group, &manifest)
+                .into_iter()
+                .map(|(app, listed)| {
+                    let slug = slug(&map, app);
                     Page {
                         id: format!("app-{slug}"),
-                        title: short_name(a.display_name()).to_string(),
+                        title: listed.name.clone(),
                         href: format!("/apps/{slug}"),
                         external: false,
                         planned: false,
@@ -382,22 +426,18 @@ pub fn index_html(
     copy: &IndexMap<String, AppCopy>,
 ) -> String {
     let mut body = String::new();
-    for group in GROUPS {
-        let apps: Vec<&App> = manifest
-            .apps
-            .iter()
-            .filter(|a| group_of(a) == *group)
-            .collect();
+    for group in &map.app_groups {
+        let apps = group_apps(group, manifest);
         if apps.is_empty() {
             continue;
         }
-        body.push_str(&format!("<h2>{group}</h2>\n<ul class=\"app-list\">\n"));
-        for app in apps {
+        body.push_str(&format!("<h2>{}</h2>\n<ul class=\"app-list\">\n", esc(&group.title)));
+        for (app, listed) in apps {
             body.push_str(&format!(
                 "<li><a href=\"/apps/{}\">{}</a> {}</li>\n",
                 slug(map, app),
-                esc(short_name(app.display_name())),
-                web_of(short_name(app.display_name()), copy.get(&app.package))
+                esc(&listed.name),
+                web_of(&listed.name, copy.get(&app.package))
             ));
         }
         body.push_str("</ul>\n");
@@ -445,12 +485,7 @@ pub fn app_html(
         app_copy::description_html(copy),
     );
     let main = format!("{}{}", hero_html(name, &web_of(name, copy)), section(&body));
-    shell(
-        &format!("{name} - Azlin"),
-        ACCENT,
-        &format!("app-{slug}"),
-        &main,
-    )
+    app_shell(map, app, &format!("{name} - Azlin"), &main)
 }
 
 /// `/apps/<slug>/releases`: the builds of the current version, and the changelog of the app from
@@ -482,10 +517,10 @@ pub fn releases_html(
         ),
         section(&body)
     );
-    shell(
+    app_shell(
+        map,
+        app,
         &format!("{} releases - Azlin", short_name(app.display_name())),
-        ACCENT,
-        &format!("app-{slug}"),
         &main,
     )
 }
@@ -520,10 +555,10 @@ pub fn docs_html(
         ),
         section(&body)
     );
-    shell(
+    app_shell(
+        map,
+        app,
         &format!("{} documentation - Azlin", short_name(app.display_name())),
-        ACCENT,
-        &format!("app-{slug}"),
         &main,
     )
 }

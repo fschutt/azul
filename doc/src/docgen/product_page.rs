@@ -375,13 +375,19 @@ pub fn hero_html(title: &str, after: &str) -> String {
 /// Puts `main` into the page shell. `page_id` is the page of the site map that lights the
 /// navigation, and `accent` the color set of the page.
 pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
+    shell_with_head(title, accent, page_id, main, "")
+}
+
+/// [`shell`] with more tags in the head of the page, for example `noindex` on a hidden page.
+pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
     let template = crate::live_templates::get("product.template.html", TEMPLATE);
     // The two-column blocks take their grid and their columns from the stylesheet of /ui.
-    let head = if main.contains("class=\"ui-example-grid") { LANDING_CSS_LINK } else { "" };
+    let landing = if main.contains("class=\"ui-example-grid") { LANDING_CSS_LINK } else { "" };
+    let head = format!("{landing}{extra_head}");
     template
         .replace("@TITLE@", &esc(title))
         .replace("@ACCENT@", accent)
-        .replace("<!-- HEAD -->", head)
+        .replace("<!-- HEAD -->", &head)
         .replace("<!-- NAV -->", &super::azlin_nav(page_id))
         .replace("<!-- MAIN -->", main)
         .replace("<!-- FOOTER -->", &super::azlin_footer())

@@ -82,8 +82,7 @@ IOS_KEY_OF_PERMISSION = {
 # ---------------------------------------------------------------------------------------------
 # The manifest
 # ---------------------------------------------------------------------------------------------
-# The groups an app is listed under on the website, and the labels it can carry.
-APP_GROUPS = ("Workspace", "Utilities", "Personal", "Other")
+# The status an app can carry.
 APP_STATUSES = ("demo",)
 
 
@@ -252,10 +251,8 @@ def check(m=None):
     names = [a["package"] for a in apps]
     for dup in sorted({n for n in names if names.count(n) > 1}):
         err(f"{dup} is listed twice")
-    # the groups of the apps page and the label of an app: the website reads both
+    # the status of an app: the website reads it
     for a in apps:
-        if a.get("group") not in APP_GROUPS:
-            err(f"{a['package']} needs a `group` of {list(APP_GROUPS)} (the group it is listed under on /apps), not {a.get('group')!r}")
         if a.get("status") not in APP_STATUSES:
             err(f"{a['package']} needs a `status` of {list(APP_STATUSES)} (the label it carries on /apps), not {a.get('status')!r}")
     workspace = workspace_az_packages()

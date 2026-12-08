@@ -234,9 +234,6 @@ pub struct App {
     /// release asset and no count, so `Manifest` never holds it (`apps_of_the_release`).
     #[serde(default)]
     pub qa_only: bool,
-    /// The group the apps page lists the app under: Workspace, Utilities, Personal or Other.
-    #[serde(default)]
-    pub group: Option<String>,
     /// `demo` until the app ships. The apps page shows no label for it any more; the field stays
     /// because the manifest lists it.
     #[serde(default)]

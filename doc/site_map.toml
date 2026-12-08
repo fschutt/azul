@@ -30,13 +30,18 @@ title = "Overview"
 href = "/"
 
 [[product.group.page]]
+id = "workspace-inside"
+title = "Workspace"
+href = "/#apps"
+
+[[product.group.page]]
 id = "workspace-apps"
 title = "Apps"
 href = "/apps"
 
 [[product.group.page]]
 id = "workspace-faq"
-title = "Questions"
+title = "FAQ"
 href = "/#faq"
 
 # ---------------------------------------------------------------------------------------------
@@ -174,6 +179,108 @@ href = "/pages"
 [[redirect]]
 from = "/ws"
 to = "/"
+
+# ---------------------------------------------------------------------------------------------
+# The groups of apps in the flyover of the Workspace, the drawer and the list of apps, in order, and
+# the apps in each group in order. `package` is the app in scripts/demo_apps.toml, `name` the name the
+# menu shows. An app of the demo list that is in none of these groups is a hidden demo: its pages are
+# written and carry `noindex`, and no menu, list, card or sitemap names it.
+
+[[app_group]]
+title = "Workspace"
+
+[[app_group.app]]
+package = "AzDrive"
+name = "Drive"
+
+[[app_group.app]]
+package = "AzMail"
+name = "Mail"
+
+[[app_group.app]]
+package = "AzMeet"
+name = "Meet"
+
+[[app_group.app]]
+package = "AzWriter"
+name = "Writer"
+
+[[app_group.app]]
+package = "AzSheets"
+name = "Sheets"
+
+[[app_group.app]]
+package = "AzShow"
+name = "Show"
+
+[[app_group.app]]
+package = "AzERP"
+name = "ERP"
+
+[[app_group]]
+title = "Collaboration"
+
+[[app_group.app]]
+package = "AzCalendar"
+name = "Calendar"
+
+[[app_group.app]]
+package = "AzNotes"
+name = "Notes"
+
+[[app_group.app]]
+package = "AzTasks"
+name = "Tasks"
+
+[[app_group.app]]
+package = "AzContacts"
+name = "Contacts"
+
+[[app_group.app]]
+package = "AzPasswordManager"
+name = "PasswordManager"
+
+[[app_group]]
+title = "Development"
+
+[[app_group.app]]
+package = "AzCode"
+name = "Code"
+
+[[app_group.app]]
+package = "AzReview"
+name = "Review"
+
+[[app_group.app]]
+package = "AzCompanion"
+name = "ReviewCompanion"
+
+[[app_group.app]]
+package = "AzBuilder"
+name = "Builder"
+
+[[app_group.app]]
+package = "AzTerm"
+name = "Terminal"
+
+[[app_group]]
+title = "Personal"
+
+[[app_group.app]]
+package = "AzMaps"
+name = "Maps"
+
+[[app_group.app]]
+package = "AzNews"
+name = "News"
+
+[[app_group.app]]
+package = "AzPlayer"
+name = "Player"
+
+[[app_group.app]]
+package = "AzReader"
+name = "Reader"
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in

@@ -9,36 +9,148 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
         .unwrap_or_else(|| panic!("{package} is not in the demo list"))
 }
 
+/// The apps of the demo list that are in no group of the site map: the hidden demos.
+const HIDDEN: [&str; 13] = [
+    "AzWidgets",
+    "AzPaint",
+    "AzCalculator",
+    "AzClock",
+    "AzDashboard",
+    "AzInstallManager",
+    "AzMonitor",
+    "AzMusic",
+    "AzPdf",
+    "AzPhoto",
+    "AzSetup",
+    "AzShells",
+    "AzVideoCut",
+];
+
 #[test]
-fn every_app_of_the_list_has_a_known_group() {
-    for a in &manifest().apps {
-        let group = a.group.as_deref().unwrap_or("none");
-        assert!(
-            GROUPS.contains(&group),
-            "{} has the group {group}",
-            a.package
-        );
+fn every_app_of_a_group_is_an_app_of_the_demo_list_and_stands_in_one_group() {
+    let map = site_map();
+    let m = manifest();
+    let mut seen = Vec::new();
+    for group in &map.app_groups {
+        for listed in &group.apps {
+            assert!(m.app(&listed.package).is_some(), "{} is no app of the demo list", listed.package);
+            assert!(!seen.contains(&listed.package), "{} is in two groups", listed.package);
+            seen.push(listed.package.clone());
+        }
     }
 }
 
 #[test]
-fn the_map_with_the_apps_is_valid_and_lists_every_app_under_its_group() {
+fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
     let map = site_map();
     assert!(map.validate().is_empty(), "{:?}", map.validate());
     let workspace = map.product("workspace").unwrap();
-    for a in &manifest().apps {
-        let title = short_name(a.display_name());
-        let group = workspace
-            .groups
-            .iter()
-            .find(|g| g.title == group_of(a))
-            .unwrap_or_else(|| panic!("no group {}", group_of(a)));
-        assert!(
-            group.pages.iter().any(|p| p.title == title),
-            "{title} is not in {}",
-            group.title
-        );
+    let menu: Vec<(&str, Vec<&str>)> = workspace
+        .groups
+        .iter()
+        .map(|g| (g.title.as_str(), g.pages.iter().map(|p| p.title.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        menu,
+        vec![
+            ("The suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show", "ERP"]),
+            ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
+            ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
+            ("Personal", vec!["Maps", "News", "Player", "Reader"]),
+        ]
+    );
+}
+
+#[test]
+fn the_entries_of_the_suite_go_to_the_home_page_the_apps_and_the_faq() {
+    let map = site_map();
+    let suite = &map.product("workspace").unwrap().groups[0];
+    let hrefs: Vec<&str> = suite.pages.iter().map(|p| p.href.as_str()).collect();
+    assert_eq!(hrefs, ["/", "/#apps", "/apps", "/#faq"]);
+}
+
+#[test]
+fn the_names_of_the_menu_map_to_these_apps() {
+    let map = site_map();
+    let m = manifest();
+    let pages: Vec<(String, String)> = map
+        .app_groups
+        .iter()
+        .flat_map(|g| g.apps.iter())
+        .map(|a| (a.name.clone(), slug(&map, app(&m, &a.package))))
+        .collect();
+    let want = |name: &str, slug: &str| {
+        assert!(pages.contains(&(name.to_string(), slug.to_string())), "{name} -> {slug}: {pages:?}");
+    };
+    want("Writer", "docs");
+    want("Sheets", "sheets");
+    want("Show", "present");
+    want("Terminal", "azterm");
+    want("ReviewCompanion", "azcompanion");
+    want("PasswordManager", "azpasswordmanager");
+    want("Drive", "azdrive");
+    want("ERP", "azerp");
+}
+
+#[test]
+fn an_app_in_no_group_is_a_hidden_demo_and_nothing_names_it() {
+    let map = site_map();
+    let m = manifest();
+    let hidden: Vec<&str> = m
+        .apps
+        .iter()
+        .filter(|a| !is_listed(&map, a))
+        .map(|a| a.package.as_str())
+        .collect();
+    assert_eq!(hidden, HIDDEN, "the apps that are not in a group");
+    let index = index_html(&map, &m, &IndexMap::new());
+    let menu = crate::docgen::azlin_nav("workspace");
+    let paths = hidden_paths();
+    assert_eq!(paths.len(), HIDDEN.len());
+    for package in HIDDEN {
+        let path = format!("/apps/{}", slug(&map, app(&m, package)));
+        assert!(paths.contains(&path), "{path}");
+        assert!(!index.contains(&format!("href=\"{path}\"")), "the list of apps names {path}");
+        assert!(!menu.contains(&format!("href=\"{path}\"")), "the menu or the drawer names {path}");
+        assert!(map.product_of(&format!("app-{}", slug(&map, app(&m, package)))).is_none(), "{package} is in the site map");
     }
+}
+
+#[test]
+fn every_listed_app_is_in_the_menu_the_drawer_and_the_list() {
+    let map = site_map();
+    let m = manifest();
+    let index = index_html(&map, &m, &IndexMap::new());
+    let menu = crate::docgen::azlin_nav("workspace");
+    for a in map.app_groups.iter().flat_map(|g| g.apps.iter()) {
+        let path = format!("/apps/{}", slug(&map, app(&m, &a.package)));
+        assert!(index.contains(&format!("href=\"{path}\"")), "{path} is not in the list");
+        assert!(menu.contains(&format!("href=\"{path}\"")), "{path} is not in the menu");
+    }
+}
+
+#[test]
+fn the_pages_of_a_hidden_demo_are_written_with_noindex_and_the_others_are_not() {
+    let all = pages("0.2.0", "", Path::new("."), Path::new("/nonexistent"), &IndexMap::new());
+    let get = |name: &str| all.iter().find(|(p, _)| p == name).map(|(_, h)| h.as_str()).unwrap_or_else(|| panic!("{name} is not written"));
+    for name in ["apps/azpaint", "apps/azpaint/releases", "apps/azpaint/docs", "apps/azwidgets"] {
+        let html = get(name);
+        assert!(html.contains(NOINDEX), "{name} has no noindex");
+        assert!(html.contains("<h1"), "{name} is a real page");
+    }
+    for name in ["apps/azreview", "apps/azreview/releases", "apps/azreview/docs", "apps/docs", "apps"] {
+        assert!(!get(name).contains("noindex"), "{name} must stay indexable");
+    }
+}
+
+#[test]
+fn a_hidden_demo_is_recognised_by_its_address_and_the_pages_below_it() {
+    let hidden = vec!["/apps/azpaint".to_string()];
+    assert!(is_hidden_path(&hidden, "/apps/azpaint"));
+    assert!(is_hidden_path(&hidden, "/apps/azpaint/releases"));
+    assert!(!is_hidden_path(&hidden, "/apps/azpaintbrush"), "only an address that is the same or below it");
+    assert!(!is_hidden_path(&hidden, "/apps/azreview"));
 }
 
 #[test]
@@ -78,25 +190,25 @@ fn an_app_that_exists_only_as_a_qa_build_is_on_no_page() {
 }
 
 #[test]
-fn the_index_lists_every_app_under_its_group_and_shows_no_label() {
+fn the_index_lists_the_apps_of_every_group_and_shows_no_label() {
     let map = site_map();
     let m = manifest();
     let html = index_html(&map, &m, &IndexMap::new());
-    for group in GROUPS {
-        assert!(html.contains(&format!("<h2>{group}</h2>")), "{group}");
+    for group in &map.app_groups {
+        assert!(html.contains(&format!("<h2>{}</h2>", group.title)), "{}", group.title);
+        for listed in &group.apps {
+            assert!(
+                html.contains(&format!(
+                    "<a href=\"/apps/{}\">{}</a>",
+                    slug(&map, app(&m, &listed.package)),
+                    esc(&listed.name)
+                )),
+                "{}",
+                listed.package
+            );
+        }
     }
     assert!(!html.contains("app-label") && !html.contains(">Demo<"), "no chip beside an app");
-    for a in &m.apps {
-        assert!(
-            html.contains(&format!(
-                "<a href=\"/apps/{}\">{}</a>",
-                slug(&map, a),
-                esc(short_name(a.display_name()))
-            )),
-            "{}",
-            a.package
-        );
-    }
 }
 
 #[test]
