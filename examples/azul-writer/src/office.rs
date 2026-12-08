@@ -54,7 +54,7 @@ fn align_in(align: w::Align) -> RichAlign {
     }
 }
 
-fn run_out(run: &RichRun) -> w::Run {
+pub(crate) fn run_out(run: &RichRun) -> w::Run {
     w::Run {
         text: run.text.as_str().to_string(),
         bold: run.formats.bold,

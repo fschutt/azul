@@ -70,7 +70,8 @@ enum Written {
 pub enum Word {
     /// The file the document was made from: the document is as it was.
     Same,
-    /// The file the document was made from, with the text that changed put in place: everything else of the file is as it was.
+    /// The file the document was made from, with the changes put in place (text typed, paragraphs added or removed, runs formatted):
+    /// everything else of the file is as it was.
     Patched,
     /// Written from the document: what the editor does not show is not in it.
     Rewritten,
@@ -83,6 +84,8 @@ enum Source {
     File(Arc<Vec<u8>>),
     /// The file with the changed text put in place. `fallback` is written instead when a change does not apply to the file.
     Patch { file: Arc<Vec<u8>>, edits: Vec<TextEdit>, fallback: w::Document },
+    /// The file with paragraphs added, removed or formatted. `fallback` is written instead when a change does not apply to the file.
+    Paragraphs { file: Arc<Vec<u8>>, changes: Vec<azoffice::para_patch::Change>, fallback: w::Document },
     /// Written from the document.
     Document(w::Document),
 }
@@ -120,6 +123,13 @@ impl Plan {
                     Err(_) => (write(&fallback)?, Word::Rewritten),
                 }
             }
+            Source::Paragraphs { file, changes, fallback } => {
+                token.working("kit-job-word-packing");
+                match azoffice::para_patch::patch(&file, &changes) {
+                    Ok(bytes) => (bytes, Word::Patched),
+                    Err(_) => (write(&fallback)?, Word::Rewritten),
+                }
+            }
             Source::Document(word) => (write(&word)?, Word::Rewritten),
         };
         token.check()?;
@@ -134,8 +144,8 @@ fn word_model(doc: &DocumentModel) -> w::Document {
 }
 
 /// What the Word file of `doc` is made of, on the UI thread. A document that is as the file it was made from made it is that file; one in
-/// which only the text of runs changed is that file with the text changed in place (`azoffice::text_patch`); every other is written from
-/// the document.
+/// which only the text of runs changed is that file with the text changed in place (`azoffice::text_patch`); one with paragraphs added,
+/// removed or formatted is that file with those paragraphs changed (`azoffice::para_patch`); every other is written from the document.
 #[must_use]
 pub fn plan(doc: &DocumentModel) -> Plan {
     if let Some(origin) = &doc.docx_origin {
@@ -144,6 +154,9 @@ pub fn plan(doc: &DocumentModel) -> Plan {
         }
         if let Some(edits) = docx::text_edits(&origin.doc, doc.doc()) {
             return Plan { source: Source::Patch { file: Arc::clone(&origin.bytes), edits, fallback: word_model(doc) }, from_file: true };
+        }
+        if let Some(changes) = docx::paragraph_changes(&origin.doc, doc.doc()) {
+            return Plan { source: Source::Paragraphs { file: Arc::clone(&origin.bytes), changes, fallback: word_model(doc) }, from_file: true };
         }
     }
     Plan { source: Source::Document(word_model(doc)), from_file: doc.docx_origin.is_some() }

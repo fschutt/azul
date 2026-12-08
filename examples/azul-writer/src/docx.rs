@@ -107,6 +107,34 @@ pub fn text_edits(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoff
     Some(edits)
 }
 
+/// The blocks of `doc` as `azoffice::para_patch` sees them. A paragraph, a heading and a list item are text blocks: what makes two of them the
+/// same kind is the kind, the alignment and the depth of the quote. Any other block (a table, a picture, a rule, a page break, code, a to-do
+/// item) stands for all that it is.
+fn patch_blocks(doc: &RichTextDoc) -> Vec<azoffice::para_patch::Block> {
+    use azul::widgets::RichBlockKind;
+    doc.blocks
+        .as_slice()
+        .iter()
+        .map(|block| {
+            let text_block = matches!(block.kind, RichBlockKind::Paragraph | RichBlockKind::Heading(_) | RichBlockKind::Bullet(_) | RichBlockKind::Numbered(_));
+            if text_block {
+                let key = format!("{:?}|{:?}|{}", block.kind, block.align, block.quote_depth);
+                azoffice::para_patch::Block { key, text_block, runs: block.runs.as_slice().iter().map(crate::office::run_out).collect() }
+            } else {
+                azoffice::para_patch::Block { key: format!("{block:?}"), text_block, runs: Vec::new() }
+            }
+        })
+        .collect()
+}
+
+/// The changes of paragraphs that turn the document `before` (as it was made from a Word file) into `after`: paragraphs added or removed (Enter,
+/// Backspace, delete, paste) and runs that were formatted or have other text. `None` when something else changed (a table, a picture, the kind
+/// of a paragraph that no other paragraph of the file has): the file is then written from the document.
+#[must_use]
+pub fn paragraph_changes(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoffice::para_patch::Change>> {
+    azoffice::para_patch::plan(&patch_blocks(before), &patch_blocks(after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
