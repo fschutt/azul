@@ -233,7 +233,7 @@ fn status_html(feature: &Feature) -> String {
 
 fn image_html(image: &Image) -> String {
     format!(
-        "<img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
+        "<img class=\"pf-shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
         esc(&image.src),
         esc(&image.alt),
         image.width,
@@ -241,37 +241,87 @@ fn image_html(image: &Image) -> String {
     )
 }
 
-/// The blocks of a list of features, as `<li>`s of a list. A block holds the name, the sentence,
-/// the list, the picture and the code when there are any, and the status label. A block with a
-/// picture or code uses the classes of the example blocks of /ui (`ui-example-grid`,
-/// `feature-intro`, `feature-image`, `feature-code`), and its page links ui-landing.css.
+/// The blocks of a list of features that have words only, as `<li>`s of a list: the name, the
+/// sentence, the list and the status label. A block with a picture or code is not a card of the
+/// list but a section of its own, see [`feature_sections_html`].
 pub fn feature_blocks_html(features: &[Feature]) -> String {
     let mut out = String::new();
-    for feature in features {
-        if !is_pair(feature) {
-            out.push_str(&format!(
-                "<li class=\"pf\">\n{}{}</li>\n",
-                words_html(feature),
-                status_html(feature)
-            ));
-            continue;
-        }
-        // The picture of a block without code takes the second column. Beside code it stands
-        // under the words, as the screenshot does on /ui.
-        let grid = if feature.code.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };
+    for feature in features.iter().filter(|f| !is_pair(f)) {
         out.push_str(&format!(
-            "<li class=\"pf pf-pair\">\n<div class=\"{grid}\">\n<div class=\"feature-intro\">\n{}{}</div>\n",
+            "<li class=\"pf\">\n{}{}</li>\n",
             words_html(feature),
             status_html(feature)
         ));
-        if let Some(image) = &feature.image {
-            out.push_str(&format!("<div class=\"feature-image\">\n{}</div>\n", image_html(image)));
-        }
-        if let Some(code) = &feature.code {
-            out.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
-        }
-        out.push_str("</div>\n</li>\n");
     }
+    out
+}
+
+/// A block with a picture or code, drawn as the example sections of /ui are (`feature-section`,
+/// `ui-example-grid`, `feature-intro`, `feature-image`, `feature-code`): the words on the left, the
+/// picture under them, and on the right the code column. The picture slot is left out when there
+/// is no picture, and so is the code column when there is no code. The page links ui-landing.css.
+fn pair_section_html(feature: &Feature) -> String {
+    // The picture of a block without code takes the second column. Beside code it stands under the
+    // words, as the screenshot does on /ui.
+    let grid = if feature.code.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };
+    let flag = feature
+        .flag
+        .as_ref()
+        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
+        .unwrap_or_default();
+    let mut description = format!("<p>{}</p>\n", esc(&feature.text));
+    if !feature.items.is_empty() {
+        description.push_str("<ul class=\"pf-items\">\n");
+        for item in &feature.items {
+            description.push_str(&format!("<li>{}</li>\n", esc(item)));
+        }
+        description.push_str("</ul>\n");
+    }
+    let mut out = format!(
+        "<section class=\"feature-section\" aria-label=\"{label}\">\n<div class=\"container\">\n<div class=\"{grid}\">\n\
+         <div class=\"feature-intro\">\n<h2 class=\"feature-title\">{name}{flag}</h2>\n<div class=\"description\">\n{description}</div>\n{status}</div>\n",
+        label = esc(&feature.name),
+        name = esc(&feature.name),
+        status = status_html(feature),
+    );
+    if let Some(image) = &feature.image {
+        out.push_str(&format!(
+            "<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n{}</div>\n</div>\n",
+            image_html(image)
+        ));
+    }
+    if let Some(code) = &feature.code {
+        out.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
+    }
+    out.push_str("</div>\n</div>\n</section>\n");
+    out
+}
+
+/// The features of a page as sections. A run of blocks with words only is one list of cards in a
+/// section called `label`. A block with a picture or code is a section of its own.
+pub fn feature_sections_html(features: &[Feature], label: &str) -> String {
+    let mut out = String::new();
+    let mut plain: Vec<Feature> = Vec::new();
+    let flush = |out: &mut String, plain: &mut Vec<Feature>| {
+        if !plain.is_empty() {
+            out.push_str(&format!(
+                "<section class=\"pf-section\" aria-label=\"{}\">\n<div class=\"container\">\n\
+                 <ul class=\"pf-list\">\n{}</ul>\n</div>\n</section>\n",
+                esc(label),
+                feature_blocks_html(plain)
+            ));
+            plain.clear();
+        }
+    };
+    for feature in features {
+        if is_pair(feature) {
+            flush(&mut out, &mut plain);
+            out.push_str(&pair_section_html(feature));
+        } else {
+            plain.push(feature.clone());
+        }
+    }
+    flush(&mut out, &mut plain);
     out
 }
 
@@ -300,15 +350,7 @@ fn buttons_html(buttons: &[Button]) -> String {
 
 /// A whole page with buttons under the title.
 pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button]) -> String {
-    let blocks = if features.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<section class=\"pf-section\" aria-label=\"Features\">\n<div class=\"container\">\n\
-             <ul class=\"pf-list\">\n{}</ul>\n</div>\n</section>\n",
-            feature_blocks_html(features)
-        )
-    };
+    let blocks = feature_sections_html(features, "Features");
     let main = format!("{}{blocks}", hero_html(&product.name, &buttons_html(buttons)));
     shell(
         &format!("{} - Azlin", product.name),

@@ -1,63 +1,7 @@
-/* The parts of the Sync SDK page that the product page does not draw: the language picker and the
-   code panel of a use case. The blocks, the labels and the pictures are the product page's own.
-   Colors come from the tokens of flora.css, so both themes and every accent follow. */
+/* The Storage Server page: the line of the other files, the notes, and the word on a button whose
+   file is not published yet. The buttons are the house's own (.btn). The blocks, the pictures and the
+   code columns are the product page's own. Colors come from the tokens of flora.css. */
 
-.sp-langbar { margin: 4px 0 24px; }
-.sp-langbar .tab-bar { margin-bottom: 0; }
-.sp-code {
-    margin: 0 0 12px;
-    background: var(--fl-code-bg);
-    border-radius: var(--fl-r);
-    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45), var(--fl-shadow-1);
-}
-.sp-code-bar {
-    display: flex;
-    justify-content: flex-end;
-    padding: 8px 10px 0;
-}
-.pf .sp-pre,
-.sp-pre {
-    margin: 0;
-    padding: 6px 18px 16px;
-    overflow-x: auto;
-    max-width: 100%;
-    background: none;
-    color: var(--fl-code-fg);
-    font-size: 0.82em;
-    line-height: 1.6;
-    tab-size: 4;
-}
-.sp-pre code {
-    display: block;
-    padding: 0;
-    background: none;
-    border: 0;
-    box-shadow: none;
-    color: inherit;
-    font-size: inherit;
-    white-space: pre;
-}
-.sp-copy:focus-visible,
-.sp-langbar button:focus-visible,
-.sp-langbar select:focus-visible,
-.sp-pre:focus-visible {
-    outline: 2px solid var(--fl-glow, currentColor);
-    outline-offset: 2px;
-}
-.sp-sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
-}
-
-/* The download buttons of the Storage Server page: the buttons are the house's own (.btn); this is the
-   line of the other files, the notes, and the word on a button whose file is not published yet. */
 .sp-dl-note,
 .sp-dl-more { margin: 14px 0 0; font-size: 0.92em; }
 .sp-dl-more a { white-space: nowrap; }

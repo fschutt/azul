@@ -2,14 +2,14 @@
 //!
 //! `docgen::product_page` makes the shell of every product page: the hero and one block for each
 //! feature. This module feeds two of those pages from other data. The Sync SDK page gets one
-//! block for each use case, with its example in the language the reader picked. The Storage Server
-//! page gets one block for each feature of AzCtl, with its picture. Both use the blocks and the
-//! label "Status: planned" of the product page.
+//! block for each use case, drawn as the example blocks of /ui are (`docgen::example_block`). The
+//! Storage Server page gets one block for each feature of AzCtl, with its picture.
 
 pub mod downloads;
 pub mod sdk;
 pub mod server;
 
+use super::example_block::{self, Example};
 use super::product_page::{self, Feature};
 use super::site_map::{Product, SiteMap};
 use super::sync_sdk::{self, Snippets};
@@ -23,7 +23,6 @@ pub const SDK_PRODUCT: &str = "sdk";
 pub const SERVER_PRODUCT: &str = "storage";
 
 static CSS: &str = include_str!("../../../storage_pages/storage-pages.css");
-static JS: &str = include_str!("../../../storage_pages/storage-pages.js");
 
 /// The ids of the language tabs of the UI Framework page, the dialects of a group included.
 ///
@@ -66,14 +65,15 @@ pub fn check_languages(installation: &Installation) -> Result<(), String> {
     }
 }
 
-/// The use cases as features of the product page. The label is on every one: the SDK is planned.
-pub fn sdk_features(snippets: &Snippets) -> Vec<Feature> {
-    sdk::blocks(snippets)
+/// The use cases as features of the product page. A block has no label: the beta bar at the top of
+/// the page says that the product is not shipped, and a panel without code is empty.
+pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Vec<Feature> {
+    sdk::blocks(snippets, examples, tabs)
         .into_iter()
         .map(|b| Feature {
             name: b.name,
             text: b.text,
-            status: Some("planned".to_string()),
+            status: None,
             image: None,
             code: Some(b.code),
             ..Feature::default()
@@ -82,33 +82,38 @@ pub fn sdk_features(snippets: &Snippets) -> Vec<Feature> {
 }
 
 /// The page of the Sync SDK: the blocks that say what it is (`features`, from
-/// `doc/product_pages.toml`), then the use cases with their examples.
+/// `doc/product_pages.toml`), then the use cases with the tabs of all languages. The panels hold
+/// the real examples (`sdk::real_examples`) and are empty where there is none.
 pub fn sdk_page(
     product: &Product,
     snippets: &Snippets,
     installation: &Installation,
     features: &[Feature],
 ) -> Result<String, String> {
-    check_languages(installation)?;
-    let langbar = super::render_language_picker_widget(installation, " sp-lang-bar", "");
-    let about = if features.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<section class=\"pf-section\" aria-label=\"About\">\n<div class=\"container\">\n\
-             <ul class=\"pf-list\">\n{}</ul>\n</div>\n</section>\n",
-            product_page::feature_blocks_html(features)
-        )
-    };
+    sdk_page_with(product, snippets, installation, features, &sdk::real_examples())
+}
+
+/// [`sdk_page`] with the examples given, so that a test can show a block that has code.
+pub fn sdk_page_with(
+    product: &Product,
+    snippets: &Snippets,
+    installation: &Installation,
+    features: &[Feature],
+    examples: &[Example],
+) -> Result<String, String> {
+    let tabs = super::generate_language_tabs_html(installation);
+    let about = product_page::feature_sections_html(features, "About");
+    let data = sdk::examples_for_page(snippets, examples);
     let main = format!(
-        "{hero}{about}<section class=\"pf-section\" aria-label=\"Use cases\">\n<div class=\"container\">\n\
-         {head}<ul class=\"pf-list\">\n{blocks}</ul>\n{tail}</div>\n</section>\n{picker}\
-         <script src=\"/storage-pages.js\" defer></script>\n",
+        "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
         hero = product_page::hero_html(&product.name, ""),
-        head = sdk::head(&langbar),
-        blocks = product_page::feature_blocks_html(&sdk_features(snippets)),
-        tail = sdk::tail(snippets),
+        blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
         picker = super::get_language_picker_script(),
+        script = example_block::script_html(
+            &example_block::examples_json(&data),
+            &super::generate_installation_json(installation, "", "", false),
+        ),
+        prism = super::get_prism_script(),
     );
     Ok(product_page::shell(
         &format!("{} - Azlin", product.name),
@@ -121,11 +126,7 @@ pub fn sdk_page(
 /// The page of the Storage Server: the title with the download buttons below it, then one block for
 /// each feature.
 pub fn server_page(product: &Product, content: &server::Content) -> String {
-    let blocks = format!(
-        "<section class=\"pf-section\" aria-label=\"Features\">\n<div class=\"container\">\n\
-         <ul class=\"pf-list\">\n{}</ul>\n</div>\n</section>\n",
-        product_page::feature_blocks_html(&content.features())
-    );
+    let blocks = product_page::feature_sections_html(&content.features(), "Features");
     let hero = product_page::hero_html(
         &product.name,
         &downloads::hero_html(&content.downloads, &content.download),
@@ -184,10 +185,6 @@ pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> 
     fs::write(
         root_dir.join("storage-pages.css"),
         &*crate::live_templates::data("storage_pages/storage-pages.css", CSS),
-    )?;
-    fs::write(
-        root_dir.join("storage-pages.js"),
-        &*crate::live_templates::data("storage_pages/storage-pages.js", JS),
     )?;
     let content = server::Content::parse(&server::content_text()).map_err(anyhow::Error::msg)?;
     // the files the page links: the deploy marks the ones that are not published

@@ -123,8 +123,8 @@ fn a_feature_may_carry_a_picture_and_code() {
         height: 400,
     });
     f.code = Some("<pre><code>let a = 1;</code></pre>".into());
-    let html = feature_blocks_html(&[f]);
-    assert!(html.contains("<img src=\"/shots/a.webp\" alt=\"The window\" width=\"640\" height=\"400\" loading=\"lazy\">"), "{html}");
+    let html = feature_sections_html(&[f], "Features");
+    assert!(html.contains("<img class=\"pf-shot\" src=\"/shots/a.webp\" alt=\"The window\" width=\"640\" height=\"400\" loading=\"lazy\">"), "{html}");
     assert!(
         html.contains("<pre><code>let a = 1;</code></pre>"),
         "{html}"
@@ -477,33 +477,58 @@ fn at(html: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn a_block_with_a_picture_takes_the_second_column_as_the_example_blocks_of_ui_do() {
+fn a_block_with_a_picture_is_a_section_of_the_example_kind_with_the_picture_in_the_second_column() {
     let mut f = feature("Images", "Every server boots the same image.");
     f.status = Some("planned".into());
     f.image = Some(picture());
-    let html = feature_blocks_html(&[f]);
-    assert!(html.contains("<li class=\"pf pf-pair\">\n<div class=\"ui-example-grid pf-image-only\">"), "{html}");
+    let html = feature_sections_html(&[f], "Features");
+    assert!(html.starts_with("<section class=\"feature-section\" aria-label=\"Images\">\n<div class=\"container\">\n<div class=\"ui-example-grid pf-image-only\">"), "{html}");
+    assert!(!html.contains("<li") && !html.contains("pf-list"), "no card of a list: {html}");
     // The words and the label are in the first column, the picture in the second.
     let intro = at(&html, "<div class=\"feature-intro\">");
     let image = at(&html, "<div class=\"feature-image\">");
-    assert!(intro < at(&html, "<h2>Images</h2>") && at(&html, "pf-status") < image, "{html}");
-    assert!(html.contains("<div class=\"feature-image\">\n<img src=\"/shots/a.webp\" alt=\"The window\" width=\"640\" height=\"400\" loading=\"lazy\">\n</div>"), "{html}");
+    assert!(intro < at(&html, "<h2 class=\"feature-title\">Images</h2>") && at(&html, "pf-status") < image, "{html}");
+    assert!(html.contains("<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n<img class=\"pf-shot\" src=\"/shots/a.webp\" alt=\"The window\" width=\"640\" height=\"400\" loading=\"lazy\">\n</div>\n</div>"), "{html}");
     assert!(!html.contains("feature-code"), "{html}");
 }
 
 #[test]
 fn a_block_with_code_puts_the_code_in_the_second_column_and_the_picture_under_the_words() {
     let mut f = feature("Restore", "Bring a file back.");
-    f.code = Some("<pre><code>let a = 1;</code></pre>".into());
-    let html = feature_blocks_html(&[f.clone()]);
+    f.code = Some("<pre>let a = 1;</pre>".into());
+    let html = feature_sections_html(&[f.clone()], "Features");
     assert!(html.contains("<div class=\"ui-example-grid\">"), "the code is the second column, as on /ui: {html}");
-    assert!(html.contains("<div class=\"feature-code\">\n<pre><code>let a = 1;</code></pre>\n</div>"), "{html}");
-    assert!(!html.contains("pf-image-only") && !html.contains("feature-image"), "{html}");
+    assert!(html.contains("<div class=\"feature-code\">\n<pre>let a = 1;</pre>\n</div>"), "{html}");
+    assert!(!html.contains("pf-image-only") && !html.contains("feature-image"), "no slot for a picture that is not there: {html}");
     // With both, the picture stands under the words and the code beside them, as on /ui.
     f.image = Some(picture());
-    let html = feature_blocks_html(&[f]);
+    let html = feature_sections_html(&[f], "Features");
     assert!(html.contains("<div class=\"ui-example-grid\">") && !html.contains("pf-image-only"), "{html}");
     assert!(at(&html, "feature-intro") < at(&html, "feature-image") && at(&html, "feature-image") < at(&html, "feature-code"), "{html}");
+}
+
+#[test]
+fn plain_blocks_stay_cards_in_a_list_and_the_sections_of_the_others_break_the_list() {
+    let mut with_code = feature("Code", "Words.");
+    with_code.code = Some("<pre></pre>".into());
+    let html = feature_sections_html(
+        &[feature("One", "A."), feature("Two", "B."), with_code, feature("Three", "C.")],
+        "Features",
+    );
+    assert_eq!(html.matches("<section class=\"pf-section\" aria-label=\"Features\">").count(), 2, "{html}");
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), 1, "{html}");
+    let (one, two, code, three) = (at(&html, "<h2>One</h2>"), at(&html, "<h2>Two</h2>"), at(&html, "feature-section"), at(&html, "<h2>Three</h2>"));
+    assert!(one < two && two < code && code < three, "the order of the data is kept: {html}");
+    assert_eq!(html.matches("<ul class=\"pf-list\">").count(), 2);
+}
+
+#[test]
+fn no_card_of_the_old_two_column_kind_is_left() {
+    let flora = include_str!("../../templates/flora.css");
+    assert!(!flora.contains(".pf-pair"), "the card variant of the two-column blocks is gone");
+    let mut f = feature("Picture", "Words.");
+    f.image = Some(picture());
+    assert!(!feature_sections_html(&[f], "Features").contains("pf-pair"));
 }
 
 #[test]
@@ -540,8 +565,8 @@ fn the_stylesheets_have_the_rules_the_two_columns_use() {
         assert!(landing.contains(rule), "ui-landing.css lost `{rule}`, the product pages use it");
     }
     let flora = include_str!("../../templates/flora.css");
-    for rule in [".pf-pair", ".pf-image-only.ui-example-grid"] {
-        assert!(flora.contains(rule), "flora.css lost `{rule}`");
+    for rule in [".pf-image-only.ui-example-grid", ".pf-shot"] {
+        assert!(flora.contains(rule) || landing.contains(rule), "the stylesheets lost `{rule}`");
     }
     // Every column of the list may shrink below its content, so a wide picture or code line
     // cannot widen the page on a phone.
@@ -556,7 +581,7 @@ fn the_pages_of_the_site_with_two_column_blocks_all_link_the_stylesheet() {
     let html = crate::docgen::storage_pages::server_page(m.product(SERVER_PRODUCT).unwrap(), &content);
     let pictures = content.features.iter().filter(|f| f.image.is_some()).count();
     assert!(pictures > 0, "the Storage Server page shows pictures");
-    assert_eq!(html.matches("class=\"pf pf-pair\"").count(), pictures);
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), pictures);
     assert_eq!(html.matches("<div class=\"feature-image\">").count(), pictures);
     assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
 }

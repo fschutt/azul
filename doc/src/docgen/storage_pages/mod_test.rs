@@ -44,43 +44,72 @@ fn installation() -> Installation {
     installation
 }
 
-#[test]
-fn json_in_a_script_cannot_close_the_script() {
-    let s = sdk::json_str("</script><b>&\u{2028}\"\\\n");
-    assert!(!s.contains('<') && !s.contains('>') && !s.contains('&'));
-    assert!(s.contains("\\u003c/script\\u003e"));
-    assert!(s.contains("\\u2028"));
-    assert!(s.contains("\\\"") && s.contains("\\\\") && s.contains("\\n"));
+/// The use cases part of a page: from the heading of the section to its end.
+fn use_cases_part(html: &str) -> &str {
+    let from = html.find("aria-label=\"Use cases\"").unwrap();
+    let to = html[from..].find("</section>").unwrap();
+    &html[from..from + to]
 }
 
 #[test]
-fn the_json_holds_one_example_per_language_and_use_case() {
-    let snippets = sync_sdk::embedded().unwrap();
-    let json = sdk::snippets_json(&snippets);
-    for (id, _, _) in &snippets.rows {
-        assert!(json.contains(&format!("\"{id}\":[")), "{id}");
-    }
-    assert!(json.starts_with("{\"fallback\":\"rust\""));
-    assert!(!json.contains("</"), "a script must not see a closing tag");
-}
-
-#[test]
-fn the_sdk_page_has_a_block_a_label_and_a_copy_button_for_every_use_case() {
+fn the_sdk_page_has_a_block_with_the_tabs_and_a_panel_for_every_use_case() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let product = map.product(SDK_PRODUCT).unwrap();
     let html = sdk_page(product, &snippets, &installation(), &[]).unwrap();
+    let part = use_cases_part(&html);
     for case in &snippets.cases {
-        assert!(html.contains(&format!("data-target=\"sp-code-{}\"", case.id)), "{}", case.id);
-        assert!(html.contains(&format!("id=\"sp-code-{}\"", case.id)), "{}", case.id);
-        assert!(html.contains(&case.title), "{}", case.id);
+        assert!(part.contains(&format!("id=\"example-code-{}\"", case.id)), "{}", case.id);
+        assert!(part.contains(&case.title), "{}", case.id);
     }
-    assert_eq!(html.matches("Status: planned").count(), snippets.cases.len());
-    assert_eq!(html.matches("class=\"copy-btn sp-copy\"").count(), snippets.cases.len());
-    assert!(html.contains("id=\"sp-snippets\""));
-    assert!(html.contains("<script src=\"/storage-pages.js\" defer></script>"));
-    assert!(html.contains("data-lang=\"python\""), "the language bar is on the page");
-    assert!(html.contains("cpp23"), "the C++ standards are on the page");
+    let n = snippets.cases.len();
+    assert_eq!(part.matches("class=\"tab-bar example-toolbar\"").count(), n, "tabs in every block");
+    assert_eq!(part.matches("class=\"code-panel\"").count(), n);
+    assert_eq!(part.matches("data-lang=\"python\"").count(), n);
+    assert_eq!(part.matches("data-lang=\"rust\"").count(), n);
+    assert_eq!(part.matches("data-lang=\"cpp\"").count(), n, "C++ is one dropdown of its standards");
+    assert!(part.contains("cpp23"), "the C++ standards are on the page");
+}
+
+#[test]
+fn a_use_case_without_a_real_example_has_an_empty_panel_and_no_label() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let part = use_cases_part(&html);
+    assert!(!part.contains("Status:"), "no label on a use case");
+    assert!(!part.contains("copy-btn"), "nothing to copy");
+    assert_eq!(part.matches("<pre></pre>").count(), snippets.cases.len(), "every panel is empty");
+    assert!(!html.contains("sp-code") && !html.contains("sp-snippets"), "the old panel is gone");
+}
+
+#[test]
+fn a_use_case_with_a_real_example_shows_it_and_the_other_blocks_stay_empty() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let first = snippets.cases[0].id.clone();
+    let example = Example {
+        id: first.clone(),
+        programs: vec![("rust".to_string(), "fn main() { a < b; }".to_string())],
+    };
+    let html = sdk_page_with(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[], &[example]).unwrap();
+    let part = use_cases_part(&html);
+    assert_eq!(part.matches("<pre>fn main() { a &lt; b; }</pre>").count(), 1);
+    assert_eq!(part.matches("<pre></pre>").count(), snippets.cases.len() - 1);
+    assert!(html.contains("\"code_rust\":\"fn main() { a < b; }\""), "the script has the program");
+}
+
+#[test]
+fn the_sdk_page_loads_the_script_of_the_example_blocks_and_has_no_install_lines() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    assert!(html.contains("var examples = {"), "{html}");
+    assert!(html.contains("function updateInstallCommands"));
+    assert!(html.contains("selectLanguage"), "the picker is on the page");
+    assert!(html.contains("/ui/prism/prism.min.js"), "the code is highlighted as on /ui");
+    assert!(html.contains("\"install\":[]"), "no language has an install line");
+    assert!(!html.contains("\"steps\""), "no step of azul's own install lines leaks onto the SDK page");
 }
 
 #[test]
@@ -172,7 +201,7 @@ fn the_two_pages_replace_or_join_the_pages_of_the_product_page() {
     ];
     let out = extend(old, &map, &installation()).unwrap();
     let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
-    assert!(get("sdk").unwrap().contains("sp-snippets"));
+    assert!(get("sdk").unwrap().contains("example-code-"));
     assert!(get("storage").unwrap().contains("pf-list"));
     assert_eq!(get("ci"), Some("the ci page"));
     assert_eq!(out.len(), 3);
@@ -207,7 +236,7 @@ fn the_sdk_page_shows_its_blocks_above_the_use_cases() {
     let first = html.find("What the Sync SDK is").unwrap();
     let cases = html.find("aria-label=\"Use cases\"").unwrap();
     assert!(first < cases, "the blocks of the page come before the use cases");
-    assert_eq!(html.matches("Status: planned").count(), snippets.cases.len() + 1);
+    assert_eq!(html.matches("Status: planned").count(), 1, "only the block of the data file has the label");
 }
 
 #[test]

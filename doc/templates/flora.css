@@ -3892,7 +3892,7 @@ body.nav-open .fl-beta { visibility: hidden; }
     padding: 0;
 }
 /* A block of words only is a narrow card. */
-.pf:not(.pf-pair) { max-width: 46em; }
+.pf { max-width: 46em; }
 .pf {
     padding: 14px 18px 16px;
     background: var(--fl-sur);
@@ -3937,14 +3937,10 @@ body.nav-open .fl-beta { visibility: hidden; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
 
-/* A block with a picture or code stands in two columns on a desktop, the words on one side and the
-   picture or the code on the other, and one below the other on a phone. It is the example block of
-   /ui: .ui-example-grid, .feature-intro, .feature-image and .feature-code are drawn by
+/* A block with a picture or code is a section of its own: the example section of /ui, the words on
+   one side and the picture or the code on the other on a desktop, one below the other on a phone.
+   .feature-section, .ui-example-grid, .feature-intro, .feature-image and .feature-code are drawn by
    ui-landing.css, which a page with such a block links. Only what the product pages add is here. */
-.pf-pair { padding: 20px 22px 22px; }
-.pf-pair .feature-image img { margin: 0; }
-.pf-pair .feature-code > :last-child,
-.pf-pair .feature-intro > :last-child { margin-bottom: 0; }
 /* A picture without code takes the second column of the grid. Beside code it stands under the
    words, as on /ui. Below 1025px the grid of ui-landing.css stacks the parts. */
 @media (min-width: 1025px) {

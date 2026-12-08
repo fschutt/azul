@@ -213,6 +213,12 @@ body.ui-landing {
     :root:not([data-theme="light"]) .showcase .shot-light { display: none; }
     :root:not([data-theme="light"]) .showcase .shot-dark { display: block; }
 }
+/* A picture of a product page is one file, so it gets a frame of its own. */
+.feature-image .pf-shot {
+    border: 1px solid var(--fl-code-bd);
+    border-radius: var(--fl-r);
+    box-shadow: var(--fl-shadow-2);
+}
 /* Every screenshot carries its own window frame and its own shadow, baked
    into the PNG. A card behind it double-frames the window and puts a pale
    slab where the page should show through. All three render bare. */
