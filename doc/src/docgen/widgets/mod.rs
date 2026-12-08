@@ -226,6 +226,10 @@ mod definition_test;
 mod fixtures_test;
 
 #[cfg(test)]
+#[path = "page_test.rs"]
+mod page_test;
+
+#[cfg(test)]
 #[path = "render_test.rs"]
 mod render_test;
 

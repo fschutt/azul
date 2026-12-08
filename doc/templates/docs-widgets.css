@@ -101,11 +101,9 @@
 .wg-code { min-width: 0; }
 .wg-tabs {
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 2px;
-    overflow-x: auto;
     padding-bottom: 6px;
-    scrollbar-width: thin;
 }
 .wg-tabs button {
     flex: 0 0 auto;
