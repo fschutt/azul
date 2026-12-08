@@ -7660,6 +7660,39 @@
                                 "alt": "The mail window with the To-Do bar at the right, holding three tasks."
                             }
                         ]
+                    },
+                    {
+                        "title": "Attachments",
+                        "text": [
+                            "A small paper clip button in the header of the reading pane lists the attachments with their size.",
+                            "On a desktop each one has Save as. Where the system has a share sheet, each one has Open with and Share."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "attachment",
+                                "device": "mobile",
+                                "alt": "A message with an attached invoice, open under the list."
+                            },
+                            {
+                                "scene": "attachment",
+                                "device": "desktop",
+                                "alt": "A message with an attached invoice, open in the reading pane."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Conversations and quotes",
+                        "text": [
+                            "The messages of a conversation share one row with a count. A quoted line has a bar in the margin, and a deeper quote is indented further.",
+                            "The window has a light and a dark mode."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "thread",
+                                "device": "desktop",
+                                "alt": "A reply with its quote, in dark mode."
+                            }
+                        ]
                     }
                 ],
                 "docs": [
@@ -7675,7 +7708,7 @@
                     "",
                     "- The ribbon has the tabs File, Home, Send / Receive, Folder and View.",
                     "- The navigation pane lists the folders of each account, with unread counts.",
-                    "- The message list is grouped by date. The search box searches the folder you see.",
+                    "- The message list is grouped by date. The bar on the Home tab searches the folder you see as you type. A line that starts with `/` in it is a command, such as `/forward`.",
                     "- The reading pane shows the message on a sheet of paper. Small buttons in its header open the details, the attachments and the sender.",
                     "- View > Plain Text shows the text part of a mail instead of the HTML.",
                     "- View > Reading Pane and To-Do Bar turn those panes off.",
@@ -7729,7 +7762,7 @@
                     "Ctrl is Cmd on a Mac.",
                     "",
                     "- Ctrl+N: new message.",
-                    "- Ctrl+R: reply. Ctrl+Shift+R: reply to all. Ctrl+F: forward.",
+                    "- Ctrl+R: reply. Ctrl+Shift+R: reply to all. Ctrl+Shift+F: forward. Ctrl+F: the bar.",
                     "- F9: send and receive.",
                     "- Escape: close the nearest layer, such as the File tab.",
                     "- In a message window, Ctrl+Enter sends. Ctrl+S saves the draft.",

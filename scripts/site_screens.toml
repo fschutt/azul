@@ -371,6 +371,8 @@ slug = "azmail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
+# Five pictures now, eight when the three wanted scenes (html-mail, outbox, todo) are in the job.
+app_bytes = 950000
 
 [[app.scene]]
 platform = "mobile"
@@ -379,12 +381,40 @@ key = "inbox"
 alt = "An inbox on a phone: the first message under the list, with the search line above."
 
 [[app.scene]]
+platform = "mobile"
+name = "Attachment"
+key = "attachment"
+alt = "A message with an attached invoice, open under the list."
+steps = [
+  { op = "click", text = "Invoice 2026-11" },
+]
+
+[[app.scene]]
 platform = "desktop"
 name = "Inbox"
 key = "inbox"
 alt = "The mail window: folders at the left, the search line above the list, the first message at the right."
 steps = [
   { op = "click", text = "Offer for Q4" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Attachment"
+key = "attachment"
+alt = "A message with an attached invoice, open in the reading pane."
+steps = [
+  { op = "click", text = "Invoice 2026-11" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Thread"
+key = "thread"
+alt = "A reply with its quote, in dark mode."
+mode = "dark"
+steps = [
+  { op = "click", text = "Re: Spring catalogue: proof and paper" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
