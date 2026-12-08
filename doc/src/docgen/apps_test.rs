@@ -980,7 +980,10 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
     let suite = &map.product("workspace").unwrap().groups[0];
     let titles: Vec<&str> = suite.pages.iter().map(|p| p.title.as_str()).collect();
     assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ"]);
-    assert!(!index_html(&map, &manifest(), &IndexMap::new()).contains("The suite"));
+    // The menu of every page has a group of that name, so the list is what has to leave it out.
+    let list = index_html(&map, &manifest(), &IndexMap::new());
+    assert!(!list.contains("<h2>The suite</h2>"), "{list}");
+    assert!(!list.contains("Azlin Workspace"), "{list}");
 }
 
 #[test]
