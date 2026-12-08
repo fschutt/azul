@@ -399,6 +399,8 @@ pub enum Command {
     Switch(usize),
     /// Closes open document `index` (saved first when it has changes).
     Close(usize),
+    /// Switches collaboration for the shown document: on when it is off, off when it is on (the command `/collaboration`; UI only).
+    ToggleCollab,
     /// Switches collaboration on or off for open document `index` (UI only).
     Collab(usize, bool),
     /// Opens the document at this index of the backstage's list.

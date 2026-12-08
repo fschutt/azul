@@ -92,6 +92,25 @@ pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     save_all(st, info, app, storage::tag::SAVE);
 }
 
+/// Collaboration of open document `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
+fn set_collab(st: &mut AppState, index: usize, on: bool) -> Update {
+    let Some(doc) = st.open.get_mut(index) else {
+        return Update::DoNothing;
+    };
+    doc.collab = on;
+    st.notice = if on { azul_appkit::l10n::t(docs::COLLAB_NOTE_KEY) } else { String::new() };
+    Update::RefreshDom
+}
+
+/// Collaboration of the shown document switched: on when it is off, off when it is on (the command `/collaboration`).
+fn toggle_collab(st: &mut AppState) -> Update {
+    let index = st.active;
+    match st.open.get(index) {
+        Some(doc) => set_collab(st, index, !doc.collab),
+        None => Update::DoNothing,
+    }
+}
+
 /// The shown document saved first when it has changes (switching documents
 /// never loses an edit).
 fn save_if_dirty(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
@@ -410,18 +429,8 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         }
         Command::Switch(index) => switch_to(st, info, handle, index),
         Command::Close(index) => close_at(st, info, handle, index),
-        Command::Collab(index, on) => {
-            let Some(doc) = st.open.get_mut(index) else {
-                return Update::DoNothing;
-            };
-            doc.collab = on;
-            st.notice = if on {
-                azul_appkit::l10n::t(docs::COLLAB_NOTE_KEY)
-            } else {
-                String::new()
-            };
-            Update::RefreshDom
-        }
+        Command::Collab(index, on) => set_collab(st, index, on),
+        Command::ToggleCollab => toggle_collab(st),
         Command::OpenDocument(index) => {
             let Some(id) = st.docs.get(index).map(|d| d.id.clone()) else {
                 return Update::DoNothing;

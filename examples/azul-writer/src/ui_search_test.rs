@@ -29,6 +29,7 @@ fn a_name_finds_the_command() {
     assert_eq!(run("heading 2"), Some(Command::kind(RichBlockKind::Heading(2))));
     assert_eq!(run("pages"), Some(Command::View(View::Pages)));
     assert_eq!(run("word count"), Some(Command::WordCount), "the count of pages and words is there on demand");
+    assert_eq!(run("collaboration"), Some(Command::ToggleCollab), "collaboration is switched with a command: the rows carry no invitation");
     assert_eq!(run("reflow"), Some(Command::View(View::Flow)));
     assert_eq!(run("undo"), Some(Command::Quick(Quick::Undo)));
     assert_eq!(run("sing"), None);

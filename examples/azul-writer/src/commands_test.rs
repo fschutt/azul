@@ -154,3 +154,25 @@ fn a_file_above_the_cap_is_refused_with_a_sentence_that_names_both_sizes() {
     std::fs::remove_file(&big).expect("the test's file");
     std::fs::remove_dir(&dir).expect("the test's folder");
 }
+
+#[test]
+fn the_command_collaboration_switches_it_for_the_shown_document_and_says_the_sync_kit_is_not_there() {
+    crate::l10n::in_english();
+    let mut st = state();
+    st.open.push(saved("a", "# Alpha\n"));
+    st.open.push(saved("b", "# Beta\n"));
+    st.active = 1;
+    assert_eq!(toggle_collab(&mut st), Update::RefreshDom);
+    assert!(!st.open[0].collab && st.open[1].collab, "only the shown document");
+    assert!(st.notice.contains("sync kit"), "the status says why nothing is connected: {}", st.notice);
+    assert_eq!(toggle_collab(&mut st), Update::RefreshDom);
+    assert!(!st.open[1].collab, "the same command switches it off again");
+    assert!(st.notice.is_empty());
+}
+
+#[test]
+fn the_command_collaboration_with_no_document_open_does_nothing() {
+    let mut st = state();
+    st.open.clear();
+    assert_eq!(toggle_collab(&mut st), Update::DoNothing);
+}
