@@ -2,6 +2,10 @@ use super::*;
 use crate::api::{DialectConfig, DialectVariant, LanguageInstallConfig};
 use crate::docgen::sync_sdk;
 
+fn manifest_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
 /// The installation data of the language bar, with the shipped languages and the C++ standards.
 fn installation() -> Installation {
     let lang = |dialect_of: Option<&str>| {
