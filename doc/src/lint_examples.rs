@@ -621,11 +621,19 @@ fn tracked_files(project_root: &Path) -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// Files that the oracle cannot judge. `doc/guide/en/internals/**` documents Rust-internal APIs and
+/// deliberate placeholder names (`AzMyType_do_thing`). `examples/sync-sdk/**` are the programs of the
+/// Sync SDK page: that library has its own surface (`doc/sync_sdk/api.txt`), and the symbols of its
+/// C binding start with `Az` as well, but `target/codegen` does not hold them until the SDK is in
+/// api.json (ledger row SDK-4 of briefs/sync_sdk_into_api_json_2026-12-08.md). The test of the
+/// Sync SDK page keeps these files equal to the programs it prints.
+fn is_not_azul_surface(rel: &str) -> bool {
+    rel.starts_with("doc/guide/en/internals/") || rel.starts_with("examples/sync-sdk/")
+}
+
 /// Run the lint over the example, e2e and guide trees.
 ///
-/// `doc/guide/en/internals/**` is excluded: it documents Rust-internal APIs
-/// and deliberate placeholder names (`AzMyType_do_thing`), neither of which is
-/// an exported binding symbol.
+/// The files that [`is_not_azul_surface`] names are left out.
 ///
 /// # Errors
 ///
@@ -654,7 +662,7 @@ pub fn run(project_root: &Path, api: &ApiData) -> Result<Vec<Finding>, String> {
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if !tracked.contains(&rel) || rel.starts_with("doc/guide/en/internals/") {
+            if !tracked.contains(&rel) || is_not_azul_surface(&rel) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(path) else {
@@ -690,3 +698,7 @@ pub fn run(project_root: &Path, api: &ApiData) -> Result<Vec<Finding>, String> {
     findings.retain(|f| seen.insert((f.file.clone(), f.token.clone())));
     Ok(findings)
 }
+
+#[cfg(test)]
+#[path = "lint_examples_test.rs"]
+mod lint_examples_test;
