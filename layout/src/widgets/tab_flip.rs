@@ -55,10 +55,21 @@ pub enum FlipDirection {
 }
 
 impl FlipDirection {
-    /// The arrow of the hint chip: the way the finger goes, up for [`Self::Next`] (the content is
-    /// pulled up), down for [`Self::Previous`]. A sign every system font draws and no word of a
-    /// language: the chip says where a release goes with this arrow and the tab's name, and the
-    /// name is the app's own text in the app's own language.
+    /// The icon of the hint chip: the way the finger goes, up for [`Self::Next`] (the content is
+    /// pulled up), down for [`Self::Previous`]. An icon of the icon font and no word of a language:
+    /// the chip says where a release goes with this arrow and the tab's name, and the name is the
+    /// app's own text in the app's own language. The arrows U+2191 and U+2193 are in no face an app
+    /// bundles, and a text that holds one makes the layout wait for the system's fonts.
+    #[must_use]
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::Previous => "arrow_downward",
+            Self::Next => "arrow_upward",
+        }
+    }
+
+    /// The arrow of the chip as a character, for [`hint_text`]: the hint in one string, for the
+    /// table of the rules. The chip does not draw it (it draws [`Self::icon`]).
     #[must_use]
     pub const fn arrow(self) -> &'static str {
         match self {

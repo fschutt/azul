@@ -3059,11 +3059,12 @@ pub(crate) fn touch_header(
 
 /// A hint chip: a full-width row at the bottom (`Next`) or at the top (`Previous`) of the panel
 /// with one rounded label in it, not shown until a pull shows it. The label is the arrow of the
-/// finger's way ([`crate::widgets::tab_flip::FlipDirection::arrow`]) and the tab's name, each in
-/// a paragraph of its own: no word of a language sits in it (the English "Next: " and
-/// "Previous: " it had were in every window), and the name stays the app's `AzString`, so one that
-/// is a translation key is translated like the label of the pill. A paragraph, not a `div` that
-/// holds nothing but a text: the engine's own lint (`div-as-text`) said so on every phone run.
+/// finger's way (an icon of the icon font, [`crate::widgets::tab_flip::FlipDirection::icon`]: the
+/// characters U+2191 and U+2193 are in no face an app bundles) and the tab's name in a paragraph:
+/// no word of a language sits in it (the English "Next: " and "Previous: " it had were in every
+/// window), and the name stays the app's `AzString`, so one that is a translation key is
+/// translated like the label of the pill. A paragraph, not a `div` that holds nothing but a text:
+/// the engine's own lint (`div-as-text`) said so on every phone run.
 fn flip_chip(
     classes: &'static [IdOrClass],
     direction: crate::widgets::tab_flip::FlipDirection,
@@ -3089,8 +3090,9 @@ fn flip_chip(
                      color: system:accent-text; font-size: 12px; box-sizing: border-box;",
                 )
                 .with_child(
-                    crate::widgets::widget_p_with_text(direction.arrow())
-                        .with_class(AzString::from_const_str(FLIP_ARROW_CLASS)),
+                    Dom::create_icon(AzString::from_const_str(direction.icon()))
+                        .with_class(AzString::from_const_str(FLIP_ARROW_CLASS))
+                        .with_css("font-size: 14px; flex-shrink: 0;"),
                 )
                 .with_child(
                     crate::widgets::widget_p_with_text(name)

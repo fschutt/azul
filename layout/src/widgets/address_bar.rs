@@ -425,6 +425,27 @@ pub(crate) static ADDRESS_BAR_SEARCH_HINT_BASE: &[Cond] = &[
     simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
 
+/// The shortcut as the search hint shows it, in the look `style` of the hint: one text, or, for a key
+/// symbol the icon font has (the command key of "⌘F"), a row of the words and the icons of the keys.
+/// The symbol is in no face an app bundles, and a text that holds it makes the layout wait for the
+/// system's fonts.
+fn search_hint_content(shortcut: &AzString, style: &[Cond]) -> Dom {
+    let own = || CssPropertyWithConditionsVec::from_vec(style.to_vec());
+    let words = |w: alloc::string::String| {
+        crate::widgets::widget_p_with_text(AzString::from(w)).with_css_props(own())
+    };
+    let key = |icon: &'static str| {
+        Dom::create_icon(AzString::from_const_str(icon)).with_css_props(own())
+    };
+    let row = alloc::vec![
+        display_flex(),
+        flex_direction(LayoutFlexDirection::Row),
+        simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
+    ];
+    crate::widgets::key_hint::with_keys(shortcut.as_str(), row, &words, &key)
+        .unwrap_or_else(|| crate::widgets::widget_p_with_text(shortcut.clone()).with_css_props(own()))
+}
+
 // ---- folding a long trail ----
 //
 // No text is measured while a DOM is built, so how wide a segment is comes
@@ -1275,11 +1296,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
                 .with_css_props(CssPropertyWithConditionsVec::from_const_slice(
                     ADDRESS_BAR_SEARCH_HINT_BASE,
                 ))
-                .with_child(
-                    crate::widgets::widget_p_with_text(search_shortcut).with_css_props(
-                        CssPropertyWithConditionsVec::from_vec(look.search_hint.clone()),
-                    ),
-                )
+                .with_child(search_hint_content(&search_shortcut, &look.search_hint))
                 .with_callbacks(
                     alloc::vec![CoreCallbackData {
                         event: EventFilter::Hover(HoverEventFilter::Click),
@@ -1477,7 +1494,16 @@ mod address_bar_tests {
             let hint = with_class(search, SEARCH_HINT_CLASS).expect("the hint is in the search box");
             let mut text = String::new();
             crate::widgets::rich_text::html::dom_text(hint, &mut text);
-            assert_eq!(text, "⌘F", "{theme:?}");
+            // The command key is an icon of the icon font, not the character U+2318: no face an
+            // app bundles draws it, and a text that holds it makes the layout wait for the
+            // system's fonts.
+            assert_eq!(text, "F", "{theme:?}: the letter is the text");
+            assert!(!text.contains('\u{2318}'), "{theme:?}: U+2318 is drawn as text");
+            fn holds_icon(dom: &Dom, name: &str) -> bool {
+                matches!(dom.root.get_node_type(), azul_core::dom::NodeType::Icon(i) if i.as_str() == name)
+                    || dom.children.as_ref().iter().any(|c| holds_icon(c, name))
+            }
+            assert!(holds_icon(hint, "keyboard_command_key"), "{theme:?}: the command key is an icon");
             let typed = bar(&log)
                 .with_search_shortcut(shortcut())
                 .with_search(AzString::from("report"))
