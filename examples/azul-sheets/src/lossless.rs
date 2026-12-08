@@ -7,7 +7,9 @@
 //! 1. Nothing changed: the file as it was.
 //! 2. Only the contents of cells changed: the cells that differ are written into the sheet parts of the original, and every other part is
 //!    copied byte for byte (`azoffice::xlsx_patch`).
-//! 3. Anything else (formats, widths, merged cells, sheets, names, inserted rows, a formula the patch cannot write): the engine writes the
+//! 3. The widths of columns, the heights of rows, the merged cells, the frozen panes and the grid lines: the state the engine has for the
+//!    sheets that were touched is written into the sheet parts (`azoffice::xlsx_layout`), next to the cells.
+//! 4. Anything else (formats it cannot write, sheets, names, inserted rows, a formula the patch cannot write): the engine writes the
 //!    file, and [`Saved::lossy`] names why. The caller does not write such a file over the original.
 
 use std::{
@@ -16,17 +18,31 @@ use std::{
 };
 
 use azoffice::{
+    xlsx_layout::{ColumnSize, Layout, Merge, RowSize},
     xlsx_patch::{self, Cell, Edit, Restyle, Unpatchable, Value},
     xlsx_style::Look,
 };
 
 use crate::{
-    engine::{CellAddr, CellStyle, CellValue, EngineError, HAlign, SheetEngine, VAlign, LAST_COLUMN, LAST_ROW},
+    engine::{CellAddr, CellStyle, CellValue, EngineError, HAlign, SheetEngine, VAlign, COLUMN_PX_PER_UNIT, LAST_COLUMN, LAST_ROW, ROW_PX_PER_POINT},
     worker::Command,
 };
 
 /// The most cells compared on a save, over all sheets. A workbook that holds more is written by the engine.
 const MAX_CELLS: usize = 4_000_000;
+
+/// The most rows whose heights a patch writes: a height set over more rows is a setting of the whole sheet that no row element holds.
+const MAX_ROWS_TOUCHED: usize = 10_000;
+
+/// What a command changes of a sheet itself, as far as the sheet part has a place for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Touch {
+    Columns { sheet: u32, first: i32, last: i32 },
+    Rows { sheet: u32, first: i32, last: i32 },
+    Merges { sheet: u32 },
+    Panes { sheet: u32 },
+    Grid { sheet: u32 },
+}
 
 /// What a command does to the workbook, as far as a patch of cells is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +51,9 @@ enum Class {
     Reads,
     /// It changes the contents of cells, which a patch writes.
     Contents,
+    /// It changes the size of columns or rows, the merged cells, the panes or the grid lines of a sheet (and what a merge does to its cells),
+    /// which a patch writes from the state the engine has at the save.
+    Layout(Touch),
     /// It changes something a patch cannot write: the name of the sentence that says what.
     Other(&'static str),
 }
@@ -65,10 +84,12 @@ fn classify(command: &Command) -> Class {
         Command::Styles { areas, .. } if areas.iter().any(|a| a.height >= LAST_ROW || a.width >= LAST_COLUMN) => Class::Other("azsheets-lossy-formats"),
         Command::Styles { .. } => Class::Contents,
         Command::InsertRows { .. } | Command::DeleteRows { .. } | Command::InsertColumns { .. } | Command::DeleteColumns { .. } => Class::Other("azsheets-lossy-rows"),
-        Command::ColumnWidth { .. } | Command::RowHeight { .. } => Class::Other("azsheets-lossy-sizes"),
-        Command::Freeze { .. } | Command::GridLines { .. } => Class::Other("azsheets-lossy-view"),
+        Command::ColumnWidth { sheet, first, last, .. } => Class::Layout(Touch::Columns { sheet: *sheet, first: *first, last: *last }),
+        Command::RowHeight { sheet, first, last, .. } => Class::Layout(Touch::Rows { sheet: *sheet, first: *first, last: *last }),
+        Command::Freeze { sheet, .. } => Class::Layout(Touch::Panes { sheet: *sheet }),
+        Command::GridLines { sheet, .. } => Class::Layout(Touch::Grid { sheet: *sheet }),
         Command::Filter { .. } => Class::Other("azsheets-lossy-filter"),
-        Command::MergeCenter { .. } | Command::Unmerge { .. } => Class::Other("azsheets-lossy-merges"),
+        Command::MergeCenter { area } | Command::Unmerge { area } => Class::Layout(Touch::Merges { sheet: area.sheet }),
         Command::AddConditional { .. } | Command::ClearConditional { .. } => Class::Other("azsheets-lossy-conditional"),
         Command::AddSheet | Command::RenameSheet { .. } | Command::DeleteSheet { .. } | Command::MoveSheet { .. } | Command::SheetColor { .. } => Class::Other("azsheets-lossy-sheets"),
         Command::DefineName { .. } | Command::DeleteName { .. } => Class::Other("azsheets-lossy-names"),
@@ -86,6 +107,30 @@ struct Snapshot {
     looks: HashMap<u64, CellStyle>,
 }
 
+/// What of the layout of the sheets was touched since the file was loaded: the save writes the state the engine has for exactly these.
+#[derive(Default)]
+struct Touched {
+    /// (sheet, column), 1-based columns.
+    columns: BTreeSet<(u32, i32)>,
+    /// (sheet, row), 1-based rows.
+    rows: BTreeSet<(u32, i32)>,
+    merges: BTreeSet<u32>,
+    panes: BTreeSet<u32>,
+    grid: BTreeSet<u32>,
+}
+
+impl Touched {
+    fn is_empty(&self) -> bool {
+        self.columns.is_empty() && self.rows.is_empty() && self.merges.is_empty() && self.panes.is_empty() && self.grid.is_empty()
+    }
+
+    fn sheets(&self) -> BTreeSet<u32> {
+        let from_columns = self.columns.iter().map(|&(sheet, _)| sheet);
+        let from_rows = self.rows.iter().map(|&(sheet, _)| sheet);
+        from_columns.chain(from_rows).chain(self.merges.iter().copied()).chain(self.panes.iter().copied()).chain(self.grid.iter().copied()).collect()
+    }
+}
+
 /// The file a workbook was loaded from, and what is known of the changes since.
 #[derive(Default)]
 pub struct Origin {
@@ -97,6 +142,8 @@ pub struct Origin {
     other: BTreeSet<&'static str>,
     /// The compared area was too big.
     too_big: bool,
+    /// The sheets whose sizes, merges, panes or grid lines were changed.
+    touched: Touched,
 }
 
 /// A save.
@@ -232,7 +279,80 @@ impl Origin {
                     self.snapshot = self.take(engine);
                 }
             }
+            Class::Layout(touch) => {
+                // a merge changes cells as well: the picture of the cells is taken before the first change of any kind
+                if self.snapshot.is_none() {
+                    self.snapshot = self.take(engine);
+                }
+                self.touch(touch);
+            }
         }
+    }
+
+    fn touch(&mut self, touch: Touch) {
+        match touch {
+            Touch::Columns { sheet, first, last } => {
+                let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+                self.touched.columns.extend((first..=last).map(|column| (sheet, column)));
+            }
+            Touch::Rows { sheet, first, last } => {
+                let (first, last) = (first.max(1), last.min(LAST_ROW));
+                let count = usize::try_from(i64::from(last) - i64::from(first) + 1).unwrap_or(0);
+                if count > MAX_ROWS_TOUCHED || self.touched.rows.len() + count > MAX_ROWS_TOUCHED {
+                    self.other.insert("azsheets-lossy-sizes");
+                } else {
+                    self.touched.rows.extend((first..=last).map(|row| (sheet, row)));
+                }
+            }
+            Touch::Merges { sheet } => {
+                self.touched.merges.insert(sheet);
+            }
+            Touch::Panes { sheet } => {
+                self.touched.panes.insert(sheet);
+            }
+            Touch::Grid { sheet } => {
+                self.touched.grid.insert(sheet);
+            }
+        }
+    }
+
+    /// The sheets that were touched, each with the state the engine has now.
+    fn layouts(&self, engine: &dyn SheetEngine, sheets: &[String]) -> Vec<Layout> {
+        let touched = &self.touched;
+        let positive = |n: i32| u32::try_from(n).unwrap_or(0);
+        touched
+            .sheets()
+            .into_iter()
+            .filter_map(|sheet| {
+                let name = sheets.get(usize::try_from(sheet).ok()?)?.clone();
+                let mut layout = Layout { sheet: name, ..Layout::default() };
+                for &(_, column) in touched.columns.range((sheet, i32::MIN)..=(sheet, i32::MAX)) {
+                    // a column the engine holds hidden keeps the setting the file has
+                    let px = engine.column_width(sheet, column);
+                    if px > 0.0 {
+                        layout.columns.push(ColumnSize { col: positive(column), width: px / COLUMN_PX_PER_UNIT });
+                    }
+                }
+                for &(_, row) in touched.rows.range((sheet, i32::MIN)..=(sheet, i32::MAX)) {
+                    let px = engine.row_height(sheet, row);
+                    if px > 0.0 {
+                        layout.rows.push(RowSize { row: positive(row), height: px / ROW_PX_PER_POINT });
+                    }
+                }
+                if touched.merges.contains(&sheet) {
+                    let areas = engine.merges(sheet);
+                    layout.merges = Some(areas.iter().map(|a| Merge { row: positive(a.row), col: positive(a.column), last_row: positive(a.row + a.height - 1), last_col: positive(a.column + a.width - 1) }).collect());
+                }
+                if touched.panes.contains(&sheet) {
+                    let (rows, columns) = engine.frozen(sheet);
+                    layout.frozen = Some((positive(rows), positive(columns)));
+                }
+                if touched.grid.contains(&sheet) {
+                    layout.grid_lines = Some(engine.show_grid_lines(sheet));
+                }
+                Some(layout)
+            })
+            .collect()
     }
 
     fn take(&mut self, engine: &dyn SheetEngine) -> Option<Snapshot> {
@@ -324,7 +444,8 @@ impl Origin {
             Ok(changes) => changes,
             Err(why) => return lossy(vec![why]),
         };
-        match xlsx_patch::patch_with(original, &edits, &restyles) {
+        let layouts = if self.touched.is_empty() { Vec::new() } else { self.layouts(engine, &snapshot.sheets) };
+        match xlsx_patch::patch_all(original, &edits, &restyles, &layouts) {
             Ok(bytes) => Ok(Saved { bytes, lossy: Vec::new() }),
             Err(Unpatchable::SharedFormula { .. }) => lossy(vec!["azsheets-lossy-shared"]),
             Err(Unpatchable::ArrayFormula { .. }) => lossy(vec!["azsheets-lossy-array"]),
@@ -354,3 +475,7 @@ fn edit_of(engine: &dyn SheetEngine, sheet: &str, at: CellAddr, present: bool) -
 #[cfg(test)]
 #[path = "lossless_test.rs"]
 mod lossless_test;
+
+#[cfg(test)]
+#[path = "layout_save_test.rs"]
+mod layout_save_test;

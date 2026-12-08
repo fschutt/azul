@@ -7303,6 +7303,7 @@
                     "- A file that is protected with a password asks for it in a dialog. A wrong password asks again, and Cancel leaves the file closed.",
                     "- A workbook whose end is missing, such as a stopped download, opens with the parts that are whole. One sentence says so, and the file is not written back.",
                     "- On a desktop, Save writes the file the workbook was opened from. It does not, when that would drop tables, rules, filters, charts, pictures, pivot tables or notes.",
+                    "- Changes of column widths, row heights, merged cells, frozen panes and grid lines are written into that file too. Every other part of the file stays as it was.",
                     "- Save an Excel file... writes a new .xlsx file where you choose, on a desktop and on a phone.",
                     "- A workbook larger than 32 MiB is not opened.",
                     "- A workbook opens at once. The first picture comes from the values the file saved, and the engine calculates in the background. The status bar says Calculating, and Cancel closes the workbook.",

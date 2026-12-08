@@ -42,6 +42,10 @@ pub fn error_text(error: &str) -> Text {
 pub const LAST_ROW: i32 = 1_048_576;
 /// The last column of a sheet (`XFD`).
 pub const LAST_COLUMN: i32 = 16_384;
+/// How many px of the engine make one unit of the width of an `.xlsx` column (the width of a digit of the default font).
+pub const COLUMN_PX_PER_UNIT: f64 = 9.0;
+/// How many px of the engine make one point of the height of an `.xlsx` row.
+pub const ROW_PX_PER_POINT: f64 = 1.5625;
 
 /// One cell: sheet 0-based, row and column 1-based.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

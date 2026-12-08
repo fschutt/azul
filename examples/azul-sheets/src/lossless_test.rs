@@ -121,7 +121,6 @@ fn what_a_patch_cannot_write_is_named_and_the_engine_writes_the_file() {
         (Command::ClearFormats { areas: vec![CellArea::cell(at(1, 1))] }, "azsheets-lossy-formats"),
         (Command::Styles { areas: vec![CellArea { sheet: 0, row: 1, column: 2, width: 1, height: crate::engine::LAST_ROW }], patches: vec![StylePatch::Bold(true)] }, "azsheets-lossy-formats"),
         (Command::InsertRows { sheet: 0, row: 2, count: 1 }, "azsheets-lossy-rows"),
-        (Command::ColumnWidth { sheet: 0, first: 1, last: 1, px: 200.0 }, "azsheets-lossy-sizes"),
         (Command::AddSheet, "azsheets-lossy-sheets"),
     ] {
         let mut session = Session::open(&original);
