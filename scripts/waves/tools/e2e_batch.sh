@@ -31,7 +31,7 @@ e azshow 300 python3 scripts/azshow_e2e.py --bin $B/AzShow --out $L/azshow-shots
 e azsheets 300 python3 scripts/azsheets_e2e.py --bin $B/AzSheets --out $L/azsheets-shots
 e azpdf 240 python3 scripts/azpdf_e2e.py --bin $B/AzPdf --out $L/azpdf-shots
 e azpdf_resize 240 python3 scripts/azpdf_resize_e2e.py --bin $B/AzPdf
-e installmgr 420 python3 scripts/installmgr_e2e.py --bin $B/AzInstallManager --writer-bin $B/AzWriter --out $L/installmgr-shots
+e workspace 420 python3 scripts/workspace_e2e.py --bin $B/AzWorkspace --writer-bin $B/AzWriter --out $L/workspace-shots
 # The other apps (each one window under the capped runner; AzMeet starts two apps under its own
 # runner, so it runs outside this batch).
 e azcalculator 240 python3 scripts/azcalculator_e2e.py --bin $B/AzCalculator --out $L/azcalculator-shots

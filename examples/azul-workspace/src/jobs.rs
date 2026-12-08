@@ -222,7 +222,7 @@ pub(crate) fn run(
                 }
             });
             if let Err(e) = kept {
-                eprintln!("[installmgr] {}: {e}", fetching.places.config.display());
+                eprintln!("[workspace] {}: {e}", fetching.places.config.display());
             }
             install(engine, fetching, &apps, channel, send);
         }
@@ -274,7 +274,7 @@ pub(crate) fn run(
             for run in runs {
                 let command = model::shell_words(&run);
                 let result = through_manager(manager, &command, || {
-                    eprintln!("[installmgr] {}: {command}", manager.name());
+                    eprintln!("[workspace] {}: {command}", manager.name());
                     model::run_command(&run)
                 });
                 send(Progress::RanManager { command, result });
@@ -350,7 +350,7 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut
         };
         if model::request_is_stale(&request, unix_now()) {
             model::spend_request(&fetching.places.app(&key));
-            eprintln!("[installmgr] the Update now of {key} is too old; ignored");
+            eprintln!("[workspace] the Update now of {key} is too old; ignored");
             continue;
         }
         send(Progress::Started { key: key.clone() });
@@ -359,7 +359,7 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut
         let run = model::run_request(engine, fetching, entry, &request, unix_now());
         if let Some(binary) = &run.relaunch {
             if let Err(why) = model::launch(binary) {
-                eprintln!("[installmgr] {why}");
+                eprintln!("[workspace] {why}");
             }
         }
         send(Progress::Requested {

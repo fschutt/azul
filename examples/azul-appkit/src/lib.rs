@@ -24,7 +24,7 @@
 //! - [`shared_endpoint`]: a service's address from the shared config's
 //!   `endpoints` section (the meeting server, the tile server, S3), for an
 //!   app to weigh under its own switch and variable.
-//! - [`update`]: how an app and AzInstallManager talk about updates - the app's registration
+//! - [`update`]: how an app and AzWorkspace talk about updates - the app's registration
 //!   (`~/.azlin/apps/<key>/current.json`), the staged update, the "Update now" request, one
 //!   app's background check-and-stage under the machine's rollout cohort, and the update
 //!   engine's calls (azul's updater with the `azul` feature).

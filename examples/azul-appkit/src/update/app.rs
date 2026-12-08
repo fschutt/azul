@@ -11,7 +11,7 @@
 //!   is the manager's install ([`super::background_round`], on a `Thread`);
 //! - a staged or available release shows a thin bar: "A new version of AzWriter is available
 //!   (2.1.0). [Update now] [Later] [Skip this version]";
-//! - "Update now" writes the request for AzInstallManager, starts it with `--apply <key>` and
+//! - "Update now" writes the request for AzWorkspace, starts it with `--apply <key>` and
 //!   closes the app's window (the app's own close guard still asks to save); the manager installs
 //!   once the app's process is gone and starts the app again. A copy the manager did not install
 //!   opens azul's update dialog instead (`SysDialogType::UpdateVersion`), notify-only.

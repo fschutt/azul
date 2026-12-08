@@ -1,11 +1,11 @@
 [package]
-name = "AzInstallManager"
+name = "AzWorkspace"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    AzInstallManager - the first-run and update manager of the Azlin apps. The
+    AzWorkspace - the first-run and update manager of the Azlin apps. The
     first run is a wizard on azul's wizard pages (welcome, the package-manager
     alternative, destination, the apps to install, the channel, progress,
     finish) that fetches each app from its update manifest, verifies the
@@ -42,10 +42,10 @@ azul-storage = { path = "../azul-storage", features = ["testing"] }
 azul-appkit = { path = "../azul-appkit", features = ["azul", "test-hooks"] }
 
 [lib]
-name = "azinstallmgr"
+name = "azworkspace"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 [[bin]]
-name = "AzInstallManager"
+name = "AzWorkspace"
 path = "src/main.rs"

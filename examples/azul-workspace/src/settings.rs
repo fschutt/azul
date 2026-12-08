@@ -55,7 +55,7 @@ fn channel_index(channel: Channel) -> usize {
 }
 
 fn channel_control(app: &RefAny, key: Option<&'static str>, channel: Channel, id: String) -> Dom {
-    Segmented::create(labels(&["azinstallmgr-channel-stable", "azinstallmgr-channel-beta"]))
+    Segmented::create(labels(&["azworkspace-channel-stable", "azworkspace-channel-beta"]))
         .with_selected_index(channel_index(channel))
         .with_on_change(target(app, key), on_channel as SegmentedOnChangeCallbackType)
         .dom()
@@ -64,7 +64,7 @@ fn channel_control(app: &RefAny, key: Option<&'static str>, channel: Channel, id
 
 fn autoupdate_control(app: &RefAny, key: Option<&'static str>, on: bool, id: String) -> Dom {
     Switch::create(on)
-        .with_accessibility_name(s(&t("azinstallmgr-autoupdate")))
+        .with_accessibility_name(s(&t("azworkspace-autoupdate")))
         .with_on_toggle(target(app, key), on_autoupdate as SwitchOnToggleCallbackType)
         .dom()
         .with_id(s(&id))
@@ -100,30 +100,30 @@ pub(crate) fn source_section(m: &Manager, app: &RefAny) -> Dom {
     let current = m.updates.manifest_url.clone().unwrap_or_default();
     let field = TextInput::create()
         .with_text(s(&current))
-        .with_placeholder(s(&t("azinstallmgr-source-placeholder")))
-        .with_accessibility_name(s(&t("azinstallmgr-settings-source")))
+        .with_placeholder(s(&t("azworkspace-source-placeholder")))
+        .with_accessibility_name(s(&t("azworkspace-settings-source")))
         .with_on_virtual_key_down(app.clone(), on_source_key as TextInputOnVirtualKeyDownCallbackType)
         .with_on_focus_lost(app.clone(), on_source_blur as TextInputOnFocusLostCallbackType)
         .dom()
-        .with_id(s("installmgr-source"))
+        .with_id(s("workspace-source"))
         .with_css("flex-grow: 1; min-width: 240px;");
     let help = if !m.source_problem.is_empty() {
         m.source_problem.clone()
     } else if model::Proof::of(m.keys, &m.updates) == model::Proof::Unavailable {
         // A source is no use to a build that cannot prove what it fetches there.
-        t("azinstallmgr-settings-unavailable")
+        t("azworkspace-settings-unavailable")
     } else if model::has_source(&m.updates) {
-        t("azinstallmgr-source-help")
+        t("azworkspace-source-help")
     } else {
-        t("azinstallmgr-source-none")
+        t("azworkspace-source-none")
     };
     pieces::column(
         "gap: 4px; padding: 6px 0px;",
         vec![
-            pieces::text(t("azinstallmgr-settings-source")),
+            pieces::text(t("azworkspace-settings-source")),
             pieces::flex_row("gap: 8px;", vec![field]),
             pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help))
-                .with_id(s("installmgr-source-help")),
+                .with_id(s("workspace-source-help")),
         ],
     )
 }
@@ -177,7 +177,7 @@ fn keep_source(data: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update
     let fetching = m.fetching();
     drop(m);
     let change = ConfigChange::Source(url);
-    println!("AZINSTALLMGR_SETTING {}", change.describe());
+    println!("AZWORKSPACE_SETTING {}", change.describe());
     jobs::spawn(info, &app_ref, Job::Config(change), fetching);
     Update::RefreshDom
 }
@@ -185,23 +185,23 @@ fn keep_source(data: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update
 /// The settings screen.
 pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
     let shared = m.updates.policy_for("");
-    let back = Button::create(s(&t("azinstallmgr-back-to-apps")))
+    let back = Button::create(s(&t("azworkspace-back-to-apps")))
         .with_icon(s("arrow_back"))
         .with_on_click(app.clone(), on_back)
         .dom()
-        .with_id(s("installmgr-settings-back"));
+        .with_id(s("workspace-settings-back"));
     let mut children = vec![
         pieces::flex_row("padding: 4px 0px 8px 0px;", vec![back]),
-        heading("azinstallmgr-settings-every-app"),
+        heading("azworkspace-settings-every-app"),
         line(
-            t("azinstallmgr-autoupdate"),
-            autoupdate_control(app, None, shared.autoupdate, "installmgr-autoupdate-all".into()),
+            t("azworkspace-autoupdate"),
+            autoupdate_control(app, None, shared.autoupdate, "workspace-autoupdate-all".into()),
         ),
         line(
-            t("azinstallmgr-settings-channel"),
-            channel_control(app, None, shared.channel, "installmgr-channel-all".into()),
+            t("azworkspace-settings-channel"),
+            channel_control(app, None, shared.channel, "workspace-channel-all".into()),
         ),
-        heading("azinstallmgr-settings-each-app"),
+        heading("azworkspace-settings-each-app"),
     ];
     for a in m.apps.iter().filter(|a| !a.entry.is_runtime()) {
         let key = a.entry.key;
@@ -209,8 +209,8 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
             "gap: 12px; padding: 4px 0px;",
             vec![
                 pieces::block("width: 160px; flex-shrink: 0;", pieces::text(a.entry.name)),
-                channel_control(app, Some(key), a.channel, format!("installmgr-channel-{key}")),
-                autoupdate_control(app, Some(key), a.autoupdate, format!("installmgr-autoupdate-{key}")),
+                channel_control(app, Some(key), a.channel, format!("workspace-channel-{key}")),
+                autoupdate_control(app, Some(key), a.autoupdate, format!("workspace-autoupdate-{key}")),
             ],
         ));
     }
@@ -220,27 +220,27 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
         .maintenance_window
         .clone()
         .filter(|w| !w.trim().is_empty())
-        .unwrap_or_else(|| t("azinstallmgr-settings-any-time"));
+        .unwrap_or_else(|| t("azworkspace-settings-any-time"));
     children.extend([
-        heading("azinstallmgr-settings-this-computer"),
+        heading("azworkspace-settings-this-computer"),
         fact(
-            "azinstallmgr-settings-folder",
+            "azworkspace-settings-folder",
             m.places.install_dir.display().to_string(),
         ),
         source_section(m, app),
-        fact("azinstallmgr-settings-signatures", signatures),
+        fact("azworkspace-settings-signatures", signatures),
         fact(
-            "azinstallmgr-settings-group",
+            "azworkspace-settings-group",
             t_args(
-                "azinstallmgr-cohort",
+                "azworkspace-cohort",
                 &[("cohort", Arg::from(u64::from(m.cohort)))],
             ),
         ),
-        fact("azinstallmgr-settings-window", window),
+        fact("azworkspace-settings-window", window),
         pieces::block(
             "padding: 10px 0px; font-size: 11px; opacity: 0.75;",
             pieces::text(t_args(
-                "azinstallmgr-settings-config",
+                "azworkspace-settings-config",
                 &[("path", Arg::from(m.places.config.display().to_string()))],
             )),
         ),
@@ -252,14 +252,14 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
         "flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 16px;",
         children,
     )
-    .with_id(s("installmgr-settings"))
+    .with_id(s("workspace-settings"))
 }
 
 /// Opens the settings.
 pub(crate) fn open(m: &mut Manager) {
     m.screen = Screen::Settings;
     m.notice.clear();
-    println!("AZINSTALLMGR_SCREEN settings");
+    println!("AZWORKSPACE_SCREEN settings");
 }
 
 extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Update {
@@ -268,7 +268,7 @@ extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Update {
     };
     m.screen = Screen::Apps;
     m.notice.clear();
-    println!("AZINSTALLMGR_SCREEN apps");
+    println!("AZWORKSPACE_SCREEN apps");
     Update::RefreshDom
 }
 
@@ -294,7 +294,7 @@ fn change(data: &mut RefAny, info: &mut CallbackInfo, make: impl FnOnce(Option<&
     let fetching = m.fetching();
     drop(m);
     let change = make(entry.map(|e| e.key));
-    println!("AZINSTALLMGR_SETTING {}", change.describe());
+    println!("AZWORKSPACE_SETTING {}", change.describe());
     jobs::spawn(info, &app_ref, Job::Config(change), fetching);
     Update::DoNothing
 }
@@ -327,7 +327,7 @@ pub(crate) fn configured(m: &mut Manager, result: Result<azul_appkit::azlin_conf
                 a.autoupdate = policy.autoupdate;
             }
             m.updates = updates;
-            m.notice = t("azinstallmgr-settings-saved");
+            m.notice = t("azworkspace-settings-saved");
         }
         Err(why) => m.notice = why,
     }
@@ -359,10 +359,10 @@ mod tests {
         crate::l10n::in_english();
         let m = manager(None);
         let dom = screen(&m, &RefAny::new(0u8));
-        assert!(crate::has_id(&dom, "installmgr-source"), "a field for the update source");
-        assert!(crate::has_id(&dom, "installmgr-source-help"), "a line that explains it");
+        assert!(crate::has_id(&dom, "workspace-source"), "a field for the update source");
+        assert!(crate::has_id(&dom, "workspace-source-help"), "a line that explains it");
         let m = manager(Some("https://example.org/{app}/{channel}.json"));
         let dom = screen(&m, &RefAny::new(0u8));
-        assert!(crate::has_id(&dom, "installmgr-source"), "the field holds the source");
+        assert!(crate::has_id(&dom, "workspace-source"), "the field holds the source");
     }
 }

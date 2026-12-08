@@ -11086,32 +11086,34 @@
                     }
                 ]
             },
-            "AzInstallManager": {
+            "AzWorkspace": {
                 "card": [
-                    "Install the Azlin apps you pick, and keep them up to date."
+                    "Install the Azlin apps and keep them up to date. Tell them once where your storage lives."
                 ],
-                "web": "https://installmanager.azlin.io",
+                "web": "https://workspace.azlin.io",
                 "description": [
-                    "AzInstallManager installs the Azlin apps and updates them later.",
+                    "Azlin Workspace installs the Azlin apps and keeps them up to date.",
                     "The first run is a setup wizard. Later runs show a table of the installed apps.",
                     "",
+                    "- The first page asks where your storage is. You can skip it.",
                     "- The wizard installs the apps you pick into a folder of your own, without administrator rights.",
                     "- It offers your system's package manager as an alternative, and shows the command to run.",
                     "- Choose the Stable or the Beta channel, and whether the apps update on their own.",
                     "- The table shows each app's installed and available version, channel, size and last update.",
                     "- Update, Revert and Uninstall for each app, and Update all.",
                     "- Check for updates on demand. A background check stages updates for the banner that the apps show.",
-                    "- Setup speaks English and German."
+                    "- It speaks English and German."
                 ],
                 "docs": [
                     "## Getting started",
                     "",
-                    "- Start AzInstallManager. With no app installed, the setup wizard opens.",
+                    "- Start Azlin Workspace. With no app installed, the setup wizard opens.",
                     "- The pages are Welcome, Package manager, Destination, Apps, Updates, Ready to install, Installing and Done.",
+                    "- The Welcome page asks where your storage is: Azlin storage, or another server. Type the team drive ID if you have one. Click Skip to answer later.",
                     "- Pick the apps on the Apps page. The shared runtime is always installed.",
                     "- Choose Stable or Beta on the Updates page.",
                     "- Click Install. At the end, click Show the installed apps.",
-                    "- To run the wizard again, start AzInstallManager with `--screen wizard`.",
+                    "- To run the wizard again, start Azlin Workspace with `--screen wizard`.",
                     "",
                     "## The window",
                     "",
@@ -11133,7 +11135,7 @@
                     "",
                     "- The apps go into `~/.azlin/apps` by default. You can choose another folder in the wizard.",
                     "- The wizard never asks for administrator rights. A package manager that needs them is shown with a Copy button for its command.",
-                    "- AzInstallManager keeps its settings in the installmgr folder of the Azlin data folder.",
+                    "- Azlin Workspace keeps its settings in the installmgr folder of the Azlin data folder.",
                     "- macOS: `~/Library/Application Support/Azlin/installmgr`",
                     "- Windows: `%APPDATA%\\Azlin\\installmgr`",
                     "- Linux: `~/.local/share/Azlin/installmgr`",
@@ -11144,6 +11146,11 @@
                     {
                         "version": "0.2.0",
                         "notes": [
+                            "### December 2026",
+                            "",
+                            "- The app is now called Azlin Workspace.",
+                            "- The Welcome page asks where your storage is. You can skip it.",
+                            "",
                             "0.2.0 is the first release. These are the changes that led to it.",
                             "",
                             "### November 2026",
@@ -11156,7 +11163,7 @@
                             "",
                             "### October 2026",
                             "",
-                            "- The first AzInstallManager: the setup wizard that installs the apps you pick.",
+                            "- The first version: the setup wizard that installs the apps you pick.",
                             "- The table of installed apps with Update, Revert and Uninstall.",
                             "- Update settings: the channel and the automatic update.",
                             "- The update source is a setting you type in. An empty state explains it.",

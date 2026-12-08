@@ -1,4 +1,4 @@
-//! AzInstallManager's model without azul types: the apps it offers, the steps of the first-run
+//! AzWorkspace's model without azul types: the apps it offers, the steps of the first-run
 //! wizard, what installing, updating, reverting and uninstalling do on disk, the shortcuts each
 //! platform gets and the package managers it points to. The update engine's calls go through
 //! azul-appkit's `UpdateEngine` (a fake in the tests). Tested without a window.
@@ -70,7 +70,7 @@ pub static RUNTIME: AppEntry = AppEntry {
     key: RUNTIME_KEY,
     name: "Azlin runtime",
     icon: "memory",
-    summary_key: "azinstallmgr-app-runtime",
+    summary_key: "azworkspace-app-runtime",
     size_mb: 70,
     category: "",
     group: 0,
@@ -78,10 +78,10 @@ pub static RUNTIME: AppEntry = AppEntry {
 
 /// The wizard's groups of apps, as message keys, in order.
 pub const GROUPS: [&str; 4] = [
-    "azinstallmgr-group-office",
-    "azinstallmgr-group-communication",
-    "azinstallmgr-group-media",
-    "azinstallmgr-group-tools",
+    "azworkspace-group-office",
+    "azworkspace-group-communication",
+    "azworkspace-group-media",
+    "azworkspace-group-tools",
 ];
 
 const fn app(
@@ -106,34 +106,34 @@ const fn app(
 
 /// Every app the manager offers (the Azlin apps in production), in the wizard's order.
 pub static APPS: [AppEntry; 28] = [
-    app("azwriter", "AzWriter", "description", "azinstallmgr-app-azwriter", 15, "Office;WordProcessor;", 0),
-    app("azsheets", "AzSheets", "table_chart", "azinstallmgr-app-azsheets", 22, "Office;Spreadsheet;", 0),
-    app("azshow", "AzShow", "slideshow", "azinstallmgr-app-azshow", 14, "Office;Presentation;", 0),
-    app("aznotes", "AzNotes", "sticky_note_2", "azinstallmgr-app-aznotes", 10, "Office;", 0),
-    app("azpdf", "AzPdf", "picture_as_pdf", "azinstallmgr-app-azpdf", 14, "Office;Viewer;", 0),
-    app("azreader", "AzReader", "menu_book", "azinstallmgr-app-azreader", 12, "Office;Viewer;", 0),
-    app("azreview", "AzReview", "rate_review", "azinstallmgr-app-azreview", 12, "Development;", 0),
-    app("azmail", "AzMail", "mail", "azinstallmgr-app-azmail", 16, "Network;Email;", 1),
-    app("azcalendar", "AzCalendar", "calendar_month", "azinstallmgr-app-azcalendar", 9, "Office;Calendar;", 1),
-    app("azcontacts", "AzContacts", "contacts", "azinstallmgr-app-azcontacts", 8, "Office;ContactManagement;", 1),
-    app("aztasks", "AzTasks", "task_alt", "azinstallmgr-app-aztasks", 8, "Office;ProjectManagement;", 1),
-    app("azmeet", "AzMeet", "video_call", "azinstallmgr-app-azmeet", 20, "Network;VideoConference;", 1),
-    app("aznews", "AzNews", "rss_feed", "azinstallmgr-app-aznews", 10, "Network;Feed;", 1),
-    app("azphoto", "AzPhoto", "photo", "azinstallmgr-app-azphoto", 15, "Graphics;Photography;", 2),
-    app("azpaint", "AzPaint", "brush", "azinstallmgr-app-azpaint", 12, "Graphics;RasterGraphics;", 2),
-    app("azmusic", "AzMusic", "library_music", "azinstallmgr-app-azmusic", 11, "AudioVideo;Audio;Player;", 2),
-    app("azplayer", "AzPlayer", "smart_display", "azinstallmgr-app-azplayer", 12, "AudioVideo;Video;Player;", 2),
-    app("azvideocut", "AzVideoCut", "movie_edit", "azinstallmgr-app-azvideocut", 24, "AudioVideo;Video;AudioVideoEditing;", 2),
-    app("azdrive", "AzDrive", "folder", "azinstallmgr-app-azdrive", 14, "System;FileManager;", 3),
-    app("azpasswordmanager", "AzPasswordManager", "key", "azinstallmgr-app-azpasswordmanager", 11, "Utility;Security;", 3),
-    app("azmaps", "AzMaps", "map", "azinstallmgr-app-azmaps", 16, "Utility;Maps;", 3),
-    app("azclock", "AzClock", "schedule", "azinstallmgr-app-azclock", 7, "Utility;Clock;", 3),
-    app("azcalculator", "AzCalculator", "calculate", "azinstallmgr-app-azcalculator", 7, "Utility;Calculator;", 3),
-    app("azcode", "AzCode", "code", "azinstallmgr-app-azcode", 18, "Development;TextEditor;", 3),
-    app("azterm", "AzTerm", "terminal", "azinstallmgr-app-azterm", 12, "System;TerminalEmulator;", 3),
-    app("azmonitor", "AzMonitor", "monitor_heart", "azinstallmgr-app-azmonitor", 10, "System;Monitor;", 3),
-    app("azdashboard", "AzDashboard", "dashboard", "azinstallmgr-app-azdashboard", 11, "Office;Finance;", 3),
-    app("azerp", "AzERP", "inventory_2", "azinstallmgr-app-azerp", 13, "Office;Finance;", 3),
+    app("azwriter", "AzWriter", "description", "azworkspace-app-azwriter", 15, "Office;WordProcessor;", 0),
+    app("azsheets", "AzSheets", "table_chart", "azworkspace-app-azsheets", 22, "Office;Spreadsheet;", 0),
+    app("azshow", "AzShow", "slideshow", "azworkspace-app-azshow", 14, "Office;Presentation;", 0),
+    app("aznotes", "AzNotes", "sticky_note_2", "azworkspace-app-aznotes", 10, "Office;", 0),
+    app("azpdf", "AzPdf", "picture_as_pdf", "azworkspace-app-azpdf", 14, "Office;Viewer;", 0),
+    app("azreader", "AzReader", "menu_book", "azworkspace-app-azreader", 12, "Office;Viewer;", 0),
+    app("azreview", "AzReview", "rate_review", "azworkspace-app-azreview", 12, "Development;", 0),
+    app("azmail", "AzMail", "mail", "azworkspace-app-azmail", 16, "Network;Email;", 1),
+    app("azcalendar", "AzCalendar", "calendar_month", "azworkspace-app-azcalendar", 9, "Office;Calendar;", 1),
+    app("azcontacts", "AzContacts", "contacts", "azworkspace-app-azcontacts", 8, "Office;ContactManagement;", 1),
+    app("aztasks", "AzTasks", "task_alt", "azworkspace-app-aztasks", 8, "Office;ProjectManagement;", 1),
+    app("azmeet", "AzMeet", "video_call", "azworkspace-app-azmeet", 20, "Network;VideoConference;", 1),
+    app("aznews", "AzNews", "rss_feed", "azworkspace-app-aznews", 10, "Network;Feed;", 1),
+    app("azphoto", "AzPhoto", "photo", "azworkspace-app-azphoto", 15, "Graphics;Photography;", 2),
+    app("azpaint", "AzPaint", "brush", "azworkspace-app-azpaint", 12, "Graphics;RasterGraphics;", 2),
+    app("azmusic", "AzMusic", "library_music", "azworkspace-app-azmusic", 11, "AudioVideo;Audio;Player;", 2),
+    app("azplayer", "AzPlayer", "smart_display", "azworkspace-app-azplayer", 12, "AudioVideo;Video;Player;", 2),
+    app("azvideocut", "AzVideoCut", "movie_edit", "azworkspace-app-azvideocut", 24, "AudioVideo;Video;AudioVideoEditing;", 2),
+    app("azdrive", "AzDrive", "folder", "azworkspace-app-azdrive", 14, "System;FileManager;", 3),
+    app("azpasswordmanager", "AzPasswordManager", "key", "azworkspace-app-azpasswordmanager", 11, "Utility;Security;", 3),
+    app("azmaps", "AzMaps", "map", "azworkspace-app-azmaps", 16, "Utility;Maps;", 3),
+    app("azclock", "AzClock", "schedule", "azworkspace-app-azclock", 7, "Utility;Clock;", 3),
+    app("azcalculator", "AzCalculator", "calculate", "azworkspace-app-azcalculator", 7, "Utility;Calculator;", 3),
+    app("azcode", "AzCode", "code", "azworkspace-app-azcode", 18, "Development;TextEditor;", 3),
+    app("azterm", "AzTerm", "terminal", "azworkspace-app-azterm", 12, "System;TerminalEmulator;", 3),
+    app("azmonitor", "AzMonitor", "monitor_heart", "azworkspace-app-azmonitor", 10, "System;Monitor;", 3),
+    app("azdashboard", "AzDashboard", "dashboard", "azworkspace-app-azdashboard", 11, "Office;Finance;", 3),
+    app("azerp", "AzERP", "inventory_2", "azworkspace-app-azerp", 13, "Office;Finance;", 3),
 ];
 
 /// The entry of `key` (the runtime too); a renamed app's former key is the app under its new
@@ -250,7 +250,7 @@ pub struct ComponentRow {
 #[must_use]
 pub fn component_rows() -> Vec<ComponentRow> {
     let mut rows = vec![ComponentRow {
-        label: "azinstallmgr-component-runtime",
+        label: "azworkspace-component-runtime",
         description_key: RUNTIME.summary_key,
         bytes: RUNTIME.size_mb * MB,
         depth: 0,
@@ -303,14 +303,14 @@ impl Step {
     #[must_use]
     pub const fn label_key(self) -> &'static str {
         match self {
-            Step::Welcome => "azinstallmgr-step-welcome",
-            Step::PackageManager => "azinstallmgr-step-package-manager",
-            Step::Destination => "azinstallmgr-step-destination",
-            Step::Components => "azinstallmgr-step-components",
-            Step::Channel => "azinstallmgr-step-channel",
-            Step::Ready => "azinstallmgr-step-ready",
-            Step::Installing => "azinstallmgr-step-installing",
-            Step::Finish => "azinstallmgr-step-finish",
+            Step::Welcome => "azworkspace-step-welcome",
+            Step::PackageManager => "azworkspace-step-package-manager",
+            Step::Destination => "azworkspace-step-destination",
+            Step::Components => "azworkspace-step-components",
+            Step::Channel => "azworkspace-step-channel",
+            Step::Ready => "azworkspace-step-ready",
+            Step::Installing => "azworkspace-step-installing",
+            Step::Finish => "azworkspace-step-finish",
         }
     }
 
@@ -319,12 +319,12 @@ impl Step {
     pub const fn subtitle_key(self) -> &'static str {
         match self {
             Step::Welcome | Step::Finish => "",
-            Step::PackageManager => "azinstallmgr-subtitle-package-manager",
-            Step::Destination => "azinstallmgr-subtitle-destination",
-            Step::Components => "azinstallmgr-subtitle-components",
-            Step::Channel => "azinstallmgr-subtitle-channel",
-            Step::Ready => "azinstallmgr-subtitle-ready",
-            Step::Installing => "azinstallmgr-subtitle-installing",
+            Step::PackageManager => "azworkspace-subtitle-package-manager",
+            Step::Destination => "azworkspace-subtitle-destination",
+            Step::Components => "azworkspace-subtitle-components",
+            Step::Channel => "azworkspace-subtitle-channel",
+            Step::Ready => "azworkspace-subtitle-ready",
+            Step::Installing => "azworkspace-subtitle-installing",
         }
     }
 
@@ -851,7 +851,7 @@ pub fn settle(paths: &AppPaths) {
             // the Revert target without a word (X-DELTA-AZDRIVE-KEYS-35).
             if let Err(e) = std::fs::rename(&replaced, paths.prev()) {
                 eprintln!(
-                    "[installmgr] the previous version stays in {}: {e}",
+                    "[workspace] the previous version stays in {}: {e}",
                     replaced.display()
                 );
             }
@@ -1090,6 +1090,7 @@ fn put_back_marks(marks: Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// The marker of the line the manager adds to a shell's rc file.
+// Older versions wrote this text into the shell file; an uninstall still has to find it.
 pub const RC_MARKER: &str = "# Azlin apps (AzInstallManager)";
 
 /// `text` as ONE word for a POSIX shell: in single quotes, where nothing is special, with a single
@@ -1680,7 +1681,7 @@ pub fn carry_out(
     let app = installed(engine, &fetching.places, &fetching.updates)
         .into_iter()
         .find(|a| a.entry.key == entry.key && a.is_managed())
-        .ok_or_else(|| format!("{} was not installed by AzInstallManager", entry.name))?;
+        .ok_or_else(|| format!("{} was not installed by AzWorkspace", entry.name))?;
     let release = release_now(engine, fetching, &app, now_unix)?;
     update_to(engine, fetching, entry, &release, app.channel, now_unix)
 }
@@ -1723,7 +1724,7 @@ pub fn run_request(
 pub fn spend_request(paths: &AppPaths) {
     if let Err(e) = std::fs::remove_file(paths.request()) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("[installmgr] {}: {e}", paths.request().display());
+            eprintln!("[workspace] {}: {e}", paths.request().display());
         }
     }
 }
@@ -1857,7 +1858,7 @@ pub fn source_from_text(text: &str) -> Result<Option<String>, &'static str> {
     if text.starts_with("https://") || text.starts_with("http://") {
         Ok(Some(text.to_string()))
     } else {
-        Err("azinstallmgr-source-not-web")
+        Err("azworkspace-source-not-web")
     }
 }
 
@@ -1896,9 +1897,9 @@ impl Proof {
     #[must_use]
     pub const fn settings_key(self) -> &'static str {
         match self {
-            Proof::Signed => "azinstallmgr-settings-signed",
-            Proof::Unsigned => "azinstallmgr-settings-digest-only",
-            Proof::Unavailable => "azinstallmgr-settings-unavailable",
+            Proof::Signed => "azworkspace-settings-signed",
+            Proof::Unsigned => "azworkspace-settings-digest-only",
+            Proof::Unavailable => "azworkspace-settings-unavailable",
         }
     }
 
@@ -1907,9 +1908,9 @@ impl Proof {
     #[must_use]
     pub const fn welcome_key(self) -> &'static str {
         match self {
-            Proof::Signed => "azinstallmgr-welcome-signed",
-            Proof::Unsigned => "azinstallmgr-welcome-unsigned",
-            Proof::Unavailable => "azinstallmgr-welcome-unavailable",
+            Proof::Signed => "azworkspace-welcome-signed",
+            Proof::Unsigned => "azworkspace-welcome-unsigned",
+            Proof::Unavailable => "azworkspace-welcome-unavailable",
         }
     }
 }
@@ -1919,22 +1920,22 @@ impl Proof {
 #[must_use]
 pub fn fetch_blocker(keys: &[&str], updates: &UpdatesSection) -> Option<&'static str> {
     if Proof::of(keys, updates) == Proof::Unavailable {
-        Some("azinstallmgr-ready-no-key")
+        Some("azworkspace-ready-no-key")
     } else if !has_source(updates) {
-        Some("azinstallmgr-ready-no-source")
+        Some("azworkspace-ready-no-source")
     } else {
         None
     }
 }
 
-/// `AZINSTALLMGR_STEP <index> <name>`, for scripts.
+/// `AZWORKSPACE_STEP <index> <name>`, for scripts.
 #[must_use]
 pub fn step_line(steps: &[Step], step: Step) -> String {
     let index = steps.iter().position(|s| *s == step).unwrap_or(0);
-    format!("AZINSTALLMGR_STEP {index} {}", step.name())
+    format!("AZWORKSPACE_STEP {index} {}", step.name())
 }
 
-/// `AZINSTALLMGR_ROW <key> <installed> <available or -> <status>`, for scripts.
+/// `AZWORKSPACE_ROW <key> <installed> <available or -> <status>`, for scripts.
 #[must_use]
 pub fn row_line(app: &Installed) -> String {
     let status = match &app.status {
@@ -1953,7 +1954,7 @@ pub fn row_line(app: &Installed) -> String {
         app.available()
     };
     format!(
-        "AZINSTALLMGR_ROW {} {} {available} {status}",
+        "AZWORKSPACE_ROW {} {} {available} {status}",
         app.entry.key, app.registration.version
     )
 }
@@ -1974,7 +1975,7 @@ mod model_tests {
         );
         assert_eq!(source_from_text("http://127.0.0.1:8000/{app}.json"), Ok(Some("http://127.0.0.1:8000/{app}.json".to_string())));
         assert_eq!(source_from_text("   "), Ok(None));
-        assert_eq!(source_from_text("example.org/updates"), Err("azinstallmgr-source-not-web"));
+        assert_eq!(source_from_text("example.org/updates"), Err("azworkspace-source-not-web"));
         let mut updates = UpdatesSection::default();
         assert!(!has_source(&updates), "a first run has none");
         updates.manifest_url = Some("https://example.org/{app}/{channel}.json".to_string());
@@ -1992,33 +1993,33 @@ mod model_tests {
         assert_eq!(Proof::of(ARMED, &none), Proof::Signed);
         assert_eq!(
             fetch_blocker(ARMED, &none),
-            Some("azinstallmgr-ready-no-source")
+            Some("azworkspace-ready-no-source")
         );
         assert_eq!(
             Proof::Unavailable.welcome_key(),
-            "azinstallmgr-welcome-unavailable"
+            "azworkspace-welcome-unavailable"
         );
         assert_eq!(
             Proof::Unavailable.settings_key(),
-            "azinstallmgr-settings-unavailable"
+            "azworkspace-settings-unavailable"
         );
         assert_eq!(
             fetch_blocker(&[], &none),
-            Some("azinstallmgr-ready-no-key"),
+            Some("azworkspace-ready-no-key"),
             "the build first"
         );
         let (test, _) = AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true}}"#);
         assert_eq!(Proof::of(&[], &test.updates), Proof::Unsigned);
         assert_eq!(
             fetch_blocker(&[], &test.updates),
-            Some("azinstallmgr-ready-no-source")
+            Some("azworkspace-ready-no-source")
         );
         let (typed, _) = AzlinConfig::parse(
             r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/{app}.json"}}"#,
         );
         assert_eq!(fetch_blocker(&[], &typed.updates), None);
         assert_ne!(Proof::Signed.welcome_key(), Proof::Unsigned.welcome_key());
-        assert_eq!(Proof::Signed.settings_key(), "azinstallmgr-settings-signed");
+        assert_eq!(Proof::Signed.settings_key(), "azworkspace-settings-signed");
     }
 
     /// An engine with one release per app key and a record of what it was asked.
@@ -2345,7 +2346,7 @@ mod model_tests {
         assert_eq!(previous_step(&plain, Step::Destination), Step::Welcome);
         assert_eq!(previous_step(&plain, Step::Installing), Step::Installing);
         assert_eq!(next_step(&plain, Step::Finish), Step::Finish);
-        assert_eq!(step_line(&own, Step::Components), "AZINSTALLMGR_STEP 3 components");
+        assert_eq!(step_line(&own, Step::Components), "AZWORKSPACE_STEP 3 components");
     }
 
     #[test]
@@ -2760,7 +2761,7 @@ mod model_tests {
         let other = fetching(dir.path());
         let none = carry_out(&engine, &other, entry("azclock").unwrap(), 102).unwrap_err();
         assert!(
-            none.contains("was not installed by AzInstallManager"),
+            none.contains("was not installed by AzWorkspace"),
             "{none}"
         );
     }
@@ -3280,7 +3281,7 @@ mod model_tests {
         let round = round_for(&f, &apps[0]).unwrap();
         assert_eq!((round.audience, round.cohort), (Audience::Gated, 50));
         assert_eq!(round.manifest_url, "http://example.org/azwriter/stable.json");
-        assert_eq!(row_line(&apps[0]), "AZINSTALLMGR_ROW azwriter 1.1.0 - unchecked");
+        assert_eq!(row_line(&apps[0]), "AZWORKSPACE_ROW azwriter 1.1.0 - unchecked");
     }
 
     #[test]

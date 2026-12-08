@@ -135,17 +135,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "AzInstallManager"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "AzMail"
 version = "0.1.0"
 dependencies = [
@@ -439,6 +428,17 @@ version = "0.1.0"
 dependencies = [
  "azul-dll",
  "ctor",
+]
+
+[[package]]
+name = "AzWorkspace"
+version = "0.1.0"
+dependencies = [
+ "azul-appkit",
+ "azul-dll",
+ "azul-storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

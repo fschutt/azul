@@ -34,7 +34,7 @@
 //!   shape of azul's machine-wide `updates` section (`autoupdate`,
 //!   `maintenance_window`, `overrides.<app>`) plus what only the Azlin apps
 //!   share: the `channel` (stable or beta), the machine's rollout `cohort`,
-//!   the `install_dir` AzInstallManager puts the apps in and the `manifest_url`
+//!   the `install_dir` AzWorkspace puts the apps in and the `manifest_url`
 //!   (a LOCATION: what is fetched there is believed only if the root key
 //!   compiled into the build vouches for it, [`crate::anchors`]). Machine-local
 //!   like the endpoints: the cohort and the install folder belong to this
@@ -958,11 +958,11 @@ pub struct UpdatesSection {
     pub autoupdate: Option<bool>,
     /// `channel`, for every app without its own (`None`: stable).
     pub channel: Option<Channel>,
-    /// `cohort`: the machine's rollout bucket (0-99). AzInstallManager draws
+    /// `cohort`: the machine's rollout bucket (0-99). AzWorkspace draws
     /// it once and passes it into every check, so this computer is in the
     /// same cohort for every app and every release.
     pub cohort: Option<u8>,
-    /// `install_dir`: where AzInstallManager puts the apps (`None`:
+    /// `install_dir`: where AzWorkspace puts the apps (`None`:
     /// `~/.azlin/apps`).
     pub install_dir: Option<String>,
     /// `manifest_url`: where an app's update manifest is, with `{app}` (the

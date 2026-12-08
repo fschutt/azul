@@ -1,0 +1,206 @@
+# Die Wörter von AzWorkspace auf Deutsch (src/l10n.rs). Jeder Schlüssel des Quelltexts steht hier und in en.ftl.
+
+## Das Fenster
+azworkspace-title = Azlin Workspace
+azworkspace-wizard-title = Azlin-Workspace-Setup
+azworkspace-about-title = Über Azlin Workspace
+azworkspace-about-summary = Installiert die Azlin-Apps und hält sie aktuell: stabil oder Beta, Versionen, die jeden Computer in Stufen erreichen, eine frühere Version für „Zurücksetzen“. Teil der Azlin-Apps, gebaut mit azul.
+azworkspace-version = Version
+azworkspace-yes = Ja
+azworkspace-no = Nein
+azworkspace-exit-title = Setup beenden?
+azworkspace-exit-text = Das Setup ist nicht abgeschlossen. Wenn Sie jetzt beenden, werden die Azlin-Apps nicht installiert.
+
+    Sie können das Setup später erneut ausführen.
+azworkspace-shortcuts = Azlin Workspace
+azworkspace-shortcut-about = Über Azlin Workspace
+azworkspace-shortcut-check = Nach Updates suchen
+azworkspace-shortcut-escape = Das offene Fenster schließen oder fragen, ob das Setup beendet werden soll
+
+## Die Schritte des Assistenten
+azworkspace-step-welcome = Willkommen
+azworkspace-step-package-manager = Paketverwaltung
+azworkspace-step-destination = Zielordner
+azworkspace-step-components = Apps
+azworkspace-step-channel = Updates
+azworkspace-step-ready = Bereit zur Installation
+azworkspace-step-installing = Installation
+azworkspace-step-finish = Fertig
+azworkspace-subtitle-package-manager = Die Azlin-Apps gibt es auch über Ihre Paketverwaltung.
+azworkspace-subtitle-destination = Wohin sollen die Azlin-Apps installiert werden?
+azworkspace-subtitle-components = Welche Apps sollen installiert werden?
+azworkspace-subtitle-channel = Wie sollen die Apps aktuell bleiben?
+azworkspace-subtitle-ready = Das Setup ist bereit, die Azlin-Apps zu installieren.
+azworkspace-subtitle-installing = Bitte warten Sie, während das Setup die Apps lädt und installiert.
+azworkspace-button-back = < Zurück
+azworkspace-button-next = Weiter >
+azworkspace-button-install = Installieren
+azworkspace-button-finish = Fertigstellen
+azworkspace-button-cancel = Abbrechen
+
+## Die Seiten des Assistenten
+azworkspace-welcome-title = Willkommen bei Azlin Workspace
+azworkspace-welcome-text = Hiermit installieren Sie die Azlin-Apps: die, die Sie auswählen, in einen eigenen Ordner, ohne Administratorrechte.
+azworkspace-welcome-signed = Jede App wird von ihrer Update-Quelle geladen und vor der Installation anhand ihrer Signatur geprüft.
+azworkspace-welcome-unsigned = Dies ist ein Testbuild des Setups: Apps werden nur anhand ihrer Prüfsumme geprüft, nicht anhand einer Signatur.
+azworkspace-welcome-unavailable = Dieses Setup enthält keinen Update-Signaturschlüssel und kann daher keine Apps laden oder installieren: Updates sind in diesem Build nicht verfügbar.
+azworkspace-welcome-next = Klicken Sie auf „Weiter“, um fortzufahren, oder auf „Abbrechen“, um das Setup zu beenden.
+azworkspace-pm-found = { $manager } ist auf diesem Computer installiert. Es kann die Azlin-Apps stattdessen installieren und hält sie dann zusammen mit allem anderen aktuell.
+azworkspace-pm-root = { $manager } ist auf diesem Computer installiert, und die Installation damit verlangt Administratorrechte. Das führt Setup nicht für Sie aus: Die Apps werden auf Azlins eigene Art in Ihren Benutzerordner installiert. Wenn Sie sie trotzdem über { $manager } wollen, steht der Befehl unten.
+azworkspace-pm-how = Um die Apps, die Sie auf den nächsten Seiten auswählen, über { $manager } zu installieren, führen Sie dies in einem Terminal aus:
+azworkspace-copy = Kopieren
+azworkspace-copied = Der Befehl ist in der Zwischenablage.
+azworkspace-pm-choose-manager = Mit { $manager } installieren (empfohlen)
+azworkspace-pm-choose-azlin = Auf Azlins eigene Art installieren: in Ihren Benutzerordner, aktualisiert von einer Update-Quelle
+azworkspace-pm-runs = Azlin Workspace führt dies über { $manager } für die Apps aus, die Sie als Nächstes auswählen, und zeigt, was es meldet. { $manager } fragt eventuell nach Ihrem Passwort.
+azworkspace-ready-manager-intro = { $manager } installiert diese Apps und hält sie zusammen mit allem anderen aktuell, das es installiert.
+azworkspace-ready-command = Befehl
+azworkspace-ready-no-apps = Wählen Sie mindestens eine App aus.
+azworkspace-installing-through = Installation über { $manager }...
+azworkspace-destination-intro = Das Setup installiert die Apps in den folgenden Ordner. Um einen anderen Ordner zu verwenden, geben Sie ihn ein oder klicken Sie auf „Durchsuchen“. In den Ordner müssen Sie schreiben dürfen: Das Setup fragt nicht nach Administratorrechten.
+azworkspace-components-intro = Wählen Sie die Apps aus, die installiert werden sollen; entfernen Sie den Haken bei den anderen. Die Laufzeitumgebung teilen sich alle Apps.
+azworkspace-component-runtime = Azlin-Laufzeitumgebung
+azworkspace-group-office = Büro
+azworkspace-group-communication = E-Mail, Kalender und Kontakte
+azworkspace-group-media = Bilder, Musik und Video
+azworkspace-group-tools = Werkzeuge
+azworkspace-channel-stable = Stabil
+azworkspace-channel-stable-help = Geprüfte Versionen. Eine neue Version erreicht diesen Computer einige Tage nach ihrer Veröffentlichung, wenn sie sich auf anderen bewährt hat.
+azworkspace-channel-beta = Beta
+azworkspace-channel-beta-help = Jede Version, sobald sie veröffentlicht ist, vor allen anderen. Zum Testen.
+azworkspace-autoupdate = Die Apps automatisch aktuell halten
+azworkspace-autoupdate-help = Updates werden im Hintergrund geladen und geprüft; eine App fragt, bevor sie eines installiert.
+azworkspace-ready-intro = Das Setup ist bereit, die Azlin-Apps zu installieren. Prüfen Sie die Auswahl unten; gehen Sie zurück, um etwas zu ändern.
+azworkspace-ready-folder = Zielordner
+azworkspace-ready-apps = Apps
+azworkspace-ready-channel = Kanal
+azworkspace-installing-status = Die Azlin-Apps werden installiert …
+azworkspace-installing-app = { $app } wird installiert …
+azworkspace-installing-wait = Die Apps werden installiert …
+azworkspace-installed-status = { $count ->
+    [one] Eine App installiert
+   *[other] { $count } Apps installiert
+}{ $failed ->
+    [0] .
+   *[other] , { $failed } konnten nicht installiert werden. Das Protokoll sagt, warum.
+}
+azworkspace-log-installed = { $app } { $version } installiert
+azworkspace-log-failed = { $app } wurde nicht installiert: { $reason }
+azworkspace-finish-title = Die Azlin-Apps sind installiert
+azworkspace-finish-text = Das Setup hat die Azlin-Apps auf Ihrem Computer installiert.
+
+    Sie finden sie bei Ihren anderen Programmen. Azlin Workspace hält sie aktuell.
+azworkspace-finish-show-apps = Die installierten Apps anzeigen
+
+## Die Apps
+azworkspace-app-runtime = Die Bibliothek, auf der jede Azlin-App läuft.
+azworkspace-app-azwriter = Dokumente auf A4-Seiten, als Markdown-Dateien gespeichert.
+azworkspace-app-azsheets = Tabellen mit Formeln und Diagrammen.
+azworkspace-app-azshow = Präsentationen und die Referentenansicht.
+azworkspace-app-aznotes = Notizen in Notizbüchern, mit Schlagwörtern.
+azworkspace-app-azpdf = PDF-Dateien lesen und durchsuchen.
+azworkspace-app-azreader = E-Books lesen.
+azworkspace-app-azreview = Code mit dem Stift begutachten.
+azworkspace-app-azmail = E-Mails Ihrer Konten, als Dateien gespeichert.
+azworkspace-app-azcalendar = Ihre Kalender und Termine.
+azworkspace-app-azcontacts = Ihr Adressbuch.
+azworkspace-app-aztasks = Aufgaben und Erinnerungen.
+azworkspace-app-azmeet = Videokonferenzen.
+azworkspace-app-aznews = Nachrichten aus den Feeds, denen Sie folgen.
+azworkspace-app-azphoto = Fotos bearbeiten.
+azworkspace-app-azpaint = Malen und zeichnen.
+azworkspace-app-azmusic = Ihre Musiksammlung.
+azworkspace-app-azplayer = Videos ansehen.
+azworkspace-app-azvideocut = Videos schneiden.
+azworkspace-app-azdrive = Ihre Dateien, hier und in der Cloud.
+azworkspace-app-azpasswordmanager = Ihre Passwörter, verschlüsselt.
+azworkspace-app-azmaps = Karten und Routen.
+azworkspace-app-azclock = Wecker, Timer und Weltuhr.
+azworkspace-app-azcalculator = Rechnen, Datumsrechnung und Einheiten.
+azworkspace-app-azcode = Code bearbeiten.
+azworkspace-app-azterm = Ein Terminal.
+azworkspace-app-azmonitor = Was Ihr Computer gerade tut.
+azworkspace-app-azdashboard = Bestellungen und Zahlen in Tabellen und Diagrammen.
+azworkspace-app-azerp = Anlagen und Akten eines Unternehmens.
+
+## Die installierten Apps
+azworkspace-check = Nach Updates suchen
+azworkspace-update-all = { $count ->
+    [0] Alle aktualisieren
+   *[other] Alle aktualisieren ({ $count })
+}
+azworkspace-busy = Warten Sie, bis die laufende Arbeit erledigt ist.
+azworkspace-nothing-to-update = Es gibt nichts zu aktualisieren.
+azworkspace-cohort = Dieser Computer ist in Verteilungsgruppe { $cohort } von 100.
+azworkspace-no-apps = Es ist noch keine Azlin-App installiert. Starten Sie das Setup mit --screen wizard, um welche zu installieren.
+azworkspace-column-app = App
+azworkspace-column-installed = Installiert
+azworkspace-column-available = Verfügbar
+azworkspace-column-channel = Kanal
+azworkspace-column-size = Größe
+azworkspace-column-updated = Zuletzt aktualisiert
+azworkspace-column-actions = Aktionen
+azworkspace-status-checking = Wird geprüft …
+azworkspace-status-working = In Arbeit …
+azworkspace-status-up-to-date = Aktuell
+azworkspace-status-available = verfügbar
+azworkspace-status-staged = bereit zur Installation
+azworkspace-status-skipped = übersprungen
+azworkspace-status-failed = Prüfung fehlgeschlagen
+azworkspace-update = Aktualisieren
+azworkspace-revert-to = Zurück zu { $version }
+azworkspace-uninstall = Deinstallieren
+azworkspace-uninstall-title = { $app } deinstallieren?
+azworkspace-uninstall-text = Die App und ihre frühere Version werden von diesem Computer entfernt. Ihre Dokumente und Einstellungen bleiben, wo sie sind.
+azworkspace-owner-elsewhere = Nicht von Azlin Workspace installiert
+azworkspace-owner-readonly = Für alle Benutzer dieses Computers installiert
+azworkspace-update-through = Über { $manager } aktualisieren
+azworkspace-copied-command = Kopiert: { $command }
+azworkspace-updated = { $app } ist jetzt { $version }.
+azworkspace-update-failed = { $app } wurde nicht aktualisiert: { $reason }
+azworkspace-reverted = { $app } ist zurück auf { $version }. Version { $skipped } wird ab jetzt übersprungen; eine neuere wird wieder angeboten.
+azworkspace-uninstalled = { $app } wurde deinstalliert.
+azworkspace-all-up-to-date = Alle Apps sind aktuell.
+azworkspace-updates-found = { $count ->
+    [one] Ein Update ist verfügbar.
+   *[other] { $count } Updates sind verfügbar.
+}
+azworkspace-check-failed = Eine Prüfung ist fehlgeschlagen: { $reason }
+
+## Die Update-Einstellungen
+azworkspace-settings = Update-Einstellungen
+azworkspace-back-to-apps = Zurück zu den Apps
+azworkspace-settings-every-app = Alle Apps
+azworkspace-settings-each-app = Jede App
+azworkspace-settings-channel = Kanal
+azworkspace-settings-this-computer = Dieser Computer
+azworkspace-settings-folder = Installationsordner
+azworkspace-settings-source = Update-Quelle
+azworkspace-source-placeholder = https://.../{"{app}"}/{"{channel}"}.json
+azworkspace-source-help = Die Apps und ihre Updates kommen von dieser Adresse: {"{app}"} steht für die App (azwriter), {"{channel}"} für ihren Kanal (stable oder beta). Drücken Sie die Eingabetaste, um eine neue zu übernehmen. Apps, die ein Paketmanager installiert hat, aktualisiert er selbst; diese Adresse gilt für die Apps, die Azlin Workspace selbst installiert.
+azworkspace-source-none = Es ist keine Update-Quelle eingerichtet, daher kann noch nichts installiert oder aktualisiert werden. Tragen Sie hier die Adresse der Update-Manifeste der Apps ein: Wer Ihnen die Azlin-Apps gibt, sagt Ihnen, wo sie veröffentlicht sind.
+azworkspace-source-not-web = Eine Update-Quelle ist eine Webadresse, die mit https:// (oder http://) beginnt.
+azworkspace-source-unset = keine
+azworkspace-source-unset-reason = Richten Sie zuerst in den Einstellungen eine Update-Quelle ein.
+azworkspace-ready-no-source = Richten Sie zuerst auf der Seite „Updates“ eine Update-Quelle ein: Die Apps werden von dort geladen.
+azworkspace-ready-no-key = Updates sind in diesem Build nicht verfügbar: Er enthält keinen Update-Signaturschlüssel, daher kann keine App geladen werden.
+azworkspace-settings-signatures = Signaturprüfung
+azworkspace-settings-signed = Jede Version muss mit dem Update-Schlüssel von Azlin signiert sein.
+azworkspace-settings-digest-only = Testbuild: Versionen sind nicht signiert, nur die Prüfsumme eines Downloads wird geprüft.
+azworkspace-settings-unavailable = Updates sind in diesem Build nicht verfügbar: Er enthält keinen Update-Signaturschlüssel, daher kann keine App installiert oder aktualisiert werden.
+azworkspace-settings-group = Verteilungsgruppe
+azworkspace-settings-window = Updates im Hintergrund
+azworkspace-settings-any-time = Jederzeit
+azworkspace-settings-config = Diese Einstellungen stehen in { $path }.
+azworkspace-settings-saved = Gespeichert. Die Apps folgen ab ihrer nächsten Prüfung.
+
+## Die eigenen Wörter der Assistentenseiten
+azworkspace-destination-field = Zielordner
+azworkspace-browse = Durchsuchen …
+azworkspace-destination-dialog = Den Ordner für die Azlin-Apps wählen
+azworkspace-space-required = Benötigter Speicherplatz:
+azworkspace-space-available = Verfügbarer Speicherplatz:
+azworkspace-destination-empty = Wählen Sie einen Ordner für die Installation.
+azworkspace-destination-short = Auf dem Laufwerk ist nicht genug Platz frei.
+azworkspace-show-details = Details anzeigen
+azworkspace-hide-details = Details ausblenden

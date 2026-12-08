@@ -488,10 +488,10 @@ platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
-package = "AzInstallManager"
+package = "AzWorkspace"
 status = "demo"
-dir = "examples/azul-installmgr"
-description = "the first-run wizard and update manager of the Azul apps"
+dir = "examples/azul-workspace"
+description = "installs and updates the Azlin apps, and tells them where your storage lives"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
 

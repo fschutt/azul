@@ -1540,13 +1540,13 @@ jobs:
           cargo test -p AzERP --lib --no-fail-fast 2>&1 | tee azul-erp-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-erp-tests.txt
 
-      - name: Run AzInstallManager tests
+      - name: Run AzWorkspace tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzInstallManager --lib --no-fail-fast 2>&1 | tee azul-installmgr-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-installmgr-tests.txt
+          cargo test -p AzWorkspace --lib --no-fail-fast 2>&1 | tee azul-workspace-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-workspace-tests.txt
 
       - name: Run azul-routing tests
         run: |

@@ -55,16 +55,16 @@ fn small(text: String) -> Dom {
 
 fn header() -> Dom {
     let titles = [
-        "azinstallmgr-column-installed",
-        "azinstallmgr-column-available",
-        "azinstallmgr-column-channel",
-        "azinstallmgr-column-size",
-        "azinstallmgr-column-updated",
-        "azinstallmgr-column-actions",
+        "azworkspace-column-installed",
+        "azworkspace-column-available",
+        "azworkspace-column-channel",
+        "azworkspace-column-size",
+        "azworkspace-column-updated",
+        "azworkspace-column-actions",
     ];
     let mut children = vec![pieces::block(
         "flex-grow: 1; padding: 0px 6px;",
-        pieces::text(t("azinstallmgr-column-app")),
+        pieces::text(t("azworkspace-column-app")),
     )];
     children.extend(
         titles
@@ -82,13 +82,13 @@ fn header() -> Dom {
 fn available(app: &Installed) -> Dom {
     let (line, note) = match &app.status {
         Status::Unchecked => ("-".to_string(), String::new()),
-        Status::Checking => (t("azinstallmgr-status-checking"), String::new()),
-        Status::Working => (t("azinstallmgr-status-working"), String::new()),
-        Status::UpToDate => (t("azinstallmgr-status-up-to-date"), String::new()),
-        Status::Available(r) => (r.version.clone(), t("azinstallmgr-status-available")),
-        Status::Staged(r) => (r.version.clone(), t("azinstallmgr-status-staged")),
-        Status::Skipped(v) => (v.clone(), t("azinstallmgr-status-skipped")),
-        Status::Failed(_) => (t("azinstallmgr-status-failed"), String::new()),
+        Status::Checking => (t("azworkspace-status-checking"), String::new()),
+        Status::Working => (t("azworkspace-status-working"), String::new()),
+        Status::UpToDate => (t("azworkspace-status-up-to-date"), String::new()),
+        Status::Available(r) => (r.version.clone(), t("azworkspace-status-available")),
+        Status::Staged(r) => (r.version.clone(), t("azworkspace-status-staged")),
+        Status::Skipped(v) => (v.clone(), t("azworkspace-status-skipped")),
+        Status::Failed(_) => (t("azworkspace-status-failed"), String::new()),
     };
     let mut children = vec![pieces::text(line)];
     if !note.is_empty() {
@@ -106,7 +106,7 @@ fn button(label: String, key: &'static str, id: String, app: &RefAny, busy: bool
         cb,
     );
     if busy {
-        b = b.with_disabled(s(&t("azinstallmgr-busy")));
+        b = b.with_disabled(s(&t("azworkspace-busy")));
     }
     b.dom().with_id(s(&id))
 }
@@ -120,7 +120,7 @@ fn actions(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     match &a.owner {
         Owner::Manager => {
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
-                let mut b = Button::create(s(&t("azinstallmgr-update")))
+                let mut b = Button::create(s(&t("azworkspace-update")))
                     .with_button_type(ButtonType::Primary)
                     .with_on_click(
                         RefAny::new(RowAction {
@@ -130,15 +130,15 @@ fn actions(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
                         on_update,
                     );
                 if busy {
-                    b = b.with_disabled(s(&t("azinstallmgr-busy")));
+                    b = b.with_disabled(s(&t("azworkspace-busy")));
                 }
-                children.push(b.dom().with_id(s(&format!("installmgr-update-{key}"))));
+                children.push(b.dom().with_id(s(&format!("workspace-update-{key}"))));
             }
             if let Some(previous) = &a.previous {
                 children.push(button(
-                    t_args("azinstallmgr-revert-to", &[("version", Arg::from(previous.as_str()))]),
+                    t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]),
                     key,
-                    format!("installmgr-revert-{key}"),
+                    format!("workspace-revert-{key}"),
                     app,
                     busy,
                     on_revert,
@@ -146,9 +146,9 @@ fn actions(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             }
             if !a.entry.is_runtime() {
                 children.push(button(
-                    t("azinstallmgr-uninstall"),
+                    t("azworkspace-uninstall"),
                     key,
-                    format!("installmgr-uninstall-{key}"),
+                    format!("workspace-uninstall-{key}"),
                     app,
                     busy,
                     on_ask_uninstall,
@@ -157,19 +157,19 @@ fn actions(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
         }
         owner => {
             let line = match owner {
-                Owner::Elsewhere => t("azinstallmgr-owner-elsewhere"),
-                Owner::ReadOnly => t("azinstallmgr-owner-readonly"),
+                Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
+                Owner::ReadOnly => t("azworkspace-owner-readonly"),
                 other => t_args(
-                    "azinstallmgr-update-through",
+                    "azworkspace-update-through",
                     &[("manager", Arg::from(other.name()))],
                 ),
             };
             children.push(small(line));
             if !owner.update_command(a.entry).is_empty() {
                 children.push(button(
-                    t("azinstallmgr-copy"),
+                    t("azworkspace-copy"),
                     key,
-                    format!("installmgr-copy-{key}"),
+                    format!("workspace-copy-{key}"),
                     app,
                     false,
                     on_copy_update_command,
@@ -182,7 +182,7 @@ fn actions(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
 
 fn row(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     let name = if a.entry.is_runtime() {
-        t("azinstallmgr-component-runtime")
+        t("azworkspace-component-runtime")
     } else {
         a.entry.name.to_string()
     };
@@ -194,8 +194,8 @@ fn row(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
         date_text(DateStyle::Date, year, month, day, weekday)
     };
     let channel = t(match a.channel {
-        azul_appkit::azlin_config::Channel::Stable => "azinstallmgr-channel-stable",
-        azul_appkit::azlin_config::Channel::Beta => "azinstallmgr-channel-beta",
+        azul_appkit::azlin_config::Channel::Stable => "azworkspace-channel-stable",
+        azul_appkit::azlin_config::Channel::Beta => "azworkspace-channel-beta",
     });
     let size = if r.size_bytes == 0 {
         "-".to_string()
@@ -221,7 +221,7 @@ fn row(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             cell(COLUMNS[5], actions(m, a, app)),
         ],
     )
-    .with_id(s(&format!("installmgr-row-{}", a.entry.key)))
+    .with_id(s(&format!("workspace-row-{}", a.entry.key)))
 }
 
 /// The apps that have something to update to (the manager's own copies).
@@ -235,37 +235,37 @@ fn updatable(m: &Manager) -> Vec<&Installed> {
 /// The installed apps' screen.
 pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
     let pending = updatable(m).len();
-    let mut check = Button::create(s(&t("azinstallmgr-check")))
+    let mut check = Button::create(s(&t("azworkspace-check")))
         .with_icon(s("refresh"))
         .with_on_click(app.clone(), on_check);
     let mut update_all = Button::create(s(&t_args(
-        "azinstallmgr-update-all",
+        "azworkspace-update-all",
         &[("count", Arg::from(pending))],
     )))
     .with_button_type(ButtonType::Primary)
     .with_icon(s("system_update_alt"))
     .with_on_click(app.clone(), on_update_all);
     if m.busy {
-        check = check.with_disabled(s(&t("azinstallmgr-busy")));
+        check = check.with_disabled(s(&t("azworkspace-busy")));
     } else if !model::has_source(&m.updates) {
-        check = check.with_disabled(s(&t("azinstallmgr-source-unset-reason")));
+        check = check.with_disabled(s(&t("azworkspace-source-unset-reason")));
     }
     if m.busy || pending == 0 {
-        update_all = update_all.with_disabled(s(&t("azinstallmgr-nothing-to-update")));
+        update_all = update_all.with_disabled(s(&t("azworkspace-nothing-to-update")));
     }
     let toolbar = pieces::flex_row(
         "gap: 8px; padding: 10px 12px;",
         vec![
-            check.dom().with_id(s("installmgr-check")),
-            update_all.dom().with_id(s("installmgr-update-all")),
-            Button::create(s(&t("azinstallmgr-settings")))
+            check.dom().with_id(s("workspace-check")),
+            update_all.dom().with_id(s("workspace-update-all")),
+            Button::create(s(&t("azworkspace-settings")))
                 .with_icon(s("settings"))
                 .with_on_click(app.clone(), on_settings)
                 .dom()
-                .with_id(s("installmgr-settings-open")),
+                .with_id(s("workspace-settings-open")),
             pieces::block("flex-grow: 1;", Dom::create_div()),
             small(t_args(
-                "azinstallmgr-cohort",
+                "azworkspace-cohort",
                 &[("cohort", Arg::from(u64::from(m.cohort)))],
             )),
         ],
@@ -274,7 +274,7 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
     if m.apps.is_empty() {
         rows.push(pieces::block(
             "padding: 16px 6px;",
-            pieces::text(t("azinstallmgr-no-apps")),
+            pieces::text(t("azworkspace-no-apps")),
         ));
     }
     rows.extend(m.apps.iter().map(|a| row(m, a, app)));
@@ -282,20 +282,20 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
         "flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 0px 12px;",
         rows,
     )
-    .with_id(s("installmgr-table"));
+    .with_id(s("workspace-table"));
     let mut children = vec![toolbar];
     if !model::has_source(&m.updates) {
         // Without an update source nothing can be checked or updated: say so above the table.
         children.push(
-            pieces::block("padding: 8px 12px;", pieces::text(t("azinstallmgr-source-none")))
-                .with_id(s("installmgr-no-source")),
+            pieces::block("padding: 8px 12px;", pieces::text(t("azworkspace-source-none")))
+                .with_id(s("workspace-no-source")),
         );
     }
     children.push(table);
     if !m.notice.is_empty() {
         children.push(
             pieces::block("padding: 8px 12px;", pieces::text(m.notice.clone()))
-                .with_id(s("installmgr-notice")),
+                .with_id(s("workspace-notice")),
         );
     }
     pieces::column("flex-grow: 1; min-height: 0px;", children)
@@ -424,7 +424,7 @@ extern "C" fn on_ask_uninstall(mut data: RefAny, _info: CallbackInfo) -> Update 
         return Update::DoNothing;
     }
     m.confirm_uninstall = Some(entry);
-    println!("AZINSTALLMGR_ASK_UNINSTALL {}", entry.key);
+    println!("AZWORKSPACE_ASK_UNINSTALL {}", entry.key);
     Update::RefreshDom
 }
 
@@ -462,8 +462,8 @@ extern "C" fn on_copy_update_command(mut data: RefAny, mut info: CallbackInfo) -
         link: azul::option::OptionString::None,
         concealed: false,
     });
-    m.notice = t_args("azinstallmgr-copied-command", &[("command", Arg::from(command.as_str()))]);
-    println!("AZINSTALLMGR_COPIED {command}");
+    m.notice = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    println!("AZWORKSPACE_COPIED {command}");
     Update::RefreshDom
 }
 
@@ -498,9 +498,9 @@ pub(crate) fn updated(m: &mut Manager, key: &str, result: Result<azul_appkit::up
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok(registration) => {
-            println!("AZINSTALLMGR_UPDATED {key} {}", registration.version);
+            println!("AZWORKSPACE_UPDATED {key} {}", registration.version);
             m.notice = t_args(
-                "azinstallmgr-updated",
+                "azworkspace-updated",
                 &[("app", Arg::from(name)), ("version", Arg::from(registration.version.as_str()))],
             );
             if let Some(a) = find(m, key) {
@@ -510,9 +510,9 @@ pub(crate) fn updated(m: &mut Manager, key: &str, result: Result<azul_appkit::up
             }
         }
         Err(why) => {
-            println!("AZINSTALLMGR_UPDATE_FAILED {key} {why}");
+            println!("AZWORKSPACE_UPDATE_FAILED {key} {why}");
             m.notice = t_args(
-                "azinstallmgr-update-failed",
+                "azworkspace-update-failed",
                 &[("app", Arg::from(name)), ("reason", Arg::from(why.as_str()))],
             );
             if let Some(a) = find(m, key) {
@@ -531,9 +531,9 @@ pub(crate) fn reverted(
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok((from, registration)) => {
-            println!("AZINSTALLMGR_REVERTED {key} {}", registration.version);
+            println!("AZWORKSPACE_REVERTED {key} {}", registration.version);
             m.notice = t_args(
-                "azinstallmgr-reverted",
+                "azworkspace-reverted",
                 &[
                     ("app", Arg::from(name)),
                     ("version", Arg::from(registration.version.as_str())),
@@ -553,7 +553,7 @@ pub(crate) fn reverted(
             }
         }
         Err(why) => {
-            println!("AZINSTALLMGR_REVERT_FAILED {key} {why}");
+            println!("AZWORKSPACE_REVERT_FAILED {key} {why}");
             m.notice = why.clone();
             if let Some(a) = find(m, key) {
                 a.status = Status::Failed(why);
@@ -567,12 +567,12 @@ pub(crate) fn uninstalled(m: &mut Manager, key: &str, result: Result<(), String>
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok(()) => {
-            println!("AZINSTALLMGR_UNINSTALLED {key}");
+            println!("AZWORKSPACE_UNINSTALLED {key}");
             m.apps.retain(|a| a.entry.key != key);
-            m.notice = t_args("azinstallmgr-uninstalled", &[("app", Arg::from(name))]);
+            m.notice = t_args("azworkspace-uninstalled", &[("app", Arg::from(name))]);
         }
         Err(why) => {
-            println!("AZINSTALLMGR_UNINSTALL_FAILED {key} {why}");
+            println!("AZWORKSPACE_UNINSTALL_FAILED {key} {why}");
             m.notice = why.clone();
             if let Some(a) = find(m, key) {
                 a.status = Status::Failed(why);
@@ -593,10 +593,10 @@ pub(crate) fn check_finished(m: &mut Manager) {
             _ => None,
         })
         .collect();
-    println!("AZINSTALLMGR_CHECKED available={found} failed={}", failed.len());
+    println!("AZWORKSPACE_CHECKED available={found} failed={}", failed.len());
     m.notice = match (found, failed.first()) {
-        (_, Some(why)) => t_args("azinstallmgr-check-failed", &[("reason", Arg::from(why.as_str()))]),
-        (0, None) => t("azinstallmgr-all-up-to-date"),
-        (n, None) => t_args("azinstallmgr-updates-found", &[("count", Arg::from(n))]),
+        (_, Some(why)) => t_args("azworkspace-check-failed", &[("reason", Arg::from(why.as_str()))]),
+        (0, None) => t("azworkspace-all-up-to-date"),
+        (n, None) => t_args("azworkspace-updates-found", &[("count", Arg::from(n))]),
     };
 }

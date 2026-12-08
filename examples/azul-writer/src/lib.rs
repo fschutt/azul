@@ -16,7 +16,7 @@
 //! data tree, `writer/<uuid>.md`, exports in `writer/exports/`, written
 //! through azul-storage from a `Thread` (azul-appkit's file jobs); args,
 //! settings, About and the shortcuts are azul-appkit's, and so is the update banner
-//! ("A new version of AzWriter is available"; AzInstallManager installs it).
+//! ("A new version of AzWriter is available"; AzWorkspace installs it).
 //!
 //! On stdout, for scripts (`scripts/azwriter_e2e.py`): `AZWRITER_READY`,
 //! `AZWRITER_LISTED <n>`, `AZWRITER_OPENED <id>`, `AZWRITER_SAVED <id>`,
@@ -144,7 +144,7 @@ pub fn start() {
     // `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
     crate::l10n::register(&mut config);
-    // AzInstallManager keeps AzWriter current: the registration, the periodic check, the banner.
+    // AzWorkspace keeps AzWriter current: the registration, the periodic check, the banner.
     azul_appkit::update::app::start(&kit_ref, &mut config, "azwriter");
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());

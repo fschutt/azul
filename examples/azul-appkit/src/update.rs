@@ -1,4 +1,4 @@
-//! How an Azlin app and AzInstallManager talk about updates.
+//! How an Azlin app and AzWorkspace talk about updates.
 //!
 //! The manager installs an app into `<install_dir>/<key>/current/` and keeps the version before
 //! it in `prev/` (one, for Revert). What the two share lives in the app's registry folder
@@ -55,7 +55,7 @@ pub const STAGED_FILE: &str = "staged.json";
 pub const REQUEST_FILE: &str = "request.json";
 /// The release an installed version came from, beside its binary (`current/`, `prev/`).
 pub const RELEASE_FILE: &str = "release.json";
-/// The registry key of AzInstallManager itself: an app finds the manager's program by its
+/// The registry key of AzWorkspace itself: an app finds the manager's program by its
 /// registration to hand it an "Update now".
 pub const MANAGER_KEY: &str = "installmgr";
 

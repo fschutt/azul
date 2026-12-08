@@ -171,7 +171,7 @@ impl Wizard {
     pub(crate) fn choose_manager(&mut self, through: bool) {
         self.through_manager = through && self.package_manager.is_some_and(|pm| !pm.runs_as_root());
         self.steps = model::steps(self.package_manager, self.through_manager);
-        println!("AZINSTALLMGR_THROUGH {}", self.installing_through().map_or("azlin", PackageManager::name));
+        println!("AZWORKSPACE_THROUGH {}", self.installing_through().map_or("azlin", PackageManager::name));
     }
 }
 
@@ -195,31 +195,31 @@ fn components_page(rows: &[ComponentRow]) -> WizardComponentsPage {
         })
         .collect();
     WizardComponentsPage::create(WizardComponentVec::from_vec(components))
-        .with_intro(s(&t("azinstallmgr-components-intro")))
-        .with_total_label(s(&t("azinstallmgr-space-required")))
+        .with_intro(s(&t("azworkspace-components-intro")))
+        .with_total_label(s(&t("azworkspace-space-required")))
 }
 
 fn options_page() -> WizardOptionsPage {
     WizardOptionsPage::create(WizardOptionVec::from_vec(vec![
-        WizardOption::create(s(&t("azinstallmgr-channel-stable")), true)
+        WizardOption::create(s(&t("azworkspace-channel-stable")), true)
             .with_group(1)
-            .with_description(s(&t("azinstallmgr-channel-stable-help"))),
-        WizardOption::create(s(&t("azinstallmgr-channel-beta")), false)
+            .with_description(s(&t("azworkspace-channel-stable-help"))),
+        WizardOption::create(s(&t("azworkspace-channel-beta")), false)
             .with_group(1)
-            .with_description(s(&t("azinstallmgr-channel-beta-help"))),
-        WizardOption::create(s(&t("azinstallmgr-autoupdate")), true)
-            .with_description(s(&t("azinstallmgr-autoupdate-help"))),
+            .with_description(s(&t("azworkspace-channel-beta-help"))),
+        WizardOption::create(s(&t("azworkspace-autoupdate")), true)
+            .with_description(s(&t("azworkspace-autoupdate-help"))),
     ]))
 }
 
 fn finish_page() -> WizardFinishPage {
     WizardFinishPage::create(
-        s(&t("azinstallmgr-finish-title")),
-        s(&t("azinstallmgr-finish-text")),
+        s(&t("azworkspace-finish-title")),
+        s(&t("azworkspace-finish-text")),
     )
     .with_logo(s("check_circle"))
     .with_options(WizardOptionVec::from_vec(vec![WizardOption::create(
-        s(&t("azinstallmgr-finish-show-apps")),
+        s(&t("azworkspace-finish-show-apps")),
         true,
     )]))
 }
@@ -238,20 +238,20 @@ fn package_manager_page(w: &Wizard, pm: PackageManager, app: &RefAny) -> Dom {
     let command = pm.install_command(&w.selected());
     let paragraph = |text: String| pieces::block("margin-bottom: 10px;", pieces::text(text));
     let choice = RadioGroup::create(StringVec::from_vec(vec![
-        s(&t_args("azinstallmgr-pm-choose-manager", &[("manager", Arg::from(pm.name()))])),
-        s(&t("azinstallmgr-pm-choose-azlin")),
+        s(&t_args("azworkspace-pm-choose-manager", &[("manager", Arg::from(pm.name()))])),
+        s(&t("azworkspace-pm-choose-azlin")),
     ]))
     .with_selected_index(usize::from(!w.through_manager))
-    .with_accessibility_name(s(&t("azinstallmgr-step-package-manager")))
+    .with_accessibility_name(s(&t("azworkspace-step-package-manager")))
     .with_on_change(app.clone(), on_choose_manager)
     .dom()
-    .with_id(s("installmgr-pm-choice"));
+    .with_id(s("workspace-pm-choice"));
     // A manager that asks for administrator rights is not offered as a way: Setup shows its command
     // and the user runs it (X-DELTA-AZDRIVE-KEYS-36).
     let (found, choice) = if pm.runs_as_root() {
         (
             paragraph(t_args(
-                "azinstallmgr-pm-root",
+                "azworkspace-pm-root",
                 &[("manager", Arg::from(pm.name()))],
             )),
             Dom::create_div(),
@@ -259,7 +259,7 @@ fn package_manager_page(w: &Wizard, pm: PackageManager, app: &RefAny) -> Dom {
     } else {
         (
             paragraph(t_args(
-                "azinstallmgr-pm-found",
+                "azworkspace-pm-found",
                 &[("manager", Arg::from(pm.name()))],
             )),
             pieces::block("margin-bottom: 12px;", choice),
@@ -270,9 +270,9 @@ fn package_manager_page(w: &Wizard, pm: PackageManager, app: &RefAny) -> Dom {
         choice,
         paragraph(t_args(
             if w.through_manager {
-                "azinstallmgr-pm-runs"
+                "azworkspace-pm-runs"
             } else {
-                "azinstallmgr-pm-how"
+                "azworkspace-pm-how"
             },
             &[("manager", Arg::from(pm.name()))],
         )),
@@ -281,18 +281,18 @@ fn package_manager_page(w: &Wizard, pm: PackageManager, app: &RefAny) -> Dom {
              background: rgba(127, 127, 127, 0.08); user-select: text;",
             pieces::text(command.as_str()),
         )
-        .with_id(s("installmgr-pm-command")),
+        .with_id(s("workspace-pm-command")),
         pieces::flex_row(
             "gap: 8px; margin-bottom: 14px;",
-            vec![Button::create(s(&t("azinstallmgr-copy")))
+            vec![Button::create(s(&t("azworkspace-copy")))
                 .with_icon(s("content_copy"))
                 .with_on_click(app.clone(), on_copy_command)
                 .dom()
-                .with_id(s("installmgr-pm-copy"))],
+                .with_id(s("workspace-pm-copy"))],
         ),
     ];
     if w.copied {
-        children.push(paragraph(t("azinstallmgr-copied")));
+        children.push(paragraph(t("azworkspace-copied")));
     }
     pieces::column("padding: 4px 0px;", children)
 }
@@ -316,9 +316,9 @@ fn manager_summary(w: &Wizard, pm: PackageManager) -> Dom {
         .map(|e| e.name)
         .collect();
     WizardSummaryPage::create(StringPairVec::from_vec(Vec::new()))
-        .with_intro(s(&t_args("azinstallmgr-ready-manager-intro", &[("manager", Arg::from(pm.name()))])))
-        .with_row(s(&t("azinstallmgr-ready-apps")), s(&names.join(", ")))
-        .with_row(s(&t("azinstallmgr-ready-command")), s(&pm.install_command(&w.selected())))
+        .with_intro(s(&t_args("azworkspace-ready-manager-intro", &[("manager", Arg::from(pm.name()))])))
+        .with_row(s(&t("azworkspace-ready-apps")), s(&names.join(", ")))
+        .with_row(s(&t("azworkspace-ready-command")), s(&pm.install_command(&w.selected())))
         .dom()
 }
 
@@ -327,9 +327,9 @@ fn manager_summary(w: &Wizard, pm: PackageManager) -> Dom {
 fn welcome_text(m: &Manager) -> String {
     format!(
         "{}\n\n{}\n\n{}",
-        t("azinstallmgr-welcome-text"),
+        t("azworkspace-welcome-text"),
         t(model::Proof::of(m.keys, &m.updates).welcome_key()),
-        t("azinstallmgr-welcome-next")
+        t("azworkspace-welcome-next")
     )
 }
 
@@ -338,7 +338,7 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
     let w = &m.wizard;
     match w.step {
         Step::Welcome => (
-            WizardWelcomePage::create(s(&t("azinstallmgr-welcome-title")), s(&welcome_text(m)))
+            WizardWelcomePage::create(s(&t("azworkspace-welcome-title")), s(&welcome_text(m)))
             .with_logo(s("install_desktop"))
             .dom(),
             String::new(),
@@ -350,17 +350,17 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
         Step::Destination => {
             let mut p =
                 WizardDestinationPage::create(s(&w.path), needed_bytes(&w.selected()))
-                    .with_intro(s(&t("azinstallmgr-destination-intro")))
+                    .with_intro(s(&t("azworkspace-destination-intro")))
                     .with_labels(
-                        s(&t("azinstallmgr-destination-field")),
-                        s(&t("azinstallmgr-browse")),
-                        s(&t("azinstallmgr-destination-dialog")),
-                        s(&t("azinstallmgr-space-required")),
-                        s(&t("azinstallmgr-space-available")),
+                        s(&t("azworkspace-destination-field")),
+                        s(&t("azworkspace-browse")),
+                        s(&t("azworkspace-destination-dialog")),
+                        s(&t("azworkspace-space-required")),
+                        s(&t("azworkspace-space-available")),
                     )
                     .with_reasons(
-                        s(&t("azinstallmgr-destination-empty")),
-                        s(&t("azinstallmgr-destination-short")),
+                        s(&t("azworkspace-destination-empty")),
+                        s(&t("azworkspace-destination-short")),
                     )
                     .with_on_event(app.clone(), on_page);
             if let Some(free) = w.available {
@@ -393,7 +393,7 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
             let reason = if w.selected().iter().any(|e| !e.is_runtime()) {
                 String::new()
             } else {
-                t("azinstallmgr-ready-no-apps")
+                t("azworkspace-ready-no-apps")
             };
             (manager_summary(w, pm), reason)
         }
@@ -405,27 +405,27 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
                 .map(|e| e.name)
                 .collect();
             let channel = match w.channel() {
-                Channel::Stable => t("azinstallmgr-channel-stable"),
-                Channel::Beta => t("azinstallmgr-channel-beta"),
+                Channel::Stable => t("azworkspace-channel-stable"),
+                Channel::Beta => t("azworkspace-channel-beta"),
             };
             let autoupdate = t(if w.autoupdate() {
-                "azinstallmgr-yes"
+                "azworkspace-yes"
             } else {
-                "azinstallmgr-no"
+                "azworkspace-no"
             });
             let source = m
                 .updates
                 .manifest_url
                 .clone()
                 .filter(|_| model::has_source(&m.updates))
-                .unwrap_or_else(|| t("azinstallmgr-source-unset"));
+                .unwrap_or_else(|| t("azworkspace-source-unset"));
             let p = WizardSummaryPage::create(StringPairVec::from_vec(Vec::new()))
-                .with_intro(s(&t("azinstallmgr-ready-intro")))
-                .with_row(s(&t("azinstallmgr-ready-folder")), s(&w.path))
-                .with_row(s(&t("azinstallmgr-ready-apps")), s(&names.join(", ")))
-                .with_row(s(&t("azinstallmgr-ready-channel")), s(&channel))
-                .with_row(s(&t("azinstallmgr-autoupdate")), s(&autoupdate))
-                .with_row(s(&t("azinstallmgr-settings-source")), s(&source));
+                .with_intro(s(&t("azworkspace-ready-intro")))
+                .with_row(s(&t("azworkspace-ready-folder")), s(&w.path))
+                .with_row(s(&t("azworkspace-ready-apps")), s(&names.join(", ")))
+                .with_row(s(&t("azworkspace-ready-channel")), s(&channel))
+                .with_row(s(&t("azworkspace-autoupdate")), s(&autoupdate))
+                .with_row(s(&t("azworkspace-settings-source")), s(&source));
             // Nothing can be fetched by a build that cannot prove an update, nor without a
             // source: Install waits and says why.
             let reason = model::fetch_blocker(m.keys, &m.updates)
@@ -437,14 +437,14 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
             let progress = &w.progress;
             let status = if progress.finished {
                 t_args(
-                    "azinstallmgr-installed-status",
+                    "azworkspace-installed-status",
                     &[
                         ("count", Arg::from(progress.done - progress.failed)),
                         ("failed", Arg::from(progress.failed)),
                     ],
                 )
             } else {
-                t("azinstallmgr-installing-status")
+                t("azworkspace-installing-status")
             };
             let p = WizardProgressPage::create(progress.percent())
                 .with_status(s(&status))
@@ -452,14 +452,14 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
                 .with_log(StringVec::from_vec(progress.log.iter().map(|l| s(l)).collect()))
                 .with_show_log(w.show_log)
                 .with_details_labels(
-                    s(&t("azinstallmgr-show-details")),
-                    s(&t("azinstallmgr-hide-details")),
+                    s(&t("azworkspace-show-details")),
+                    s(&t("azworkspace-hide-details")),
                 )
                 .with_on_event(app.clone(), on_page);
             let reason = if progress.finished {
                 String::new()
             } else {
-                t("azinstallmgr-installing-wait")
+                t("azworkspace-installing-wait")
             };
             (p.dom(), reason)
         }
@@ -481,7 +481,7 @@ pub(crate) fn wizard(m: &Manager, app: &RefAny) -> Dom {
     } else {
         t(w.step.subtitle_key())
     };
-    WizardLayout::create(s(&t("azinstallmgr-wizard-title")), StringVec::from_vec(labels))
+    WizardLayout::create(s(&t("azworkspace-wizard-title")), StringVec::from_vec(labels))
         .with_current_step(index)
         .with_style(if w.step.is_outer() {
             WizardLayoutStyle::SidePanel
@@ -491,17 +491,17 @@ pub(crate) fn wizard(m: &Manager, app: &RefAny) -> Dom {
         .with_subtitle(s(&subtitle))
         .with_icon(s("install_desktop"))
         .with_labels(
-            s(&t("azinstallmgr-button-back")),
+            s(&t("azworkspace-button-back")),
             s(&t(if w.step == Step::Ready {
-                "azinstallmgr-button-install"
+                "azworkspace-button-install"
             } else {
-                "azinstallmgr-button-next"
+                "azworkspace-button-next"
             })),
-            s(&t("azinstallmgr-button-finish")),
+            s(&t("azworkspace-button-finish")),
             s(&if w.step == Step::Finish {
                 String::new()
             } else {
-                t("azinstallmgr-button-cancel")
+                t("azworkspace-button-cancel")
             }),
         )
         .with_validation(s(&reason))
@@ -521,7 +521,7 @@ fn start_install(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
         let runs = pm.install_runs(&m.wizard.selected());
         m.wizard.progress = InstallProgress {
             total: runs.len(),
-            current: t_args("azinstallmgr-installing-through", &[("manager", Arg::from(pm.name()))]),
+            current: t_args("azworkspace-installing-through", &[("manager", Arg::from(pm.name()))]),
             ..InstallProgress::default()
         };
         m.busy = true;
@@ -584,7 +584,7 @@ extern "C" fn on_wizard(mut data: RefAny, mut info: CallbackInfo, event: WizardE
                 .as_ref()
                 .first()
                 .is_some_and(|o| o.checked);
-            println!("AZINSTALLMGR_FINISHED show_apps={show_apps}");
+            println!("AZWORKSPACE_FINISHED show_apps={show_apps}");
             if !show_apps {
                 info.close_window();
                 return Update::DoNothing;
@@ -595,7 +595,7 @@ extern "C" fn on_wizard(mut data: RefAny, mut info: CallbackInfo, event: WizardE
             let mut window = info.get_current_window_state();
             window.size.dimensions = LogicalSize::create(960.0, 620.0);
             info.modify_window_state(window);
-            println!("AZINSTALLMGR_SCREEN apps");
+            println!("AZWORKSPACE_SCREEN apps");
         }
         WizardEventKind::Cancel => m.confirm_cancel = true,
         WizardEventKind::Step => {
@@ -620,12 +620,12 @@ extern "C" fn on_page(mut data: RefAny, _info: CallbackInfo, event: WizardPageEv
         WizardPageEventKind::PathChanged => {
             w.path = event.text.as_str().to_string();
             w.available = free_space(&w.path);
-            println!("AZINSTALLMGR_PATH {}", w.path);
+            println!("AZWORKSPACE_PATH {}", w.path);
         }
         WizardPageEventKind::ComponentToggled => {
             w.components.toggle(event.index, event.checked);
             w.copied = false;
-            println!("AZINSTALLMGR_TOTAL {}", needed_bytes(&w.selected()));
+            println!("AZWORKSPACE_TOTAL {}", needed_bytes(&w.selected()));
         }
         WizardPageEventKind::OptionToggled => {
             if w.step == Step::Finish {
@@ -633,7 +633,7 @@ extern "C" fn on_page(mut data: RefAny, _info: CallbackInfo, event: WizardPageEv
             } else {
                 w.options.choose(event.index, event.checked);
                 println!(
-                    "AZINSTALLMGR_CHANNEL {} autoupdate={}",
+                    "AZWORKSPACE_CHANNEL {} autoupdate={}",
                     w.channel().name(),
                     w.autoupdate()
                 );
@@ -664,7 +664,7 @@ extern "C" fn on_copy_command(mut data: RefAny, mut info: CallbackInfo) -> Updat
         concealed: false,
     });
     m.wizard.copied = true;
-    println!("AZINSTALLMGR_COPIED {command}");
+    println!("AZWORKSPACE_COPIED {command}");
     Update::RefreshDom
 }
 
@@ -675,21 +675,21 @@ pub(crate) fn installed(w: &mut Wizard, key: &str, result: &Result<String, Strin
     match result {
         Ok(version) => {
             w.progress.log.push(t_args(
-                "azinstallmgr-log-installed",
+                "azworkspace-log-installed",
                 &[("app", Arg::from(name)), ("version", Arg::from(version.as_str()))],
             ));
-            println!("AZINSTALLMGR_INSTALLED {key} {version}");
+            println!("AZWORKSPACE_INSTALLED {key} {version}");
         }
         Err(why) => {
             w.progress.failed += 1;
             w.progress.log.push(t_args(
-                "azinstallmgr-log-failed",
+                "azworkspace-log-failed",
                 &[("app", Arg::from(name)), ("reason", Arg::from(why.as_str()))],
             ));
-            println!("AZINSTALLMGR_INSTALL_FAILED {key} {why}");
+            println!("AZWORKSPACE_INSTALL_FAILED {key} {why}");
         }
     }
-    println!("AZINSTALLMGR_PROGRESS {}", w.progress.percent().round());
+    println!("AZWORKSPACE_PROGRESS {}", w.progress.percent().round());
 }
 
 /// A command of the package manager ran: its output into the log, the step counted.
@@ -699,21 +699,21 @@ pub(crate) fn ran_manager(w: &mut Wizard, command: &str, result: &Result<Vec<Str
     match result {
         Ok(lines) => {
             w.progress.log.extend(lines.iter().cloned());
-            println!("AZINSTALLMGR_MANAGER_RAN {command}");
+            println!("AZWORKSPACE_MANAGER_RAN {command}");
         }
         Err(why) => {
             w.progress.failed += 1;
             w.progress.log.push(why.clone());
-            println!("AZINSTALLMGR_MANAGER_FAILED {why}");
+            println!("AZWORKSPACE_MANAGER_FAILED {why}");
         }
     }
-    println!("AZINSTALLMGR_PROGRESS {}", w.progress.percent().round());
+    println!("AZWORKSPACE_PROGRESS {}", w.progress.percent().round());
 }
 
 /// Work on an app began.
 pub(crate) fn started(w: &mut Wizard, key: &str) {
     let name = model::entry(key).map_or(key, |e| e.name);
-    w.progress.current = t_args("azinstallmgr-installing-app", &[("app", Arg::from(name))]);
+    w.progress.current = t_args("azworkspace-installing-app", &[("app", Arg::from(name))]);
 }
 
 /// The install is done.
@@ -721,7 +721,7 @@ pub(crate) fn finished(w: &mut Wizard) {
     w.progress.finished = true;
     w.progress.current.clear();
     println!(
-        "AZINSTALLMGR_DONE installed={} failed={}",
+        "AZWORKSPACE_DONE installed={} failed={}",
         w.progress.done - w.progress.failed,
         w.progress.failed
     );
@@ -806,15 +806,15 @@ mod tests {
         let (dom, reason) = page(&m, &RefAny::new(0u8));
         assert_eq!(reason, "");
         assert!(
-            !crate::has_id(&dom, "installmgr-pm-choice"),
+            !crate::has_id(&dom, "workspace-pm-choice"),
             "no choice offered"
         );
         assert!(
-            crate::has_id(&dom, "installmgr-pm-command"),
+            crate::has_id(&dom, "workspace-pm-command"),
             "the command is shown"
         );
         assert!(
-            crate::has_id(&dom, "installmgr-pm-copy"),
+            crate::has_id(&dom, "workspace-pm-copy"),
             "and can be copied"
         );
     }
@@ -841,7 +841,7 @@ mod tests {
         );
         m.wizard.step = Step::Ready;
         let (_, reason) = page(&m, &RefAny::new(0u8));
-        assert_eq!(reason, t("azinstallmgr-ready-no-key"));
+        assert_eq!(reason, t("azworkspace-ready-no-key"));
         // The test build that spells its choice says what it checks, which is not a signature.
         let test = manager(Some("https://example.org/{app}/{channel}.json"));
         let welcome = welcome_text(&test);
@@ -860,8 +860,8 @@ mod tests {
         let mut m = manager(None);
         m.wizard.step = Step::Channel;
         let (dom, reason) = page(&m, &RefAny::new(0u8));
-        assert!(crate::has_id(&dom, "installmgr-source"), "a field for the update source");
-        assert!(crate::has_id(&dom, "installmgr-source-help"), "a line that explains it");
+        assert!(crate::has_id(&dom, "workspace-source"), "a field for the update source");
+        assert!(crate::has_id(&dom, "workspace-source-help"), "a line that explains it");
         assert_eq!(reason, "", "the page itself never holds Next");
     }
 
@@ -873,8 +873,8 @@ mod tests {
         let mut m = manager(None);
         m.wizard.step = Step::Ready;
         let (_, reason) = page(&m, &RefAny::new(0u8));
-        assert_eq!(reason, t("azinstallmgr-ready-no-source"));
-        assert!(!reason.starts_with("azinstallmgr-"), "a sentence, not a key: {reason}");
+        assert_eq!(reason, t("azworkspace-ready-no-source"));
+        assert!(!reason.starts_with("azworkspace-"), "a sentence, not a key: {reason}");
         let mut m = manager(Some("https://example.org/{app}/{channel}.json"));
         m.wizard.step = Step::Ready;
         let (_, reason) = page(&m, &RefAny::new(0u8));

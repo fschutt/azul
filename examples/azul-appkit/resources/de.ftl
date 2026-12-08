@@ -286,7 +286,7 @@ kit-update-now = Jetzt aktualisieren
 kit-update-later = Später
 kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
-kit-update-no-manager = AzInstallManager wurde nicht gefunden. Schließen Sie die App und öffnen Sie AzInstallManager, um das Update abzuschließen.
+kit-update-no-manager = Azlin Workspace wurde nicht gefunden. Schließen Sie die App und öffnen Sie Azlin Workspace, um das Update abzuschließen.
 
 ## Office-Dateien (office.rs: was die Apps sagen, wenn eine Word-, Excel- oder PowerPoint-Datei hereinkommt)
 kit-office-refuse-empty = Die Datei ist leer.

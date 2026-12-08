@@ -1,4 +1,4 @@
-//! AzInstallManager: the first-run and update manager of the Azlin apps.
+//! AzWorkspace: the first-run and update manager of the Azlin apps.
 //!
 //! The first run (no app installed yet, or `--screen wizard`) is the install wizard
 //! ([`wizard`]): it fetches each app the user picks from its update manifest, verifies the
@@ -10,13 +10,13 @@
 //! with `--apply <key>` and quits; the manager installs the staged version once the app's
 //! process is gone and starts it again).
 //!
-//! On stdout, for scripts (`scripts/installmgr_e2e.py`): `AZINSTALLMGR_SCREEN <screen>`,
-//! `AZINSTALLMGR_STEP <index> <step>`, `AZINSTALLMGR_TOTAL <bytes>`, `AZINSTALLMGR_PATH <path>`,
-//! `AZINSTALLMGR_CHANNEL <channel> autoupdate=<bool>`, `AZINSTALLMGR_COPIED <command>`,
-//! `AZINSTALLMGR_INSTALLED <key> <version>`, `AZINSTALLMGR_INSTALL_FAILED <key> <why>`,
-//! `AZINSTALLMGR_PROGRESS <percent>`, `AZINSTALLMGR_DONE installed=<n> failed=<n>`,
-//! `AZINSTALLMGR_FINISHED show_apps=<bool>`, `AZINSTALLMGR_ROW <key> <installed> <available>
-//! <status>`, `AZINSTALLMGR_REQUESTED <key> <version or error>`.
+//! On stdout, for scripts (`scripts/workspace_e2e.py`): `AZWORKSPACE_SCREEN <screen>`,
+//! `AZWORKSPACE_STEP <index> <step>`, `AZWORKSPACE_TOTAL <bytes>`, `AZWORKSPACE_PATH <path>`,
+//! `AZWORKSPACE_CHANNEL <channel> autoupdate=<bool>`, `AZWORKSPACE_COPIED <command>`,
+//! `AZWORKSPACE_INSTALLED <key> <version>`, `AZWORKSPACE_INSTALL_FAILED <key> <why>`,
+//! `AZWORKSPACE_PROGRESS <percent>`, `AZWORKSPACE_DONE installed=<n> failed=<n>`,
+//! `AZWORKSPACE_FINISHED show_apps=<bool>`, `AZWORKSPACE_ROW <key> <installed> <available>
+//! <status>`, `AZWORKSPACE_REQUESTED <key> <version or error>`.
 
 mod apps;
 mod jobs;
@@ -61,10 +61,10 @@ use crate::{
 /// the wizard, the installed apps, the update settings.
 pub const SCREENS: [&str; 4] = ["auto", "wizard", "apps", "settings"];
 
-/// What azul-appkit's switches know about AzInstallManager.
+/// What azul-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
-    name: "AzInstallManager",
-    binary: "AzInstallManager",
+    name: "AzWorkspace",
+    binary: "AzWorkspace",
     summary: "installs the Azlin apps and keeps them up to date (--apply <app>: carry out an \
               app's Update now)",
     screens: &SCREENS,
@@ -73,9 +73,9 @@ pub const SPEC: AppSpec = AppSpec {
 
 /// The About facts.
 pub const ABOUT: AboutInfo = AboutInfo {
-    name: "AzInstallManager",
+    name: "AzWorkspace",
     version: env!("CARGO_PKG_VERSION"),
-    // The About box says it by `azinstallmgr-about-summary`.
+    // The About box says it by `azworkspace-about-summary`.
     summary: "Installs the Azlin apps and keeps them up to date: stable or beta, staged \
               rollouts, one previous version kept for Revert.",
     license: "MIT",
@@ -84,9 +84,9 @@ pub const ABOUT: AboutInfo = AboutInfo {
 
 /// The keys the manager answers.
 pub const SHORTCUTS: [Shortcut; 3] = [
-    Shortcut::new("azinstallmgr-shortcuts", "F1", "azinstallmgr-shortcut-about"),
-    Shortcut::new("azinstallmgr-shortcuts", "F5", "azinstallmgr-shortcut-check"),
-    Shortcut::new("azinstallmgr-shortcuts", "Escape", "azinstallmgr-shortcut-escape"),
+    Shortcut::new("azworkspace-shortcuts", "F1", "azworkspace-shortcut-about"),
+    Shortcut::new("azworkspace-shortcuts", "F5", "azworkspace-shortcut-check"),
+    Shortcut::new("azworkspace-shortcuts", "Escape", "azworkspace-shortcut-escape"),
 ];
 
 /// How often the apps' "Update now" requests are looked for.
@@ -236,11 +236,11 @@ fn places_for(config: PathBuf, updates: &UpdatesSection) -> Places {
 fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let question = MessageBox::create(
         MessageBoxKind::Question,
-        AzString::from(t("azinstallmgr-exit-title")),
-        AzString::from(t("azinstallmgr-exit-text")),
+        AzString::from(t("azworkspace-exit-title")),
+        AzString::from(t("azworkspace-exit-text")),
     )
     .with_buttons(
-        azul_appkit::l10n::labels(&["azinstallmgr-yes", "azinstallmgr-no"]),
+        azul_appkit::l10n::labels(&["azworkspace-yes", "azworkspace-no"]),
         1,
     )
     .with_on_event(app.clone(), on_confirm)
@@ -248,40 +248,40 @@ fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let uninstall = MessageBox::create(
         MessageBoxKind::Question,
         AzString::from(t_args(
-            "azinstallmgr-uninstall-title",
+            "azworkspace-uninstall-title",
             &[("app", Arg::from(m.confirm_uninstall.map_or("", |e| e.name)))],
         )),
-        AzString::from(t("azinstallmgr-uninstall-text")),
+        AzString::from(t("azworkspace-uninstall-text")),
     )
     .with_buttons(
-        azul_appkit::l10n::labels(&["azinstallmgr-uninstall", "azinstallmgr-button-cancel"]),
+        azul_appkit::l10n::labels(&["azworkspace-uninstall", "azworkspace-button-cancel"]),
         1,
     )
     .with_on_event(app.clone(), on_confirm_uninstall)
     .dom();
     let about = AboutDialog::create(
         AzString::from(ABOUT.name),
-        AzString::from(format!("{} {}", t("azinstallmgr-version"), ABOUT.version)),
+        AzString::from(format!("{} {}", t("azworkspace-version"), ABOUT.version)),
     )
     .with_icon(AzString::from("install_desktop"))
-    .with_description(AzString::from(t("azinstallmgr-about-summary")))
+    .with_description(AzString::from(t("azworkspace-about-summary")))
     .with_copyright(AzString::from("Copyright 2026 the azul contributors"))
     .with_credit(AzString::from("azul"), AzString::from("MIT"))
     .with_on_event(app.clone(), on_about)
     .dom();
     vec![
         Modal::create(question)
-            .with_title(AzString::from(t("azinstallmgr-wizard-title")))
+            .with_title(AzString::from(t("azworkspace-wizard-title")))
             .with_open(m.confirm_cancel)
             .with_on_close(app.clone(), on_modal_close)
             .dom(),
         Modal::create(uninstall)
-            .with_title(AzString::from(t("azinstallmgr-title")))
+            .with_title(AzString::from(t("azworkspace-title")))
             .with_open(m.confirm_uninstall.is_some())
             .with_on_close(app.clone(), on_modal_close)
             .dom(),
         Modal::create(about)
-            .with_title(AzString::from(t("azinstallmgr-about-title")))
+            .with_title(AzString::from(t("azworkspace-about-title")))
             .with_open(m.about_open)
             .with_on_close(app.clone(), on_modal_close)
             .dom(),
@@ -298,9 +298,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     };
     let m = &*guard;
     let (title, content) = match m.screen {
-        Screen::Wizard => (t("azinstallmgr-wizard-title"), wizard::wizard(m, &app)),
-        Screen::Apps => (t("azinstallmgr-title"), apps::screen(m, &app)),
-        Screen::Settings => (t("azinstallmgr-settings"), settings::screen(m, &app)),
+        Screen::Wizard => (t("azworkspace-wizard-title"), wizard::wizard(m, &app)),
+        Screen::Apps => (t("azworkspace-title"), apps::screen(m, &app)),
+        Screen::Settings => (t("azworkspace-settings"), settings::screen(m, &app)),
     };
     let shell = UtilityShell::create(content)
         .with_title_row(kit::title_row(&title))
@@ -362,8 +362,8 @@ pub(crate) extern "C" fn on_progress(
         }
         Progress::Requested { key, result } => {
             match &result {
-                Ok(r) => println!("AZINSTALLMGR_REQUESTED {key} {}", r.version),
-                Err(why) => println!("AZINSTALLMGR_REQUESTED {key} error: {why}"),
+                Ok(r) => println!("AZWORKSPACE_REQUESTED {key} {}", r.version),
+                Err(why) => println!("AZWORKSPACE_REQUESTED {key} error: {why}"),
             }
             apps::updated(m, &key, result);
         }
@@ -440,7 +440,7 @@ extern "C" fn on_confirm(
     };
     match (event.kind, event.index) {
         (StandardDialogEventKind::Button, 0) => {
-            println!("AZINSTALLMGR_CANCELLED");
+            println!("AZWORKSPACE_CANCELLED");
             info.close_window();
             Update::DoNothing
         }
@@ -497,7 +497,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         }
         Some(VirtualKeyCode::Escape) if m.screen == Screen::Settings => {
             m.screen = Screen::Apps;
-            println!("AZINSTALLMGR_SCREEN apps");
+            println!("AZWORKSPACE_SCREEN apps");
         }
         Some(VirtualKeyCode::Escape)
             if m.screen == Screen::Wizard && m.wizard.step != model::Step::Finish =>
@@ -523,7 +523,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let timer = Timer::create(app, on_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(POLL_MS)));
     info.add_timer(TimerId::unique(), timer);
-    println!("AZINSTALLMGR_SCREEN {}", screen.name());
+    println!("AZWORKSPACE_SCREEN {}", screen.name());
     Update::DoNothing
 }
 
@@ -565,13 +565,13 @@ pub fn start() {
     .unwrap_or_else(|| PathBuf::from(azlin_config::CONFIG_DIR).join(azlin_config::CONFIG_FILE));
     let (shared, problem) = AzlinConfig::load(&config_path);
     if let Some(problem) = problem {
-        eprintln!("[installmgr] {}: {problem}", config_path.display());
+        eprintln!("[workspace] {}: {problem}", config_path.display());
     }
     let mut updates = shared.updates;
     let places = places_for(config_path, &updates);
     let (cohort, problem) = update::machine_cohort(&AzulEngine, &places.config, &updates);
     if let Some(problem) = problem {
-        eprintln!("[installmgr] {problem}");
+        eprintln!("[workspace] {problem}");
     }
     updates.cohort = Some(cohort);
     // The apps find the manager by its registration (their "Update now" starts it).
@@ -587,7 +587,7 @@ pub fn start() {
             },
         );
         if let Err(e) = registered {
-            eprintln!("[installmgr] {e}");
+            eprintln!("[workspace] {e}");
         }
     }
     let apps = model::installed(&AzulEngine, &places, &updates);
@@ -639,6 +639,6 @@ pub fn start() {
         kit::keep_default_size(&kit_ref);
     }
     let mut window = kit::window_options(&kit_ref, layout, size, min, on_window_created);
-    window.window_state.title = AzString::from(t("azinstallmgr-title"));
+    window.window_state.title = AzString::from(t("azworkspace-title"));
     App::create(RefAny::new(state), config).run(window);
 }

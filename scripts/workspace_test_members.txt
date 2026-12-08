@@ -81,7 +81,7 @@ tested: AzPasswordManager               # dll_tests (the vault file crypto, TOTP
 tested: AzMonitor            # dll_tests (the history ring, rates, sorting, the filter, the sample machine, the tick plan)
 tested: AzNews               # dll_tests (RSS / Atom / JSON Feed parsing incl. malformed feeds, OPML round trip, read state, refresh merge, the reader view)
 tested: AzERP                # dll_tests (money, depreciation schedules, record files, CSV mapping, the view-JSON interpreter, reports)
-tested: AzInstallManager     # dll_tests (the update source setting and its empty state, the jobs, the install plan)
+tested: AzWorkspace            # dll_tests (the update source setting and its empty state, the jobs, the install plan)
 tested: azul-routing         # dll_tests (the routing tiles' format and manifest, the cache, A*, the generator, transit, navigation, GNSS; no libazul)
 tested: azul-fonts-calmet    # dll_tests (the packed Calmet UI faces unpack into fonts the parser reads; no libazul)
 tested: azul-srcgate        # "Run azul-srcgate tests (the source gates)" (the gates read the apps' crates and fail when a rule is broken or a counted allowance moved; tests/ci_gate.rs pins the step)
