@@ -256,6 +256,8 @@ kit-rule-times = { $count ->
 kit-rule-until = { $rule }, until { $date }
 kit-date-style-short-date-year = { $wd } { $day } { $mon } { $year }
 kit-date-style-weekday-date = { $weekday } { $day } { $month } { $year }
+kit-date-style-day-short-month-year = { $day } { $mon } { $year }
+kit-date-style-weekday-day = { $weekday } { $day }
 # A task's words (azul-pim's task and repeat, AzTasks).
 kit-task-priority-none = None
 kit-task-priority-low = Low

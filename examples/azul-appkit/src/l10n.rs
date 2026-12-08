@@ -653,6 +653,10 @@ pub enum DateStyle {
     ShortDateYear,
     /// Wednesday 30 September 2026 (a day heading not of this year).
     WeekdayDate,
+    /// 30 Sep 2026 (a day not of this year, in a column that is short of room).
+    DayShortMonthYear,
+    /// Wednesday 30 (a day of the last week, said in full).
+    WeekdayDay,
 }
 
 impl DateStyle {
@@ -670,6 +674,8 @@ impl DateStyle {
             DateStyle::DayOnly => "kit-date-style-day-only",
             DateStyle::ShortDateYear => "kit-date-style-short-date-year",
             DateStyle::WeekdayDate => "kit-date-style-weekday-date",
+            DateStyle::DayShortMonthYear => "kit-date-style-day-short-month-year",
+            DateStyle::WeekdayDay => "kit-date-style-weekday-day",
         }
     }
 }
@@ -719,6 +725,39 @@ pub fn date_text(style: DateStyle, year: i32, month: u32, day: u32, weekday: u32
             ("year", Arg::from(year)),
         ],
     )
+}
+
+/// The short date of a list's date column: `day` as it is written when it is `today`. Under "Last Week" the weekday and the
+/// day (`Sat 6`, `Sa. 6.`), before that the day and the month (`7 Dec`, `7. Dez.`), with the year when the day is not of
+/// this year (`7 Dec 2025`). The heading over the rows says the rest. A list writes the time for the days of this week
+/// (`azul_pim::dates::date_group`); this is the date for the days before.
+#[must_use]
+pub fn short_date(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use azul_pim::dates::{date_group, DateGroup};
+    use chrono::Datelike;
+    let style = if date_group(day, today) == DateGroup::LastWeek {
+        DateStyle::ShortWeekdayDay
+    } else if day.year() == today.year() {
+        DateStyle::DayShortMonth
+    } else {
+        DateStyle::DayShortMonthYear
+    };
+    date_text(style, day.year(), day.month(), day.day(), day.weekday().num_days_from_monday())
+}
+
+/// [`short_date`] with the names in full, for a screen reader and for a tooltip: `Thursday 4`, `4 December`, `4 December 2025`.
+#[must_use]
+pub fn spoken_date(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use azul_pim::dates::{date_group, DateGroup};
+    use chrono::Datelike;
+    let style = if date_group(day, today) == DateGroup::LastWeek {
+        DateStyle::WeekdayDay
+    } else if day.year() == today.year() {
+        DateStyle::DayMonth
+    } else {
+        DateStyle::Date
+    };
+    date_text(style, day.year(), day.month(), day.day(), day.weekday().num_days_from_monday())
 }
 
 /// Words azul-pim knows to say ([`Said`]: a message of these resources and its arguments, such
