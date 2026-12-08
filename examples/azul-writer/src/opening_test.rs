@@ -199,3 +199,66 @@ fn closing_the_first_page_cancels_its_opening_and_the_page_goes() {
     assert_eq!(st.board.running(), 0, "both jobs are cancelled");
     assert_eq!(st.board.detached(), 2, "their threads run on until they end, and nobody waits for them");
 }
+
+/// `e2e_files/marlow_review.docx`, protected with the password `open-sesame` (Office's own form, so the test reads what Word writes).
+const LOCKED: &[u8] = include_bytes!("../e2e_files/locked.docx");
+const PASSWORD: &str = "open-sesame";
+
+#[test]
+fn a_protected_file_is_a_question_and_the_right_password_opens_it() {
+    crate::l10n::in_english();
+    let bytes = Arc::new(LOCKED.to_vec());
+    match whole_file_with(&bytes, None, &Token::free()) {
+        Ok(Whole::Asks { refusal, bytes: back }) => {
+            assert_eq!(refusal, Refusal::Encrypted);
+            assert_eq!(back.len(), LOCKED.len(), "the file comes back, so the disk is not read twice");
+        }
+        _ => panic!("a protected file is a question"),
+    }
+    match whole_file_with(&bytes, Some("not-it"), &Token::free()) {
+        Ok(Whole::Asks { refusal, .. }) => assert_eq!(refusal, Refusal::WrongPassword),
+        _ => panic!("a wrong password asks again"),
+    }
+    match whole_file_with(&bytes, Some(PASSWORD), &Token::free()) {
+        Ok(Whole::Read(done)) => {
+            assert!(!done.read.document.blocks.is_empty());
+            assert!(done.original.is_none(), "a decrypted file is not the file: a save is written from the document");
+        }
+        _ => panic!("the right password opens the file"),
+    }
+    // without the password the plain entry still says a sentence, never a panic
+    match whole_file(&bytes, &Token::free()) {
+        Err(Failure::Said(text)) => assert!(t_text(&text).contains("protected with a password"), "{}", t_text(&text)),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // a file that is damaged is a failure with its sentence, not a question
+    assert!(matches!(whole_file_with(&Arc::new(b"plain text".to_vec()), None, &Token::free()), Err(Failure::Said(_))));
+}
+
+#[test]
+fn only_a_protected_file_is_a_question() {
+    assert!(asks_for_a_password(&Refusal::Encrypted));
+    assert!(asks_for_a_password(&Refusal::WrongPassword));
+    for other in [Refusal::NotAZip, Refusal::Unreadable("x".into()), Refusal::Unsupported { what: "a thing".into() }] {
+        assert!(!asks_for_a_password(&other), "{other:?}");
+    }
+}
+
+#[test]
+fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_first() {
+    crate::l10n::in_english();
+    let mut st = state();
+    ask_for_password(&mut st, &Refusal::Encrypted, "one.docx".into(), Arc::new(vec![1]));
+    let ask = st.password_ask.as_ref().expect("the dialog is open");
+    assert_eq!((ask.name(), ask.is_wrong()), ("one.docx", false));
+    ask_for_password(&mut st, &Refusal::Encrypted, "two.docx".into(), Arc::new(vec![2]));
+    assert_eq!(st.password_ask.as_ref().map(PasswordAsk::name), Some("one.docx"), "the first question stays");
+    assert_eq!(st.notice, "two.docx is protected with a password too. Answer the question about the other file first, then open this one again.");
+    st.password_ask = None;
+    ask_for_password(&mut st, &Refusal::WrongPassword, "one.docx".into(), Arc::new(vec![1]));
+    assert!(st.password_ask.as_ref().is_some_and(PasswordAsk::is_wrong), "a wrong password asks again, with its note");
+    st.password_ask = None;
+    ask_for_password(&mut st, &Refusal::NotAZip, "one.docx".into(), Arc::new(vec![1]));
+    assert!(st.password_ask.is_none(), "a refusal that is no question opens no dialog");
+}
+

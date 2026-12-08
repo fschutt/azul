@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use azul::{
-    callbacks::RefAny,
+    callbacks::{CallbackInfo, RefAny, Update},
     font::FontCacheSnapshot,
     str::String as AzString,
     widgets::{RichAlign, RichBlockKind, RichFormat, RichTextCommand, SidebarState},
@@ -194,6 +194,23 @@ pub struct AppState {
     pub next_opening: u64,
     /// The jobs that write Word files (`crate::exporting`), until their results arrive.
     pub exporting: Vec<JobId>,
+    /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
+    pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
+}
+
+impl azul_appkit::office_password_ui::PasswordHost for AppState {
+    fn password_ask(&mut self) -> &mut Option<azul_appkit::office_password::PasswordAsk> {
+        &mut self.password_ask
+    }
+
+    fn open_with(&mut self, info: &mut CallbackInfo, app: &RefAny, answer: azul_appkit::office_password::Answer) -> Update {
+        crate::opening::reopen(self, info, app, answer)
+    }
+
+    fn cancelled(&mut self, _name: &str) -> Update {
+        self.notice = azul_appkit::l10n::t(azul_appkit::job::Stop::Cancelled.key());
+        Update::RefreshDom
+    }
 }
 
 /// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
@@ -247,6 +264,7 @@ impl AppState {
             opening: Vec::new(),
             next_opening: 0,
             exporting: Vec::new(),
+            password_ask: None,
         }
     }
 

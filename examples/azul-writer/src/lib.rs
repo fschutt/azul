@@ -284,6 +284,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let mut children: Vec<Dom> = azul_appkit::update::app::banner(&st.kit).into_iter().collect();
     children.push(guarded);
     children.push(about_modal(&app, st));
+    // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
+    if let Some(ask) = &st.password_ask {
+        children.push(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
+    }
     let mut root =
         Dom::create_div().with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;");
     for child in children {

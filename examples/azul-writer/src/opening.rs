@@ -39,6 +39,7 @@ use azul_appkit::{
     job::{Failure, JobId, Outcome, Stop, Token},
     job_ui,
     l10n::{t, t_args, t_text, Arg},
+    office_password::{Answer, PasswordAsk},
 };
 
 use crate::{
@@ -209,18 +210,37 @@ struct HardDone {
     legacy: bool,
 }
 
+/// What the job of the whole file ends with.
+enum Whole {
+    /// The file is read.
+    Read(HardDone),
+    /// The file is protected, or the password was not its own: the refusal and the file's bytes, for the question.
+    Asks { refusal: Refusal, bytes: Arc<Vec<u8>> },
+}
+
+/// Whether the refusal is a question for the person: a protected file asks for its password, a wrong password asks again.
+#[must_use]
+pub const fn asks_for_a_password(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Encrypted | Refusal::WrongPassword)
+}
+
 /// The first page of the file at `bytes`.
 fn first_page(bytes: &[u8]) -> Option<Peek> {
     docx_peek::first_page(bytes, &STANDARD, EASY_BLOCKS).ok()
 }
 
-/// The whole file at `bytes` (a package, an old binary file, or one with a default password: `azoffice::open::open` makes the package),
-/// with a look at the token before and after the reader, which cannot be stopped inside.
-fn whole_file(bytes: &Arc<Vec<u8>>, token: &Token) -> Result<HardDone, Failure> {
+/// The whole file at `bytes` (a package, an old binary file, or a protected file with its `password`: `azoffice::open::open` makes the
+/// package), with a look at the token before and after the reader, which cannot be stopped inside. A protected file without its password
+/// is a question, not a failure. The password is held by this job alone and gone when it ends.
+fn whole_file_with(bytes: &Arc<Vec<u8>>, password: Option<&str>, token: &Token) -> Result<Whole, Failure> {
     let refused = |refusal: &Refusal| Failure::from(azul_appkit::office::refusal_phrase(refusal));
     token.check()?;
     token.working("kit-job-word-unpacking");
-    let opened = azoffice::open::open(bytes, &STANDARD, None).map_err(|refusal| refused(&refusal))?;
+    let opened = match azoffice::open::open(bytes, &STANDARD, password) {
+        Ok(opened) => opened,
+        Err(refusal) if asks_for_a_password(&refusal) => return Ok(Whole::Asks { refusal, bytes: Arc::clone(bytes) }),
+        Err(refusal) => return Err(refused(&refusal)),
+    };
     if opened.family != Family::Word {
         return Err(refused(&Refusal::WrongKind { found: opened.family.kind() }));
     }
@@ -228,7 +248,17 @@ fn whole_file(bytes: &Arc<Vec<u8>>, token: &Token) -> Result<HardDone, Failure> 
     let read = docx_read::read(&opened.package, &STANDARD).map_err(|refusal| refused(&refusal))?;
     token.check()?;
     let original = (opened.origin == Origin::Package).then(|| Arc::clone(bytes));
-    Ok(HardDone { read, original, legacy: opened.origin == Origin::Legacy })
+    Ok(Whole::Read(HardDone { read, original, legacy: opened.origin == Origin::Legacy }))
+}
+
+/// The whole file of a file that has no password: a protected one is a failure with its sentence here, where [`whole_file_with`] makes it a
+/// question.
+#[cfg(test)]
+fn whole_file(bytes: &Arc<Vec<u8>>, token: &Token) -> Result<HardDone, Failure> {
+    match whole_file_with(bytes, None, token)? {
+        Whole::Read(done) => Ok(done),
+        Whole::Asks { refusal, .. } => Err(Failure::from(azul_appkit::office::refusal_phrase(&refusal))),
+    }
 }
 
 /// Starts the jobs of the Word file `name` that was read into `bytes`.
@@ -251,10 +281,38 @@ pub fn begin(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, name: &st
         opening.easy = Some(job_ui::spawn(info, app, &st.board, spec, work, on_easy_done, Some(jobs::on_stopped)));
     }
     let for_hard = Arc::clone(&bytes);
-    let work = move |token: &Token| -> Result<HardDone, Failure> { whole_file(&for_hard, token) };
+    let work = move |token: &Token| -> Result<Whole, Failure> { whole_file_with(&for_hard, None, token) };
     opening.hard = Some(job_ui::spawn(info, app, &st.board, spec, work, on_hard_done, Some(jobs::on_stopped)));
     st.opening.push(opening);
     st.notice.clear();
+}
+
+/// Puts the question for the password of the file `name` on the screen. One question is open at a time: when another file asks while
+/// the dialog is open, the file is not opened and the status line says to answer the first question and open it again.
+pub fn ask_for_password(st: &mut AppState, refusal: &Refusal, name: String, bytes: Arc<Vec<u8>>) {
+    if st.password_ask.is_some() {
+        st.notice = t_args("kit-office-password-busy", &[("name", Arg::from(name.as_str()))]);
+        return;
+    }
+    st.password_ask = PasswordAsk::from_refusal(refusal, name, bytes);
+}
+
+/// OK in the dialog: the file is opened again with the password, from the bytes the question kept (the disk is not read twice). A
+/// protected file has no first page to show before it is open, so only the job of the whole file starts.
+pub fn reopen(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, answer: Answer) -> Update {
+    if !st.can_open_more() {
+        st.notice = t_args("kit-doc-too-many", &[("count", Arg::from(docs::MAX_OPEN_DOCS))]);
+        return Update::RefreshDom;
+    }
+    let Answer { name, bytes, password } = answer;
+    st.next_opening += 1;
+    let id = st.next_opening;
+    let spec = job_ui::Spec { verb: VERB, subject: &name, budget: Some(OPEN_BUDGET) };
+    let work = move |token: &Token| -> Result<Whole, Failure> { whole_file_with(&bytes, Some(password.as_str()), token) };
+    let hard = job_ui::spawn(info, app, &st.board, spec, work, on_hard_done, Some(jobs::on_stopped));
+    st.opening.push(Opening { id, name, doc_id: model::new_document_id(), easy: None, hard: Some(hard), shown: false, mapping: None });
+    st.notice.clear();
+    Update::RefreshDom
 }
 
 /// The person closes the document that shows a first page: its opening is cancelled and the page goes. `false` when no opening is for
@@ -353,7 +411,7 @@ extern "C" fn on_hard_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
         return Update::DoNothing;
     };
     let st = &mut *guard;
-    let Some((job, outcome)) = job_ui::finished::<HardDone>(&mut msg, &st.board) else {
+    let Some((job, outcome)) = job_ui::finished::<Whole>(&mut msg, &st.board) else {
         return Update::DoNothing;
     };
     // an opening that was cancelled is gone: what its job made is thrown away
@@ -362,7 +420,13 @@ extern "C" fn on_hard_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
     };
     st.opening[at].hard = None;
     match outcome {
-        Outcome::Done(done) => place(st, &mut info, &handle, at, done),
+        Outcome::Done(Whole::Read(done)) => place(st, &mut info, &handle, at, done),
+        Outcome::Done(Whole::Asks { refusal, bytes }) => {
+            // the opening ends here: the answer of the dialog starts a new one with the password
+            let name = st.opening[at].name.clone();
+            drop_opening(st, at);
+            ask_for_password(st, &refusal, name, bytes);
+        }
         Outcome::Stopped(stop) => {
             st.notice = t(stop.key());
             drop_opening(st, at);
