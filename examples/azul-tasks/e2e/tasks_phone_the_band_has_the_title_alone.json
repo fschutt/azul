@@ -1,0 +1,79 @@
+[
+  {
+    "name": "aztasks_phone_the_band_has_the_name_of_the_list_and_no_small_line",
+    "description": "On a phone the Home band of AzTasks has the name of the shown list (or the title of the selected task) as its one big line and no small line over it. The four buttons stand in a quadrant and the bar is under the title.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aztasks_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aztasks_band"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aztasks_band_thing"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__aztasks_band_context"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The band on a phone: the title alone, the quadrant of four buttons and the bar"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

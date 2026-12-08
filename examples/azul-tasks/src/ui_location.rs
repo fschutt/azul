@@ -5,13 +5,14 @@
 //! bar has no room beside the list, a (?) after the name holds it - the month and the day's tasks -
 //! as one small popover.
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same three rows as in the other apps:
+//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other apps:
 //!
-//! - where the person is: the shown list and how many tasks it holds, or the group of the list (else "Tasks") when no task is selected;
-//! - the title of the selected task, or the name of the shown list, big;
+//! - the title of the selected task, or the name of the shown list, big (two lines on a phone, the second ending in an ellipsis);
 //! - the bar, which searches the tasks and takes `/commands` (`ui_bar.rs`).
 //!
-//! At the side of the two rows stand four buttons of one size in a grid of two by two: new task, complete, flag and delete. On a
+//! There is no small line over the title: the list's own heading says which list and how many tasks it holds.
+//!
+//! At the side of the rows stand four buttons of one size in a grid of two by two: new task, complete, flag and delete. On a
 //! desktop the groups of the Home tab follow the band. On a phone the band is the whole tab.
 
 use azul::{
@@ -72,14 +73,10 @@ pub fn location(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
     bar.dom()
 }
 
-/// The two upper rows of the band: where the person is, and the thing the band is about. With a task selected they are the shown list
-/// with its count and the task's title. Else they are the place's last crumb (the group of the list, or "Tasks") and the place's name.
+/// The title of the band, the one big line: the selected task's title, else the name of the place (a list, Today, a search).
 #[must_use]
-pub fn rows_of(place: &nav::Place, selected: Option<&str>, listed: usize) -> (String, String) {
-    match selected {
-        Some(title) => (format!("{} \u{b7} {listed}", place.name), title.to_string()),
-        None => (place.trail.last().map(|(name, _)| name.clone()).unwrap_or_default(), place.name.clone()),
-    }
+pub fn title_of(place: &nav::Place, selected: Option<&str>) -> String {
+    selected.map_or_else(|| place.name.clone(), str::to_string)
 }
 
 /// One button of the band: it runs `command`. A `reason` makes it idle and says why. `name` is the key of the command's words.
@@ -89,16 +86,16 @@ fn band_command(app: &RefAny, icon: &str, name: &str, command: Command, toggled:
 
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
-pub fn band(s: &Tasks, app: &RefAny, now: NaiveDateTime, phone: bool, window_width: f32) -> Dom {
+pub fn band(s: &Tasks, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let place = place(s);
     let title = s.selected_task().map(|task| task.title.as_str());
-    let (context, thing) = rows_of(&place, title, s.visible_order(now).len());
+    let title = title_of(&place, title);
     let picked = s.selected();
     let has_task = !picked.is_empty();
     let all_done = has_task && picked.iter().all(|&i| s.tasks[i].is_done());
     let all_flagged = has_task && picked.iter().all(|&i| s.tasks[i].flagged);
     let idle = (!has_task).then_some("aztasks-select-first");
-    let band = HomeBand::create(ids::BAND.as_str(), Row::Text(context), Row::Text(thing), command_bar::<Tasks>(app, s, window_width))
+    let band = HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Text(title), command_bar::<Tasks>(app, s, window_width))
         .with_buttons(vec![
             band_command(app, Command::NewTask.icon(), "aztasks-cmd-new-task", Command::NewTask, false, None, phone),
             band_command(app, Command::Complete.icon(), "aztasks-cmd-complete", Command::Complete, all_done, idle, phone),

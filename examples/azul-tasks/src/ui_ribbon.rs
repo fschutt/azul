@@ -70,7 +70,7 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
     let repeat_button = |n: usize| small(Command::Repeat(n), repeat_now == Some(n), no_task);
     let mut home = RibbonTab::create(label("aztasks-tab-home"))
         .with_icon("home")
-        .with_location(ui_location::band(s, app, now, strip.phone, strip.width));
+        .with_location(ui_location::band(s, app, strip.phone, strip.width));
     // A phone's Home is the band alone: the rest of the commands are in the bar and in the sheets.
     if !strip.phone {
         home = home
