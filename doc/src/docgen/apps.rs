@@ -21,7 +21,7 @@ use super::{
 };
 use crate::api::{AppCopy, Device};
 use crate::dllgen::{
-    demo_apps::{cell, columns_of, release_name, App, Cell, Column, Manifest},
+    demo_apps::{cell, columns_of, release_name, web_anchor, App, Cell, Column, Manifest},
     deploy::asset_url,
 };
 
@@ -329,10 +329,11 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
 }
 
 /// The page of the web build of an app: the Docker instructions on the release page, the one web
-/// build the pipeline has. `None` for an app without one.
+/// build the pipeline has. `None` for an app without one. The address ends in the anchor that the
+/// release page gives those instructions (`demo_apps::web_anchor`), so the button shows only for an
+/// app whose instructions have the anchor.
 fn web_version_href(version: &str, app: &App) -> Option<String> {
-    app.docker
-        .then(|| format!("{UI_PATH}/release/{version}#demo-web-{}", app.package))
+    web_anchor(app).map(|anchor| format!("{UI_PATH}/release/{version}#{anchor}"))
 }
 
 /// The two buttons of an app: `Download` to its page, and `Web version` where there is a web

@@ -909,6 +909,25 @@ fn the_web_column_holds_exactly_the_docker_apps_with_the_two_commands_that_run_t
 }
 
 #[test]
+fn the_commands_of_a_web_app_have_the_anchor_the_pages_of_the_apps_link_to_and_other_apps_have_none() {
+    let m = manifest();
+    let html = section(&m);
+    for app in &m.apps {
+        match web_anchor(app) {
+            Some(anchor) => {
+                assert!(app.docker, "{}", app.package);
+                assert_eq!(anchor, format!("demo-web-{}", app.package));
+                assert_eq!(html.matches(&format!("<pre id='{anchor}'>")).count(), 1, "{}", app.package);
+            }
+            None => {
+                assert!(!app.docker, "{}", app.package);
+                assert!(!html.contains(&format!("demo-web-{}", app.package)), "{}", app.package);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_web_column_comes_last_and_is_not_written_without_a_docker_app() {
     let m = manifest();
     let html = section(&m);

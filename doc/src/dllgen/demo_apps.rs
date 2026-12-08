@@ -443,6 +443,13 @@ pub fn dockerfile_name(app: &App) -> String {
     format!("{}.Dockerfile", app.package)
 }
 
+/// The anchor of the commands of a web app on the release page. The page of the app links to it
+/// (`docgen/apps.rs`), so the button and the anchor come from this one function: an app without a
+/// web row has neither.
+pub fn web_anchor(app: &App) -> Option<String> {
+    app.docker.then(|| format!("demo-web-{}", app.package))
+}
+
 /// What the deploy copies for the web rows: the Dockerfile of every app with `docker = true`
 /// (relative to the repository root) and the name it is published under.
 pub fn dockerfile_copies(manifest: &Manifest) -> Vec<(String, String)> {
@@ -525,8 +532,9 @@ fn web_column_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> S
             // the image tag is the app's own name, lower-cased: the command a reader copies names the
             // thing they just clicked on
             let tag = esc(&app.package.to_lowercase());
+            let anchor = web_anchor(app).unwrap_or_default();
             format!(
-                "<li><strong>{name}</strong>\n                      <pre><code \
+                "<li><strong>{name}</strong>\n                      <pre id='{anchor}'><code \
                  class='language-bash'>docker build {url} -t {tag}\ndocker run -p 8080:8080 \
                  {tag}</code></pre></li>",
                 name = esc(app.display_name()),

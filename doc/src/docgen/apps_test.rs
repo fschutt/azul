@@ -538,6 +538,30 @@ fn the_web_version_button_shows_only_for_an_app_with_a_web_build() {
     }
 }
 
+/// The button goes to `#demo-web-<Package>` of the release page. It shows only when the release
+/// page has that anchor, and the address ends in the anchor the page has.
+#[test]
+fn the_web_version_button_shows_only_for_an_app_whose_anchor_the_release_page_has() {
+    let map = site_map();
+    let m = manifest();
+    let release = crate::dllgen::demo_apps::demos_section_html("0.2.0", &m, asset_url);
+    let mut with_button = 0;
+    for a in &m.apps {
+        let anchor = format!("id='demo-web-{}'", a.package);
+        let html = app_html(&map, a, "0.2.0", &[], None);
+        assert_eq!(html.contains(">Web version</a>"), release.contains(&anchor), "{}", a.package);
+        if release.contains(&anchor) {
+            with_button += 1;
+            assert!(
+                html.contains(&format!("href=\"/ui/release/0.2.0#demo-web-{}\">Web version</a>", a.package)),
+                "{}",
+                a.package
+            );
+        }
+    }
+    assert!(with_button > 0, "some app has a web build");
+}
+
 #[test]
 fn the_page_of_an_app_has_the_web_version_button_only_with_a_web_build() {
     let map = site_map();
