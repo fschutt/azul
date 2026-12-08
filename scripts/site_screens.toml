@@ -387,6 +387,7 @@ key = "insert"
 alt = "The Insert tab above a slide with a shape, a picture and a table."
 open = "scripts/site_screens/samples/show-insert.show"
 steps = [
+  { op = "wait", ms = 2000, real = true },
   { op = "click", text = "Harbour pavilion" },
   { op = "click", text = "INSERT" },
 ]
@@ -1295,7 +1296,7 @@ name = "Timeline"
 key = "timeline"
 alt = "A sample video project open on the multitrack timeline."
 steps = [
-  { op = "wait", ms = 5000, real = true },
+  { op = "wait", ms = 15000, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -1380,7 +1381,7 @@ name = "Vault"
 key = "vault"
 alt = "An unlocked sample vault with logins, cards and one-time codes."
 steps = [
-  { op = "wait", ms = 5000, real = true },
+  { op = "wait", ms = 15000, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------
