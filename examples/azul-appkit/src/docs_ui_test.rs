@@ -29,3 +29,32 @@ fn a_row_of_an_open_document_says_its_name_and_its_state() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].tooltip.as_str(), format!("Budget, {}", t(DocSync::Unsaved.key())));
 }
+
+#[test]
+fn the_save_icon_is_named_with_the_word_of_the_state_and_what_it_means() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let words: Vec<String> = STATES.iter().map(|sync| save_icon_name(*sync).as_str().to_string()).collect();
+    assert_eq!(words[0], "Saved: The document is saved on this device.");
+    assert_eq!(words[3], "Not saved: The last save did not work. The document stays open with its changes.");
+    for (sync, said) in STATES.iter().zip(&words) {
+        assert!(said.starts_with(t(sync.key()).as_str()), "{said}");
+    }
+    let mut distinct = words.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), STATES.len(), "every state says its own words");
+}
+
+#[test]
+fn the_save_icon_says_no_file_path_and_no_word_but_the_states() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
+    for sync in STATES {
+        let said = save_icon_name(sync).as_str().to_string();
+        assert!(!said.contains('/') && !said.contains('\\'), "{said}");
+    }
+}
+
+#[test]
+fn the_dot_is_smaller_than_the_disk_and_both_are_sized_in_dp() {
+    assert!(SAVE_DOT_PX < SAVE_ICON_PX);
+}

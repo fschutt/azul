@@ -4,9 +4,10 @@
 //! sidebar reports about them. AzWriter, AzSheets and AzShow call these and nothing else about
 //! their documents list, so the three behave the same.
 
-use azul::widgets::{
-    PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection,
-    SidebarStatus,
+use azul::{
+    dom::Dom,
+    str::String as AzString,
+    widgets::{PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarStatus},
 };
 
 use crate::{
@@ -73,6 +74,43 @@ pub fn sync_status(sync: DocSync) -> SidebarStatus {
     SidebarStatus::create(label("kit-doc-sync"), sync.fraction(), pie_tone(sync.tone()))
         .with_text(t(sync.key()))
         .with_detail(t(sync.detail_key()))
+}
+
+/// The size of the floppy disk of [`save_icon`], in dp.
+pub const SAVE_ICON_PX: u32 = 22;
+
+/// The size of the dot at the corner of the floppy disk, in dp.
+pub const SAVE_DOT_PX: u32 = 9;
+
+/// The save state of a document as ONE icon: a floppy disk (the Material "save" icon) with a dot at its corner, green when saved, yellow
+/// while saving or waiting to be saved, red when the write failed ([`DocSync::dot`]). It takes the place of the word "Saved" in a status
+/// line, so no language and no file path stand there. A screen reader hears the state ("Saved", "Not saved") and the hover says what it
+/// means; the words are the kit's (`kit-doc-*`), the same as the sidebar's.
+#[must_use]
+pub fn save_icon(sync: DocSync) -> Dom {
+    let dot = Dom::create_div().with_css(format!(
+        "position: absolute; right: 0px; bottom: 0px; width: {SAVE_DOT_PX}px; height: {SAVE_DOT_PX}px; border-radius: {}px; \
+         background: {}; border: 1px solid system:window-background;",
+        SAVE_DOT_PX / 2 + 1,
+        sync.dot().ink()
+    ));
+    Dom::create_div()
+        .with_css(format!(
+            "position: relative; display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; \
+             flex-shrink: 0; width: {}px; height: {}px;",
+            SAVE_ICON_PX + 2,
+            SAVE_ICON_PX + 2
+        ))
+        .with_child(Dom::create_icon(AzString::from("save")).with_css(format!("font-size: {SAVE_ICON_PX}px; color: system:icon;")))
+        .with_child(dot)
+        .with_accessibility_name(save_icon_name(sync))
+}
+
+/// The name of the save icon for a screen reader and the hover: the short word and what it means ("Saved: The document is saved on this
+/// device.").
+#[must_use]
+pub fn save_icon_name(sync: DocSync) -> AzString {
+    AzString::from(format!("{}: {}", t(sync.key()), t(sync.detail_key())))
 }
 
 /// The sentence a notice says when a document's sync pie is pressed: what the state means, and where collaboration stands (UI only,
