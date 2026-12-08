@@ -42,13 +42,13 @@ fn switching_the_language_changes_a_label_of_azphoto() {
 
 /// What `start` does first on a desktop whose language is `language`: the app's words are
 /// registered with the config of that system, before any window exists.
-fn start_on_a_desktop_in(language: &str) {
+fn start_on_a_desktop_in(language: &str) -> azul_appkit::l10n::FluentWordsGuard {
     let mut config = AppConfig::create();
     config.system_style.language = SystemLanguage {
         id: language.into(),
         is_rtl: false,
     };
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config)
 }
 
 /// A start with nothing to open makes an untitled image before any window or callback has said a
@@ -57,7 +57,7 @@ fn start_on_a_desktop_in(language: &str) {
 fn the_untitled_image_of_a_start_is_named_in_the_language_of_the_desktop() {
     for (desktop, name) in [("de-DE", "Unbenannt"), ("en-US", "Untitled")] {
         std::thread::spawn(move || {
-            start_on_a_desktop_in(desktop);
+            let _words = start_on_a_desktop_in(desktop);
             assert_eq!(crate::untitled_document().0, name, "a desktop in {desktop}");
             // a path with no file name (`..`) opens as the same untitled document
             assert_eq!(crate::name_of(Path::new("..")), name);
@@ -72,7 +72,7 @@ fn the_untitled_image_of_a_start_is_named_in_the_language_of_the_desktop() {
 fn the_layer_of_a_photo_opened_at_the_start_is_named_in_the_language_of_the_desktop() {
     for (desktop, layer) in [("de-DE", "Hintergrund"), ("en-US", "Background")] {
         std::thread::spawn(move || {
-            start_on_a_desktop_in(desktop);
+            let _words = start_on_a_desktop_in(desktop);
             let doc = crate::photo_document(1, 1, vec![0, 0, 0, 255]);
             assert_eq!(doc.layers.len(), 1);
             assert_eq!(doc.layers[0].name, layer, "a desktop in {desktop}");

@@ -93,13 +93,13 @@ fn every_view_layout_shape_effect_transition_size_page_and_role_has_its_words() 
 
 /// What `start` does first on a desktop whose language is `language`: the app's words are
 /// registered with the config of that system, before any window exists.
-fn start_on_a_desktop_in(language: &str) {
+fn start_on_a_desktop_in(language: &str) -> azul_appkit::l10n::FluentWordsGuard {
     let mut config = AppConfig::create();
     config.system_style.language = SystemLanguage {
         id: language.into(),
         is_rtl: false,
     };
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config)
 }
 
 /// A start with nothing to open makes a blank deck before any window or callback has said a
@@ -108,7 +108,7 @@ fn start_on_a_desktop_in(language: &str) {
 fn the_blank_deck_of_a_start_is_titled_in_the_language_of_the_desktop() {
     for (desktop, title) in [("de-DE", "Pr\u{e4}sentation"), ("en-US", "Presentation")] {
         std::thread::spawn(move || {
-            start_on_a_desktop_in(desktop);
+            let _words = start_on_a_desktop_in(desktop);
             let st = crate::app::AppState::new(crate::Args::default(), std::path::PathBuf::from("data"));
             assert_eq!(crate::blank_deck(&st).title, title, "a desktop in {desktop}");
         })
