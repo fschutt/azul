@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 
 use super::{
     app_copy,
-    product_page::{hero_html, shell, shell_with_head},
+    product_page::{hero_html, shell, shell_with_head, top_html},
     site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
 };
@@ -295,12 +295,12 @@ pub fn front_cards_html(
 
 // ---- the app of the suite on the front page --------------------------------------------------
 
-/// The section of the front page for the app of the suite, above the cards. It has the layout of the
-/// page of an app: the name with the Beta marker, the description, the row of the downloads, the
-/// web link, then the feature sections with their pictures. The words are the copy of the app in
-/// api.json (`description` before its list, and `sections`), the downloads are the builds of the
-/// demo list. Nothing is drawn when the map has no app of the suite or the demo list does not have
-/// its package.
+/// The section of the front page for the app of the suite, above the cards. It has the order of
+/// the page of an app: the name with the Beta marker, the description, the main button and the web
+/// link, the links to the releases and the documentation, the full list of downloads, then the
+/// feature sections with their pictures. The words are the copy of the app in api.json
+/// (`description` before its list, and `sections`), the downloads are the builds of the demo list.
+/// Nothing is drawn when the map has no app of the suite or the demo list does not have its package.
 pub fn suite_section_html(
     map: &SiteMap,
     manifest: &Manifest,
@@ -326,9 +326,12 @@ fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: 
         .unwrap_or_default();
     format!(
         "<section class=\"app-section suite-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
-         <h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n{}{}{web}{}{}</div>\n</section>\n",
+         <h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n\
+         {}{}{}{}{}{}</div>\n</section>\n",
         app_copy::description_html(copy),
-        downloads_row_html(version, app),
+        main_button_html(app, &web),
+        app_links_html(&suite.slug),
+        downloads_section_html(version, app),
         app_copy::sections_html(copy, &suite.slug, screens),
         app_copy::planned_html(copy),
         name = esc(&suite.name),
@@ -350,37 +353,37 @@ fn os_of(column: Column) -> &'static str {
 }
 
 /// A few lines that move the tiles of the system of the visitor to the front of the grid, in
-/// their order. A Mac gets both macOS tiles first, because a browser cannot tell Apple Silicon from
-/// Intel. Without script the tiles stay in the order of the list, as plain links.
-static OS_FIRST: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);})();</script>
+/// their order, and give the main button of the page (`.app-main`) the first of them. A Mac gets both
+/// macOS tiles first, because a browser cannot tell Apple Silicon from Intel, and the button takes
+/// the first. The lines hide nothing. Without script, or for a system the list does not have, the tiles
+/// stay in the order of the list, as plain links, and the button says `Download` and goes to the list.
+static OS_FIRST: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);var m=document.querySelector('.app-main');var f=g.firstElementChild;if(m&&f&&f.getAttribute('data-os')===os){m.href=f.href;m.textContent='Download for '+f.getAttribute('data-label');}})();</script>
 "#;
 
-/// What a visitor has to know before the file of a phone build helps: the iOS device build is not
-/// signed, and the other two builds are not for a phone you carry. Desktop builds need no line.
-fn note_of(column: Column) -> Option<&'static str> {
-    match column {
-        Column::AndroidArm64 => Some("For Android phones. You install the file yourself."),
-        Column::AndroidX86_64 => Some("For the Android emulator."),
-        Column::IosDevice => Some("Unsigned build. It needs sideloading."),
-        Column::IosSim => Some("For the iOS Simulator only."),
-        _ => None,
+/// The name of the system of a column, for the main button: `Download for macOS`.
+fn os_label(column: Column) -> &'static str {
+    match os_of(column) {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "android" => "Android",
+        _ => "iOS",
     }
 }
 
 /// The downloads of an app as the release page shows its downloads: a tile for each build with
-/// the platform and the name of the file, and for a phone build one line on what the file is. The tiles are the `.docs-card` of flora.css. The tile of
-/// each build names its system in `data-os`, and [`OS_FIRST`] puts the tiles of the visitor's
-/// system first.
+/// the platform and the name of the file, nothing else. The tiles are the `.docs-card` of
+/// flora.css. The tile of each build names its system in `data-os` and its short name in
+/// `data-label`, and [`OS_FIRST`] puts the tiles of the visitor's system first and points the main
+/// button at the first.
 fn downloads_html(version: &str, app: &App) -> String {
     let mut tiles = String::new();
     for build in builds_of(app) {
-        let note = note_of(build.column)
-            .map(|note| format!("<p class=\"docs-card-note\">{note}</p>"))
-            .unwrap_or_default();
         tiles.push_str(&format!(
-            "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p>{note}</a>\n",
+            "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\" data-label=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
             os_of(build.column),
             esc(&asset_url(version, &build.path)),
+            os_label(build.column),
             build.column.heading(),
             esc(&build.file),
         ));
@@ -391,37 +394,38 @@ fn downloads_html(version: &str, app: &App) -> String {
     format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}{}", missing_html(app))
 }
 
-/// A few lines that move the buttons of the system of the visitor to the front of the row and give
-/// the first one the main look. They hide nothing and add nothing. Without script the row stays in
-/// the order of the list, as plain links.
-static OS_ROW: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);var a=g.children;for(var j=0;j<a.length;j++)a[j].className=j?'btn btn-secondary':'btn btn-primary';})();</script>
-"#;
-
-/// The downloads of an app on its page, all of them up front: one row of buttons, a button for each
-/// file the release has (desktop and phone), named by its platform, in the one order of the list.
-/// The file is the title of the button. The first button is the main one, and the script moves the
-/// buttons of the visitor's system to the front. A platform whose build fails is named under the
-/// row.
-fn downloads_row_html(version: &str, app: &App) -> String {
-    let builds = builds_of(app);
-    if builds.is_empty() {
+/// The main button at the top of the page of an app, with the `Web` link beside it. The button
+/// goes to the list of downloads below, and the script of the list points it at the build of the
+/// visitor's system and names the system. The button is left out for an app with no download, the
+/// link for an app with no web version, and the line for an app with neither.
+fn main_button_html(app: &App, web: &str) -> String {
+    let button = if builds_of(app).is_empty() {
+        ""
+    } else {
+        "<a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>"
+    };
+    if button.is_empty() && web.is_empty() {
         return String::new();
     }
-    let mut buttons = String::new();
-    for (index, build) in builds.iter().enumerate() {
-        let class = if index == 0 { "btn btn-primary" } else { "btn btn-secondary" };
-        buttons.push_str(&format!(
-            "<a class=\"{class}\" data-os=\"{}\" href=\"{}\" title=\"{}\">{}</a>\n",
-            os_of(build.column),
-            esc(&asset_url(version, &build.path)),
-            esc(&build.file),
-            build.column.heading(),
-        ));
-    }
+    format!("<p class=\"app-actions\">{button}{web}</p>\n")
+}
+
+/// The links to the releases and the documentation of an app, under its main button.
+fn app_links_html(slug: &str) -> String {
     format!(
-        "<div class=\"app-dl-row\" role=\"group\" aria-label=\"Downloads\">\n{buttons}</div>\n{OS_ROW}{}",
-        missing_html(app)
+        "<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
+         <a href=\"/apps/{slug}/docs\">Documentation</a></p>\n"
     )
+}
+
+/// The full list of downloads, for the case that the main button guessed the system wrong.
+fn downloads_section_html(version: &str, app: &App) -> String {
+    let tiles = downloads_html(version, app);
+    if tiles.is_empty() {
+        String::new()
+    } else {
+        format!("<h2 id=\"downloads\">Downloads</h2>\n{tiles}")
+    }
 }
 
 /// The line under the tiles for a platform the app is built for but whose build fails: no file, and
@@ -477,10 +481,11 @@ pub fn index_html(
     shell("Apps - Azlin", ACCENT, "workspace-apps", &main)
 }
 
-/// `/apps/<slug>`: the name, the short description, every download in one row, the feature
-/// sections (a picture only where the screenshot job made one), or else the strip and the points
-/// of the app, and the planned things in one paragraph at the end. The words are the copy of the
-/// app in api.json.
+/// `/apps/<slug>`, from the top: the title, the short description, the main button (`Download for
+/// <system>`) and the `Web` link; then the links to the releases and the documentation; then the
+/// full list of downloads; then the feature sections (a picture only where the screenshot job made
+/// one), or else the strip and the points of the app; and the planned things in one paragraph at
+/// the end. The words are the copy of the app in api.json.
 pub fn app_html(
     map: &SiteMap,
     app: &App,
@@ -499,14 +504,13 @@ pub fn app_html(
         sections
     };
     let body = format!(
-        "{}{}{features}{}<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
-         <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
-        app_copy::description_html(copy),
-        downloads_row_html(version, app),
+        "{}{}{features}{}",
+        app_links_html(&slug),
+        downloads_section_html(version, app),
         app_copy::planned_html(copy),
     );
-    let main = format!("{}{}", hero_html(name, &web_of(name, copy)), section(&body));
-    app_shell(map, app, &format!("{name} - Azlin"), &main)
+    let top = top_html(name, app_copy::intro_text(copy).as_deref(), &main_button_html(app, &web_of(name, copy)), "");
+    app_shell(map, app, &format!("{name} - Azlin"), &format!("{top}{}", section(&body)))
 }
 
 /// `/apps/<slug>/releases`: the builds of the current version, and the changelog of the app from

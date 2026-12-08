@@ -730,3 +730,51 @@ fn every_diagram_of_every_page_has_an_alt_text_and_its_words_on_the_page() {
     }
     assert!(seen >= 3);
 }
+
+// ---- the top of a page: one order for every product of the suite --------------------------------
+
+#[test]
+fn the_top_is_the_title_the_intro_the_main_action_and_the_web_link_and_leaves_out_what_is_empty() {
+    let main = "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/t\">Get started</a></p>\n";
+    let web = "<a class=\"app-web\" href=\"https://t.example\">Web</a>";
+    let html = top_html("Thing", Some("What it is."), main, web);
+    let at = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n} in {html}"));
+    assert!(at("<h1") < at("What it is.") && at("What it is.") < at("btn-primary") && at("btn-primary") < at("app-web"), "{html}");
+    assert!(html.starts_with("<section class=\"hero\""), "{html}");
+    // a part that is empty is left out, and a top with only a title is the plain band
+    let bare = top_html("Thing", None, "", "");
+    assert_eq!(bare, hero_html("Thing", ""));
+    assert!(!bare.contains("hero-subtitle") && !bare.contains("app-actions") && !bare.contains("app-web"));
+    let no_main = top_html("Thing", Some("What it is."), "", "");
+    assert!(no_main.contains("hero-subtitle") && !no_main.contains("btn"), "{no_main}");
+}
+
+#[test]
+fn a_service_without_downloads_has_its_intro_and_its_own_action_under_the_title_and_no_web_link() {
+    let map = map();
+    let all = pages(&map);
+    let mut checked = 0;
+    for data in embedded() {
+        let Some((_, html)) = all.iter().find(|(p, _)| *p == data.product) else { continue };
+        checked += 1;
+        let hero = hero_of(html);
+        assert!(hero.starts_with("<section class=\"hero\""), "{}: {hero}", data.product);
+        assert!(!hero.contains("<ul") && !hero.contains("<li"), "{}: no list at the top: {hero}", data.product);
+        assert!(!html.contains("class=\"app-web\""), "{}: a service has no web version to link", data.product);
+        assert!(!hero.contains("Download for"), "{}: the button of a service is not a download", data.product);
+        let mut last = hero.find("</h1>").expect("the title");
+        if let Some(intro) = &data.intro {
+            let at = hero.find(&format!("<p class=\"hero-subtitle\">{}", esc(intro))).unwrap_or_else(|| panic!("{}: {hero}", data.product));
+            assert!(last < at, "{}: the intro is under the title", data.product);
+            last = at;
+        }
+        if let Some(first) = data.buttons.first() {
+            let button = format!("<a class=\"btn btn-primary\" href=\"{}\">{}</a>", first.href, esc(&first.label));
+            let at = hero.find(&button).unwrap_or_else(|| panic!("{}: the first button is primary: {hero}", data.product));
+            assert!(last < at, "{}: the action is under the intro", data.product);
+        } else {
+            assert!(!hero.contains("app-actions"), "{}: no button given, none shown: {hero}", data.product);
+        }
+    }
+    assert!(checked >= 3, "the product pages of the data were checked, not {checked}");
+}

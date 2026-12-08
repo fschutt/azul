@@ -414,6 +414,24 @@ pub fn intro_html(intro: &str) -> String {
     format!("<p class=\"hero-subtitle\">{}</p>\n", esc(intro))
 }
 
+/// The top of a product page, in the one order of every product of the suite: the title, the
+/// sentences that say what the product is, the main action (the download button of an app, the
+/// first button of a service), and the link to its web version. A part that is empty is left out.
+/// The pages of the apps, the product pages and the front page take their top from here, so they
+/// cannot drift apart.
+pub fn top_html(title: &str, intro: Option<&str>, main: &str, web: &str) -> String {
+    top_html_with_media(title, intro, main, web, "")
+}
+
+/// [`top_html`] with a right-column element inside the hero container (such as a product picture).
+pub fn top_html_with_media(title: &str, intro: Option<&str>, main: &str, web: &str, media: &str) -> String {
+    hero_with_media(
+        title,
+        &format!("{}{main}{web}", intro.map(intro_html).unwrap_or_default()),
+        media,
+    )
+}
+
 /// A whole page with buttons under the title.
 pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button]) -> String {
     page_html_full(product, None, features, buttons)
@@ -423,13 +441,13 @@ pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button
 /// A page with a terminal session loads the script that copies its commands.
 pub fn page_html_full(product: &Product, intro: Option<&str>, features: &[Feature], buttons: &[Button]) -> String {
     let blocks = feature_sections_html(features, "Features");
-    let after = format!("{}{}", intro.map(intro_html).unwrap_or_default(), buttons_html(buttons));
+
     let script = if features.iter().any(|f| !f.terminal.is_empty()) {
         example_block::commands_script_html()
     } else {
         String::new()
     };
-    let main = format!("{}{blocks}{script}", hero_html(&product.name, &after));
+    let main = format!("{}{blocks}{script}", top_html(&product.name, intro, &buttons_html(buttons), ""));
     shell(
         &format!("{} - Azlin", product.name),
         &product.accent,
@@ -440,11 +458,16 @@ pub fn page_html_full(product: &Product, intro: Option<&str>, features: &[Featur
 
 /// The band at the top of a page: the title, and `after` below it.
 pub fn hero_html(title: &str, after: &str) -> String {
+    hero_with_media(title, after, "")
+}
+
+/// [`hero_html`] with an optional right-column element (`media`) inside the hero container.
+fn hero_with_media(title: &str, after: &str, media: &str) -> String {
     format!(
         "<section class=\"hero\" aria-labelledby=\"hero-heading\">\n\
          <div class=\"container\"><div class=\"hero-content\">\n\
          <h1 id=\"hero-heading\">{}</h1>\n{after}\
-         </div></div>\n\
+         </div>{media}</div>\n\
          </section>\n",
         esc(title)
     )

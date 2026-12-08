@@ -4101,8 +4101,6 @@ body.nav-open .fl-beta { visibility: hidden; }
     .app-feature-text-right { grid-template-columns: minmax(0, 1fr); gap: 20px; }
     .app-feature-text-right .app-feature-text { order: 0; }
 }
-/* The downloads of an app: one row of buttons, every platform in view. */
-.app-dl-row { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 22px 0 8px; }
 /* The suite on the front page has the layout of an app page. */
 .suite-section .suite-title { margin: 0 0 12px; }
 /* The points of an app without sections: one sentence each, in a card. */
@@ -4178,10 +4176,6 @@ a.docs-card:hover {
     line-height: 1.6;
     color: var(--color-text-light);
     margin: 0;
-}
-
-.docs-card .docs-card-note {
-    margin-top: 8px;
 }
 
 /* The line under the grid of downloads for a platform whose build fails: no tile, and the page says why. */

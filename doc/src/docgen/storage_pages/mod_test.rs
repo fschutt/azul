@@ -186,6 +186,23 @@ fn what_the_sync_sdk_is_stands_directly_under_the_headline_and_not_in_a_later_se
         "the sentences come before the use cases"
     );
 }
+
+#[test]
+fn the_page_of_the_sdk_has_the_title_the_sentences_and_the_documentation_button_in_that_order_and_no_web_link() {
+    let installation = installation();
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation).unwrap();
+    let sdk = map.product(SDK_PRODUCT).unwrap().pages().next().unwrap().path();
+    let html = &pages.iter().find(|(p, _)| p == sdk.trim_matches('/')).unwrap().1;
+    let from = html.find("<section class=\"hero\"").expect("the hero");
+    let hero = &html[from..from + html[from..].find("</section>").unwrap()];
+    let at = |n: &str| hero.find(n).unwrap_or_else(|| panic!("{n} in {hero}"));
+    assert!(at("</h1>") < at("hero-subtitle"), "{hero}");
+    assert!(at("hero-subtitle") < at("<a class=\"btn btn-primary\""), "{hero}");
+    assert!(hero.contains(">Documentation</a>"), "the main action of a library is its documentation: {hero}");
+    assert!(!hero.contains("Download for") && !hero.contains("app-web") && !hero.contains("<li"), "{hero}");
+}
+
 // ---- the real example ---------------------------------------------------------------------------
 
 #[test]

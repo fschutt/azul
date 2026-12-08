@@ -154,6 +154,14 @@ pub fn description_parts(lines: &[String]) -> DescriptionParts {
     parts
 }
 
+/// The short description as one text: the sentences of the description before its list, joined.
+/// It stands under the title of the page of the app.
+pub fn intro_text(copy: Option<&AppCopy>) -> Option<String> {
+    let parts = description_parts(&copy?.description);
+    let text = parts.intro.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
 /// The short description on the page of the app: the lines of the description before its list. The
 /// list is not in the header. Its words are in the sections.
 pub fn description_html(copy: Option<&AppCopy>) -> String {

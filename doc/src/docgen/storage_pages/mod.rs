@@ -132,10 +132,7 @@ pub fn sdk_page_full(
         .unwrap_or_default();
     let main = format!(
         "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
-        hero = product_page::hero_html(
-            &product.name,
-            &format!("{}{docs_button}", intro.map(product_page::intro_html).unwrap_or_default())
-        ),
+        hero = product_page::top_html(&product.name, intro, &docs_button, ""),
         blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
         picker = super::get_language_picker_script(),
         script = example_block::script_html(
@@ -174,12 +171,12 @@ fn server_hero_html(product: &Product, content: &server::Content, docs_path: &st
             )
         })
         .unwrap_or_default();
-    format!(
-        "<section class=\"hero\" aria-labelledby=\"hero-heading\">\n<div class=\"container\">\n\
-         <div class=\"hero-content\">\n<h1 id=\"hero-heading\">{name}</h1>\n\
-         <p class=\"hero-subtitle\">{text}</p>\n{buttons}</div>\n{picture}</div>\n</section>\n",
-        name = esc(&product.name),
-        text = esc(&content.hero.text),
+    product_page::top_html_with_media(
+        &product.name,
+        Some(&content.hero.text),
+        &buttons,
+        "",
+        &picture,
     )
 }
 
