@@ -22,7 +22,7 @@ pub const SPEC: AppSpec = AppSpec {
     binary: "AzSheets",
     summary: "a spreadsheet: IronCalc behind the CellGrid widget, workbooks as .xlsx files",
     screens: &SCREENS,
-    files_help: "an .xlsx workbook to open",
+    files_help: "an .xlsx, .xls, .xlsb or .ods workbook to open",
 };
 
 /// The screen AzSheets starts on.

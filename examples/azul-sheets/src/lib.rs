@@ -1214,8 +1214,8 @@ struct LoadedBook {
     lost: Option<azoffice::report::Report>,
     /// The person opened the file in place, but the copy has another form (the file is old or protected), so it is not written back.
     left_alone: bool,
-    /// The file is an old binary file, read through a conversion.
-    legacy: bool,
+    /// How the file was read: as a package, an old binary file read through a conversion, or a file whose end was missing.
+    origin: azoffice::open::Origin,
     /// The first picture of a workbook that is heavy: what the grid shows while the engine loads it.
     peek: Option<Arc<azoffice::xlsx_peek::Peek>>,
 }
@@ -1251,7 +1251,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                     token.progress(0.7, "kit-job-word-parsing");
                     stopped(token)?;
                     let peek = first_look(&bytes, Some(sidecar.sheet as usize))?;
-                    Ok(LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false, legacy: false, peek })
+                    Ok(LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false, origin: azoffice::open::Origin::Package, peek })
                 }),
         ),
         Job::Import { path, in_place } => import_file(&path, in_place, None, token),
@@ -1331,9 +1331,8 @@ fn loaded_book(path: &std::path::Path, in_place: bool, checked: Checked, token: 
     // (an old or protected file is never written back: the copy has another form)
     let left_alone = in_place && origin != azoffice::open::Origin::Package;
     sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
-    let legacy = origin == azoffice::open::Origin::Legacy;
     let peek = first_look(&bytes, None)?;
-    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, legacy, peek })
+    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, origin, peek })
 }
 
 /// The workbook limits: a sheet of a million cells inflates to a few hundred MiB of XML, so a part may be bigger than a document's.
@@ -1461,15 +1460,15 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
         }
-        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone, legacy, peek })) => {
+        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone, origin, peek })) => {
             // said after "Opened X.": what the file has that the app does not show (a save keeps it in the file), that it is an old
-            // file read through a conversion, and that it is not written back
+            // file read through a conversion or a file whose end was missing, and that it is not written back
             let mut note = lost.as_ref().and_then(azul_appkit::office::lost_kept).unwrap_or_default();
-            if legacy {
+            if let Some(how) = azul_appkit::office::origin_note(origin) {
                 if !note.is_empty() {
                     note.push(' ');
                 }
-                note.push_str(&azul_appkit::office::legacy_note());
+                note.push_str(&how);
             }
             if left_alone {
                 if !note.is_empty() {
@@ -4298,6 +4297,14 @@ fn azul_android_init() {
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod lib_test;
+
+#[cfg(test)]
+#[path = "recovered_test.rs"]
+mod recovered_test;
+
+#[cfg(test)]
+#[path = "odf_test.rs"]
+mod odf_test;
 
 #[cfg(test)]
 mod tests {

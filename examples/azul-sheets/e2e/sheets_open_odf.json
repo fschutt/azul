@@ -1,0 +1,63 @@
+[
+  {
+    "name": "azsheets_open_odf_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets is handed an OpenDocument spreadsheet: it opens as a workbook of its own, read through a conversion.",
+    "steps": [
+      {
+        "op": "set_system_language",
+        "locale": "en-US"
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-sheets/e2e_files/quarter.ods"
+        ]
+      },
+      {
+        "op": "wait",
+        "ms": 2500,
+        "real": true
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opened quarter"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
