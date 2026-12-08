@@ -9,7 +9,7 @@
 # Rows (the title the app tells, read from logcat or the console): German must say "Mappe1", English "Book1".
 #   android  app-de, app-en: the person's per-app language (Android 13 and later, `cmd locale set-app-locales`), a cold start each;
 #            system-de: the system's language (persist.sys.locale, the framework restarted), best effort: the rows above are required.
-#   ios      launch-de, launch-en: `-AppleLanguages (de)` on the launch; system-de: the Simulator's global AppleLanguages is German.
+#   ios      system-en: a new Simulator speaks English; system-de: its global AppleLanguages is German, a cold start each.
 # The last lines are one `RESULT <row> <expected> <got> PASS|FAIL` each; the exit code is 1 when a required row failed.
 set -uxo pipefail
 platform="${1:?android or ios}"
@@ -169,13 +169,14 @@ PY
       title_of "$out/$row.console.txt"
     }
 
-    verdict launch-de Mappe1 "$(cold_start launch-de -AppleLanguages "(de)" -AppleLocale de_DE)" 1
-    verdict launch-en Book1 "$(cold_start launch-en -AppleLanguages "(en)" -AppleLocale en_US)" 1
-    # the Simulator's own language, as Settings > General > Language & Region keeps it: no argument on the launch
+    # the Simulator's own language, as Settings > General > Language & Region keeps it: no argument on the launch (the app's own argument
+    # parser refuses the `-AppleLanguages` that Xcode passes: "unknown option"). A new Simulator speaks English, then German.
+    xcrun simctl spawn "$udid" defaults read "Apple Global Domain" AppleLanguages | tee "$out/system-languages-before.txt"
+    verdict system-en Book1 "$(cold_start system-en)" 1
     xcrun simctl spawn "$udid" defaults write "Apple Global Domain" AppleLanguages -array de
     xcrun simctl spawn "$udid" defaults write "Apple Global Domain" AppleLocale -string de_DE
     xcrun simctl spawn "$udid" defaults read "Apple Global Domain" AppleLanguages | tee "$out/system-languages.txt"
-    verdict system-de Mappe1 "$(cold_start system-de)" 0
+    verdict system-de Mappe1 "$(cold_start system-de)" 1
     ;;
   *) echo "usage: l10n_phone_job.sh android|ios"; exit 2 ;;
 esac
