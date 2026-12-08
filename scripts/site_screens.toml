@@ -1165,3 +1165,133 @@ steps = [
   { op = "azreader_open_sample" },
   { op = "azreader_wait", for = "chapter" },
 ]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzBuilder"
+slug = "builder"
+name = "AzBuilder"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Canvas"
+key = "canvas"
+alt = "A card layout built in AzBuilder's live preview window."
+steps = [
+  { op = "builder_load_document", document = { format = "azul-builder-document", version = 1, stylesheet = "body { font-family: sans-serif; padding: 32px; background-color: #f4f1ea; display: flex; flex-direction: column; gap: 16px; } .hdr { display: flex; flex-direction: row; justify-content: space-between; align-items: center; } h1 { font-size: 24px; color: #1f2a24; margin: 0; } .grid { display: flex; flex-direction: row; gap: 16px; } .card { background-color: #ffffff; border: 1px solid #d7d0c0; border-radius: 10px; padding: 20px; flex-grow: 1; display: flex; flex-direction: column; gap: 8px; } .k { font-size: 13px; color: #5b635a; } .v { font-size: 28px; font-weight: bold; color: #2d5a3c; } .btn { background-color: #2d5a3c; color: #ffffff; padding: 8px 16px; border-radius: 6px; }", root = { kind = "element", tag = "body", children = [ { kind = "element", tag = "div", attrs = { class = "hdr" }, children = [ { kind = "element", tag = "h1", children = [ { kind = "text", text = "Harbor overview" } ] }, { kind = "element", tag = "button", attrs = { class = "btn" }, children = [ { kind = "text", text = "Publish layout" } ] } ] }, { kind = "element", tag = "div", attrs = { class = "grid" }, children = [ { kind = "element", tag = "div", attrs = { class = "card" }, children = [ { kind = "element", tag = "p", attrs = { class = "k" }, children = [ { kind = "text", text = "Active docks" } ] }, { kind = "element", tag = "p", attrs = { class = "v" }, children = [ { kind = "text", text = "12" } ] } ] }, { kind = "element", tag = "div", attrs = { class = "card" }, children = [ { kind = "element", tag = "p", attrs = { class = "k" }, children = [ { kind = "text", text = "Open alerts" } ] }, { kind = "element", tag = "p", attrs = { class = "v" }, children = [ { kind = "text", text = "2" } ] } ] } ] } ] } } },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzReview"
+slug = "review"
+name = "AzReview"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Code"
+key = "code"
+alt = "Source files rendered as paper pages with ink tools and the file tree."
+data = "scripts/site_screens/samples"
+args = ["{data}/review-code"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzDashboard"
+slug = "dashboard"
+name = "AzDashboard"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Orders"
+key = "orders"
+alt = "Charts above a sortable and filterable table of sample orders."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzSetup"
+slug = "setup"
+name = "AzSetup"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Components"
+key = "components"
+alt = "The components page of the setup wizard with a checklist tree."
+args = ["--screen", "components"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzShells"
+slug = "shells"
+name = "AzShells"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Shell"
+key = "shell"
+alt = "The three-pane application shell with navigation, list and reading panes."
+args = ["--screen", "S4"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPlayer"
+slug = "player"
+name = "AzPlayer"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Pictures"
+key = "pictures"
+alt = "The pictures gallery in AzPlayer showing sample photos."
+data = "scripts/site_screens/samples"
+args = ["--pictures-dir", "{data}/drive-home", "--screen", "pictures"]
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPhoto"
+slug = "photo"
+name = "AzPhoto"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Editor"
+key = "editor"
+alt = "A sample photo open in the editor with layers and adjustments."
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzVideoCut"
+slug = "videocut"
+name = "AzVideoCut"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Timeline"
+key = "timeline"
+alt = "A sample video project open on the multitrack timeline."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
