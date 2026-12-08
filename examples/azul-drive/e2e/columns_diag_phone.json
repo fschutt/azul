@@ -1,7 +1,7 @@
 [
   {
-    "name": "azdrive_diag_columns_what_the_menu_window_holds",
-    "description": "No assertion: the windows and the HTML of the Add columns menu window, printed to the run's output for whoever reads it.",
+    "name": "azdrive_diag_columns_phone_what_the_tabs_and_the_menu_hold",
+    "description": "No assertion: the HTML of the phone's window at rest and with the Add columns menu open, and its popups, printed to the run's output for whoever reads it.",
     "only_on": [
       "linux",
       "windows",
@@ -10,8 +10,8 @@
     "steps": [
       {
         "op": "resize",
-        "width": 1100,
-        "height": 760
+        "width": 800,
+        "height": 915
       },
       {
         "op": "set_mode",
@@ -37,8 +37,14 @@
         "op": "wait_frame"
       },
       {
+        "op": "get_html_string"
+      },
+      {
+        "op": "print_response"
+      },
+      {
         "op": "click",
-        "text": "View"
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(4)"
       },
       {
         "op": "wait_frame"
@@ -75,44 +81,7 @@
         "op": "wait_frame"
       },
       {
-        "op": "list_windows"
-      },
-      {
-        "op": "print_response"
-      },
-      {
-        "op": "get_html_string",
-        "window_id": "azul-menu"
-      },
-      {
-        "op": "print_response"
-      },
-      {
-        "op": "take_screenshot",
-        "window_id": "azul-menu"
-      },
-      {
-        "op": "click",
-        "text": "Type",
-        "window_id": "azul-menu"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "list_windows"
+        "op": "list_popups"
       },
       {
         "op": "print_response"
