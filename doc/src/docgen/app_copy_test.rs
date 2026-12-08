@@ -625,7 +625,7 @@ fn a_scene_the_job_has_not_made_shows_the_placeholder_of_its_device() {
     let screens = [screen("desktop-1.webp", "desktop", Some("document"), 1280, 800)];
     let html = sections_html(Some(&c), "docs", &screens);
     assert!(
-        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"843\""),
+        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""),
         "{html}"
     );
     assert!(

@@ -348,12 +348,12 @@ fn an_app_without_pictures_shows_a_phone_and_a_desktop_placeholder_of_the_size_o
     let screens = screens_or_placeholders(Path::new("/nonexistent"), "docs");
     assert_eq!(screens.len(), 2);
     assert_eq!(screens[0].platform, "mobile");
-    assert_eq!((screens[0].width, screens[0].height), (412, 843));
+    assert_eq!((screens[0].width, screens[0].height), (412, 891));
     assert_eq!(screens[1].platform, "desktop");
     assert_eq!((screens[1].width, screens[1].height), (1280, 800));
     let html = strip_html("Azlin Docs", "docs", &screens);
     assert!(
-        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"843\""),
+        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""),
         "{html}"
     );
     assert!(
@@ -372,7 +372,7 @@ fn a_placeholder_is_a_flat_surface_of_the_exact_size_with_no_text() {
         assert!(svg.contains(PLACEHOLDER_TINT), "{svg}");
     }
     let phone = placeholder_svg(PHONE_SIZE);
-    assert!(phone.contains("width=\"412\" height=\"843\" viewBox=\"0 0 412 843\""), "{phone}");
+    assert!(phone.contains("width=\"412\" height=\"891\" viewBox=\"0 0 412 891\""), "{phone}");
     let desktop = placeholder_svg(DESKTOP_SIZE);
     assert!(desktop.contains("width=\"1280\" height=\"800\" viewBox=\"0 0 1280 800\""), "{desktop}");
 }
@@ -621,7 +621,7 @@ fn a_scene_that_has_no_picture_yet_shows_the_placeholder_of_its_device_at_the_si
         "{html}"
     );
     assert!(
-        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"843\""),
+        html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""),
         "{html}"
     );
 }

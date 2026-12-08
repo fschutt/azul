@@ -156,7 +156,7 @@ pub fn screens_of(root: &Path, slug: &str) -> Vec<Screen> {
 }
 
 /// The size of a phone picture of the screenshot job, in points (`scripts/site_screens.toml`).
-pub const PHONE_SIZE: (u32, u32) = (412, 843);
+pub const PHONE_SIZE: (u32, u32) = (412, 891);
 /// The size of a desktop picture of the screenshot job, in points.
 pub const DESKTOP_SIZE: (u32, u32) = (1280, 800);
 
