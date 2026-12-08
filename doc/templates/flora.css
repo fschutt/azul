@@ -149,6 +149,10 @@
     --fl-touch-h: 32px;  --fl-touch-side: 16px;  --fl-touch-gap: 8px;
     /* the shafts on the sunken tab, at rest and under the pointer. They stay faint, so the label keeps its contrast. */
     --fl-tab-ray: 0.2;  --fl-tab-ray-hover: 0.28;
+    /* the tabs of the other products rest as paper with a hint of their color: a tint of the face and a thin
+       edge under the label, in percent of the color of the product. Under the pointer and while the flyover is open the hint
+       grows. The label stays the ink of the page. */
+    --fl-tab-tint: 9%;  --fl-tab-tint-hover: 18%;  --fl-tab-edge: 75%;  --fl-tab-edge-hover: 100%;
 
     /* ---- THE SITE ACCENTS. Each product has a color set, picked by
             <html data-accent="...">. The stone (accent, deep, glow) and the soft tint have
@@ -841,11 +845,13 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
 
 /* ==========================================================================
    THE TABS
-   A tab is a button of the house, in the color of its product. A raised
-   tab is the stone of its product. The tab of the product the reader is in
-   is sunken, and the light falls into it in shafts: the same recipe as the
-   selected tab of the apps. The size is the apps' size (--fl-pill-*), and
-   the gold edge is theirs too.
+   A tab is a button of the house. The tab of the product the reader is in
+   is the stone of its product, sunken, and the light falls into it in
+   shafts: the same recipe as the selected tab of the apps. The size is the
+   apps' size (--fl-pill-*), and the gold edge is theirs too. The tabs of the
+   other products rest as paper, as the strip itself: the color of the
+   product shows as a faint tint and a thin edge under the label, and grows
+   a little under the pointer, on focus and while the flyover is open.
 
    Under a tab opens its flyover: a leaf as wide as the page, attached to
    the strip and laid over the content. It lists the groups and pages of
@@ -875,8 +881,6 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
     letter-spacing: var(--fl-pill-track);
     line-height: calc(var(--fl-pill-h) - 2px);
     white-space: nowrap;
-    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
-    background: linear-gradient(180deg, var(--tab-acc), var(--tab-deep));
     transition: background var(--fl-pill-fade) var(--fl-ease),
                 border-color var(--fl-pill-fade) var(--fl-ease),
                 color var(--fl-pill-fade) var(--fl-ease),
@@ -884,21 +888,46 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
                 filter var(--fl-pill-fade) var(--fl-ease);
 }
 
-.fl-tab.btn:hover,
-.nav-item[data-open] > .fl-tab.btn {
+.fl-tab.btn[aria-current]:hover,
+.nav-item[data-open] > .fl-tab.btn[aria-current] {
     border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
     /* the stone's own hover brightens the face, and the label loses its contrast */
     filter: none;
 }
 
-/* The reflection and the bloom of a raised stone are kept faint, for the same reason. */
-.fl-tab.btn:not([aria-current])::before { opacity: 0.3; }
-.fl-tab.btn:not([aria-current])::after { opacity: 0.35; }
+/* The tabs of the other products: paper, the face of the strip. The product shows as a tint of
+   the face and a thin edge under the label (--tab-hint is the color of the product, its light
+   edge at night). Paper has no shafts and no bloom. */
+.fl-tab.btn:not([aria-current]) {
+    --tab-face: color-mix(in srgb, var(--tab-hint) var(--fl-tab-tint), transparent);
+    color: var(--fl-ink);
+    background: linear-gradient(var(--tab-face), var(--tab-face)),
+                linear-gradient(var(--fl-rT), var(--fl-rB));
+    border-color: var(--fl-bd2);
+    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--tab-hint) var(--fl-tab-edge), transparent),
+                var(--fl-lip), var(--fl-shadow-1);
+    text-shadow: none;
+}
+.fl-tab.btn:not([aria-current])::before,
+.fl-tab.btn:not([aria-current])::after { content: none; }
+.fl-tab.btn:not([aria-current]):hover,
+.fl-tab.btn:not([aria-current]):focus-visible,
+.nav-item[data-open] > .fl-tab.btn:not([aria-current]) {
+    --tab-face: color-mix(in srgb, var(--tab-hint) var(--fl-tab-tint-hover), transparent);
+    color: var(--fl-ink);
+    background: linear-gradient(var(--tab-face), var(--tab-face)),
+                linear-gradient(var(--fl-hT), var(--fl-hB));
+    border-color: var(--fl-bd3);
+    box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--tab-hint) var(--fl-tab-edge-hover), transparent),
+                var(--fl-lip), var(--fl-shadow-1);
+    filter: none;
+}
 
 /* The sunken tab: the face turns over, and the shafts of light fall into
    the well from the upper left corner. The shafts and the bloom are kept
    faint over the label, so that it reads on every color. */
 .fl-tab[aria-current] {
+    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
     background: linear-gradient(175deg, var(--tab-deep) 0%, var(--tab-acc) 96%);
     box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
     text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
@@ -3778,6 +3807,12 @@ pre[class*="language-"] code {
 [data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); --tab-glow: var(--site-accent-red-glow); --tab-line: var(--site-accent-red); }
 [data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); --tab-glow: var(--site-accent-violet-glow); --tab-line: var(--site-accent-violet); }
 [data-accent="black"] { --tab-acc: var(--site-accent-black); --tab-deep: var(--site-accent-black-deep); --tab-glow: var(--site-accent-black-glow); --tab-line: var(--site-accent-black); }
+/* The hint of a product on the paper of the strip: its color by day, its light edge at night. */
+[data-accent] { --tab-hint: var(--tab-acc); }
+:root[data-theme="dark"] [data-accent] { --tab-hint: var(--tab-glow); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) [data-accent] { --tab-hint: var(--tab-glow); }
+}
 :root[data-theme="dark"] [data-accent="black"] { --tab-line: var(--site-accent-black-glow); }
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) [data-accent="black"] { --tab-line: var(--site-accent-black-glow); }

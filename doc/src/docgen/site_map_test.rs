@@ -775,6 +775,175 @@ fn the_label_on_the_stone_and_on_the_banner_reads_in_every_accent() {
     }
 }
 
+// ---- the tabs of the strip --------------------------------------------------------------------
+//
+// The tab of the product the reader is in is the stone of its product. The tabs of the other
+// products are paper with a hint of their color. These tests read flora.css.
+
+/// The rule of flora.css that starts with `selector`, up to its closing brace.
+fn rule(selector: &str) -> &'static str {
+    let start = FLORA
+        .find(&format!("\n{selector} {{"))
+        .unwrap_or_else(|| panic!("flora.css has no rule `{selector}`"))
+        + 1;
+    let end = FLORA[start..].find("\n}").expect("the rule is never closed") + start;
+    &FLORA[start..end]
+}
+
+/// One `#RRGGBB` token of a block, by its name (`fl-rT`: the name may have capitals).
+fn paper(block: &str, name: &str) -> [f64; 3] {
+    let re = regex::Regex::new(&format!(r"--{name}:\s*(#[0-9A-Fa-f]{{6}})")).unwrap();
+    let hex = re
+        .captures(block)
+        .unwrap_or_else(|| panic!("no --{name} in the block"))[1]
+        .to_string();
+    one(&hex)
+}
+
+/// The percent of a token such as `--fl-tab-tint: 9%`.
+fn percent(name: &str) -> f64 {
+    let t = themes();
+    let value = &t.light[name];
+    value
+        .strip_suffix('%')
+        .unwrap_or_else(|| panic!("--{name} is `{value}`, not a percent"))
+        .parse::<f64>()
+        .unwrap()
+        / 100.0
+}
+
+/// `a` over `b`, `share` of `a`.
+fn mix(a: [f64; 3], b: [f64; 3], share: f64) -> [f64; 3] {
+    [0, 1, 2].map(|i| a[i] * share + b[i] * (1.0 - share))
+}
+
+/// The three blocks that decide a color: the light theme, and the dark theme as the system and as
+/// the reader chose it. The hint of a product is its color by day and its light edge at night.
+fn tab_grounds() -> Vec<(&'static str, String, bool)> {
+    vec![
+        ("light", between(FLORA, ":root {\n    color-scheme: light;", "\n}\n").to_string(), false),
+        (
+            "dark (system)",
+            between(
+                FLORA,
+                "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {",
+                "\n    }\n}",
+            )
+            .to_string(),
+            true,
+        ),
+        (
+            "dark (chosen)",
+            between(FLORA, ":root[data-theme=\"dark\"] {\n    color-scheme: dark;", "\n}\n").to_string(),
+            true,
+        ),
+    ]
+}
+
+fn hint_of(accent: &str, night: bool) -> [f64; 3] {
+    let t = themes();
+    one(&t.light[&if night {
+        format!("site-accent-{accent}-glow")
+    } else {
+        format!("site-accent-{accent}")
+    }])
+}
+
+#[test]
+fn the_tab_of_the_current_product_is_the_stone_and_the_others_are_paper() {
+    let paper_tab = rule(".fl-tab.btn:not([aria-current])");
+    assert!(paper_tab.contains("var(--fl-rT)") && paper_tab.contains("var(--fl-rB)"), "{paper_tab}");
+    assert!(paper_tab.contains("color: var(--fl-ink)"), "{paper_tab}");
+    assert!(
+        !paper_tab.contains("--tab-acc") && !paper_tab.contains("--tab-deep"),
+        "a tab at rest is not the stone of its product: {paper_tab}"
+    );
+    let stone = rule(".fl-tab[aria-current]");
+    assert!(stone.contains("var(--tab-deep)") && stone.contains("var(--tab-acc)"), "{stone}");
+    assert!(stone.contains("--fl-gold-t"), "the gold edge stays with the current tab: {stone}");
+    let base = rule(".fl-tab.btn");
+    assert!(
+        !base.contains("\n    background:") && !base.contains("\n    border-color:"),
+        "the base of a tab has no face of its own: {base}"
+    );
+}
+
+#[test]
+fn paper_has_no_shafts_and_no_bloom() {
+    assert!(FLORA.contains(
+        ".fl-tab.btn:not([aria-current])::before,\n.fl-tab.btn:not([aria-current])::after { content: none; }"
+    ));
+}
+
+#[test]
+fn the_hint_grows_under_the_pointer_on_focus_and_while_the_flyover_is_open() {
+    for selector in [
+        ".fl-tab.btn:not([aria-current]):hover",
+        ".fl-tab.btn:not([aria-current]):focus-visible",
+        ".nav-item[data-open] > .fl-tab.btn:not([aria-current])",
+    ] {
+        assert!(FLORA.contains(selector), "{selector}");
+    }
+    let grown = rule(".fl-tab.btn:not([aria-current]):hover,\n.fl-tab.btn:not([aria-current]):focus-visible,\n.nav-item[data-open] > .fl-tab.btn:not([aria-current])");
+    assert!(grown.contains("--fl-tab-tint-hover") && grown.contains("--fl-tab-edge-hover"), "{grown}");
+    assert!(percent("fl-tab-tint-hover") > percent("fl-tab-tint"));
+    assert!(percent("fl-tab-edge-hover") > percent("fl-tab-edge"));
+    assert!(percent("fl-tab-tint") > 0.0 && percent("fl-tab-tint") <= 0.12, "the tint at rest is faint");
+}
+
+#[test]
+fn every_product_gives_its_hint_by_day_and_its_light_edge_at_night() {
+    assert!(FLORA.contains("[data-accent] { --tab-hint: var(--tab-acc); }"));
+    assert!(FLORA.contains(":root[data-theme=\"dark\"] [data-accent] { --tab-hint: var(--tab-glow); }"));
+    assert!(FLORA.contains(
+        "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) [data-accent] { --tab-hint: var(--tab-glow); }"
+    ));
+}
+
+#[test]
+fn the_label_of_a_tab_reads_at_rest_and_under_the_pointer_in_every_product_and_theme() {
+    let tint = percent("fl-tab-tint");
+    let tint_hover = percent("fl-tab-tint-hover");
+    for (theme, block, night) in tab_grounds() {
+        let ink = paper(&block, "fl-ink");
+        for accent in ACCENTS.iter() {
+            let hint = hint_of(accent, night);
+            for (stop, share, state) in [
+                ("fl-rT", tint, "at rest"),
+                ("fl-rB", tint, "at rest"),
+                ("fl-hT", tint_hover, "under the pointer"),
+                ("fl-hB", tint_hover, "under the pointer"),
+            ] {
+                let face = mix(hint, paper(&block, stop), share);
+                let ratio = contrast(ink, face);
+                assert!(
+                    ratio >= AA_TEXT,
+                    "{accent}, {theme}, {state}, on {stop}: the label is {ratio:.2}:1"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_edge_under_the_label_is_seen_on_the_strip_in_every_product_and_theme() {
+    let edge = percent("fl-tab-edge");
+    let edge_hover = percent("fl-tab-edge-hover");
+    for (theme, block, night) in tab_grounds() {
+        for accent in ACCENTS.iter() {
+            let hint = hint_of(accent, night);
+            for (stop, share, state) in [("fl-rB", edge, "at rest"), ("fl-hB", edge_hover, "under the pointer")] {
+                let ground = paper(&block, stop);
+                let ratio = contrast(mix(hint, ground, share), ground);
+                assert!(
+                    ratio >= AA_GRAPHIC,
+                    "{accent}, {theme}, {state}: the edge is {ratio:.2}:1 on the paper"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn the_text_on_the_band_reads_in_every_accent_and_theme() {
     let t = themes();
