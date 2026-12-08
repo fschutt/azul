@@ -141,6 +141,7 @@ name = "Export"
 key = "export"
 alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
 steps = [
+  { op = "click", text = "FILE" },
   { op = "click", selector = ".__azul-native-location-more" },
   { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(6)" },
 ]
@@ -308,8 +309,10 @@ steps = [
   { op = "key_up", key = "Down" },
   { op = "key_down", key = "Down", modifiers = { shift = true } },
   { op = "key_up", key = "Down" },
-  { op = "click", text = "HOME" },
-  { op = "click", text = "Conditional Formatting" },
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "/conditional formatting" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
   { op = "click", selector = "#__azsheets_side-panel .__azul-native-text-input-container" },
   { op = "text_input", text = "250" },
   { op = "click", text = "Apply" },
@@ -385,7 +388,6 @@ alt = "The Insert tab above a slide with a shape, a picture and a table."
 open = "scripts/site_screens/samples/show-insert.show"
 steps = [
   { op = "click", text = "Harbour pavilion" },
-  { op = "click", text = "North pier" },
   { op = "click", text = "INSERT" },
 ]
 
@@ -1293,7 +1295,7 @@ name = "Timeline"
 key = "timeline"
 alt = "A sample video project open on the multitrack timeline."
 steps = [
-  { op = "wait", ms = 1500, real = true },
+  { op = "wait", ms = 5000, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -1378,7 +1380,7 @@ name = "Vault"
 key = "vault"
 alt = "An unlocked sample vault with logins, cards and one-time codes."
 steps = [
-  { op = "wait", ms = 1200, real = true },
+  { op = "wait", ms = 5000, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------
