@@ -253,7 +253,7 @@ note = "holds the page"
 
 [[page.feature]]
 name = "Your domain and its certificate"
-text = "To serve a page from your own domain, the DNS records point at your VM. They are written for you where your provider allows it, or shown to copy. The proxy then gets its own certificate."
+text = "Point the DNS records at your VM to serve a page from your own domain, written for you where your provider allows or shown to copy. The proxy then gets its own certificate."
 
 [page.feature.diagram]
 alt = "Four boxes in a column. Your domain gets DNS records that point at your VM. The proxy on the VM gets its own certificate once the DNS points at it. Visitors then reach the page over HTTPS."
