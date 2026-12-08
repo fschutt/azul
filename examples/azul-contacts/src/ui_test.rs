@@ -248,6 +248,7 @@ fn a_window_that_turns_into_a_phone_shuts_the_drawer_and_a_widened_one_opens_the
 
 #[test]
 fn the_import_field_shows_the_name_of_a_file_that_arrived_not_its_folders() {
+    let _words = crate::l10n::in_english();
     let mut st = empty_import();
     st.path = "/home/runner/work/azul/examples/contacts.vcf".into();
     assert_eq!(import_field_text(&st), "/home/runner/work/azul/examples/contacts.vcf", "what was typed stays as typed");
@@ -258,6 +259,7 @@ fn the_import_field_shows_the_name_of_a_file_that_arrived_not_its_folders() {
 
 #[test]
 fn a_file_with_no_folder_and_a_path_with_no_name_are_shown_whole() {
+    let _words = crate::l10n::in_english();
     let mut st = empty_import();
     st.arrived = true;
     st.path = "people.csv".into();
