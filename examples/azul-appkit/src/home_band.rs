@@ -16,6 +16,7 @@ use azul::{
         RefAny, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
     dom::Dom,
+    str::String as AzString,
 };
 
 use crate::{
@@ -23,6 +24,17 @@ use crate::{
     edit_line_rules::{band_in_one_row, grid_cells, EditLineSize},
     form::touch_platform,
 };
+
+/// Whether the two lines of a band have the larger sizes of a phone's lines: no. On a touch platform the buttons and the search bar are 48 dp
+/// tall at the least, and the 106 px of the band hold them only with the lines of a desktop's size (a phone's headline of 38 px made the
+/// band 111 to 114 px tall on the Pixel 8 emulator). The host's phone form has the same lines, so that a picture of it is what the device shows.
+const PHONE_LINES: bool = false;
+
+/// The id of a line of the band `band`: the band's id, `_` and `which` (`context` for the small row, `thing` for the big one).
+#[must_use]
+pub fn band_line_id(band: &str, which: &str) -> String {
+    format!("{band}_{which}")
+}
 
 /// The width of the band beside the groups of a desktop's Home tab, in pixels. A phone's band is the whole tab and has no width of its own.
 pub const LEAD_PX: f32 = 440.0;
@@ -148,7 +160,7 @@ impl HomeBand {
         self
     }
 
-    /// Whether the band is a phone's, which has larger sizes.
+    /// Whether the band is a phone's: its buttons are larger, it has no padding, and its four buttons stand in one row.
     #[must_use]
     pub fn with_phone(mut self, phone: bool) -> Self {
         self.phone = phone;
@@ -171,21 +183,24 @@ impl HomeBand {
         let rows = match self.top {
             Top::Rows(context, thing) => {
                 let context = match context {
-                    Row::Text(text) => where_line(&text, phone),
-                    Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600, one_row).dom(phone),
+                    Row::Text(text) => where_line(&text, PHONE_LINES),
+                    Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600, one_row).dom(PHONE_LINES),
                 };
                 let thing = match thing {
-                    Row::Text(text) => headline(&text, phone),
-                    Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700, one_row).dom(phone),
+                    Row::Text(text) => headline(&text, PHONE_LINES),
+                    Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700, one_row).dom(PHONE_LINES),
                 };
-                vec![context, thing]
+                vec![
+                    context.with_id(AzString::from(band_line_id(&self.id, "context"))),
+                    thing.with_id(AzString::from(band_line_id(&self.id, "thing"))),
+                ]
             }
             Top::Block(block) => vec![block],
         };
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
         let band = home_band(&self.id, rows, button_grid(&self.id, cells, one_row), self.search);
-        // A phone's band has no room to spare: its rows, its buttons and the 40 px bar fill the 106 px, so the band keeps no padding
+        // A phone's band has no room to spare: its rows and the bar fill the 106 px, so the band keeps no padding
         // above and below (the tab strip spaces it already).
         let band = if phone { band.with_css("padding: 0px 12px;") } else { band };
         match self.width {
@@ -194,3 +209,7 @@ impl HomeBand {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "home_band_test.rs"]
+mod home_band_test;

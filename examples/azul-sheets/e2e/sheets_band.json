@@ -51,6 +51,20 @@
       },
       {
         "op": "assert_layout",
+        "selector": "#__azsheets_name-box",
+        "property": "height",
+        "expected": 20.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azsheets_formula",
+        "property": "height",
+        "expected": 34.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_layout",
         "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
         "property": "y",
         "expected": 0.0,
