@@ -30,6 +30,12 @@
 //!   its own. A [`t`] with no words at all is a bug in the app, not a missing translation. In a
 //!   debug build and in a test it panics with a line that names the key and the thread. In a
 //!   release build it says the key and logs `[l10n]` once per key.
+//! - **The rule for a guard:** bind it, and bind it first. `start()` begins with
+//!   `let _words = crate::l10n::register(&mut config);`, a test with
+//!   `let _words = crate::l10n::in_english();`, a worker with `let _words = voice.adopt();`.
+//!   A guard that is not bound drops at once, and the code after it says no words. A helper
+//!   that builds the state of a test leaves the guard to the test, because the guard of a
+//!   helper drops when the helper returns.
 //! - **The language:** the engine's (the system's), or the Language setting / `--language`
 //!   (`ui` applies it with `CallbackInfo::set_locale`). The words said in `start()`, before a
 //!   window exists, are in the system's language too: [`register`] enters the language of the
