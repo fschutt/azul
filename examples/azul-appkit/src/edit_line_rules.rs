@@ -50,14 +50,105 @@ pub fn container_css(m: Metrics, monospace: bool, accent: bool, weight: u32) -> 
 /// How many buttons the grid of a band holds: two by two.
 pub const GRID_BUTTONS: usize = 4;
 
-/// Whether a band keeps its four buttons in ONE row and leaves out the pencils of its lines: on a phone's form and on a touch platform. A
-/// button is 48 dp (Android) or 44 pt (iOS) tall at the least there, and two rows of buttons or two lines with a pencil, with the search
-/// bar under them, are more than the 106 px of the band hold (on the Pixel 8 emulator the second row lay over the bar). A tap on the text
-/// of a line puts the caret in it, as in any field: the pencil is for a pointer.
+/// Whether a band is the compact form: the text column (the lines and the bar) beside the quadrant of four buttons, over the band's whole height.
+/// A phone's form and a touch platform have it; a desktop's band keeps the lines over the buttons and the bar under them all.
 #[must_use]
-pub const fn band_in_one_row(phone: bool, touch_platform: bool) -> bool {
+pub const fn band_is_compact(phone: bool, touch_platform: bool) -> bool {
     phone || touch_platform
 }
+
+/// Whether the lines of a band have a pencil: a desktop's do. A phone's and a touch platform's do not: the pencil is a button of 18 px that no
+/// finger takes, and a tap on the text of a line puts the caret in it, as in any field.
+#[must_use]
+pub const fn band_has_pencils(phone: bool, touch_platform: bool) -> bool {
+    !band_is_compact(phone, touch_platform)
+}
+
+/// The height of the band of a Home tab, in dp: every tab's band has it (`TAB_BAND_PX` of the ribbon).
+pub const BAND_PX: u32 = 106;
+
+/// The cell of one button of the quadrant in a compact band, in dp: the touch area. Material asks 48 dp and Apple 44 pt, so 48 keeps both.
+pub const BAND_CELL_PX: u32 = 48;
+
+/// The drawn button inside its cell, in dp: a little smaller than the cell, so that the four buttons stand apart and the engine's touch
+/// hit-slop (`azul_layout::hit_slop`) still takes a finger anywhere in the 48 dp cell. At twice the text size the button grows with its icon
+/// and the cell with it.
+pub const BAND_FACE_PX: u32 = 40;
+
+/// The room of the quadrant of a compact band beside the text column, in dp: two cells wide and the gap to the text.
+pub const BAND_QUADRANT_PX: u32 = 2 * BAND_CELL_PX + BAND_QUADRANT_GAP_PX;
+
+/// The gap between the text column and the quadrant, in dp.
+pub const BAND_QUADRANT_GAP_PX: u32 = 8;
+
+/// The side padding of a compact band, in dp.
+pub const BAND_SIDE_PX: u32 = 12;
+
+/// What a compact band leaves its text column on a window `width` dp wide: the width, less the padding on both sides and the quadrant. A
+/// title has this room, 280 dp on a 412 dp phone.
+#[must_use]
+pub const fn band_text_room(width: u32) -> u32 {
+    width.saturating_sub(2 * BAND_SIDE_PX + BAND_QUADRANT_PX)
+}
+
+/// The height of the quadrant of a compact band, in dp: two cells.
+pub const BAND_QUADRANT_HEIGHT_PX: u32 = 2 * BAND_CELL_PX;
+
+/// The height of the search bar of a phone's band, in dp (`command_bar`'s least height on a phone).
+pub const BAND_SEARCH_PX: u32 = 40;
+
+/// The line height of a title that wraps, in percent of its font: tight enough that two lines and the search bar fit the band.
+pub const TITLE_LINE_HEIGHT_PERCENT: u32 = 115;
+
+/// How many lines the title of a compact band may take before it ends in an ellipsis: two (it wraps like text in a text area). With a small
+/// line over it (`has_context`: a first name over the last name, a folder over a mail's title) it keeps one, so that the lines and the
+/// search bar still fit the band ([`text_column_px`]).
+#[must_use]
+pub const fn title_lines(has_context: bool) -> u32 {
+    if has_context {
+        1
+    } else {
+        2
+    }
+}
+
+/// The height of `lines` lines of a title set in `font_px`, in dp (rounded up).
+#[must_use]
+pub const fn title_height_px(font_px: u32, lines: u32) -> u32 {
+    (font_px * TITLE_LINE_HEIGHT_PERCENT * lines).div_ceil(100)
+}
+
+/// The height the text column of a compact band takes at the most, in dp: the small line (when there is one), the title at its most lines,
+/// and the search bar. It has to be within [`BAND_PX`].
+#[must_use]
+pub const fn text_column_px(has_context: bool) -> u32 {
+    let context = if has_context { metrics(EditLineSize::Small, false).min_height_px } else { 0 };
+    context + title_height_px(metrics(EditLineSize::Big, false).font_px, title_lines(has_context)) + BAND_SEARCH_PX
+}
+
+/// Where `n` commands of a band go: up to four, each in its own slot of the quadrant; more than four, three in their slots and the rest
+/// in the menu that is the fourth slot ([`BandSlots`]).
+#[must_use]
+pub const fn band_slots(n: usize) -> BandSlots {
+    if n <= GRID_BUTTONS {
+        BandSlots { direct: n, in_menu: 0 }
+    } else {
+        BandSlots { direct: GRID_BUTTONS - 1, in_menu: n - (GRID_BUTTONS - 1) }
+    }
+}
+
+/// How the commands of a band are shared between its slots ([`band_slots`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BandSlots {
+    /// Commands that have a slot of their own, from the first slot on.
+    pub direct: usize,
+    /// Commands in the menu, which takes the fourth slot (the bottom right of the quadrant). `0` when no menu is needed.
+    pub in_menu: usize,
+}
+
+/// The slot of the quadrant that holds the menu when there is one, counted from 0 in the order top left, top right, bottom left, bottom
+/// right: the bottom right. A menu of commands that are mostly settings has a gear for its icon, otherwise "more".
+pub const MENU_SLOT: usize = GRID_BUTTONS - 1;
 
 /// How many of `n` buttons the grid shows. The rest is left out, whatever an app hands in.
 #[must_use]

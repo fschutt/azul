@@ -15,15 +15,16 @@ fn a_button_of_the_band_has_a_least_size_and_no_size_of_its_own() {
 }
 
 #[test]
-fn a_phones_band_button_is_44_by_30_and_a_desktops_36_by_28_at_the_normal_text_size() {
-    assert_eq!(band_button_px(true), (44, 30));
+fn a_phones_cell_is_the_48_dp_touch_area_and_a_desktops_36_by_28_at_the_normal_text_size() {
+    assert_eq!(band_button_px(true), (48, 48));
     assert_eq!(band_button_px(false), (36, 28));
 }
 
 #[test]
-fn the_grid_has_two_columns_that_follow_the_buttons_and_no_width_of_its_own() {
-    let css = button_grid_css(false);
+fn the_grid_has_two_columns_that_follow_the_cells_and_no_width_of_its_own() {
+    let css = button_grid_css();
     assert!(css.contains("display: grid; grid-template-columns: auto auto;"), "{css}");
+    assert!(css.contains("margin-left: 8px;"), "{css}");
     let fixed = css.split(';').map(str::trim).any(|declaration| declaration.starts_with("width:") || declaration.starts_with("height:"));
     assert!(!fixed, "{css}");
 }
@@ -34,9 +35,12 @@ fn the_grid_of_a_band_has_the_id_of_the_band_and_buttons() {
 }
 
 #[test]
-fn in_one_row_the_grid_has_four_columns_and_otherwise_two() {
-    let one = button_grid_css(true);
-    assert!(one.contains("grid-template-columns: auto auto auto auto;"), "{one}");
-    let two = button_grid_css(false);
-    assert!(two.contains("grid-template-columns: auto auto;"), "{two}");
+fn a_wrapped_title_takes_the_lines_it_is_given_and_ends_in_an_ellipsis_after_them() {
+    let one = wrapped_headline_css(26, 1);
+    let two = wrapped_headline_css(26, 2);
+    assert!(one.contains("line-clamp: 1;") && two.contains("line-clamp: 2;"), "{one} / {two}");
+    assert!(two.contains("white-space: normal;"), "it wraps: {two}");
+    assert!(!two.contains("nowrap"), "{two}");
+    assert!(two.contains("overflow: hidden;"), "{two}");
+    assert!(two.contains("line-height: 115%;"), "{two}");
 }

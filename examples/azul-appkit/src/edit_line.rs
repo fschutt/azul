@@ -16,7 +16,7 @@ use azul::{
         ButtonOnClickCallbackType, CallbackInfo, RefAny, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType, Update,
     },
-    css::{Css, CssDeclaration, CssPropertyWithConditions},
+    css::{Css, CssDeclaration, CssProperty, CssPropertyWithConditions, LayoutMinHeight, LayoutMinWidth, PixelValue},
     dom::{Dom, DomId, DomNodeId, FocusTarget},
     str::String as AzString,
     vec::CssPropertyWithConditionsVec,
@@ -24,6 +24,7 @@ use azul::{
 };
 
 pub use crate::edit_line_rules::{container_css, metrics, EditLineSize, Metrics, LABEL_CSS};
+use crate::edit_line_rules::{BAND_CELL_PX, BAND_FACE_PX, BAND_QUADRANT_GAP_PX, BAND_SIDE_PX, TITLE_LINE_HEIGHT_PERCENT};
 use crate::l10n::label;
 
 /// A part style of a text field from inline CSS, the same in light and dark: each declaration is added again as its own dark twin, so the
@@ -280,13 +281,54 @@ pub fn headline(text: &str, phone: bool) -> Dom {
         )))
 }
 
-/// The band of the first tab, the same in every document app: two rows of text on the left (where am I, then the thing to edit) with
-/// the buttons of the band at their side, and the search line under them all. The tab strip gives the band its height.
+/// The title of a compact band: the size and the weight of [`EditLineSize::Big`], no box, no pencil. It wraps like text in a text area and
+/// ends in an ellipsis after `lines` lines (`line-clamp`; a word that is longer than the line breaks anywhere). It is text, not a field.
 #[must_use]
-pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom) -> Dom {
-    let mut texts = Dom::create_div().with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;");
+pub fn wrapped_headline(text: &str, lines: u32) -> Dom {
+    let m = metrics(EditLineSize::Big, false);
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px; padding: 0px 2px; overflow: hidden;")
+        .with_child(Dom::create_p_with_text(AzString::from(text)).with_css(wrapped_headline_css(m.font_px, lines)))
+}
+
+/// The style of the text of [`wrapped_headline`].
+#[must_use]
+fn wrapped_headline_css(font_px: u32, lines: u32) -> String {
+    format!(
+        "margin: 0px; min-width: 0px; font-size: {font_px}px; line-height: {TITLE_LINE_HEIGHT_PERCENT}%; font-weight: 700; \
+         color: system:text; white-space: normal; overflow-wrap: anywhere; line-clamp: {lines}; overflow: hidden;"
+    )
+}
+
+/// The band of the first tab, the same in every document app: the text column on the left (the lines of text, then the search line) with
+/// the buttons of the band at its side. The tab strip gives the band its height.
+///
+/// A desktop's band stands in two rows (the lines of text with the buttons beside them, the search line under both). A compact band (a
+/// phone, a touch platform: `band_is_compact`) is ONE row of two blocks: the text column and the quadrant of four buttons over the whole
+/// height of the band, so that every button has a cell of 48 dp and the title has the room of the screen.
+#[must_use]
+pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom, compact: bool) -> Dom {
+    let mut texts = Dom::create_div().with_css(if compact {
+        "display: flex; flex-direction: column; justify-content: center; flex-grow: 0; min-width: 0px;"
+    } else {
+        "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;"
+    });
     for row in rows {
         texts.add_child(row);
+    }
+    if compact {
+        let column = Dom::create_div()
+            .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px;")
+            .with_child(texts)
+            .with_child(search);
+        return Dom::create_div()
+            .with_id(AzString::from(id))
+            .with_css(format!(
+                "display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; padding: 0px {BAND_SIDE_PX}px; \
+                 box-sizing: border-box;"
+            ))
+            .with_child(column)
+            .with_child(side);
     }
     let top = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
@@ -302,17 +344,27 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom) -> Dom {
         .with_child(search)
 }
 
-/// The width and the height of one button of the band, in pixels, at the normal text size. A button of the band has at least this size and
-/// grows with its icon when the text is larger (the box is a least size, not a size of its own: a fixed box made the four buttons overlap
-/// at twice the text size). A phone's two rows of buttons are 60 px tall: with the bar's 40 px under them they fill the 106 px of the
-/// band to within 6 px.
+/// The width and the height of the cell of one button of the band, in pixels, at the normal text size. A phone's cell is the touch area, 48
+/// dp ([`BAND_CELL_PX`]: Material asks 48 dp, Apple 44 pt) and holds the button drawn 40 dp ([`BAND_FACE_PX`]), so the four stand apart.
+/// A desktop's cell is the button's own size. The cell is a least size, not a size of its own: it grows with the icon when the text is
+/// larger (a fixed box made the four buttons overlap at twice the text size).
 #[must_use]
 pub const fn band_button_px(phone: bool) -> (u32, u32) {
     if phone {
-        (44, 30)
+        (BAND_CELL_PX, BAND_CELL_PX)
     } else {
         (36, 28)
     }
+}
+
+/// The least size of a button's face in a phone's band: [`BAND_FACE_PX`] square, set as the button's own (inline) rules, so that they come
+/// after the touch floor of the widget (48 dp on Android, 44 pt on iOS, `decl::touch_target_floor`) and replace it. The engine's touch
+/// hit-slop (`azul_layout::hit_slop`) grows the face back to the floor for the finger, so the touch area stays 48 dp.
+fn with_face_size(button: Dom) -> Dom {
+    let px = BAND_FACE_PX as f32;
+    button
+        .with_css_property(CssPropertyWithConditions::simple(CssProperty::min_width(LayoutMinWidth { inner: PixelValue::px(px) })))
+        .with_css_property(CssPropertyWithConditions::simple(CssProperty::min_height(LayoutMinHeight { inner: PixelValue::px(px) })))
 }
 
 /// One icon button of the band: it runs `callback` with `data`, a screen reader hears `name`. A button with a `reason` is idle and says why;
@@ -334,9 +386,9 @@ pub fn band_button(
     if let Some(why) = reason {
         button = button.with_disabled(label(why));
     }
-    Dom::create_div()
-        .with_css(band_button_css(phone))
-        .with_child(button.dom().with_accessibility_name(label(name)).with_css("margin: 0px;"))
+    let face = button.dom().with_accessibility_name(label(name)).with_css("margin: 0px;");
+    let face = if phone { with_face_size(face) } else { face };
+    Dom::create_div().with_css(band_button_css(phone)).with_child(face)
 }
 
 /// The style of the box around one button of the band: the least size of [`band_button_px`], no size of its own.
@@ -349,12 +401,11 @@ fn band_button_css(phone: bool) -> String {
     )
 }
 
-/// Four buttons of the band in a grid of two by two, the way the band shows them beside its two rows of text. The two columns are as wide as
-/// the widest button and the rows as tall as the tallest, so the buttons stand apart at every text size. With `one_row` (`band_in_one_row`:
-/// a phone, a touch platform, where a button is 48 dp or 44 pt tall at the least) the four stand in one row.
+/// Four buttons of the band in a grid of two by two: the quadrant beside the text of the band. The two columns are as wide as the widest
+/// cell and the rows as tall as the tallest, so the buttons stand apart at every text size.
 #[must_use]
-pub fn button_grid(id: &str, cells: Vec<Dom>, one_row: bool) -> Dom {
-    let mut grid = Dom::create_div().with_id(AzString::from(button_grid_id(id))).with_css(button_grid_css(one_row));
+pub fn button_grid(id: &str, cells: Vec<Dom>) -> Dom {
+    let mut grid = Dom::create_div().with_id(AzString::from(button_grid_id(id))).with_css(button_grid_css());
     for cell in cells {
         grid.add_child(cell);
     }
@@ -367,11 +418,12 @@ pub fn button_grid_id(band: &str) -> String {
     format!("{band}_buttons")
 }
 
-/// The style of the grid of [`button_grid`]: two columns, or four in one row.
+/// The style of the grid of [`button_grid`]: two columns, a gap of [`BAND_QUADRANT_GAP_PX`] to the text.
 #[must_use]
-fn button_grid_css(one_row: bool) -> String {
-    let columns = if one_row { "auto auto auto auto" } else { "auto auto" };
-    format!("display: grid; grid-template-columns: {columns}; flex-grow: 0; flex-shrink: 0; margin-left: 6px;")
+fn button_grid_css() -> String {
+    format!(
+        "display: grid; grid-template-columns: auto auto; flex-grow: 0; flex-shrink: 0; margin-left: {BAND_QUADRANT_GAP_PX}px;"
+    )
 }
 
 #[cfg(test)]

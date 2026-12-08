@@ -1,15 +1,18 @@
 //! The band of the Home tab (feature `azul`): the same three rows in every document app.
 //!
 //! ```text
-//! +----------------------------------------+------+
-//! | Page 2 of 5                            | [B]  |  row 1: where am I, small
-//! | Lake Sorrel weekend               [pen]| [I]  |  row 2: the thing, big, and the four buttons in a 2x2 grid
-//! | (search) Search, or type / for commands|      |  row 3: the search bar
+//! desktop                                         phone (compact)
+//! +----------------------------------------+------+   +--------------------------------+----+----+
+//! | Page 2 of 5                            | [B]  |   | Lake Sorrel weekend            | [B]| [I]|
+//! | Lake Sorrel weekend               [pen]| [I]  |   | (search) Search, or type /...  | [U]| [L]|
+//! | (search) Search, or type / for commands|      |   +--------------------------------+----+----+
 //! +----------------------------------------+------+
 //! ```
 //!
-//! An app says what the rows hold and the band keeps the sizes, the pencil, the grid and the room. A row is words, or a line that edits
-//! ([`Row`]). Row 3 is the app's search bar, built with [`crate::edit_line::search_line`] and its table of commands.
+//! An app says what the rows hold and the band keeps the sizes, the pencil, the grid and the room. A row is words, a line that edits, or
+//! nothing ([`Row`]). The search bar is the app's, built with [`crate::edit_line::search_line`] and its table of commands. On a phone
+//! the band is the compact form: no small line over the title (the title has its place, about 280 dp wide on a 412 dp phone), the four
+//! buttons in a quadrant of 48 dp cells over the whole height of the band.
 
 use azul::{
     callbacks::{
@@ -20,8 +23,8 @@ use azul::{
 };
 
 use crate::{
-    edit_line::{button_grid, headline, home_band, where_line, EditLine},
-    edit_line_rules::{band_in_one_row, grid_cells, EditLineSize},
+    edit_line::{button_grid, headline, home_band, where_line, wrapped_headline, EditLine},
+    edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize},
     form::touch_platform,
 };
 
@@ -94,13 +97,13 @@ impl Binding {
     }
 
     /// The line of this binding in `size`.
-    fn line(self, size: EditLineSize, monospace: bool, accent: bool, weight: u32, one_row: bool) -> EditLine {
+    fn line(self, size: EditLineSize, monospace: bool, accent: bool, weight: u32, pencils: bool) -> EditLine {
         let mut line = EditLine::create(&self.id, &self.text, &self.name)
             .with_size(size)
             .with_monospace(monospace)
             .with_accent(accent)
             .with_weight(weight)
-            .with_pencil(self.pencil && !one_row);
+            .with_pencil(self.pencil && pencils);
         if let Some((data, callback)) = self.on_text {
             line = line.with_on_text(data, callback);
         }
@@ -120,6 +123,9 @@ pub enum Row {
     Text(String),
     /// A line the person can change: an address, a formula.
     Edit(Binding),
+    /// Nothing: the row is left out and takes no room, no id. The small line over a title (the name of the app or the section) is one an app
+    /// leaves out; it keeps one only where the line says something the title does not (a page, a cell, a folder).
+    Hidden,
 }
 
 /// What stands over the search bar: two rows the band builds, or one block the app built.
@@ -153,14 +159,17 @@ impl HomeBand {
         Self { id: id.to_string(), top: Top::Block(block), buttons: Vec::new(), search, phone: false, width: None }
     }
 
-    /// The buttons of the grid, built with [`crate::edit_line::band_button`]. The grid holds four: more are left out.
+    /// The buttons of the grid, built with [`crate::edit_line::band_button`]. The band has exactly four slots (the quadrant). An app with more
+    /// than four commands hands in three and, as the fourth, the button of a menu that holds the rest ([`crate::edit_line_rules::band_slots`]
+    /// says the split; the menu's slot is the bottom right, [`crate::edit_line_rules::MENU_SLOT`]). Buttons past the fourth are left out.
     #[must_use]
     pub fn with_buttons(mut self, buttons: Vec<Dom>) -> Self {
         self.buttons = buttons;
         self
     }
 
-    /// Whether the band is a phone's: its buttons are larger, it has no padding, and its four buttons stand in one row.
+    /// Whether the band is a phone's: the compact form (the title and the search bar over the whole height beside the quadrant of four
+    /// buttons, each in a cell of 48 dp, drawn 40 dp), without pencils.
     #[must_use]
     pub fn with_phone(mut self, phone: bool) -> Self {
         self.phone = phone;
@@ -179,30 +188,38 @@ impl HomeBand {
     #[must_use]
     pub fn dom(self) -> Dom {
         let phone = self.phone;
-        let one_row = band_in_one_row(phone, touch_platform());
+        let touch = touch_platform();
+        let compact = band_is_compact(phone, touch);
+        let pencils = band_has_pencils(phone, touch);
         let rows = match self.top {
             Top::Rows(context, thing) => {
                 let context = match context {
-                    Row::Text(text) => where_line(&text, PHONE_LINES),
-                    Row::Edit(binding) => binding.line(EditLineSize::Small, true, true, 600, one_row).dom(PHONE_LINES),
+                    Row::Text(text) => Some(where_line(&text, PHONE_LINES)),
+                    Row::Edit(binding) => Some(binding.line(EditLineSize::Small, true, true, 600, pencils).dom(PHONE_LINES)),
+                    Row::Hidden => None,
                 };
+                // a title of a compact band wraps to two lines (one when a small line stands over it)
+                let lines = title_lines(context.is_some());
                 let thing = match thing {
-                    Row::Text(text) => headline(&text, PHONE_LINES),
-                    Row::Edit(binding) => binding.line(EditLineSize::Big, false, false, 700, one_row).dom(PHONE_LINES),
+                    Row::Text(text) if compact => Some(wrapped_headline(&text, lines)),
+                    Row::Text(text) => Some(headline(&text, PHONE_LINES)),
+                    Row::Edit(binding) => Some(binding.line(EditLineSize::Big, false, false, 700, pencils).dom(PHONE_LINES)),
+                    Row::Hidden => None,
                 };
-                vec![
-                    context.with_id(AzString::from(band_line_id(&self.id, "context"))),
-                    thing.with_id(AzString::from(band_line_id(&self.id, "thing"))),
-                ]
+                let mut rows = Vec::new();
+                if let Some(context) = context {
+                    rows.push(context.with_id(AzString::from(band_line_id(&self.id, "context"))));
+                }
+                if let Some(thing) = thing {
+                    rows.push(thing.with_id(AzString::from(band_line_id(&self.id, "thing"))));
+                }
+                rows
             }
             Top::Block(block) => vec![block],
         };
         let mut cells = self.buttons;
         cells.truncate(grid_cells(cells.len()));
-        let band = home_band(&self.id, rows, button_grid(&self.id, cells, one_row), self.search);
-        // A phone's band has no room to spare: its rows and the bar fill the 106 px, so the band keeps no padding
-        // above and below (the tab strip spaces it already).
-        let band = if phone { band.with_css("padding: 0px 12px;") } else { band };
+        let band = home_band(&self.id, rows, button_grid(&self.id, cells), self.search, compact);
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,

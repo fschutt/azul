@@ -63,9 +63,71 @@ fn the_grid_of_a_band_holds_four_buttons_and_leaves_out_the_rest() {
 }
 
 #[test]
-fn a_phone_and_a_touch_platform_keep_the_band_in_one_row_and_a_pointer_on_a_desktop_does_not() {
-    assert!(band_in_one_row(true, false), "a phone's form");
-    assert!(band_in_one_row(false, true), "a tablet on Android or iOS");
-    assert!(band_in_one_row(true, true));
-    assert!(!band_in_one_row(false, false), "a desktop window");
+fn a_phone_and_a_touch_platform_have_the_compact_band_and_a_pointer_on_a_desktop_does_not() {
+    assert!(band_is_compact(true, false), "a phone's form");
+    assert!(band_is_compact(false, true), "a tablet on Android or iOS");
+    assert!(band_is_compact(true, true));
+    assert!(!band_is_compact(false, false), "a desktop window");
+}
+
+#[test]
+fn only_the_desktop_band_has_pencils() {
+    for (phone, touch) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(band_has_pencils(phone, touch), !band_is_compact(phone, touch), "phone {phone}, touch {touch}");
+    }
+}
+
+#[test]
+fn the_quadrant_is_four_cells_of_48_dp_with_a_face_of_40_dp_in_a_band_of_106_dp() {
+    assert_eq!(BAND_CELL_PX, 48, "Material asks 48 dp, Apple 44 pt");
+    assert_eq!(BAND_FACE_PX, 40);
+    assert_eq!(BAND_PX, 106);
+    assert_eq!(BAND_QUADRANT_HEIGHT_PX, 96);
+    assert!(BAND_QUADRANT_HEIGHT_PX <= BAND_PX, "the two rows of cells fit the band");
+    assert_eq!(BAND_QUADRANT_PX, 2 * 48 + 8);
+    assert!(BAND_FACE_PX < BAND_CELL_PX, "the four faces stand apart");
+}
+
+#[test]
+fn a_412_dp_phone_leaves_the_title_about_280_dp() {
+    assert_eq!(band_text_room(412), 284);
+    assert_eq!(band_text_room(360), 232, "a narrow phone");
+    assert_eq!(band_text_room(100), 0, "a window narrower than the quadrant leaves nothing, and does not wrap around");
+    assert_eq!(band_text_room(0), 0);
+}
+
+
+#[test]
+fn the_text_column_of_a_compact_band_fits_the_band_with_a_title_of_two_lines() {
+    // no small line: the title has two lines, then the search bar
+    assert_eq!(title_lines(false), 2);
+    assert_eq!(title_height_px(26, 2), 60);
+    assert_eq!(text_column_px(false), 60 + 40);
+    // a small line over the title: the title keeps one line
+    assert_eq!(title_lines(true), 1);
+    assert_eq!(text_column_px(true), 20 + 30 + 40);
+    for has_context in [false, true] {
+        assert!(text_column_px(has_context) <= BAND_PX, "has a small line: {has_context}");
+    }
+}
+
+#[test]
+fn a_small_line_and_a_title_of_two_lines_would_not_fit_which_is_why_the_title_keeps_one() {
+    let both = metrics(EditLineSize::Small, false).min_height_px + title_height_px(metrics(EditLineSize::Big, false).font_px, 2) + BAND_SEARCH_PX;
+    assert!(both > BAND_PX, "{both}");
+}
+
+#[test]
+fn up_to_four_commands_have_a_slot_each_and_more_than_four_put_the_rest_in_the_fourth_slot() {
+    for n in 0..=4 {
+        assert_eq!(band_slots(n), BandSlots { direct: n, in_menu: 0 }, "{n} commands");
+    }
+    assert_eq!(band_slots(5), BandSlots { direct: 3, in_menu: 2 }, "three slots and a menu of the other two");
+    assert_eq!(band_slots(9), BandSlots { direct: 3, in_menu: 6 });
+    for n in 0..=40 {
+        let slots = band_slots(n);
+        assert_eq!(slots.direct + slots.in_menu, n, "no command is lost");
+        assert!(slots.direct + usize::from(slots.in_menu > 0) <= GRID_BUTTONS, "the menu takes a slot: {n} commands");
+    }
+    assert_eq!(MENU_SLOT, 3, "the bottom right");
 }
