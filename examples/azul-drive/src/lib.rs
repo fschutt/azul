@@ -291,6 +291,8 @@ mod problems_tests;
 mod restore_tests;
 #[cfg(test)]
 mod l10n_tests;
+#[cfg(test)]
+mod start_words_tests;
 /// Encrypted drives: AutoEncrypted around Azlin drives, the recovery sheet, the unlock.
 #[cfg(feature = "encryption")]
 mod encryption;
@@ -4426,7 +4428,11 @@ pub fn start() {
     let place = args
         .open
         .as_deref()
-        .and_then(|text| browse::parse_path(text, &drive_names))
+        .and_then(|text| {
+            // No window yet: the start thread keeps the words that name This PC and Quick access.
+            l10n::keep_for_start();
+            browse::parse_path(text, &drive_names)
+        })
         .unwrap_or(place);
     // A picker opens at its request's folder (when `--open` names none), in the drive of this
     // computer that holds it.

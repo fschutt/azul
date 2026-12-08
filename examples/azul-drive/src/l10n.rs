@@ -42,7 +42,6 @@ fn resources() -> Vec<(&'static str, String)> {
 }
 
 /// Every resource the engine gets, per language: appkit's, AzDrive's, the error table.
-#[cfg(test)]
 #[must_use]
 pub(crate) fn sources() -> Vec<(String, String)> {
     let own = resources();
@@ -122,6 +121,13 @@ pub(crate) fn said(why: &str) -> Text {
     } else {
         Text::plain(why)
     }
+}
+
+/// The words of AzDrive on the thread that starts the app. The place that `--open` names is parsed
+/// before a window exists, and the names of This PC and Quick access are words. The window's words
+/// come with its first layout pass.
+pub(crate) fn keep_for_start() {
+    l10n::keep(&sources());
 }
 
 /// The words of AzDrive in English on this thread (a test of words the window says).
