@@ -564,6 +564,17 @@ pub fn regenerate_layout(
         window_id: &current_window_state.window_id,
     };
 
+    // The words this pass says, set for the whole call as a callback's are: the window's language and
+    // its localizer. The layout callback takes them from the thread's slot (its info has none of its
+    // own), so `t()` in a layout says them with no call first, on whichever thread the loop runs.
+    // A window that has a localizer (the app registered translations) says words in its layout, so
+    // the layout depends on the language: a switch builds it again.
+    let layout_words = layout_window.callback_words(Some(&**system_style));
+    #[cfg(feature = "fluent")]
+    if layout_window.fluent_localizer.is_some() {
+        layout_ref_data.accessed_locale.set(true);
+    }
+
     let callback_info = LayoutCallbackInfo::new_with_reason(
         &layout_ref_data,
         current_window_state.size,
@@ -594,9 +605,11 @@ pub fn regenerate_layout(
             current_window_state.flags.display_preset != azul_core::display_features::DisplayPreset::Off,
         );
     // Use `.invoke()` so foreign-language/FFI callbacks receive their stored `ctx` via `info.get_ctx()`.
+    let words_scope = azul_core::host_invoker::enter_words(layout_words);
     let user_dom = current_window_state
         .layout_callback
         .invoke((*app_data_borrowed).clone(), callback_info);
+    drop(words_scope);
     drop(window_scope);
     drop(_cb_span);
 
