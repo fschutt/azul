@@ -82,9 +82,30 @@ public class AzulActivity extends NativeActivity {
         }
     }
 
+    /**
+     * The phone's first language, as the environment variable the Rust side reads it from.
+     *
+     * The app's load-time constructor runs `start()` inside System.loadLibrary: the words it says before a window exists (the title of a
+     * first document) are in the language of this variable, `AZ_SYSTEM_LANGUAGE` (dll/src/env.rs). The Rust side has no JNI call and no
+     * activity at that point. The tag is the framework's own answer, the first of {@code Configuration.getLocales()}: it holds the person's
+     * per-app language (Android 13) too. The window tells the language again from the activity's configuration, and a change while the
+     * app runs reaches it there; this is only the first value. Set BEFORE the library loads, like the app's folders.
+     */
+    private void prepareLanguage() {
+        try {
+            android.os.LocaleList locales = getResources().getConfiguration().getLocales();
+            if (locales != null && !locales.isEmpty()) {
+                android.system.Os.setenv("AZ_SYSTEM_LANGUAGE", locales.get(0).toLanguageTag(), true);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("azul", "the phone's language is not in the environment: " + t);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         prepareAppDirs();
+        prepareLanguage();
         // NativeActivity dlopens the cdylib NATIVELY during super.onCreate —
         // which does NOT register it with this ClassLoader for Java
         // native-method resolution. Without an explicit System.loadLibrary,
