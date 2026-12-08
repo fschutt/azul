@@ -9,20 +9,27 @@
 //!
 //! ```ignore
 //! fn on_scrub(mut app: RefAny, mut info: CallbackInfo, kind: scrub::Pointer) -> Update {
-//!     with_app(&mut app, &mut info, |s, info, _| match scrub::pointer(&mut s.scrub, kind, info, &s.enabled) {
-//!         scrub::Picked::Stop(i) => { jump_to(info, i); }
-//!         _ => {}
+//!     with_app(&mut app, &mut info, |s, info, _| {
+//!         let before = (s.scrub.down, s.scrub.at, s.scrub.height);
+//!         if let scrub::Picked::Stop(i) = scrub::pointer(&mut s.scrub, kind, info, &s.enabled) {
+//!             jump_to(info, i);
+//!         }
+//!         // the window is rebuilt where the strip's own state changed
+//!         (s.scrub.down, s.scrub.at, s.scrub.height) != before
 //!     })
 //! }
-//! // the layout: scrub::strip("jump", "Jump to letter", &stops, &s.scrub, app.clone(), on_scrub)
+//! // the layout: scrub::strip("jump", "Jump to letter", &stops, touch, &s.scrub, &app, on_scrub)
 //! ```
+//!
+//! The strip reports its own height when it is laid out and when it changes (`Pointer::Size`): a strip too short for all its letters writes
+//! every other one (or every third) from the next layout on.
 //!
 //! A screen reader finds one slider with the current letter as its value and the Up and Down keys step it (the strip is a tab stop); the
 //! letters themselves are not announced one by one. The geometry (which slot a point is over, which stop a slot leads to, where the
 //! bubble stands) is plain functions, tested without a window.
 
 use azul::{
-    dom::{AccessibilityInfo, AccessibilityRole, TabIndex, VirtualKeyCode},
+    dom::{AccessibilityInfo, AccessibilityRole, DomId, DomNodeId, TabIndex, VirtualKeyCode},
     prelude::*,
     str::String as AzString,
 };
@@ -38,6 +45,8 @@ pub const MIN_SLOT: f32 = 14.0;
 const BUBBLE: f32 = 56.0;
 /// What the strip is taken to measure before it has been laid out once, dp.
 const ASSUMED_HEIGHT: f32 = 420.0;
+/// The space above the first slot and under the last, dp.
+const PADDING: f32 = 4.0;
 
 /// What the strip keeps between two events; the app holds it (the strip is rebuilt with it at every layout).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -46,7 +55,7 @@ pub struct Scrub {
     pub down: bool,
     /// The stop the finger is over while it is down.
     pub at: Option<usize>,
-    /// The strip's height as the last event measured it, dp (0 before: the strip assumes [`ASSUMED_HEIGHT`] for its bubble).
+    /// The strip's height as it was last laid out, dp (0 before: the strip assumes [`ASSUMED_HEIGHT`] until its first layout is reported).
     pub height: f32,
 }
 
@@ -64,6 +73,8 @@ pub enum Pointer {
     Leave,
     /// A key stepped the strip: -1 to the stop above, +1 to the one below.
     Step(i32),
+    /// The strip was laid out (or its size changed): its height in whole dp.
+    Size(u32),
 }
 
 /// What the strip made of an event.
@@ -161,6 +172,18 @@ pub fn is_written(i: usize, count: usize, every: usize) -> bool {
 
 // ---- the events -----------------------------------------------------------------------------------------------------------------------------
 
+/// The strip was laid out `height` dp tall: it is kept for the next layout. Whether that is a new height (0, a strip with no room yet, is
+/// not kept).
+pub fn measured(scrub: &mut Scrub, height: u32) -> bool {
+    #[allow(clippy::cast_precision_loss)]
+    let height = height as f32;
+    if height <= 0.0 || (scrub.height - height).abs() < 0.5 {
+        return false;
+    }
+    scrub.height = height;
+    true
+}
+
 /// The finger is off the strip: the bubble goes (`Released` where it was down).
 fn lift(scrub: &mut Scrub) -> Picked {
     let was_down = scrub.down;
@@ -178,6 +201,10 @@ fn lift(scrub: &mut Scrub) -> Picked {
 pub fn pointer(scrub: &mut Scrub, kind: Pointer, info: &CallbackInfo, enabled: &[bool]) -> Picked {
     match kind {
         Pointer::Up => lift(scrub),
+        Pointer::Size(height) => {
+            measured(scrub, height);
+            Picked::Nothing
+        }
         Pointer::Leave => {
             let inside = match (info.get_cursor_relative_to_node().into_option(), info.get_hit_node_rect().into_option()) {
                 (Some(at), Some(rect)) => at.x >= 0.0 && at.y >= 0.0 && at.x < rect.size.width && at.y < rect.size.height,
@@ -234,10 +261,12 @@ struct EventRef {
     app: RefAny,
     handler: Handler,
     kind: Pointer,
+    /// The strip's DOM id (the size event finds its node by it).
+    id: String,
 }
 
-fn event_ref(app: &RefAny, handler: Handler, kind: Pointer) -> RefAny {
-    RefAny::new(EventRef { app: app.clone(), handler, kind })
+fn event_ref(app: &RefAny, handler: Handler, kind: Pointer, id: &str) -> RefAny {
+    RefAny::new(EventRef { app: app.clone(), handler, kind, id: id.to_string() })
 }
 
 /// An event of the strip is the app's handler's.
@@ -246,6 +275,24 @@ extern "C" fn on_event(mut data: RefAny, info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     handler(app, info, kind)
+}
+
+/// The strip was laid out or resized: its height goes to the app's handler.
+extern "C" fn on_size(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some((app, handler, id)) = data.downcast_ref::<EventRef>().map(|e| (e.app.clone(), e.handler, e.id.clone())) else {
+        return Update::DoNothing;
+    };
+    let dom = DomId { inner: 0 };
+    let node = info.get_node_id_by_id_attribute(dom, AzString::from(id));
+    if node.into_raw() == 0 {
+        return Update::DoNothing;
+    }
+    let Some(rect) = info.get_node_rect(DomNodeId { dom, node }).into_option() else {
+        return Update::DoNothing;
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let height = rect.size.height.round().max(0.0) as u32;
+    handler(app, info, Pointer::Size(height))
 }
 
 /// A key on the focused strip: Up and Down step it, the rest is nobody's.
@@ -270,12 +317,12 @@ pub fn strip(id: &str, name: &str, stops: &[Stop], touch: bool, scrub: &Scrub, a
     let width = if touch { TOUCH_WIDTH } else { POINTER_WIDTH };
     let count = stops.len();
     let height = if scrub.height > 0.0 { scrub.height } else { ASSUMED_HEIGHT };
-    let every = written_every(count, height, MIN_SLOT);
+    let every = written_every(count, (height - 2.0 * PADDING).max(0.0), MIN_SLOT);
     let lit = scrub.at.filter(|_| scrub.down);
     let mut column = Dom::create_div()
         .with_id(id)
         .with_css(format!(
-            "display: flex; flex-direction: column; flex-shrink: 0; position: relative; width: {width}px; padding: 4px 0px; \
+            "display: flex; flex-direction: column; flex-shrink: 0; position: relative; width: {width}px; padding: {PADDING}px 0px; \
              box-sizing: border-box; align-items: center; font-size: 11px; --azul-text-scale-max: 1;"
         ))
         .with_tab_index(TabIndex::Auto)
@@ -328,13 +375,17 @@ pub fn strip(id: &str, name: &str, stops: &[Stop], touch: bool, scrub: &Scrub, a
         (HoverEventFilter::TouchEnd, Pointer::Up),
         (HoverEventFilter::MouseLeave, Pointer::Leave),
     ] {
-        column.add_callback(EventFilter::Hover(filter), event_ref(app, handler, kind), on_event);
+        column.add_callback(EventFilter::Hover(filter), event_ref(app, handler, kind, id), on_event);
     }
     column.add_callback(
         EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
-        event_ref(app, handler, Pointer::Step(0)),
+        event_ref(app, handler, Pointer::Step(0), id),
         on_key,
     );
+    // The strip does not know its height while the window is laid out: it hears it afterwards and is rebuilt with fewer letters if they crowd.
+    for filter in [ComponentEventFilter::AfterMount, ComponentEventFilter::NodeResized] {
+        column.add_callback(EventFilter::Component(filter), event_ref(app, handler, Pointer::Size(0), id), on_size);
+    }
     column
 }
 

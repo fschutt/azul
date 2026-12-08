@@ -215,7 +215,7 @@ A long press on a contact's row in the list (about 300 px from the top of a 760 
 
 The smallest phone, 360 x 640 (AZCONTACTS_FORM=phone): the frame keeps its places, the File tab shows the location with its ... and the ... opens File's old items as the phone's quick-action sheet; Settings opens the kit's page in the window and Escape comes back.
 
-1. 360 x 640: the same frame, the list, the rail
+1. 360 x 640: the same frame, the list, the rail; the A-Z strip is short here and writes every third letter
 2. File: the location block on a phone
 3. The ... opened File's old items as the quick-action sheet
 4. Settings from File's sheet: the kit's settings page in the same window

@@ -241,19 +241,19 @@ extern "C" fn on_list_scrolled(mut data: RefAny, mut info: CallbackInfo) -> Upda
 
 /// An event of the A-Z strip (a finger down on it, dragged along it, lifted, a key): the letter under the finger is the list's top, the
 /// next letter with contacts where that one has none; the window is rebuilt only where the strip's own state changed (the lit letter, the
-/// bubble).
+/// bubble, the height it was laid out at: a short strip writes fewer letters).
 fn on_scrub(mut app: RefAny, mut info: CallbackInfo, kind: Pointer) -> Update {
     ui::with_app_if(&mut app, &mut info, |s, info, _| {
         let present = nav::letters_of(&s.list().sections);
         let enabled: Vec<bool> = ALPHABET.iter().map(|l| present.contains(l)).collect();
-        let before = (s.scrub.down, s.scrub.at);
+        let before = (s.scrub.down, s.scrub.at, s.scrub.height);
         if let Picked::Stop(i) = scrub::pointer(&mut s.scrub, kind, info, &enabled) {
             let letter = ALPHABET[i];
             if jump(info, letter) {
                 println!("AZCONTACTS_JUMP {letter}");
             }
         }
-        (s.scrub.down, s.scrub.at) != before
+        (s.scrub.down, s.scrub.at, s.scrub.height) != before
     })
 }
 

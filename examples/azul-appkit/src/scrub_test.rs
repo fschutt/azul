@@ -99,6 +99,18 @@ fn a_strip_nobody_touched_has_nothing_down_and_assumes_a_height() {
     assert_eq!(scrub.height, 0.0);
 }
 
+#[test]
+fn a_laid_out_height_is_kept_and_a_strip_with_no_room_is_not_a_height() {
+    let mut scrub = Scrub::default();
+    assert!(measured(&mut scrub, 250));
+    assert_eq!(scrub.height, 250.0);
+    assert!(!measured(&mut scrub, 250), "the same height is nothing new");
+    assert!(!measured(&mut scrub, 0), "no room yet");
+    assert_eq!(scrub.height, 250.0);
+    assert!(measured(&mut scrub, 300));
+    assert_eq!(scrub.height, 300.0);
+}
+
 // a touch target is 48 dp at the least, and a pointer needs less
 const _: () = assert!(TOUCH_WIDTH >= 48.0);
 const _: () = assert!(POINTER_WIDTH < TOUCH_WIDTH);
