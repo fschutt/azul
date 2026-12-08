@@ -42946,8 +42946,11 @@ impl LayoutWindow {
                 let empty_t = HashMap::new();
                 let empty_o = HashMap::new();
                 compositor.allocate_layers_from_display_list(dl, dpi_factor, &empty_t, &empty_o);
-                let render_state = CpuRenderState::new(zombie.frozen_scroll.clone())
-                    .with_system_style(self.system_style.clone());
+                let render_state = CpuRenderState::new(crate::cpurender::snap_scroll_offsets(
+                    &zombie.frozen_scroll,
+                    dpi_factor,
+                ))
+                .with_system_style(self.system_style.clone());
                 compositor
                     .render_layers(
                         dl,

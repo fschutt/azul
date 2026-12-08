@@ -146,6 +146,5 @@
       "vs": "cp3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

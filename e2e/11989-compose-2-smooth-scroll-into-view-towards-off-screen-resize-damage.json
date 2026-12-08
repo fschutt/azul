@@ -111,6 +111,5 @@
       "vs": "after_resize",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

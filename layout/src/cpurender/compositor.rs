@@ -3391,6 +3391,38 @@ pub fn node_groups_on_screen(
     out
 }
 
+/// The offset a scroll frame is painted at: `offset` rounded to a whole device pixel.
+///
+/// A scroll step moves the pixels of a frame by whole device pixels (`scroll_shift_region`: the
+/// difference of the rounded offsets). What a frame paints afterwards, a strip the move exposed
+/// or a damage rect, has to be painted at the offset those pixels are at. A frame holds its
+/// offset when a step is under half a pixel, and painted at the fractional offset of the scroll
+/// manager it stood a fraction of a pixel off the picture a fresh paint gives. Hinted text hid
+/// that, because its baseline is a whole pixel. Text without hinting, the default on macOS, puts
+/// its baseline in a quarter of a pixel and showed it.
+///
+/// A dpi that is not a positive number leaves the offset as it is.
+#[must_use]
+pub fn snap_scroll_offset(offset: (f32, f32), dpi_factor: f32) -> (f32, f32) {
+    if !(dpi_factor.is_finite() && dpi_factor > 0.0) {
+        return offset;
+    }
+    let snap = |v: f32| (v * dpi_factor).round() / dpi_factor;
+    (snap(offset.0), snap(offset.1))
+}
+
+/// [`snap_scroll_offset`] for every frame of a map: the offsets the CPU renderer paints a
+/// frame's scroll frames at, in one place for the window's frame, a screenshot and the exits
+/// that still fade.
+#[must_use]
+#[allow(clippy::implicit_hasher)] // the map type of the renderer
+pub fn snap_scroll_offsets(offsets: &ScrollOffsetMap, dpi_factor: f32) -> ScrollOffsetMap {
+    offsets
+        .iter()
+        .map(|(id, offset)| (*id, snap_scroll_offset(*offset, dpi_factor)))
+        .collect()
+}
+
 /// Which scroll frames moved since the previous frame, with their clips
 /// PROJECTED INTO VIEWPORT SPACE — the one shared collector for the shell
 /// and the e2e twin (they used to carry identical copies).

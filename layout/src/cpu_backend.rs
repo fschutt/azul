@@ -753,9 +753,14 @@ impl CpuBackend {
         // were last painted at and its new bounds through the current offsets,
         // yielding viewport-space damage) and by the scroll-shift machinery
         // further down.
-        let scroll_offsets = layout_window
-            .scroll_manager
-            .build_scroll_offset_map(dom_id, &result.scroll_id_to_node_id);
+        // At whole device pixels: the pixels of a scroll frame move by whole device pixels, and
+        // what is painted later has to stand where they stand (`snap_scroll_offset`).
+        let scroll_offsets = cpurender::snap_scroll_offsets(
+            &layout_window
+                .scroll_manager
+                .build_scroll_offset_map(dom_id, &result.scroll_id_to_node_id),
+            dpi_factor,
+        );
 
         // The `VirtualView` child lists (the nested DOMs - e.g. the MapWidget's tile
         // grid): the GPU-value diff below reaches into them, the child-content damage

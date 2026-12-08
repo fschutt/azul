@@ -6095,10 +6095,14 @@ impl CallbackInfo {
         let display_list = &layout_result.display_list;
         let dpi_factor = ws.size.get_hidpi_factor().inner.get();
 
-        // Build scroll offset map from the current ScrollManager state
-        let scroll_offsets = layout_window
-            .scroll_manager
-            .build_scroll_offset_map(dom_id, &layout_result.scroll_id_to_node_id);
+        // Build scroll offset map from the current ScrollManager state, at whole device pixels
+        // as the frames of the window are painted (`snap_scroll_offset`).
+        let scroll_offsets = crate::cpurender::snap_scroll_offsets(
+            &layout_window
+                .scroll_manager
+                .build_scroll_offset_map(dom_id, &layout_result.scroll_id_to_node_id),
+            dpi_factor,
+        );
 
         // Build CPU render state from the GpuValueCaches - provides current
         // transform values (scrollbar thumb positions, CSS transforms) and opacity

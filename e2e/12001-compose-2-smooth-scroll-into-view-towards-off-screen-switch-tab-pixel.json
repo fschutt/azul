@@ -160,6 +160,5 @@
       "op": "assert_changed",
       "vs": "s0"
     }
-  ],
-  "expect": "fail"
+  ]
 }

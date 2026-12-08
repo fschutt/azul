@@ -191,3 +191,48 @@ fn a_hostile_scroll_offset_repaints_the_clip_and_moves_nothing() {
         assert_eq!(moved, None, "delta {delta:?} to {new_offset:?}: no pixel is moved");
     }
 }
+
+// ============================== snap_scroll_offset ====================
+
+/// A frame is painted at a whole device pixel. At a dpi of 1 that is a whole logical pixel, at
+/// 2 a half one.
+#[test]
+fn a_scroll_offset_is_rounded_to_a_whole_device_pixel() {
+    assert_eq!(snap_scroll_offset((59.6, 0.4), 1.0), (60.0, 0.0));
+    assert_eq!(snap_scroll_offset((59.4, 0.6), 1.0), (59.0, 1.0));
+    assert_eq!(snap_scroll_offset((59.6, 0.2), 2.0), (59.5, 0.0));
+    assert_eq!(snap_scroll_offset((59.8, 0.3), 2.0), (60.0, 0.5));
+    assert_eq!(snap_scroll_offset((-59.6, -0.4), 1.0), (-60.0, 0.0));
+}
+
+/// Two offsets inside one device pixel snap to the same value, at any dpi, and snapping again
+/// changes nothing. That is what makes the paint of a held frame the paint of a fresh one.
+#[test]
+fn offsets_inside_one_device_pixel_snap_alike() {
+    for dpi in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+        let before = snap_scroll_offset((0.0, 119.7 / dpi), dpi);
+        let after = snap_scroll_offset((0.0, 120.3 / dpi), dpi);
+        assert_eq!(before, after, "dpi {dpi}: 119.7 and 120.3 device px are one pixel");
+        assert_eq!(snap_scroll_offset(before, dpi), before, "dpi {dpi}: a second snap");
+    }
+}
+
+/// A dpi that is zero, negative or not a number leaves the offset as it is.
+#[test]
+fn a_dpi_that_is_not_a_positive_number_leaves_the_offset_alone() {
+    for dpi in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(snap_scroll_offset((59.6, 0.4), dpi), (59.6, 0.4), "dpi {dpi}");
+    }
+}
+
+/// Every frame of a map snaps, and the keys stay.
+#[test]
+fn a_map_of_offsets_snaps_every_frame() {
+    let mut offsets = ScrollOffsetMap::new();
+    offsets.insert(3, (0.0, 59.6));
+    offsets.insert(9, (10.4, 0.0));
+    let snapped = snap_scroll_offsets(&offsets, 1.0);
+    assert_eq!(snapped.len(), 2);
+    assert_eq!(snapped.get(&3), Some(&(0.0, 60.0)));
+    assert_eq!(snapped.get(&9), Some(&(10.0, 0.0)));
+}
