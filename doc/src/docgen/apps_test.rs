@@ -352,7 +352,7 @@ fn heading(name: &str) -> String {
 
 #[test]
 fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
-    let html = cards(&|_| String::new(), &|_| None);
+    let html = cards(&|_| String::new());
     for (name, slug) in [
         ("Azlin Docs", "docs"),
         ("Azlin Sheets", "sheets"),
@@ -516,7 +516,7 @@ fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon
 /// button shows only there.
 #[test]
 fn the_web_version_button_shows_only_for_an_app_with_a_web_build() {
-    let html = cards(&|_| String::new(), &|_| None);
+    let html = cards(&|_| String::new());
     let m = manifest();
     for (package, name) in [
         ("AzWriter", "Azlin Docs"),
@@ -904,9 +904,8 @@ fn one_script_after_the_grid_moves_the_tiles_of_the_visitors_system_to_the_front
 
 // ---- the app of the suite ---------------------------------------------------------------------
 //
-// The map has no app of the suite until the app exists. These tests show the current
-// AzWorkspace entry under the name Azlin Workspace, in a fixture: one front app with
-// `suite = true` gives the name, the address, the words, the picture and the downloads.
+// These tests put one front app with `suite = true` in the place of the one of the map: it gives
+// the name, the address, the words, the picture and the downloads.
 
 use crate::api::{AppSection, SectionShot};
 
@@ -922,6 +921,8 @@ fn suite_entry(name: &str, slug: &str, web: Option<&str>) -> FrontApp {
 
 fn suite_map(entry: FrontApp) -> SiteMap {
     let mut map = SiteMap::embedded();
+    // the map of the site names the app of the suite now: the fixture stands in its place
+    map.front_apps.retain(|f| !f.suite);
     map.front_apps.push(entry);
     with_apps(map, &manifest())
 }
@@ -929,6 +930,7 @@ fn suite_map(entry: FrontApp) -> SiteMap {
 fn suite_copy(with_picture: bool) -> AppCopy {
     AppCopy {
         card: vec!["Install and update the Azlin apps, and later set up your own servers.".to_string()],
+        web: None,
         description: vec!["Azlin Workspace installs the apps.".to_string()],
         sections: if with_picture {
             vec![AppSection {
