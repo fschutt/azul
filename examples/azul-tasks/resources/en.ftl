@@ -258,6 +258,7 @@ aztasks-no-task-selected = No task selected
 aztasks-search-title = Search: { $query }
 aztasks-quick-add-to = Add to { $list }: "Pay rent tomorrow 9am #home !high"
 aztasks-quick-add = Add a task: "Pay rent tomorrow 9am #home !high"
+aztasks-quick-add-to-phone = Add to { $list }
 aztasks-empty-today = Nothing due today
 aztasks-empty-today-what = Enjoy the day, or add a task above.
 aztasks-empty-upcoming = Nothing in the next 7 days

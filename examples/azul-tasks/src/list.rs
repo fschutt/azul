@@ -226,12 +226,21 @@ fn undo_line(s: &Tasks, app: &RefAny) -> Option<Dom> {
     Some(row)
 }
 
+/// What the quick-add field says while it is empty. A desktop gives an example of what the line understands. A phone's field is
+/// too narrow for it, and a placeholder is not shortened by an ellipsis, so a phone says only where the task goes.
+#[must_use]
+pub fn quick_add_placeholder(s: &Tasks) -> String {
+    match (&s.view, s.phone) {
+        (View::List(id), true) => t_args("aztasks-quick-add-to-phone", &[("list", Arg::from(s.list_name(id)))]),
+        (View::List(id), false) => t_args("aztasks-quick-add-to", &[("list", Arg::from(s.list_name(id)))]),
+        (_, true) => t("aztasks-add-task"),
+        (_, false) => t("aztasks-quick-add"),
+    }
+}
+
 /// The quick-add line: the field and "Add".
 fn quick_add(s: &Tasks, app: &RefAny) -> Dom {
-    let placeholder = match &s.view {
-        View::List(id) => t_args("aztasks-quick-add-to", &[("list", Arg::from(s.list_name(id)))]),
-        _ => t("aztasks-quick-add"),
-    };
+    let placeholder = quick_add_placeholder(s);
     Dom::create_div()
         .with_css(QUICK_ROW)
         .with_child(
@@ -772,3 +781,7 @@ extern "C" fn on_banner_snooze(mut data: RefAny, mut info: CallbackInfo) -> Upda
 extern "C" fn on_banner_dismiss(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::with_tasks(&mut data, &mut info, |_info, _app, s| s.banners.clear())
 }
+
+#[cfg(test)]
+#[path = "list_test.rs"]
+mod list_test;
