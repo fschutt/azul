@@ -25011,7 +25011,8 @@
                             },
                             "has_selection": {
                                 "doc": [
-                                    "Check if a DOM has any selection (via `multi_cursor`)"
+                                    "Check if a DOM has any selection: a range of the editing session or a selection across",
+                                    "blocks (a caret is not a selection)."
                                 ],
                                 "fn_args": [
                                     {
@@ -28608,7 +28609,7 @@
                             },
                             "has_any_selection": {
                                 "doc": [
-                                    "Check if `multi_cursor` has any selection ranges.",
+                                    "Check if any text is selected: a range of the editing session or a selection across blocks.",
                                     "",
                                     "Replaces the removed `get_selection_manager()`."
                                 ],
