@@ -493,6 +493,13 @@ fn a_key_hint_made_for_an_app_is_icons_and_words_and_names_no_character_to_wait_
     // of the modifier keys, the arrows and the caps of named keys have an icon in the icon font; no face an
     // app bundles draws them.
     use azul_layout::widgets::key_hint::key_hint_dom;
+    // A hint is part of a window that has words: beside one, as in an app (a DOM of icons and spaces alone has no
+    // text a face has to draw, and the layout asks for that by design).
+    let beside_a_word = |hint: &str| {
+        Dom::create_div()
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("Keys"))
+            .with_child(key_hint_dom(hint))
+    };
     for hint in [
         "\u{2318}K",
         "\u{2303}\u{2325}T",
@@ -503,7 +510,7 @@ fn a_key_hint_made_for_an_app_is_icons_and_words_and_names_no_character_to_wait_
         "ICE 597 \u{2192} M\u{fc}nchen",
         "Ctrl+Shift+S",
     ] {
-        let asked = widget_asks(key_hint_dom(hint));
+        let asked = widget_asks(beside_a_word(hint));
         assert!(asked.is_empty(), "{hint:?}: the layout waits for the system fonts: {asked:?}");
     }
     for ch in [
@@ -513,7 +520,7 @@ fn a_key_hint_made_for_an_app_is_icons_and_words_and_names_no_character_to_wait_
         the_character_as_text_waits_and_is_named(ch);
     }
     // Shift has no icon in the font: it stays text, and the layout rightly waits for a face that has it.
-    let asked = widget_asks(key_hint_dom("\u{21E7}S"));
+    let asked = widget_asks(beside_a_word("\u{21E7}S"));
     assert_eq!(asked.len(), 1, "shift stays text: {asked:?}");
     assert!(asked[0].1.contains("U+21E7"), "the reason names the character: {:?}", asked[0].1);
 }
