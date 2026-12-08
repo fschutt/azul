@@ -886,3 +886,184 @@ fn one_script_after_the_grid_moves_the_tiles_of_the_visitors_system_to_the_front
     assert!(script.find("Android").unwrap() < script.find("Linux").unwrap(), "an Android phone is not taken for Linux");
     assert!(script.find("iPhone").unwrap() < script.find("/Mac/").unwrap(), "an iPhone is not taken for a Mac");
 }
+
+// ---- the app of the suite ---------------------------------------------------------------------
+//
+// The map has no app of the suite until the app exists. These tests show the current
+// AzInstallManager entry under the name AzWorkspace, in a fixture: one front app with
+// `suite = true` gives the name, the address, the words, the picture and the downloads.
+
+use crate::api::{AppSection, SectionShot};
+
+fn suite_entry(name: &str, slug: &str, web: Option<&str>) -> FrontApp {
+    FrontApp {
+        name: name.to_string(),
+        package: "AzInstallManager".to_string(),
+        slug: slug.to_string(),
+        suite: true,
+        web: web.map(str::to_string),
+    }
+}
+
+fn suite_map(entry: FrontApp) -> SiteMap {
+    let mut map = SiteMap::embedded();
+    map.front_apps.push(entry);
+    with_apps(map, &manifest())
+}
+
+fn suite_copy(with_picture: bool) -> AppCopy {
+    AppCopy {
+        card: vec!["Install and update the Azlin apps, and later set up your own servers.".to_string()],
+        description: vec!["AzWorkspace installs the apps.".to_string()],
+        sections: if with_picture {
+            vec![AppSection {
+                title: "The window".to_string(),
+                text: vec!["The table of the installed apps.".to_string()],
+                shots: vec![SectionShot {
+                    scene: "desktop-1".to_string(),
+                    device: Device::Desktop,
+                    alt: "The window of AzWorkspace with the table of installed apps".to_string(),
+                }],
+                cta: None,
+            }]
+        } else {
+            Vec::new()
+        },
+        docs: Vec::new(),
+        changelog: Vec::new(),
+    }
+}
+
+fn suite_section(map: &SiteMap, copy: Option<&AppCopy>) -> String {
+    suite_section_html(map, &manifest(), Path::new("/nonexistent"), "0.2.0", copy)
+}
+
+fn builds_of(package: &str) -> usize {
+    let m = manifest();
+    let app = app(&m, package);
+    columns_of(app)
+        .into_iter()
+        .filter(|c| matches!(cell(app, *c), Cell::Download { .. }))
+        .count()
+}
+
+#[test]
+fn the_map_of_the_site_has_at_most_one_app_of_the_suite_and_it_is_an_app_of_the_demo_list() {
+    let map = site_map();
+    assert!(map.front_apps.iter().filter(|f| f.suite).count() <= 1);
+    if let Some(suite) = map.suite_app() {
+        assert!(manifest().app(&suite.package).is_some(), "{} is no app of the demo list", suite.package);
+    }
+}
+
+#[test]
+fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
+    let mut map = SiteMap::embedded();
+    map.front_apps.retain(|f| !f.suite);
+    let map = with_apps(map, &manifest());
+    assert_eq!(suite_section(&map, Some(&suite_copy(true))), "");
+    let suite = &map.product("workspace").unwrap().groups[0];
+    let titles: Vec<&str> = suite.pages.iter().map(|p| p.title.as_str()).collect();
+    assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ"]);
+    assert!(!index_html(&map, &manifest()).contains("The suite"));
+}
+
+#[test]
+fn the_section_of_the_suite_is_the_two_column_block_with_the_name_the_beta_marker_and_the_card() {
+    let map = suite_map(suite_entry("AzWorkspace", "azworkspace", None));
+    let html = suite_section(&map, Some(&suite_copy(true)));
+    assert!(html.contains("<div class=\"ui-example-grid\">"), "{html}");
+    assert!(
+        html.contains("<h2 class=\"feature-title\">AzWorkspace <span class=\"pf-flag\">Beta</span></h2>"),
+        "{html}"
+    );
+    assert!(html.contains("Install and update the Azlin apps, and later set up your own servers."), "{html}");
+    assert!(html.contains("<div class=\"feature-image\">") && html.contains("<div class=\"feature-code\">"), "{html}");
+    assert!(!html.contains("Status:"), "no status label: {html}");
+}
+
+#[test]
+fn the_picture_is_the_first_desktop_picture_of_the_copy_and_the_slot_is_left_out_without_one() {
+    let map = suite_map(suite_entry("AzWorkspace", "azworkspace", None));
+    let html = suite_section(&map, Some(&suite_copy(true)));
+    // the screenshot job has not run: the flat placeholder of the device, with its size and no description
+    assert!(html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""), "{html}");
+    let html = suite_section(&map, Some(&suite_copy(false)));
+    assert!(!html.contains("feature-image") && !html.contains("<img"), "{html}");
+    assert!(html.contains("feature-code"), "the download panel stays: {html}");
+}
+
+#[test]
+fn the_download_panel_has_the_main_button_one_option_for_each_build_and_the_link_to_the_page() {
+    let map = suite_map(suite_entry("AzWorkspace", "azworkspace", None));
+    let html = suite_section(&map, Some(&suite_copy(true)));
+    assert!(html.contains("<select class=\"ws-other\" aria-label=\"Other platforms\""), "{html}");
+    assert_eq!(html.matches("data-label=\"").count(), builds_of("AzInstallManager"), "{html}");
+    assert!(builds_of("AzInstallManager") > 0);
+    assert_eq!(html.matches("class=\"btn btn-primary ws-main\"").count(), 1, "{html}");
+    assert!(html.contains(">Download for "), "{html}");
+    assert!(html.contains("<a class=\"ws-more\" href=\"/apps/azworkspace\">More about AzWorkspace</a>"), "{html}");
+    // the script that picks the build of the visitor's system, and the options it reads
+    assert!(html.contains("data-os=\"") && html.contains("data-label=\"") && html.contains("<script>"), "{html}");
+}
+
+#[test]
+fn the_web_link_is_there_only_when_the_entry_names_the_web_version() {
+    let with = suite_map(suite_entry("AzWorkspace", "azworkspace", Some("https://workspace.azlin.io")));
+    let html = suite_section(&with, Some(&suite_copy(true)));
+    assert!(
+        html.contains("<a class=\"ws-web\" href=\"https://workspace.azlin.io\" rel=\"noopener\">Web version</a><span aria-hidden=\"true\">&#8599;</span>"),
+        "{html}"
+    );
+    let without = suite_map(suite_entry("AzWorkspace", "azworkspace", None));
+    let html = suite_section(&without, Some(&suite_copy(true)));
+    assert!(!html.contains("Web version") && !html.contains("workspace.azlin.io"), "{html}");
+}
+
+#[test]
+fn the_name_and_the_address_follow_the_one_entry() {
+    let map = suite_map(suite_entry("Hub", "hub", None));
+    let html = suite_section(&map, Some(&suite_copy(true)));
+    assert!(html.contains("<h2 class=\"feature-title\">Hub "), "{html}");
+    assert!(html.contains("href=\"/apps/hub\">More about Hub</a>"), "{html}");
+    assert!(!html.contains("azworkspace") && !html.contains("AzWorkspace"), "{html}");
+    let m = manifest();
+    let page = app_html(&map, app(&m, "AzInstallManager"), "0.2.0", &[], Some(&suite_copy(true)));
+    assert!(page.contains("<h1 id=\"hero-heading\">Hub</h1>"), "{page}");
+    assert!(page.contains("<title>Hub - Azlin</title>"), "{page}");
+    assert!(page.contains("href=\"/apps/hub/releases\"") && page.contains("href=\"/apps/hub/docs\""), "{page}");
+    assert!(!page.contains("noindex"), "the app of the suite is listed");
+    assert_eq!(slug(&map, app(&m, "AzInstallManager")), "hub");
+}
+
+#[test]
+fn the_app_of_the_suite_is_the_second_entry_of_the_suite_listed_first_and_not_hidden() {
+    let map = suite_map(suite_entry("AzWorkspace", "azworkspace", None));
+    let suite = &map.product("workspace").unwrap().groups[0];
+    let pages: Vec<(&str, &str)> = suite.pages.iter().map(|p| (p.title.as_str(), p.href.as_str())).collect();
+    assert_eq!(
+        pages,
+        [
+            ("Overview", "/"),
+            ("AzWorkspace", "/apps/azworkspace"),
+            ("Workspace", "/#apps"),
+            ("Apps", "/apps"),
+            ("FAQ", "/#faq")
+        ]
+    );
+    let m = manifest();
+    assert!(is_listed(&map, app(&m, "AzInstallManager")));
+    let index = index_html(&map, &m);
+    let suite_at = index.find("<h2>The suite</h2>").expect("the list has the suite first");
+    assert!(suite_at < index.find("<h2>Workspace</h2>").unwrap(), "{index}");
+    assert!(index.contains("<a href=\"/apps/azworkspace\">AzWorkspace</a>"), "{index}");
+    assert!(map.validate().is_empty(), "{:?}", map.validate());
+}
+
+#[test]
+fn the_app_of_the_suite_has_no_card_on_the_front_page() {
+    let map = suite_map(suite_entry("AzWorkspace", "azworkspace", None));
+    let cards = front_cards_html(&map, Path::new("/nonexistent"), "0.2.0", &|_| String::new());
+    assert!(!cards.contains("AzWorkspace") && !cards.contains("azworkspace"), "{cards}");
+    assert!(cards.contains("app-entry"), "the others keep their cards");
+}

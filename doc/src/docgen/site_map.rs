@@ -64,12 +64,22 @@ pub struct GroupApp {
 
 /// An app with a card on the front page: its name there, its package in the demo list and the
 /// slug of its page under `/apps`.
+///
+/// The app that holds the suite together is one entry with `suite = true`. It has no card: it has a
+/// section of its own on the front page above the cards, its entry in The suite and its place first
+/// in the list of apps. Its name, address, words, picture and downloads all follow this entry.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrontApp {
     pub name: String,
     pub package: String,
     pub slug: String,
+    /// The app of the suite: a section instead of a card.
+    #[serde(default)]
+    pub suite: bool,
+    /// The web version of the app, an `https://` address. Without it the section has no web link.
+    #[serde(default)]
+    pub web: Option<String>,
 }
 
 /// An old address. The build writes a small page there that forwards to `to`.
@@ -270,6 +280,28 @@ impl SiteMap {
                 }
             }
         }
+        if self.front_apps.iter().filter(|f| f.suite).count() > 1 {
+            problems.push("only one front app is the app of the suite".to_string());
+        }
+        for app in &self.front_apps {
+            let slug_ok = !app.slug.is_empty()
+                && app
+                    .slug
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if !slug_ok {
+                problems.push(format!(
+                    "the slug of the front app `{}`, `{}`, is lowercase words with hyphens",
+                    app.name, app.slug
+                ));
+            }
+            if app.web.as_ref().is_some_and(|w| !w.starts_with("https://")) {
+                problems.push(format!(
+                    "the web version of the front app `{}` is an https:// address",
+                    app.name
+                ));
+            }
+        }
         let mut paths: BTreeSet<&str> = BTreeSet::new();
         for product in &self.products {
             paths.extend(product.pages().filter(|p| !p.external).map(Page::path));
@@ -313,6 +345,25 @@ impl SiteMap {
     pub fn add_groups(&mut self, id: &str, groups: Vec<Group>) {
         if let Some(product) = self.products.iter_mut().find(|p| p.id == id) {
             product.groups.extend(groups);
+        }
+    }
+
+    /// The app of the suite: the front app with `suite = true`.
+    pub fn suite_app(&self) -> Option<&FrontApp> {
+        self.front_apps.iter().find(|f| f.suite)
+    }
+
+    /// Puts `page` into the product `product` right after the page `after`. A product or a page
+    /// that is not there leaves the map as it is.
+    pub fn add_page_after(&mut self, product: &str, after: &str, page: Page) {
+        let Some(product) = self.products.iter_mut().find(|p| p.id == product) else {
+            return;
+        };
+        for group in &mut product.groups {
+            if let Some(at) = group.pages.iter().position(|p| p.id == after) {
+                group.pages.insert(at + 1, page);
+                return;
+            }
         }
     }
 

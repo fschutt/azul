@@ -223,17 +223,39 @@ pub fn write_site(
         .get_version(&latest)
         .map(|v| v.date.clone())
         .unwrap_or_default();
+    let apps_map = docgen::apps::site_map();
+    let screens = project_root.join("doc").join("target").join("site-screens");
+    // The app of the suite has a section of its own above the cards, when the site map names one.
+    // The section is the two-column block of /ui, so the page links the stylesheet of /ui.
+    let suite_section = docgen::apps::suite_section_html(
+        &apps_map,
+        &dllgen::demo_apps::Manifest::embedded(),
+        &screens,
+        &latest,
+        apps_map.suite_app().and_then(|suite| app_copy.get(&suite.package)),
+    );
+    // The two markers stand on lines of their own and leave nothing behind when there is no section.
+    let (head, suite_section) = if suite_section.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (
+            format!("    {}\n", docgen::product_page::LANDING_CSS_LINK),
+            format!("{suite_section}\n"),
+        )
+    };
     let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
         .replace(
             "<!-- APP_CARDS -->",
             &docgen::apps::front_cards_html(
-                &docgen::apps::site_map(),
-                &project_root.join("doc").join("target").join("site-screens"),
+                &apps_map,
+                &screens,
                 &latest,
                 &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
                 &|package: &str| app_copy.get(package).and_then(|c| c.web.clone()),
             ),
         )
+        .replace("<!-- WORKSPACE_APP -->\n", &suite_section)
+        .replace("    <!-- HEAD -->\n", &head)
         .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
         .replace("<!-- FOOTER -->", &docgen::azlin_footer());
     fs::write(root_dir.join("index.html"), page)?;

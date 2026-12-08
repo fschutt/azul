@@ -415,6 +415,36 @@ fn an_unknown_field_in_a_group_of_apps_is_refused() {
     assert!(with_app_groups(&odd).iter().any(|p| p.contains("not readable")));
 }
 
+fn front(name: &str, slug: &str, extra: &str) -> String {
+    format!("\n[[front_app]]\nname = \"{name}\"\npackage = \"Az{name}\"\nslug = \"{slug}\"\n{extra}")
+}
+
+#[test]
+fn a_front_app_can_be_the_app_of_the_suite_with_a_web_version() {
+    let text = front("Hub", "hub", "suite = true\nweb = \"https://hub.example.org\"\n") + &front("Docs", "docs", "");
+    assert!(with_app_groups(&text).is_empty());
+    let map = SiteMap::parse(&format!("{SMALL}\n{text}")).unwrap();
+    assert_eq!(map.suite_app().map(|f| f.name.as_str()), Some("Hub"));
+    assert_eq!(map.suite_app().and_then(|f| f.web.as_deref()), Some("https://hub.example.org"));
+    assert!(SiteMap::parse(SMALL).unwrap().suite_app().is_none(), "the map has none by default");
+}
+
+#[test]
+fn only_one_front_app_is_the_app_of_the_suite() {
+    let text = front("Hub", "hub", "suite = true\n") + &front("Other", "other", "suite = true\n");
+    assert!(mentions(&with_app_groups(&text), "only one front app is the app of the suite"));
+}
+
+#[test]
+fn the_web_version_of_a_front_app_is_an_https_address_and_its_slug_lowercase_words() {
+    let http = front("Hub", "hub", "web = \"http://hub.example.org\"\n");
+    assert!(mentions(&with_app_groups(&http), "is an https:// address"));
+    let upper = front("Hub", "Hub", "");
+    assert!(mentions(&with_app_groups(&upper), "is lowercase words with hyphens"));
+    let empty = front("Hub", "", "");
+    assert!(mentions(&with_app_groups(&empty), "is lowercase words with hyphens"));
+}
+
 #[test]
 fn a_repeated_page_id_is_refused() {
     let problems = broken("id = \"alpha-later\"", "id = \"alpha-home\"");

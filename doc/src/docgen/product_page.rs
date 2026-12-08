@@ -260,7 +260,7 @@ pub fn feature_blocks_html(features: &[Feature]) -> String {
 /// `ui-example-grid`, `feature-intro`, `feature-image`, `feature-code`): the words on the left, the
 /// picture under them, and on the right the code column. The picture slot is left out when there
 /// is no picture, and so is the code column when there is no code. The page links ui-landing.css.
-fn pair_section_html(feature: &Feature) -> String {
+pub fn pair_section_html(feature: &Feature) -> String {
     // The picture of a block without code takes the second column. Beside code it stands under the
     // words, as the screenshot does on /ui.
     let grid = if feature.code.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };

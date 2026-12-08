@@ -4021,6 +4021,23 @@ body.nav-open .fl-beta { visibility: hidden; }
 }
 .app-card h3 { margin: 0 0 10px; }
 .app-links { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+/* The app of the suite on the front page: its section is the example section of /ui
+   (ui-landing.css). Its right column is the toolbar with the list of the other platforms and the dark
+   panel with the download button. */
+.ws-title {
+    font-family: var(--font-caps);
+    font-size: 16px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.06em;
+    color: var(--fl-soft1);
+}
+.ws-steps { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 22px 20px; border-bottom: 0; }
+.ws-steps .install-step { margin: 0; max-width: 100%; }
+.ws-steps .ws-file { color: var(--fl-code-fg); opacity: 0.75; }
+.ws-steps a:not(.btn) { color: var(--fl-code-fg); text-decoration: underline; text-underline-offset: 3px; }
+.ws-steps a:not(.btn):hover { color: #FFFDF6; }
+.ws-steps .ws-web + span { margin-left: 4px; }
 /* The text of the apps comes from api.json: a column of readable width. */
 .app-copy { max-width: 46em; }
 .app-copy ul { padding-left: 1.2em; }

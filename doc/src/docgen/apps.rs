@@ -15,11 +15,11 @@ use indexmap::IndexMap;
 
 use super::{
     app_copy,
-    product_page::{hero_html, shell, shell_with_head},
-    site_map::{AppGroup, Group, GroupApp, Page, SiteMap},
+    product_page::{hero_html, pair_section_html, shell, shell_with_head, Feature, Image},
+    site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
 };
-use crate::api::AppCopy;
+use crate::api::{AppCopy, Device};
 use crate::dllgen::{
     demo_apps::{cell, columns_of, release_name, App, Cell, Column, Manifest},
     deploy::asset_url,
@@ -59,12 +59,25 @@ pub fn slug(map: &SiteMap, app: &App) -> String {
         .map_or_else(|| app.package.to_lowercase(), |f| f.slug.clone())
 }
 
-/// True when the app is in a group of the site map: it is in the menu, the drawer and the list of
-/// apps. An app that is in none is a hidden demo.
+/// The app of the suite, when `app` is it.
+fn suite_of<'a>(map: &'a SiteMap, app: &App) -> Option<&'a FrontApp> {
+    map.suite_app().filter(|s| s.package == app.package)
+}
+
+/// The name of an app on its pages. The app of the suite has the name of its entry in the site
+/// map, the others the name of the demo list.
+fn name_of<'a>(map: &'a SiteMap, app: &'a App) -> &'a str {
+    suite_of(map, app).map_or_else(|| short_name(app.display_name()), |s| s.name.as_str())
+}
+
+/// True when the app is in a group of the site map or is the app of the suite: it is in the menu,
+/// the drawer and the list of apps. An app that is in none is a hidden demo.
 pub fn is_listed(map: &SiteMap, app: &App) -> bool {
-    map.app_groups
-        .iter()
-        .any(|g| g.apps.iter().any(|a| a.package == app.package))
+    suite_of(map, app).is_some()
+        || map
+            .app_groups
+            .iter()
+            .any(|g| g.apps.iter().any(|a| a.package == app.package))
 }
 
 /// The apps of a group with the name the menu shows, as the demo list has them. A package that
@@ -109,14 +122,18 @@ fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
 /// The site map with the apps added to the Workspace: a group for each group of the demo list,
 /// with the apps by name.
 pub fn site_map() -> SiteMap {
-    let mut map = SiteMap::embedded();
-    let manifest = Manifest::embedded();
+    with_apps(SiteMap::embedded(), &Manifest::embedded())
+}
+
+/// `map` with the apps of `manifest` added: the groups of apps in the Workspace, and the app of the
+/// suite as the second entry of The suite, after the Overview.
+pub fn with_apps(mut map: SiteMap, manifest: &Manifest) -> SiteMap {
     let groups: Vec<Group> = map
         .app_groups
         .iter()
         .map(|group| Group {
             title: group.title.clone(),
-            pages: group_apps(group, &manifest)
+            pages: group_apps(group, manifest)
                 .into_iter()
                 .map(|(app, listed)| {
                     let slug = slug(&map, app);
@@ -133,6 +150,19 @@ pub fn site_map() -> SiteMap {
         .filter(|g| !g.pages.is_empty())
         .collect();
     map.add_groups("workspace", groups);
+    if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()).cloned() {
+        map.add_page_after(
+            "workspace",
+            "workspace",
+            Page {
+                id: format!("app-{}", suite.slug),
+                title: suite.name,
+                href: format!("/apps/{}", suite.slug),
+                external: false,
+                planned: false,
+            },
+        );
+    }
     map
 }
 
@@ -350,7 +380,7 @@ pub fn front_cards_html(
     let beta = map.product("workspace").is_some_and(|p| p.status == "beta");
     let marker = if beta { " <span class=\"pill\">Beta</span>" } else { "" };
     let mut out = String::new();
-    for front in &map.front_apps {
+    for front in map.front_apps.iter().filter(|f| !f.suite) {
         let web_link = web(&front.package)
             .map(|href| app_copy::web_link_html(&front.name, &href))
             .unwrap_or_default();
@@ -368,6 +398,129 @@ pub fn front_cards_html(
         ));
     }
     out
+}
+
+// ---- the app of the suite on the front page --------------------------------------------------
+
+/// The name of the system of a column, for the button: `Download for macOS`.
+fn os_label(column: Column) -> &'static str {
+    match os_of(column) {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "android" => "Android",
+        _ => "iOS",
+    }
+}
+
+/// Picks the build of the visitor's system for the main button. Without script the button keeps
+/// the first build, and the list of builds below is plain links.
+static OS_PICK: &str = r#"<script>(function(){var r=document.currentScript.previousElementSibling;var m=r&&r.querySelector('.ws-main');var s=r&&r.querySelector('.ws-other');if(!m||!s)return;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";var o=os&&s.querySelector('option[data-os="'+os+'"]');if(!o)return;m.href=o.value;m.textContent='Download for '+o.getAttribute('data-label');var f=r.querySelector('.ws-file');if(f)f.textContent=o.getAttribute('data-file');})();</script>
+"#;
+
+/// The right column of the section of the suite app: the toolbar with the list of the other
+/// platforms, and the dark panel with the main button (the build of the visitor's system), the web
+/// version where the entry has one, and the link to the page of the app.
+fn suite_panel_html(suite: &FrontApp, app: &App, version: &str) -> String {
+    let builds: Vec<(Column, String, String)> = columns_of(app)
+        .into_iter()
+        .filter_map(|column| match cell(app, column) {
+            Cell::Download { path } => Some((column, asset_url(version, &path), release_name(app, column))),
+            _ => None,
+        })
+        .collect();
+    let mut out = String::from("<div class=\"ws-download\">\n");
+    out.push_str("<div class=\"tab-bar example-toolbar\">\n<span class=\"ws-title\">Download</span>\n");
+    if !builds.is_empty() {
+        out.push_str(
+            "<select class=\"ws-other\" aria-label=\"Other platforms\" onchange=\"if(this.value){location.href=this.value}\">\n",
+        );
+        out.push_str("<option value=\"\">Other platforms</option>\n");
+        for (column, href, file) in &builds {
+            out.push_str(&format!(
+                "<option value=\"{}\" data-os=\"{}\" data-label=\"{}\" data-file=\"{}\">{}</option>\n",
+                esc(href),
+                os_of(*column),
+                os_label(*column),
+                esc(file),
+                esc(column.heading()),
+            ));
+        }
+        out.push_str("</select>\n");
+    }
+    out.push_str("</div>\n<div class=\"code-panel ws-panel\">\n<div class=\"install-commands ws-steps\">\n");
+    if let Some((column, href, file)) = builds.first() {
+        out.push_str(&format!(
+            "<div class=\"install-step\"><a class=\"btn btn-primary ws-main\" href=\"{}\">Download for {}</a></div>\n\
+             <div class=\"install-step\"><span class=\"command note ws-file\">{}</span></div>\n",
+            esc(href),
+            os_label(*column),
+            esc(file),
+        ));
+    }
+    if let Some(web) = &suite.web {
+        out.push_str(&format!(
+            "<div class=\"install-step\"><a class=\"ws-web\" href=\"{}\" rel=\"noopener\">Web version</a><span aria-hidden=\"true\">&#8599;</span></div>\n",
+            esc(web)
+        ));
+    }
+    out.push_str(&format!(
+        "<div class=\"install-step\"><a class=\"ws-more\" href=\"/apps/{}\">More about {}</a></div>\n",
+        suite.slug,
+        esc(&suite.name)
+    ));
+    out.push_str("</div>\n</div>\n</div>\n");
+    if !builds.is_empty() {
+        out.push_str(OS_PICK);
+    }
+    out
+}
+
+/// The section of the front page for the app of the suite, above the cards: the name with the Beta
+/// marker, the card text of the app and its picture at the left, the download panel at the right.
+/// It is the example section of /ui (the shared two-column component). The words and the picture
+/// are the copy of the app in api.json (`card`, and the first desktop picture of its sections),
+/// the downloads are the builds of the demo list. Nothing is drawn when the map has no app of the
+/// suite or the demo list does not have its package.
+pub fn suite_section_html(
+    map: &SiteMap,
+    manifest: &Manifest,
+    screens: &Path,
+    version: &str,
+    copy: Option<&AppCopy>,
+) -> String {
+    let Some(suite) = map.suite_app() else {
+        return String::new();
+    };
+    let Some(app) = manifest.app(&suite.package) else {
+        return String::new();
+    };
+    let text = copy
+        .and_then(|c| c.card.iter().chain(c.description.iter()).find(|l| !l.trim().is_empty()))
+        .cloned()
+        .unwrap_or_default();
+    let image = copy
+        .and_then(|c| {
+            c.sections
+                .iter()
+                .flat_map(|s| s.shots.iter())
+                .find(|shot| shot.device == Device::Desktop)
+        })
+        .map(|shot| {
+            let (src, width, height, alt) =
+                app_copy::shot_source(&suite.slug, shot, &screens_or_placeholders(screens, &suite.slug));
+            Image { src, alt, width, height }
+        });
+    let feature = Feature {
+        name: suite.name.clone(),
+        text,
+        items: Vec::new(),
+        flag: Some("Beta".to_string()),
+        status: None,
+        image,
+        code: Some(suite_panel_html(suite, app, version)),
+    };
+    pair_section_html(&feature)
 }
 
 // ---- the pages -------------------------------------------------------------------------------
@@ -426,6 +579,13 @@ pub fn index_html(
     copy: &IndexMap<String, AppCopy>,
 ) -> String {
     let mut body = String::new();
+    if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()) {
+        body.push_str(&format!(
+            "<h2>The suite</h2>\n<ul class=\"app-list\">\n<li><a href=\"/apps/{}\">{}</a></li>\n</ul>\n",
+            suite.slug,
+            esc(&suite.name)
+        ));
+    }
     for group in &map.app_groups {
         let apps = group_apps(group, manifest);
         if apps.is_empty() {
@@ -457,7 +617,7 @@ pub fn app_html(
     copy: Option<&AppCopy>,
 ) -> String {
     let slug = slug(map, app);
-    let name = short_name(app.display_name());
+    let name = name_of(map, app);
     let downloads = downloads_html(version, app);
     let downloads = if downloads.is_empty() {
         String::new()
@@ -507,20 +667,20 @@ pub fn releases_html(
     let body = format!(
         "{downloads}{}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
         app_copy::changelog_html(copy, version, date),
-        esc(short_name(app.display_name()))
+        esc(name_of(map, app))
     );
     let main = format!(
         "{}{}",
         hero_html(
-            &format!("{} releases", short_name(app.display_name())),
-            &web_of(short_name(app.display_name()), copy)
+            &format!("{} releases", name_of(map, app)),
+            &web_of(name_of(map, app), copy)
         ),
         section(&body)
     );
     app_shell(
         map,
         app,
-        &format!("{} releases - Azlin", short_name(app.display_name())),
+        &format!("{} releases - Azlin", name_of(map, app)),
         &main,
     )
 }
@@ -545,20 +705,20 @@ pub fn docs_html(
     };
     let body = format!(
         "{docs}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
-        esc(short_name(app.display_name()))
+        esc(name_of(map, app))
     );
     let main = format!(
         "{}{}",
         hero_html(
-            &format!("{} documentation", short_name(app.display_name())),
-            &web_of(short_name(app.display_name()), copy)
+            &format!("{} documentation", name_of(map, app)),
+            &web_of(name_of(map, app), copy)
         ),
         section(&body)
     );
     app_shell(
         map,
         app,
-        &format!("{} documentation - Azlin", short_name(app.display_name())),
+        &format!("{} documentation - Azlin", name_of(map, app)),
         &main,
     )
 }

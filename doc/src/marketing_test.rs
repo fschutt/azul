@@ -96,3 +96,27 @@ fn a_relative_folder_is_relative_to_where_the_command_was_started() {
     assert_eq!(resolve(Path::new("/other/site"), Some(start)), Path::new("/other/site"), "an absolute folder stays");
     assert_eq!(resolve(Path::new("site"), None), Path::new("site"), "no start folder: as given");
 }
+
+#[test]
+fn the_home_template_has_the_two_markers_of_the_suite_section_each_once_on_a_line_of_its_own() {
+    let template = include_str!("../templates/azlin-index.template.html");
+    assert_eq!(template.matches("\n    <!-- HEAD -->\n").count(), 1);
+    assert_eq!(template.matches("\n<!-- WORKSPACE_APP -->\n").count(), 1);
+    // the section stands below the hero and above the apps
+    let at = template.find("<!-- WORKSPACE_APP -->").unwrap();
+    assert!(template.find("class=\"hero\"").unwrap() < at, "below the hero");
+    assert!(at < template.find("id=\"apps\"").unwrap(), "above the apps");
+}
+
+#[test]
+fn the_home_page_has_the_section_of_the_suite_app_exactly_when_the_map_names_one() {
+    let (dir, _) = written_site();
+    let html = std::fs::read_to_string(dir.path().join("index.html")).unwrap();
+    assert!(!html.contains("<!-- HEAD -->") && !html.contains("<!-- WORKSPACE_APP -->"), "a marker is left");
+    let has_section = html.contains("ws-download");
+    assert_eq!(has_section, docgen::apps::site_map().suite_app().is_some());
+    assert_eq!(html.contains("/ui-landing.css"), has_section, "the stylesheet of the two-column block comes with the section");
+    if has_section {
+        assert!(html.find("ws-download").unwrap() < html.find("id=\"apps\"").unwrap(), "above Inside Azlin Workspace");
+    }
+}
