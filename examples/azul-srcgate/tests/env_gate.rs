@@ -785,6 +785,13 @@ static W7: &[Allow] = &[
     ),
     Allow::exactly(
         "dll/src/env.rs",
+        NAME,
+        1,
+        "SYSTEM_LANGUAGE_VAR: the one variable the Android Java shell sets before System.loadLibrary \
+         (the phone's language, E132); the reader names it beside the code that reads it",
+    ),
+    Allow::exactly(
+        "dll/src/env.rs",
         MAKER,
         1,
         "app_config_create: the C API's AppConfig::create runs before App::create and makes a \
