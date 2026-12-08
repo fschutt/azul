@@ -41,13 +41,17 @@ fn classes_of(node: &Dom) -> Vec<String> {
         .collect()
 }
 
-/// The paragraphs of a chip's label (the arrow, then the name), each with the text it holds.
+/// The parts of a chip's label (the arrow, then the name): whether each is a paragraph, the text it
+/// holds (the arrow is an icon: `icon(<name>)`) and whether the text is a translation key.
 fn chip_paragraphs(chip: &Dom) -> Vec<(bool, String, bool)> {
     chip.children.as_ref()[0]
         .children
         .as_ref()
         .iter()
         .map(|paragraph| {
+            if let NodeType::Icon(name) = paragraph.root.get_node_type() {
+                return (false, format!("icon({})", name.as_str()), false);
+            }
             let is_p = matches!(paragraph.root.get_node_type(), NodeType::P);
             match paragraph.children.as_ref()[0].root.get_node_type() {
                 NodeType::Text(text) => (
@@ -165,15 +169,15 @@ fn the_panel_has_the_chips_of_the_neighbours_it_has() {
             .collect()
     };
     // The arrow of the finger's way and the name: up for the next tab, down for the previous one.
-    assert_eq!(chips(0), vec![(true, "\u{2191} tab 1".to_string())]);
+    assert_eq!(chips(0), vec![(true, "icon(arrow_upward) tab 1".to_string())]);
     assert_eq!(
         chips(1),
         vec![
-            (true, "\u{2191} tab 2".to_string()),
-            (false, "\u{2193} tab 0".to_string())
+            (true, "icon(arrow_upward) tab 2".to_string()),
+            (false, "icon(arrow_downward) tab 0".to_string())
         ]
     );
-    assert_eq!(chips(2), vec![(false, "\u{2193} tab 1".to_string())]);
+    assert_eq!(chips(2), vec![(false, "icon(arrow_downward) tab 1".to_string())]);
 }
 
 #[test]
@@ -186,11 +190,11 @@ fn a_chip_says_no_word_of_a_language_and_holds_no_div_that_is_only_a_text() {
     for chip in &dom.children.as_ref()[1..] {
         let paragraphs = chip_paragraphs(chip);
         assert_eq!(paragraphs.len(), 2, "an arrow and a name: {paragraphs:?}");
-        assert!(paragraphs.iter().all(|(is_p, _, _)| *is_p), "paragraphs, not divs");
+        assert!(paragraphs[1].0, "the name is a paragraph, not a div");
         let arrow = &paragraphs[0].1;
         assert!(
-            arrow.chars().all(|c| !c.is_alphanumeric()),
-            "the first word is a sign, not a word: {arrow:?}"
+            arrow.starts_with("icon(arrow_"),
+            "the first part is the icon of an arrow, not a word: {arrow:?}"
         );
         let text = chip_text(chip);
         assert!(!text.contains("Next") && !text.contains("Previous"), "{text:?}");
@@ -220,8 +224,8 @@ fn the_chip_of_a_ribbon_band_is_built_the_same_way() {
     assert_eq!(
         chips,
         vec![
-            (true, "\u{2191} View".to_string()),
-            (false, "\u{2193} Home".to_string())
+            (true, "icon(arrow_upward) View".to_string()),
+            (false, "icon(arrow_downward) Home".to_string())
         ]
     );
     let mut found = Vec::new();
@@ -249,8 +253,8 @@ fn a_name_that_is_a_translation_key_stays_one_in_its_chip() {
         assert!(!paragraphs[0].2, "the arrow is a sign, nothing to translate");
         assert!(paragraphs[1].2, "the name is the app's key, translated like the pill's: {paragraphs:?}");
     }
-    assert_eq!(chip_text(&chips[0]), "\u{2191} tab-c");
-    assert_eq!(chip_text(&chips[1]), "\u{2193} tab-a");
+    assert_eq!(chip_text(&chips[0]), "icon(arrow_upward) tab-c");
+    assert_eq!(chip_text(&chips[1]), "icon(arrow_downward) tab-a");
 }
 
 #[test]
@@ -290,4 +294,31 @@ fn a_rebuild_keeps_the_gesture_and_the_epoch_and_takes_the_new_tab_and_names() {
 #[test]
 fn the_claims_class_is_the_one_the_guide_names() {
     assert_eq!(CLAIMS_GESTURE_CLASS, "__azul-claims-gesture");
+}
+
+#[test]
+fn the_arrow_of_a_chip_is_an_icon_and_no_text_holds_u2191_or_u2193() {
+    // U+2191 and U+2193 are in no face an app bundles: a text that holds one made the layout wait
+    // for the listing of the system's fonts. The chip draws the icons of the icon font.
+    use crate::widgets::tab_flip::FlipDirection;
+    assert_eq!(FlipDirection::Next.icon(), "arrow_upward");
+    assert_eq!(FlipDirection::Previous.icon(), "arrow_downward");
+    let bar = header(3, 1);
+    let dom = TabContent::new(Dom::create_div()).with_flip_of(&bar).dom();
+    fn texts(dom: &Dom, out: &mut Vec<String>) {
+        if let NodeType::Text(t) = dom.root.get_node_type() {
+            out.push(t.as_ref().as_str().to_string());
+        }
+        for child in dom.children.as_ref() {
+            texts(child, out);
+        }
+    }
+    let mut all = Vec::new();
+    texts(&dom, &mut all);
+    for text in &all {
+        assert!(
+            !text.contains('\u{2191}') && !text.contains('\u{2193}'),
+            "an arrow is drawn as the character {text:?}"
+        );
+    }
 }

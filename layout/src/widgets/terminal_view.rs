@@ -2045,16 +2045,24 @@ const FOLLOW_PAD_PX: f32 = 12.0;
 pub(crate) const FOLLOW_FONT_PX: f32 = 12.0;
 /// The round button's arrow size, px.
 const FOLLOW_ARROW_FONT_PX: f32 = 15.0;
-/// The arrow the button shows: down, to the output.
-const FOLLOW_ARROW: &str = "\u{2193}";
+/// A pill's arrow size, px: a little above the label's.
+const FOLLOW_PILL_ARROW_PX: f32 = 14.0;
+/// The arrow the button shows: down, to the output. A name of the icon font: the character U+2193
+/// is in no face an app bundles, and a text that holds one made the layout wait for the listing of
+/// the system's fonts.
+const FOLLOW_ICON: &str = "arrow_downward";
+/// The box of the button: the label and the arrow in a row, in the middle.
+const FOLLOW_ROW_CSS: &str =
+    "display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px;";
 
 /// The follow button: where it sits in the view (x, y, width, height px) and
-/// what it says.
+/// what it says (the arrow is an icon, drawn after the label).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FollowButton {
     /// x, y, width, height.
     pub rect: (f32, f32, f32, f32),
-    /// The arrow, after the count of new lines once output came in below.
+    /// The count of new lines once output came in below ("12,345 new lines"); empty on the round
+    /// button, which is the arrow alone.
     pub label: String,
 }
 
@@ -2066,8 +2074,8 @@ impl FollowButton {
     }
 
     /// Whether it is the round one (the arrow alone).
-    fn is_round(&self) -> bool {
-        self.label == FOLLOW_ARROW
+    const fn is_round(&self) -> bool {
+        self.label.is_empty()
     }
 }
 
@@ -2088,23 +2096,21 @@ pub(crate) fn follow_button(
         return None;
     }
     let label = match screen.new_lines {
-        0 => String::from(FOLLOW_ARROW),
-        1 => alloc::format!("1 new line {FOLLOW_ARROW}"),
-        n => alloc::format!(
-            "{} new lines {FOLLOW_ARROW}",
-            crate::widgets::data_table::grouped(n)
-        ),
+        0 => String::new(),
+        1 => String::from("1 new line"),
+        n => alloc::format!("{} new lines", crate::widgets::data_table::grouped(n)),
     };
     let char_width = if char_width.is_finite() && char_width > 0.0 {
         char_width
     } else {
         FOLLOW_FONT_PX * CELL_WIDTH_EM
     };
-    let width = if label == FOLLOW_ARROW {
+    let width = if label.is_empty() {
         FOLLOW_SIZE_PX
     } else {
-        // A little slack: the face's advance was measured at another size.
-        2.0 * FOLLOW_PAD_PX + label.chars().count() as f32 * char_width + 4.0
+        // The arrow and the gap before it count as two more characters. A little slack: the
+        // face's advance was measured at another size.
+        2.0 * FOLLOW_PAD_PX + (label.chars().count() + 2) as f32 * char_width + 4.0
     };
     let x = text_width - FOLLOW_MARGIN_PX - width;
     let y = height - FOLLOW_MARGIN_PX - FOLLOW_SIZE_PX;
@@ -2654,13 +2660,8 @@ fn follow_node(button: &FollowButton, palette: &TerminalPalette) -> Dom {
         palette.foreground.dark,
     ));
     props.extend(decl::radius((h / 2.0).round() as isize));
-    let font = if button.is_round() {
-        FOLLOW_ARROW_FONT_PX
-    } else {
-        FOLLOW_FONT_PX
-    };
     props.push(decl::simple(CssProperty::const_font_size(StyleFontSize::px(
-        font,
+        FOLLOW_FONT_PX,
     ))));
     props.push(decl::simple(CssProperty::line_height(StyleLineHeight::Length(
         PixelValue::px(h),
@@ -2679,10 +2680,28 @@ fn follow_node(button: &FollowButton, palette: &TerminalPalette) -> Dom {
         },
         false,
     )));
-    boxed_text(props, AzString::from(button.label.as_str()))
-        .with_ids_and_classes(IdOrClassVec::from_vec(alloc::vec![IdOrClass::Class(
-            AzString::from_const_str(FOLLOW_CLASS_NAME)
-        )]))
+    // The label (a pill's count) and the arrow, in a row: the arrow is an icon of the icon font.
+    let arrow_px = if button.is_round() {
+        FOLLOW_ARROW_FONT_PX
+    } else {
+        FOLLOW_PILL_ARROW_PX
+    };
+    let mut node = Dom::create_div()
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(props))
+        .with_css(FOLLOW_ROW_CSS);
+    if !button.is_round() {
+        node = node.with_child(boxed_text(
+            Vec::new(),
+            AzString::from(button.label.as_str()),
+        ));
+    }
+    node.with_child(
+        Dom::create_icon(AzString::from_const_str(FOLLOW_ICON))
+            .with_css(&alloc::format!("font-size: {arrow_px}px;")),
+    )
+    .with_ids_and_classes(IdOrClassVec::from_vec(alloc::vec![IdOrClass::Class(
+        AzString::from_const_str(FOLLOW_CLASS_NAME)
+    )]))
         .with_accessibility_info(AccessibilityInfo::named(
             "Follow the output",
             AccessibilityRole::PushButton,
@@ -3640,12 +3659,25 @@ mod build_tests {
             .collect()
     }
 
+    /// The texts of `dom` (an icon holds only the empty slot of its glyph: it is not a text).
     fn texts(dom: &Dom, out: &mut Vec<String>) {
-        if let azul_core::dom::NodeType::Text(t) = dom.root.get_node_type() {
-            out.push(String::from(t.as_ref().as_str()));
+        match dom.root.get_node_type() {
+            azul_core::dom::NodeType::Icon(_) => return,
+            azul_core::dom::NodeType::Text(t) => out.push(String::from(t.as_ref().as_str())),
+            _ => {}
         }
         for c in dom.children.as_ref() {
             texts(c, out);
+        }
+    }
+
+    /// The names of the icons of `dom`.
+    fn icons(dom: &Dom, out: &mut Vec<String>) {
+        if let azul_core::dom::NodeType::Icon(name) = dom.root.get_node_type() {
+            out.push(String::from(name.as_str()));
+        }
+        for c in dom.children.as_ref() {
+            icons(c, out);
         }
     }
 
@@ -3973,10 +4005,14 @@ mod build_tests {
         let rows = find_class(&rest, ROWS_CLASS_NAME).expect("the rows");
         assert!(props_of(rows).contains(&decl::px_top(0.0).property));
         // No line below given: the rows, and the follow button's arrow (the
-        // view is off the output).
+        // view is off the output). The arrow is an icon, not the character U+2193.
+        let off = slid_dom(0.0, None, 0);
         let mut t = Vec::new();
-        texts(&slid_dom(0.0, None, 0), &mut t);
-        assert_eq!(t, ["one", "two", "three", "\u{2193}"]);
+        texts(&off, &mut t);
+        assert_eq!(t, ["one", "two", "three"]);
+        let mut i = Vec::new();
+        icons(&off, &mut i);
+        assert_eq!(i, ["arrow_downward"]);
     }
 
     #[test]
@@ -3986,7 +4022,12 @@ mod build_tests {
         let button = find_class(&up, FOLLOW_CLASS_NAME).expect("the follow button");
         let mut t = Vec::new();
         texts(button, &mut t);
-        assert_eq!(t, ["1,234 new lines \u{2193}"]);
+        assert_eq!(t, ["1,234 new lines"]);
+        // The arrow after the count is an icon of the icon font: the character U+2193 is in no face
+        // an app bundles, and a text that holds it made the layout wait for the system's fonts.
+        let mut i = Vec::new();
+        icons(button, &mut i);
+        assert_eq!(i, ["arrow_downward"]);
         // It stays in the view's corner: the rows slide, it does not.
         let rows = find_class(&up, ROWS_CLASS_NAME).expect("the rows");
         assert!(find_class(rows, FOLLOW_CLASS_NAME).is_none());
@@ -3994,6 +4035,27 @@ mod build_tests {
             button.root.get_accessibility_info().map(|a| a.role),
             Some(AccessibilityRole::PushButton)
         );
+    }
+
+    #[test]
+    fn the_follow_button_sets_no_character_in_a_text_that_no_bundled_face_draws() {
+        // The arrow was the character U+2193, in no face an app bundles: a view scrolled up made
+        // the layout wait for the listing of the system's fonts. The texts of the button are the
+        // plain words of the count (Basic Latin, what every face draws) and the arrow is an icon.
+        for new_lines in [0, 1, 1_234] {
+            let dom = slid_dom(0.0, Some("four"), new_lines);
+            let button = find_class(&dom, FOLLOW_CLASS_NAME).expect("the follow button");
+            let mut t = Vec::new();
+            texts(button, &mut t);
+            for text in &t {
+                if let Some(c) = text.chars().find(|c| !(' '..='~').contains(c)) {
+                    panic!("U+{:04X} is drawn as text in {text:?} ({new_lines} new lines)", u32::from(c));
+                }
+            }
+            let mut i = Vec::new();
+            icons(button, &mut i);
+            assert_eq!(i, ["arrow_downward"], "{new_lines} new lines");
+        }
     }
 }
 
@@ -4788,7 +4850,7 @@ mod view_tests {
         assert!((bw - bh).abs() < 1e-3, "round: {bw} x {bh}");
         assert!(x + bw <= w && y + bh <= h);
         assert!(x > w / 2.0 && y > h / 2.0);
-        assert_eq!(up.label, "\u{2193}");
+        assert_eq!(up.label, "", "the arrow alone, an icon");
         assert!(up.contains(x + bw / 2.0, y + bh / 2.0));
         assert!(!up.contains(x - 1.0, y + bh / 2.0));
         // Output came in below the view: the count, grouped, on a pill with
@@ -4796,14 +4858,14 @@ mod view_tests {
         let mut s = screen(24, 100, 12);
         s.new_lines = 12_345;
         let counted = follow_button(&s, w, h, char_w).expect("a button");
-        assert_eq!(counted.label, "12,345 new lines \u{2193}");
+        assert_eq!(counted.label, "12,345 new lines");
         let (cx, _, cw, ch) = counted.rect;
         assert!(cw > ch, "a pill holds the count");
         assert!((cx + cw - (x + bw)).abs() < 1e-3);
         s.new_lines = 1;
         assert_eq!(
             follow_button(&s, w, h, char_w).expect("a button").label,
-            "1 new line \u{2193}"
+            "1 new line"
         );
         // A view too small to hold it shows none.
         assert_eq!(
