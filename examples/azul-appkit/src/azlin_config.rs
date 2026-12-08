@@ -410,6 +410,25 @@ impl AzlinConfig {
         Ok(config)
     }
 
+    /// The value of a key this file has no section for, as it was read: the small record an app
+    /// keeps of its own in the shared file (Azlin Workspace's first page keeps `workspace`).
+    #[must_use]
+    pub fn extra(&self, key: &str) -> Option<&Value> {
+        self.rest.get(key)
+    }
+
+    /// Sets such a key (`Some`) or removes it (`None`). [`AzlinConfig::edit`] writes the file.
+    pub fn set_extra(&mut self, key: &str, value: Option<Value>) {
+        match value {
+            Some(value) => {
+                self.rest.insert(key.to_string(), value);
+            }
+            None => {
+                self.rest.remove(key);
+            }
+        }
+    }
+
     /// The config at `path` with `theme` (unless `None`: a pinned app leaves the theme as it is)
     /// and `mode` written into it, every other key kept - what an app does when the look changes
     /// ([`AzlinConfig::edit`]).

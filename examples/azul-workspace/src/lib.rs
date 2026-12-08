@@ -15,7 +15,7 @@
 //! `AZWORKSPACE_CHANNEL <channel> autoupdate=<bool>`, `AZWORKSPACE_COPIED <command>`,
 //! `AZWORKSPACE_INSTALLED <key> <version>`, `AZWORKSPACE_INSTALL_FAILED <key> <why>`,
 //! `AZWORKSPACE_PROGRESS <percent>`, `AZWORKSPACE_DONE installed=<n> failed=<n>`,
-//! `AZWORKSPACE_FINISHED show_apps=<bool>`, `AZWORKSPACE_ROW <key> <installed> <available>
+//! `AZWORKSPACE_STORAGE server=<address or -> drive=<id or ->`, `AZWORKSPACE_FINISHED show_apps=<bool>`, `AZWORKSPACE_ROW <key> <installed> <available>
 //! <status>`, `AZWORKSPACE_REQUESTED <key> <version or error>`.
 
 mod apps;
@@ -25,6 +25,9 @@ mod l10n;
 mod l10n_tests;
 pub mod model;
 mod settings;
+mod storage;
+#[cfg(test)]
+mod storage_tests;
 mod wizard;
 
 use std::path::PathBuf;
@@ -140,6 +143,12 @@ pub(crate) struct Manager {
     /// Why the update source last typed was not kept (not a web address), shown under its
     /// field on the settings screen and the wizard's Updates page; empty: nothing to say.
     pub(crate) source_problem: String,
+    /// What the first page's two fields hold as kept: the storage server and the team drive ID
+    /// (both `None`: skipped).
+    pub(crate) storage: model::StorageAnswer,
+    /// Why the storage server or the team drive ID last typed was not kept, shown under the
+    /// fields; empty: nothing to say.
+    pub(crate) storage_problem: String,
     pub(crate) about_open: bool,
     /// The wizard's "Exit Setup?" question is open.
     pub(crate) confirm_cancel: bool,
@@ -186,6 +195,8 @@ impl Manager {
             polling: false,
             notice: String::new(),
             source_problem: String::new(),
+            storage: model::StorageAnswer::default(),
+            storage_problem: String::new(),
             about_open: false,
             confirm_cancel: false,
             confirm_uninstall: None,
@@ -369,6 +380,7 @@ pub(crate) extern "C" fn on_progress(
         }
         Progress::Checked { key, status } => apps::checked(m, &key, status),
         Progress::Configured { result } => settings::configured(m, result),
+        Progress::StorageSaved { result } => storage::saved(m, result),
         Progress::Updated { key, result } => apps::updated(m, &key, result),
         Progress::Reverted { key, result } => apps::reverted(m, &key, result),
         Progress::Uninstalled { key, result } => apps::uninstalled(m, &key, result),
@@ -567,6 +579,7 @@ pub fn start() {
     if let Some(problem) = problem {
         eprintln!("[workspace] {}: {problem}", config_path.display());
     }
+    let storage = model::read_storage(&shared);
     let mut updates = shared.updates;
     let places = places_for(config_path, &updates);
     let (cohort, problem) = update::machine_cohort(&AzulEngine, &places.config, &updates);
@@ -616,6 +629,8 @@ pub fn start() {
         polling: false,
         notice: String::new(),
         source_problem: String::new(),
+        storage,
+        storage_problem: String::new(),
         about_open: false,
         confirm_cancel: false,
         confirm_uninstall: None,

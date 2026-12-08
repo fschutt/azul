@@ -1862,6 +1862,88 @@ pub fn source_from_text(text: &str) -> Result<Option<String>, &'static str> {
     }
 }
 
+/// The key of the first page's record in the shared config (`~/.azlin/config.json`).
+pub const WORKSPACE_KEY: &str = "workspace";
+
+/// The longest team drive ID the first page keeps.
+const TEAM_DRIVE_MAX: usize = 64;
+
+/// What the first page asked: where the storage is, and the team drive ID. Both empty means the
+/// question was skipped: Azlin storage, no team drive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StorageAnswer {
+    /// The address of another storage server; `None`: Azlin storage (storage.azlin.io).
+    pub server: Option<String>,
+    /// The team drive ID; `None`: none.
+    pub team_drive: Option<String>,
+}
+
+/// The storage server as the user typed it: `None` for an empty field (Azlin storage), else a
+/// web address (`https://` is added to a bare host name), or the message key of why it is none.
+pub fn server_from_text(text: &str) -> Result<Option<String>, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let with_scheme = if text.contains("://") {
+        text.to_string()
+    } else {
+        format!("https://{text}")
+    };
+    azul_appkit::azlin_config::normalize_url(&with_scheme)
+        .map(Some)
+        .map_err(|_| "azworkspace-storage-server-invalid")
+}
+
+/// The team drive ID as the user typed it: `None` for an empty field, else letters, digits,
+/// hyphens and underscores (at most 64), or the message key of why it is none.
+pub fn team_drive_from_text(text: &str) -> Result<Option<String>, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let fine = text.len() <= TEAM_DRIVE_MAX
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if fine {
+        Ok(Some(text.to_string()))
+    } else {
+        Err("azworkspace-storage-drive-invalid")
+    }
+}
+
+/// The first page's record as the shared config keeps it (`workspace.storage` and
+/// `workspace.team_drive`); a missing or odd record is "not answered".
+#[must_use]
+pub fn read_storage(config: &AzlinConfig) -> StorageAnswer {
+    let text = |name: &str| {
+        config
+            .extra(WORKSPACE_KEY)
+            .and_then(|v| v.get(name))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    StorageAnswer {
+        server: text("storage"),
+        team_drive: text("team_drive"),
+    }
+}
+
+/// Puts the first page's record into `config`; an empty answer removes the key, so a skipped
+/// question leaves no trace. Every other key of the file stays as it is.
+pub fn write_storage(config: &mut AzlinConfig, answer: &StorageAnswer) {
+    let mut record = serde_json::Map::new();
+    if let Some(server) = &answer.server {
+        record.insert("storage".to_string(), serde_json::Value::String(server.clone()));
+    }
+    if let Some(drive) = &answer.team_drive {
+        record.insert("team_drive".to_string(), serde_json::Value::String(drive.clone()));
+    }
+    let value = (!record.is_empty()).then(|| serde_json::Value::Object(record));
+    config.set_extra(WORKSPACE_KEY, value);
+}
+
 /// Whether the apps can be fetched at all: an update source is configured. Nothing is
 /// published at a default address, so a first run starts without one.
 #[must_use]

@@ -204,3 +204,14 @@ azworkspace-destination-empty = Choose a folder to install into.
 azworkspace-destination-short = There is not enough free space on the drive.
 azworkspace-show-details = Show details
 azworkspace-hide-details = Hide details
+
+## The first page's storage question
+azworkspace-storage-title = Where is your storage?
+azworkspace-storage-intro = Your mail and files are kept on a storage server. Azlin storage at storage.azlin.io is the default. You can leave both fields empty and answer this later.
+azworkspace-storage-server = Storage server
+azworkspace-storage-server-placeholder = storage.azlin.io
+azworkspace-storage-drive = Team drive ID
+azworkspace-storage-drive-placeholder = Optional
+azworkspace-storage-help = Press Enter to keep an answer. It is saved on this computer only.
+azworkspace-storage-server-invalid = The storage server is a web address, such as storage.example.com.
+azworkspace-storage-drive-invalid = A team drive ID has letters, digits, hyphens and underscores, at most 64.

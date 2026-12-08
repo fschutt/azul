@@ -11,7 +11,7 @@ use azul_appkit::{
     update::{unix_now, AzulEngine, Registration, Release, UpdateEngine},
 };
 
-use crate::model::{self, AppEntry, Fetching, Installed, PackageManager, Status};
+use crate::model::{self, AppEntry, Fetching, Installed, PackageManager, Status, StorageAnswer};
 
 /// One piece of work.
 pub(crate) enum Job {
@@ -39,6 +39,8 @@ pub(crate) enum Job {
     Requests,
     /// A change of the update policy, into the config.
     Config(ConfigChange),
+    /// The first page's answer (the storage server and the team drive ID), into the config.
+    SaveStorage(StorageAnswer),
     /// The first install through the system's package manager: its commands, one after the
     /// other.
     ThroughManager {
@@ -62,7 +64,7 @@ impl Job {
     fn kind(&self) -> JobKind {
         match self {
             Job::Requests => JobKind::Requests,
-            Job::Load | Job::Config(_) => JobKind::Background,
+            Job::Load | Job::Config(_) | Job::SaveStorage(_) => JobKind::Background,
             _ => JobKind::Work,
         }
     }
@@ -133,6 +135,8 @@ pub(crate) enum Progress {
     Configured {
         result: Result<azul_appkit::azlin_config::UpdatesSection, String>,
     },
+    /// The first page's answer was written, or why it could not be.
+    StorageSaved { result: Result<(), String> },
     Updated {
         key: String,
         result: Result<Registration, String>,
@@ -269,6 +273,12 @@ pub(crate) fn run(
                 .map(|c| c.updates)
                 .map_err(|e| format!("{}: {e}", fetching.places.config.display()));
             send(Progress::Configured { result });
+        }
+        Job::SaveStorage(answer) => {
+            let result = AzlinConfig::edit(&fetching.places.config, |c| model::write_storage(c, &answer))
+                .map(|_| ())
+                .map_err(|e| format!("{}: {e}", fetching.places.config.display()));
+            send(Progress::StorageSaved { result });
         }
         Job::ThroughManager { manager, runs } => {
             for run in runs {

@@ -337,10 +337,17 @@ fn welcome_text(m: &Manager) -> String {
 fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
     let w = &m.wizard;
     match w.step {
+        // What Setup does, then the storage question (skippable: both fields may stay empty).
         Step::Welcome => (
-            WizardWelcomePage::create(s(&t("azworkspace-welcome-title")), s(&welcome_text(m)))
-            .with_logo(s("install_desktop"))
-            .dom(),
+            pieces::column(
+                "flex-grow: 1; min-height: 0px;",
+                vec![
+                    WizardWelcomePage::create(s(&t("azworkspace-welcome-title")), s(&welcome_text(m)))
+                        .with_logo(s("install_desktop"))
+                        .dom(),
+                    crate::storage::section(m, app),
+                ],
+            ),
             String::new(),
         ),
         Step::PackageManager => match w.package_manager {
