@@ -652,6 +652,8 @@ pub fn start() {
         }
     };
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.clone());
+    // The About names the typefaces the app draws with (and the one it derived from DejaVu Sans).
+    crate::math_face::credit(&kit_ref);
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);

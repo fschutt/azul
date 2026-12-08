@@ -111,6 +111,7 @@ kit-about-license = Lizenz
 kit-about-data-folder = Datenordner
 kit-about-built-with = Erstellt mit
 kit-about-icons = Symbole
+kit-about-fonts = Schriften
 
 ## Tastenkombinationen: die eigenen des Kits und die Namen der Tasten
 kit-shortcut-group-window = Fenster

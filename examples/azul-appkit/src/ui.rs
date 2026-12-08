@@ -64,7 +64,7 @@ use azul::{
 use azul_storage::LocalDrive;
 
 use crate::{
-    about::{about_rows, AboutInfo},
+    about::{about_rows_with_fonts, AboutInfo},
     args::{AppArgs, AppSpec, LanguagePref, ModePref, Theme},
     azlin_config::{self, AzlinConfig, ConfigState},
     data::{self, app_key},
@@ -135,6 +135,9 @@ pub struct Kit {
     /// The app opens at its own size on its first start, not maximized ([`keep_default_size`]:
     /// a calculator, a clock, a wizard).
     pub keeps_default_size: bool,
+    /// The typefaces the app ships, each as (what, its license): the About's Fonts row
+    /// ([`add_font_credit`]); none, no row.
+    pub font_credits: Vec<(String, String)>,
     /// The size the main window opened at (a maximized one's restored size), from
     /// [`window_options`]: what the kept place falls back to while no normal size was seen.
     window_size: (f32, f32),
@@ -325,6 +328,7 @@ pub fn create_kit(
         config_path,
         updates: None,
         keeps_default_size: false,
+        font_credits: Vec::new(),
         window_size: (0.0, 0.0),
         trust,
     })
@@ -337,6 +341,17 @@ pub fn keep_default_size(kit_ref: &RefAny) {
     let mut kit = kit_ref.clone();
     if let Some(mut k) = kit.downcast_mut::<Kit>() {
         k.keeps_default_size = true;
+    };
+}
+
+/// Credits a typeface the app ships (`what`, its `license`): the About says it in a Fonts row,
+/// after the icons. An app that registers a face of its own (`AppConfig::add_font`) calls it for
+/// that face and for the faces it draws with, whose licenses ask for a credit. Call it after
+/// [`create_kit`].
+pub fn add_font_credit(kit_ref: &RefAny, what: &str, license: &str) {
+    let mut kit = kit_ref.clone();
+    if let Some(mut k) = kit.downcast_mut::<Kit>() {
+        k.font_credits.push((what.to_string(), license.to_string()));
     };
 }
 
@@ -1366,7 +1381,7 @@ fn about_section(k: &Kit, kit_ref: &RefAny) -> Dom {
             .with_child(text(k.about.name)),
         note(&l10n::app_word(k.about.name, "about-summary", k.about.summary)),
     ];
-    for (label, value) in about_rows(&k.about, &k.data_root) {
+    for (label, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits) {
         children.push(row(
             &label,
             Dom::create_div()
@@ -1422,7 +1437,7 @@ fn about_modal(k: &Kit, kit_ref: &RefAny) -> Dom {
         .with_description(l10n::app_word(k.about.name, "about-summary", k.about.summary))
         .with_copyright(format!("{} - {}", k.about.name, k.about.license))
         .with_on_event(kit_ref.clone(), on_about_event);
-    for (name, value) in about_rows(&k.about, &k.data_root) {
+    for (name, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits) {
         dialog = dialog.with_credit(t_label(&name), value);
     }
     Modal::create(dialog.dom())

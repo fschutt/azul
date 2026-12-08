@@ -111,6 +111,7 @@ kit-about-license = License
 kit-about-data-folder = Data folder
 kit-about-built-with = Built with
 kit-about-icons = Icons
+kit-about-fonts = Fonts
 
 ## Shortcuts: the kit's own, and the names of the keys
 kit-shortcut-group-window = Window

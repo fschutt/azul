@@ -1,3 +1,14 @@
+CalcMath-Regular.ttf (the family "AzCalc Math") is derived from DejaVu Sans 2.37.
+
+It holds 13 characters cut from DejaVu Sans (make_math_face.py lists them), renamed
+as the licence below asks. The copyright notices and the licence of DejaVu Sans are
+also in the names 0 and 13 of the font itself. DejaVu Sans:
+https://github.com/dejavu-fonts/dejavu-fonts (release version_2_37).
+
+The licence of DejaVu Sans follows, unchanged (the LICENSE file of that release).
+
+-----------------------------------------------------------------------------
+
 Fonts are (c) Bitstream (see below). DejaVu changes are in public domain.
 Glyphs imported from Arev fonts are (c) Tavmjong Bah (see below)
 

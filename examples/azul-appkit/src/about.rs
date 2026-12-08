@@ -38,11 +38,22 @@ pub static ICON_CREDITS: &[(&str, &str)] = &[MATERIAL_ICONS_CREDIT];
 /// sets ([`ICON_CREDITS`]).
 #[must_use]
 pub fn about_rows(info: &AboutInfo, data_root: &Path) -> Vec<(String, String)> {
+    about_rows_with_fonts(info, data_root, &[])
+}
+
+/// The About rows of [`about_rows`], and after them one row for the typefaces the app ships
+/// (`fonts`: each as (what, its license), from [`crate::ui::add_font_credit`]); none, no row.
+#[must_use]
+pub fn about_rows_with_fonts(
+    info: &AboutInfo,
+    data_root: &Path,
+    fonts: &[(String, String)],
+) -> Vec<(String, String)> {
     let icons: Vec<String> = ICON_CREDITS
         .iter()
         .map(|(what, license)| format!("{what}, {license}"))
         .collect();
-    vec![
+    let mut rows = vec![
         ("kit-about-version".to_string(), info.version.to_string()),
         ("kit-about-license".to_string(), info.license.to_string()),
         (
@@ -53,7 +64,15 @@ pub fn about_rows(info: &AboutInfo, data_root: &Path) -> Vec<(String, String)> {
         ),
         ("kit-about-built-with".to_string(), "azul (azul.rs)".to_string()),
         ("kit-about-icons".to_string(), icons.join("; ")),
-    ]
+    ];
+    if !fonts.is_empty() {
+        let shipped: Vec<String> = fonts
+            .iter()
+            .map(|(what, license)| format!("{what}, {license}"))
+            .collect();
+        rows.push(("kit-about-fonts".to_string(), shipped.join("; ")));
+    }
+    rows
 }
 
 /// The window title: the app's name, with the screen when it is not the main one.
@@ -64,6 +83,10 @@ pub fn window_title(app: &str, screen: Option<&str>) -> String {
         None => app.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "about_fonts_test.rs"]
+mod fonts_test;
 
 #[cfg(test)]
 mod tests {

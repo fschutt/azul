@@ -10,9 +10,12 @@ frame. These characters are cut from DejaVu Sans into one small face the app reg
 (`AppConfig::add_font`, family `AzCalc Math`) and a stylesheet names after EB Garamond.
 
 Source: DejaVuSans.ttf of dejavu-fonts-ttf-2.37 (the SHA-256 is pinned below and checked before
-anything is cut). Licence: Bitstream Vera and the public domain (the licence text sits next to
-the face as fonts/LICENSE-DejaVu.txt, copied from the release). The family is renamed to
-`AzCalc Math`, as the licence asks of a modified face.
+anything is cut). The face is DERIVED from DejaVu Sans and says so: its name table keeps the
+copyright notices (name 0) and the licence text (names 13 and 14) of DejaVu Sans as they are, and
+its description (name 10) names DejaVu Sans as the source. Licence: Bitstream Vera and the public
+domain; the licence text sits next to the face as fonts/LICENSE-DejaVu.txt (a short header that
+names the source, then the release's LICENSE unchanged). The family is renamed to `AzCalc Math`,
+as the licence asks of a modified face: no name of the face holds "Bitstream" or "Vera".
 
 Output: examples/azul-calculator/fonts/CalcMath-Regular.ttf, unhinted, no layout tables.
 
@@ -29,6 +32,10 @@ from fontTools.ttLib import TTFont
 
 OUT = "examples/azul-calculator/fonts/CalcMath-Regular.ttf"
 FAMILY = "AzCalc Math"
+DESCRIPTION = (
+    "AzCalc Math is derived from DejaVu Sans 2.37: thirteen characters of it, renamed. "
+    "The copyright notices and the licence of DejaVu Sans are in this font's names 0 and 13."
+)
 
 PINNED = "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954"
 
@@ -61,20 +68,27 @@ def main():
     options = subset.Options()
     options.layout_features = []
     options.hinting = False
-    options.name_IDs = [1, 2, 3, 4, 6]
+    # The copyright (0), the licence (13, 14), the maker (8, 11) and the version (5) stay as DejaVu Sans has them.
+    options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 13, 14]
     options.notdef_outline = True
     options.recalc_timestamp = False
     font = TTFont(sys.argv[1], recalcTimestamp=False)
     subsetter = subset.Subsetter(options)
     subsetter.populate(unicodes=CHARACTERS)
     subsetter.subset(font)
-    for record in font["name"].names:
+    names = font["name"]
+    # One set of records, for Windows (3, 1, English): the Mac copies would carry the licence text twice.
+    names.names = [record for record in names.names if (record.platformID, record.platEncID) == (3, 1)]
+    for record in names.names:
         if record.nameID in (1, 16):
             record.string = FAMILY
+        elif record.nameID == 3:
+            record.string = FAMILY + "; derived from DejaVu Sans 2.37"
         elif record.nameID == 4:
-            record.string = FAMILY + " Regular"
+            record.string = FAMILY
         elif record.nameID == 6:
             record.string = FAMILY.replace(" ", "") + "-Regular"
+    names.setName(DESCRIPTION, 10, 3, 1, 0x409)
     cmap = font.getBestCmap()
     missing = [hex(c) for c in CHARACTERS if c not in cmap]
     if missing:

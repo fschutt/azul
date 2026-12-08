@@ -88,3 +88,73 @@ fn the_looks_name_the_face_after_garamond_in_every_stack() {
     }
     assert!(LOOK.contains(&format!("EB Garamond, {FAMILY}, Georgia, Times New Roman, serif")));
 }
+
+/// A name of the face's name table (the Windows English record `id`).
+fn name_of(face: &[u8], id: u32) -> Option<String> {
+    let u16_at = |at: usize| u32::from(u16::from_be_bytes([face[at], face[at + 1]]));
+    let u32_at = |at: usize| u32::from_be_bytes([face[at], face[at + 1], face[at + 2], face[at + 3]]);
+    let tables = u16_at(4) as usize;
+    let table = (0..tables)
+        .map(|i| 12 + i * 16)
+        .find(|&entry| &face[entry..entry + 4] == b"name")
+        .map(|entry| u32_at(entry + 8) as usize)?;
+    let (count, strings) = (u16_at(table + 2) as usize, table + u16_at(table + 4) as usize);
+    (0..count).map(|i| table + 6 + i * 12).find_map(|record| {
+        let wanted = u16_at(record) == 3 && u16_at(record + 4) == 0x409 && u16_at(record + 6) == id;
+        wanted.then(|| {
+            let (length, offset) = (u16_at(record + 8) as usize, u16_at(record + 10) as usize);
+            let units: Vec<u16> = face[strings + offset..strings + offset + length]
+                .chunks(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        })
+    })
+}
+
+#[test]
+fn the_face_says_it_is_derived_from_dejavu_sans_and_keeps_its_copyright_and_licence() {
+    let said = name_of(FACE, 10).expect("a description");
+    assert!(said.contains("derived from DejaVu Sans"), "{said:?}");
+    let copyright = name_of(FACE, 0).expect("the copyright notice");
+    assert!(copyright.contains("Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved."), "{copyright:?}");
+    assert!(copyright.contains("Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved."), "{copyright:?}");
+    let licence = name_of(FACE, 13).expect("the licence");
+    for phrase in [
+        "The above copyright and trademark notices and this permission notice shall\nbe included in all copies",
+        "only if the fonts\nare renamed to names not containing either the words \"Bitstream\" or the word\n\"Vera\"",
+        "THE FONT SOFTWARE IS PROVIDED \"AS IS\"",
+    ] {
+        assert!(licence.contains(phrase), "the licence of DejaVu Sans lost {phrase:?}");
+    }
+    assert!(name_of(FACE, 14).is_some_and(|url| url.contains("dejavu")), "the licence's address");
+}
+
+#[test]
+fn no_name_of_the_face_holds_the_names_the_licence_keeps_for_the_original() {
+    // The licence lets a modified face go on only under another name: not "Bitstream", not "Vera".
+    for id in [1, 3, 4, 6] {
+        let name = name_of(FACE, id).expect("a name");
+        for taboo in ["Bitstream", "Vera", "Arev", "Tavmjong"] {
+            assert!(!name.contains(taboo), "name {id}: {name:?}");
+        }
+        assert!(name.contains("AzCalc"), "name {id}: {name:?}");
+    }
+}
+
+#[test]
+fn the_licence_file_beside_the_face_names_its_source_and_keeps_the_text() {
+    const FILE: &str = include_str!("../fonts/LICENSE-DejaVu.txt");
+    assert!(FILE.lines().next().is_some_and(|line| line.contains("derived from DejaVu Sans")), "{FILE:.200}");
+    assert!(FILE.contains("Bitstream Vera Fonts Copyright"));
+    assert!(FILE.contains("Arev Fonts Copyright"));
+    assert!(FILE.contains("Copyright (c) 2003 by Bitstream, Inc."));
+}
+
+#[test]
+fn the_about_credits_the_face_and_garamond() {
+    let what: Vec<&str> = CREDITS.iter().map(|(what, _)| *what).collect();
+    assert!(what.iter().any(|w| w.contains("AzCalc Math") && w.contains("derived from DejaVu Sans")), "{what:?}");
+    assert!(what.iter().any(|w| w.contains("EB Garamond")), "{what:?}");
+    assert!(CREDITS.iter().all(|(_, license)| !license.is_empty()));
+}

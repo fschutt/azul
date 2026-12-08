@@ -34,6 +34,20 @@ pub static CHARACTERS: [char; 13] = [
     '\u{2715}', // multiplication x: a close mark
 ];
 
+/// The typefaces the app draws with and the licenses that ask for a credit, as the About says
+/// them: (what, its license).
+pub static CREDITS: [(&str, &str); 2] = [
+    ("EB Garamond (The EB Garamond Project Authors)", "SIL Open Font License 1.1"),
+    ("AzCalc Math (derived from DejaVu Sans)", "Bitstream Vera License"),
+];
+
+/// Credits the typefaces in the About of the app's `kit` ([`CREDITS`]).
+pub fn credit(kit: &azul::prelude::RefAny) {
+    for (what, license) in &CREDITS {
+        azul_appkit::ui::add_font_credit(kit, what, license);
+    }
+}
+
 /// Registers the face on the app's `config`, before the app runs: every window then draws a text
 /// whose stack names [`FAMILY`] with it.
 pub fn register(config: &mut AppConfig) {
