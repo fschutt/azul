@@ -236,6 +236,7 @@ azshow-monitors = Bildschirme
 azshow-move-earlier = Früher
 azshow-move-later = Später
 azshow-new-slide = Neue Folie
+azshow-new-slide-full = Die Präsentation hat die größtmögliche Folienzahl.
 azshow-no-fill = Keine Füllung
 azshow-no-outline = Keine Kontur
 azshow-options = Optionen

@@ -36,7 +36,7 @@ use azul_appkit::{
 use crate::{
     app::{command, AppState, BackstagePage, Command, NEW_SLIDE_LAYOUT},
     commands::on_command,
-    ids,
+    ids, limits,
 };
 
 /// The tag of the "Presentations" crumb.
@@ -60,9 +60,17 @@ pub(crate) fn where_text(st: &AppState) -> String {
     }
 }
 
-/// One button of the band: it runs `cmd`, a screen reader hears `name`.
-fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, phone: bool) -> Dom {
-    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, false, None, phone)
+/// One button of the band: it runs `cmd`, a screen reader hears `name`. A button with a `reason` is idle and says why.
+fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, reason: Option<&str>, phone: bool) -> Dom {
+    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, false, reason, phone)
+}
+
+/// Why the band's new-slide button is idle, as a key of the resources: the deck holds the most slides it can (`limits::MAX_SLIDES`). `None`
+/// while a slide can be added, and with no deck open (the button has nothing to add to and does nothing).
+#[must_use]
+pub(crate) fn new_slide_reason(st: &AppState) -> Option<&'static str> {
+    let ed = st.editor()?;
+    (!limits::can_add_slides(ed.deck.slides.len(), 1)).then_some("azshow-new-slide-full")
 }
 
 const fn done(update: Update) -> OnTextInputReturn {
@@ -141,10 +149,10 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
     let band =
         HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Edit(title), command_bar::<AppState>(app, st, window_width))
         .with_buttons(vec![
-            band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), phone),
-            band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, phone),
-            band_icon(app, "play_arrow", "azshow-quick-play", Command::StartShow { from_current: false }, phone),
-            band_icon(app, "undo", "azshow-undo", Command::Undo, phone),
+            band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), new_slide_reason(st), phone),
+            band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, None, phone),
+            band_icon(app, "play_arrow", "azshow-quick-play", Command::StartShow { from_current: false }, None, phone),
+            band_icon(app, "undo", "azshow-undo", Command::Undo, None, phone),
         ])
         .with_phone(phone);
     if phone {

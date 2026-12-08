@@ -236,6 +236,7 @@ azshow-monitors = Monitors
 azshow-move-earlier = Move Earlier
 azshow-move-later = Move Later
 azshow-new-slide = New Slide
+azshow-new-slide-full = The deck has the most slides it can hold.
 azshow-no-fill = No Fill
 azshow-no-outline = No Outline
 azshow-options = Options

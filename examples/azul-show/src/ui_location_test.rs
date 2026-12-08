@@ -60,3 +60,19 @@ fn with_nothing_open_the_band_says_there_is_no_presentation() {
     assert_eq!(where_text(&st), "NO PRESENTATION");
     assert_eq!(place(&st), "AzShow");
 }
+
+#[test]
+fn a_deck_at_the_slide_cap_has_the_new_slide_button_of_the_band_idle_and_says_why() {
+    let mut st = state();
+    assert_eq!(new_slide_reason(&st), None, "no deck: the button has nothing to add to");
+    open(&mut st, "a", "Alpha");
+    assert_eq!(new_slide_reason(&st), None, "a slide can be added");
+    let first = st.open[0].editor.deck.slides[0].clone();
+    while st.open[0].editor.deck.slides.len() < limits::MAX_SLIDES - 1 {
+        st.open[0].editor.deck.slides.push(first.clone());
+    }
+    assert_eq!(new_slide_reason(&st), None, "one more still fits");
+    st.open[0].editor.deck.slides.push(first);
+    assert_eq!(new_slide_reason(&st), Some("azshow-new-slide-full"), "the cap is reached");
+    assert_ne!(t("azshow-new-slide-full"), "azshow-new-slide-full", "the reason has its words");
+}
