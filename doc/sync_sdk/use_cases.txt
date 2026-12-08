@@ -26,8 +26,8 @@ const demo_login = "demo-0000-0000"
 
 # The first use case is the one with a real program (see REAL_CASE in storage_pages/sdk.rs): the page opens on code, not on an empty panel.
 usecase sync-folder
-title Sync a folder between devices
-text Pair a local folder with a path in a space, and changes travel both ways.
+title Sync user folders across devices
+text Keep a local folder synced both ways across desktops and phones with automatic end-to-end encryption.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
@@ -41,8 +41,8 @@ say "received " phone_report.received " files, conflicts: " phone_report.conflic
 end
 
 usecase backup-dump
-title Back up a database dump
-text Store a nightly dump in a space, encrypted before it leaves the machine.
+title Automate encrypted database backups
+text Upload nightly database dumps from your server, encrypted locally before a single byte leaves the machine.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("backups")
 let stored = space.put_file("/var/backups/app.dump", "db/app.dump")
@@ -50,8 +50,8 @@ say "stored " stored.path ", " stored.size " bytes"
 end
 
 usecase service-logs
-title Keep a service's logs in order
-text Append lines to a log in a space, and each line is stored in order.
+title Stream tamper-proof service audit logs
+text Append application events to an encrypted, ordered log that stays durable across restarts and machines.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("service-logs")
 let journal = space.open_log("web")
@@ -60,8 +60,8 @@ journal.append("user 42 signed out")
 end
 
 usecase restore-file
-title Get a file back as it was
-text Bring a file back as it was at an earlier time.
+title Recover any file from version history
+text Restore a deleted or overwritten document to its exact state at any earlier point in time.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("documents")
 let restored = space.restore_as_of("reports/q3.pdf", "2026-12-04T08:00:00Z")
@@ -69,8 +69,8 @@ say "restored " restored.path ", " restored.size " bytes"
 end
 
 usecase read-range
-title Read part of a large file
-text Fetch a byte range of a stored file and leave the rest in the space.
+title Stream slices of large files
+text Download only the exact byte range your app needs from huge archives, videos, or datasets.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("datasets")
 let part = space.read_range("images.tar", 0, 1048576)
@@ -78,8 +78,8 @@ say "read " part.size " bytes"
 end
 
 usecase list-files
-title List the files in a space
-text List the files under a prefix, each with a path and a size.
+title Browse stored files by folder prefix
+text Query all files under a path prefix with their names and sizes to power file browsers or reports.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("invoices")
 let items = space.list("2026/")
@@ -89,8 +89,8 @@ end
 end
 
 usecase share-link
-title Share a read-only link
-text Create a link that lets others read one file and gives no write access.
+title Generate read-only download links
+text Create a shareable link that lets recipients download one specific file without exposing anything else.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("photos")
 let link = space.create_link("trip/beach.jpg", LinkAccess.ReadOnly)
@@ -98,8 +98,8 @@ say "share this link: " link.url
 end
 
 usecase customer-space
-title Give each customer their own space
-text Create one space per customer and grant the customer's app access to that space only.
+title Isolate storage per customer or tenant
+text Provision a separate encrypted workspace for each customer and scope app credentials to that workspace alone.
 let client = SyncClient.connect(service, demo_login)
 let space = client.create_space("customer-4711")
 space.grant("app-billing", SpaceRole.Writer)

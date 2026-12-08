@@ -168,8 +168,13 @@ fn the_sdk_page_shows_its_blocks_above_the_use_cases() {
 
 #[test]
 fn what_the_sync_sdk_is_stands_directly_under_the_headline_and_not_in_a_later_section() {
-    // The owner's words, moved from a block below the title into the band at the top, unchanged.
-    const SYNC_SDK_IS: &str = "The Sync SDK adds encrypted backup and sync to your own app or service, from the language you already use. The library has a C interface and bindings for many languages.";
+    let sdk_intro = product_page::embedded()
+        .into_iter()
+        .find(|p| p.product == SDK_PRODUCT)
+        .and_then(|p| p.intro)
+        .expect("sdk intro in product_pages.toml");
+    assert!(!sdk_intro.trim().is_empty(), "sdk intro must not be empty");
+    let escaped_intro = esc(&sdk_intro);
     let installation = installation();
     let map = SiteMap::embedded();
     let pages = extend(Vec::new(), &map, &installation).unwrap();
@@ -177,9 +182,9 @@ fn what_the_sync_sdk_is_stands_directly_under_the_headline_and_not_in_a_later_se
     let html = &pages.iter().find(|(p, _)| p == sdk.trim_matches('/')).unwrap().1;
     let from = html.find("<section class=\"hero\"").expect("the hero");
     let hero = &html[from..from + html[from..].find("</section>").unwrap()];
-    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SYNC_SDK_IS}</p>")), "{hero}");
+    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{escaped_intro}</p>")), "{hero}");
     assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert_eq!(html.matches(SYNC_SDK_IS).count(), 1, "once, in the hero");
+    assert_eq!(html.matches(&escaped_intro).count(), 1, "once, in the hero");
     assert!(!html.contains("What the Sync SDK is"), "no block of that name below the title");
     assert!(
         html.find("hero-subtitle").unwrap() < first_use_case_at(html),

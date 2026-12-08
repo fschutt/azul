@@ -10,7 +10,14 @@ fn page(product: &str) -> String {
         .into_iter()
         .find(|d| d.product == product)
         .unwrap();
-    page_html_full(m.product(product).unwrap(), data.intro.as_deref(), &data.features, &data.buttons)
+    page_html_with_hero(
+        m.product(product).unwrap(),
+        data.intro.as_deref(),
+        &data.features,
+        &data.buttons,
+        data.hero_title.as_deref(),
+        &data.hero_terminal,
+    )
 }
 
 fn data_of(product: &str) -> PageData {
@@ -49,24 +56,24 @@ fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
 }
 
 #[test]
-fn a_feature_is_a_name_one_sentence_and_a_label_where_the_data_gives_one() {
+fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
     let html = page("ci");
     let data = data_of("ci");
-    assert!(data.features.len() >= 7, "the page has its blocks");
+    assert!(data.features.len() >= 4, "the page has its blocks");
     for f in &data.features {
+        assert!(is_pair(f) && !f.terminal.is_empty(), "{}: every /ci block is a 2-column terminal section", f.name);
+        assert!(f.status.is_none(), "{}: no planned label on /ci", f.name);
         let flag = f
             .flag
             .as_ref()
             .map(|x| format!(" <span class=\"pf-flag\">{}</span>", esc(x)))
             .unwrap_or_default();
-        let heading = if is_pair(f) { "<h2 class=\"feature-title\">" } else { "<h2>" };
-        assert!(html.contains(&format!("{heading}{}{flag}</h2>", esc(&f.name))), "{}", f.name);
+        assert!(html.contains(&format!("<h2 class=\"feature-title\">{}{flag}</h2>", esc(&f.name))), "{}", f.name);
         assert!(html.contains(&format!("<p>{}</p>", esc(&f.text))), "{}", f.name);
     }
-    assert_eq!(
-        html.matches("<span class=\"pf-status\">Status: planned</span>").count(),
-        data.features.iter().filter(|f| f.status.is_some()).count()
-    );
+    assert!(!html.contains("pf-status") && !html.contains("Status: planned"), "no planned label on /ci");
+    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid on /ci");
+    assert!(!html.contains("The deploy runs through AzDrive"), "legacy deploy blurb removed");
 }
 #[test]
 fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
@@ -259,7 +266,7 @@ fn sharedot_pages_shows_in_the_strip_the_flyover_the_drawer_the_sitemap_and_the_
 }
 
 #[test]
-fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_a_label_on_each_card() {
+fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_no_planned_label() {
     let map = crate::docgen::site_map::SiteMap::embedded();
     let written = pages(&map);
     let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
@@ -269,9 +276,8 @@ fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_a_label_
     assert!(html.contains("<span>Product still in Beta:</span>"), "{html}");
     assert!(html.contains("data-notify=\"pages\">Get notified</button>"), "{html}");
     assert!(html.contains("data-beta=\"pages\""), "{html}");
-    let data = embedded().into_iter().find(|d| d.product == "pages").unwrap();
-    let cards = data.features.iter().filter(|f| !is_pair(f)).count();
-    assert_eq!(html.matches("Status: planned").count(), cards, "a label on every card, none on a diagram");
+    assert!(!html.contains("Status: planned") && !html.contains("pf-status"), "no planned label; the beta bar covers status");
+    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid on /pages");
     // The whole orb takes the color of the product: its disc is the black of the tokens.
     let tones = crate::docgen::orb::tones(include_str!("../../templates/flora.css"), "black").unwrap();
     assert!(html.contains(&format!("stop-color=\"{}\"", tones.hi)), "the disc of the orb is black");
@@ -292,16 +298,15 @@ fn the_sign_up_takes_sharedot_pages() {
     assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// The page of ShareDot Pages is complete: a block for each feature. A card is planned. A diagram
-/// stands under the beta bar of the page and has no label.
+/// Every block of ShareDot Pages is a two-column diagram section with no planned label.
 #[test]
-fn the_page_of_sharedot_pages_has_its_blocks() {
+fn every_sharedot_pages_feature_is_a_two_column_diagram_section_with_no_planned_label() {
     let page = data_of("pages");
-    assert!(page.features.len() >= 6);
+    assert!(page.features.len() >= 4);
     for f in &page.features {
-        assert_eq!(f.status.as_deref() == Some("planned"), !is_pair(f), "{}", f.name);
+        assert!(f.diagram.is_some() && is_pair(f), "{}: every /pages block has a diagram", f.name);
+        assert!(f.status.is_none(), "{}: no planned label on /pages", f.name);
     }
-    assert!(page.features.iter().filter(|f| f.diagram.is_some()).count() >= 3);
 }
 /// The mechanism stays: a product whose pages are all planned is hidden. One line on the page of
 /// ShareDot Pages hides it again. It then has no tab, no flyover, no drawer entry, no page, no
@@ -637,7 +642,8 @@ fn an_intro_is_one_or_two_short_sentences_and_a_page_may_go_without() {
 fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_planning_and_no_label() {
     let data = data_of("ci");
     let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
-    assert!(sessions.len() >= 5, "runner dispatch, a job file, status, a queue and a plan are shown");
+    assert!(sessions.len() >= 4, "pipeline, nodes, queue, plan/watch and tools are shown");
+    assert_eq!(sessions.len(), data.features.len(), "every /ci block has a terminal session");
     let html = written("ci");
     for f in &sessions {
         assert!(f.status.is_none(), "{}: an example stands under the beta bar and has no label", f.name);
@@ -650,8 +656,19 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
             );
         }
     }
-    let commands: usize = sessions.iter().map(|f| f.terminal.iter().filter(|l| l.starts_with("$ ")).count()).sum();
-    assert_eq!(html.matches("<span class=\"command\">").count(), commands, "one row for each command");
+    for line in data.hero_terminal.iter().filter_map(|l| l.strip_prefix("$ ")) {
+        assert!(
+            line.starts_with("azci ") || line.starts_with("cat "),
+            "hero: `{line}` is a command of the planning (azci) or a file shown with cat"
+        );
+    }
+    let hero_commands = data.hero_terminal.iter().filter(|l| l.starts_with("$ ")).count();
+    let feature_commands: usize = sessions.iter().map(|f| f.terminal.iter().filter(|l| l.starts_with("$ ")).count()).sum();
+    assert_eq!(
+        html.matches("<span class=\"command\">").count(),
+        hero_commands + feature_commands,
+        "one row for each command"
+    );
     assert!(html.contains("data-copy=\"azci plan --os linux -- "), "a command has its Copy button: {html}");
     assert!(html.contains("<script>") && html.contains("data-copy"), "the page loads the script that copies a command");
     // no private host name, address, key or amount in the page body
@@ -660,6 +677,46 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
     for private in ["srv1", "srv2", "mac-mini", "gh-ubuntu", "anna-laptop", "pixel8", "10.", "EUR", "$ 0"] {
         assert!(!body.contains(private), "{private}");
     }
+}
+
+#[test]
+fn wasm_ci_hero_shows_runner_api_terminal_beside_the_headline() {
+    let html = written("ci");
+    let hero = hero_of(&html);
+    assert!(hero.contains("class=\"hero-terminal\""), "{hero}");
+    assert!(hero.contains(">Runner API</p>"), "{hero}");
+    assert!(hero.contains("class=\"code-panel\""), "{hero}");
+    assert!(hero.contains("azci run --os linux"), "{hero}");
+    assert!(hero.contains("azci wait "), "{hero}");
+    assert!(hero.contains("azci log "), "{hero}");
+    assert!(hero.find("hero-content").unwrap() < hero.find("hero-terminal").unwrap());
+}
+
+#[test]
+fn hero_terminal_and_hero_title_are_validated_and_load_assets() {
+    let map = map();
+    let mut page = data_of("ci");
+    page.hero_title = Some("Runner API".into());
+    page.hero_terminal.clear();
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("requires hero_terminal")));
+    page.hero_terminal = vec!["output first".into()];
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("starts with a command")));
+    page.hero_terminal = (0..=TERMINAL_LINES_MAX).map(|i| format!("$ azci ls {i}")).collect();
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("lines of")));
+    page.hero_terminal = vec!["$ azci ls".into()];
+    page.hero_title = Some("way too many words here".into());
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("hero title")));
+    // A page with only a hero terminal (and no feature blocks) still loads ui-landing.css and the copy script.
+    let html = page_html_with_hero(
+        map.product("ci").unwrap(),
+        None,
+        &[],
+        &[],
+        Some("Runner API"),
+        &["$ azci nodes".into()],
+    );
+    assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
+    assert!(html.contains("navigator.clipboard"), "{html}");
 }
 
 #[test]
@@ -706,7 +763,8 @@ fn the_page_of_sharedot_pages_shows_diagrams_and_no_code_block() {
     }
     let data = data_of("pages");
     let diagrams = data.features.iter().filter(|f| f.diagram.is_some()).count();
-    assert_eq!(diagrams, 3, "publish, link or proxy, domain and certificate");
+    assert_eq!(diagrams, data.features.len(), "every section of /pages has a diagram");
+    assert!(diagrams >= 4);
     assert_eq!(html.matches("<svg class=\"dg-svg\"").count(), diagrams);
     assert!(html.contains("<div class=\"feature-code\">\n<svg"), "a diagram takes the right column");
     assert!(!body.contains("navigator.clipboard"), "no script that copies a command");

@@ -103,6 +103,12 @@ pub struct PageData {
     /// The buttons under the title: the first is the primary button, the others are secondary.
     #[serde(default, rename = "button")]
     pub buttons: Vec<Button>,
+    /// Optional heading above the right-column terminal session in the hero band.
+    #[serde(default)]
+    pub hero_title: Option<String>,
+    /// Optional printed terminal session shown in the right column of the hero band.
+    #[serde(default)]
+    pub hero_terminal: Vec<String>,
     #[serde(default, rename = "feature")]
     pub features: Vec<Feature>,
 }
@@ -166,6 +172,26 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
         if let Some(intro) = &page.intro {
             if intro.trim().is_empty() || intro.split(". ").count() > 2 || intro.split_whitespace().count() > 40 {
                 problems.push(format!("{what}: the intro is one or two sentences of at most 40 words"));
+            }
+        }
+        if let Some(title) = &page.hero_title {
+            if title.trim().is_empty() || title.split_whitespace().count() > 4 {
+                problems.push(format!("{what}: the hero title is one to four words"));
+            }
+            if page.hero_terminal.is_empty() {
+                problems.push(format!("{what}: hero_title requires hero_terminal"));
+            }
+        }
+        if !page.hero_terminal.is_empty() {
+            if page.hero_terminal.len() > TERMINAL_LINES_MAX
+                || page.hero_terminal.iter().any(|l| l.chars().count() > TERMINAL_CHARS_MAX)
+            {
+                problems.push(format!(
+                    "{what}: the hero terminal has at most {TERMINAL_LINES_MAX} lines of {TERMINAL_CHARS_MAX} characters"
+                ));
+            }
+            if !page.hero_terminal[0].starts_with("$ ") {
+                problems.push(format!("{what}: the hero terminal starts with a command (`$ `)"));
             }
         }
         for feature in &page.features {
@@ -437,17 +463,51 @@ pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button
     page_html_full(product, None, features, buttons)
 }
 
+/// The optional right-column terminal panel inside the hero band.
+fn hero_terminal_html(title: Option<&str>, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let heading = title
+        .map(|t| {
+            format!(
+                "<p class=\"hero-terminal-title\" style=\"margin:0 0 8px;font-family:var(--font-caps);\
+                 font-size:15px;font-weight:700;font-variant:all-small-caps;letter-spacing:0.06em;\
+                 color:var(--fl-band-soft)\">{}</p>\n",
+                esc(t)
+            )
+        })
+        .unwrap_or_default();
+    let panel = example_block::terminal_column_html(lines);
+    format!("<div class=\"hero-terminal\" style=\"min-width:0\">\n{heading}{panel}\n</div>\n")
+}
+
 /// A whole page: the title with `intro` directly under it and the buttons after it, then the blocks.
 /// A page with a terminal session loads the script that copies its commands.
 pub fn page_html_full(product: &Product, intro: Option<&str>, features: &[Feature], buttons: &[Button]) -> String {
-    let blocks = feature_sections_html(features, "Features");
+    page_html_with_hero(product, intro, features, buttons, None, &[])
+}
 
-    let script = if features.iter().any(|f| !f.terminal.is_empty()) {
+/// [`page_html_full`] with an optional right-column terminal panel in the hero band.
+pub fn page_html_with_hero(
+    product: &Product,
+    intro: Option<&str>,
+    features: &[Feature],
+    buttons: &[Button],
+    hero_title: Option<&str>,
+    hero_terminal: &[String],
+) -> String {
+    let blocks = feature_sections_html(features, "Features");
+    let media = hero_terminal_html(hero_title, hero_terminal);
+    let script = if !hero_terminal.is_empty() || features.iter().any(|f| !f.terminal.is_empty()) {
         example_block::commands_script_html()
     } else {
         String::new()
     };
-    let main = format!("{}{blocks}{script}", top_html(&product.name, intro, &buttons_html(buttons), ""));
+    let main = format!(
+        "{}{blocks}{script}",
+        top_html_with_media(&product.name, intro, &buttons_html(buttons), "", &media)
+    );
     shell(
         &format!("{} - Azlin", product.name),
         &product.accent,
@@ -482,8 +542,12 @@ pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
 /// [`shell`] with more tags in the head of the page, for example `noindex` on a hidden page.
 pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
     let template = crate::live_templates::get("product.template.html", TEMPLATE);
-    // The two-column blocks take their grid and their columns from the stylesheet of /ui.
-    let landing = if main.contains("class=\"ui-example-grid") { LANDING_CSS_LINK } else { "" };
+    // The two-column blocks and terminal panels take their layout from the stylesheet of /ui.
+    let landing = if main.contains("class=\"ui-example-grid") || main.contains("class=\"code-panel\"") {
+        LANDING_CSS_LINK
+    } else {
+        ""
+    };
     let head = format!("{landing}{extra_head}");
     template
         .replace("@TITLE@", &esc(title))
@@ -509,7 +573,14 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
         };
         out.push((
             home.path().trim_matches('/').to_string(),
-            page_html_full(product, data.intro.as_deref(), &data.features, &data.buttons),
+            page_html_with_hero(
+                product,
+                data.intro.as_deref(),
+                &data.features,
+                &data.buttons,
+                data.hero_title.as_deref(),
+                &data.hero_terminal,
+            ),
         ));
     }
     out

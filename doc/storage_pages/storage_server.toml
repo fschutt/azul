@@ -46,7 +46,7 @@ about = "The free software the ISO is built from, with checksums."
 
 # THE TOP OF THE PAGE: the title, a few plain sentences, the buttons. The picture stands beside them.
 [hero]
-text = "Storage Server turns your own servers and disks into a storage cluster that holds only encrypted data. You run it from one app, AzCtl, and can sell the space to your customers. The servers hold no key, so they cannot read what they store."
+text = "Turn your own servers and disks into a private, zero-knowledge cloud storage cluster. Use it to host encrypted backups and file sync for your company, or sell storage drives directly to your customers. Manage the entire cluster from one app, AzCtl, while your servers never hold a decryption key."
 picture = "overview"
 docs_label = "Documentation"
 
@@ -147,8 +147,8 @@ alt = "The local test cluster: the parts that start, with the buttons Check it w
 # reference of azctl. AzCtl is one program, the window and the command line, so a command is written without
 # `--cli`. The first block has a sample output with made-up data. Short words: one or two sentences for a block.
 [[showcase.block]]
-name = "Every disk at a glance"
-text = "AzCtl is the window and the command line in one program, with the same commands in both. The sample output is made up."
+name = "Spot failing disks before data is lost"
+text = "Monitor drive health, temperatures, and errors across every server from one screen. AzCtl gives you both a desktop app and a command-line tool in one program, shown here with sample data."
 picture = "disks"
 commands = ["azctl disks"]
 output = """
@@ -160,37 +160,37 @@ n1    sda   0        0         38 C   8760   0
 """
 
 [[showcase.block]]
-name = "Check the whole cluster at once"
-text = "One check reads data back from every server, verifies it, and checks redundancy, disk health and an off-site copy. Each finding comes with a fix."
+name = "Verify backups and cluster health in one step"
+text = "Run a single check that reads stored data back from every server, verifies redundancy and off-site copies, and checks disk health. Every issue comes with an actionable fix."
 picture = "health"
 commands = ["azctl check"]
 
 [[showcase.block]]
-name = "See when to add capacity"
-text = "AzCtl shows how full the cluster is and what its layout survives. It warns before you run out, and plans the next step for you to confirm."
+name = "Plan storage growth before disks fill up"
+text = "See how much usable space remains and how many drive or server failures your cluster survives. AzCtl alerts you early and prepares an expansion plan for you to approve."
 picture = "capacity"
 commands = ["azctl capacity"]
 
 [[showcase.block]]
-name = "Add servers with a preview"
-text = "Add a server in four steps. Before you apply a change, AzCtl shows what the cluster would survive and how long the data takes to move."
+name = "Expand your cluster without guesswork"
+text = "Add new servers in four guided steps with no downtime. Before applying any layout change, AzCtl previews how much data moves, how long it takes, and your fault tolerance throughout."
 picture = "preview"
 commands = ["azctl server list", "azctl map plan"]
 
 [[showcase.block]]
-name = "Releases one server at a time"
-text = "Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback."
+name = "Roll out verified server updates safely"
+text = "Servers boot only OS images that you cryptographically sign. Updates deploy to one canary server first, then roll out one server at a time with instant rollback."
 picture = "releases"
 commands = ["azctl rollout start v1.0.0 --dry-run", "azctl rollout status"]
 
 [[showcase.block]]
-name = "Sell storage to your customers"
-text = "Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations."
+name = "Run your own cloud storage business"
+text = "Offer fixed-size encrypted drives to your customers using your own hardware, capped to real disk capacity. Track active customer drives, signups, cancellations, and live connections from AzCtl."
 picture = "drives"
 commands = ["azctl connections"]
 
 [[showcase.block]]
-name = "Try it on one computer"
-text = "AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back."
+name = "Test a full cluster on your laptop"
+text = "Launch a complete local storage cluster on one machine, complete with test drives and a billing sandbox. Verify end-to-end encrypted uploads and downloads with a single click before buying hardware."
 picture = "local"
 commands = ["azctl dev up --processes", "azctl dev status"]

@@ -212,7 +212,7 @@ fn the_first_block_has_a_sample_output_under_its_command_and_says_what_azctl_is(
     let first = &content.showcase.blocks[0];
     assert_eq!(first.commands, ["azctl disks"]);
     assert!(first.output.lines().count() >= 4, "a header and two or three rows");
-    assert!(first.text.contains("the window and the command line in one program"));
+    assert!(first.text.contains("desktop app and a command-line tool in one program"));
     let html = real_page();
     assert_eq!(html.matches("<pre class=\"command-output\">").count(), 1, "one sample, under the main example");
     let at = html.find("<pre class=\"command-output\">").unwrap();
