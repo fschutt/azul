@@ -1,0 +1,55 @@
+[
+  {
+    "name": "azmail_a_long_mailbox_shows_every_unread_row_with_a_dot_and_a_short_date_of_another_year",
+    "description": "AzMail with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, all unread, dated 2020-12-31 at a minute apart, one date group \"Older\"; the run is in UTC). Every row has the dot slot and an unread dot and no icon column. The newest message is dated 2020-12-31 22:59: another year than today's, so the date column says \"31 Dec 2020\".",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-dot-slot"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-unread-dot"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-summary-list-icon"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "31 Dec 2020"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      }
+    ]
+  }
+]

@@ -39,12 +39,15 @@ export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 
 # 1. the scenario files: <file>:<form>:<window size>; AZMAIL_SCENARIOS names others (space separated) and skips the harness
-scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860 e2e_sample/phone_pixel8:auto:412x915 e2e_sample/desktop_showcase:desktop:1280x800}"
+scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860 e2e_sample/phone_pixel8:auto:412x915 e2e_sample/desktop_showcase:desktop:1280x800 e2e_sample/unread_dot:desktop:1280x860 e2e_sample/unread_dot_phone:phone:411x760 e2e_sample/list_scroll_short_dates:desktop:1280x860}"
 for scenario in $scenarios; do
   IFS=: read -r path form size <<< "$scenario"
   file=$(basename "$path")
   # the long mailbox: 2000 synthetic messages (a test build only), the others have the sample's four
   case "$file" in list_scroll*) export AZMAIL_SAMPLE_MESSAGES=2000 ;; *) unset AZMAIL_SAMPLE_MESSAGES ;; esac
+  # the short dates are asserted as text: the clock times of the sample are local times, so the run is in UTC
+  tz=""
+  case "$file" in unread_dot*|list_scroll_short_dates) tz="TZ=UTC" ;; esac
   data=$(mktemp -d)
   mkdir -p "$out/e2e/$file"
   scenario_file="$PWD/examples/azul-mail/$path.json"
@@ -63,7 +66,7 @@ for test in tests:
 json.dump(tests, open(dst, "w", encoding="utf-8"), indent=1)
 PY
   fi
-  AZ_E2E="$scenario_file" AZ_E2E_SHOT_DIR="$PWD/$out/e2e/$file" AZ_BACKEND=headless AZ_LOG=off \
+  env ${tz:+"$tz"} AZ_E2E="$scenario_file" AZ_E2E_SHOT_DIR="$PWD/$out/e2e/$file" AZ_BACKEND=headless AZ_LOG=off \
     AZMAIL_DATA="$data/AzMail" AZLIN_DATA="$data" AZLIN_CONFIG=off AZMAIL_FORM="$form" \
     timeout 300 "$bin" --sample --size "$size" --mode light --language en > "$out/e2e-$file.txt" 2>&1
   code=$?

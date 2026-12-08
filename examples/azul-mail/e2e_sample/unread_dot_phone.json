@@ -1,0 +1,66 @@
+[
+  {
+    "name": "azmail_phone_an_unread_mail_has_a_dot_a_flagged_mail_a_flag_and_no_row_has_an_envelope",
+    "description": "AzMail with the phone's layout (AZMAIL_FORM=phone, 411 x 760), the Inbox of the sample. The envelope column is gone on the phone too: every row has the 12 dp dot slot, an unread mail has a dot, no row has an icon. A phone's row has no boxed flag button (the list has no mark column), so the flagged mails (\"Offer for Q4\") wear a flag glyph in the marks column instead of the old flag icon. The first date is the time of today's mail (the run is in UTC).",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-dot-slot"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-unread-dot"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-summary-list-icon"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-flagged"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-summary-list-flag"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "08:42"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

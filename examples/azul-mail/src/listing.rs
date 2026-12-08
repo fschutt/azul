@@ -44,8 +44,9 @@ pub fn local_day<Tz: TimeZone>(rfc3339: &str, tz: &Tz) -> Option<NaiveDate> {
 }
 
 /// The list's date column in `tz`: the time for today ("21:12"), the weekday (in the window's
-/// language) and time for this week ("Wed 21:12", "Mi 21:12"), the date before ("2026-09-28");
-/// the text as it is when it is not a date.
+/// language) and time for yesterday and the rest of this week ("Wed 21:12", "Mi 21:12"), and
+/// the short date before ([`azul_appkit::l10n::short_date`]: "Sat 6" under "Last Week", "7 Dec"
+/// before that, "7 Dec 2025" in another year); the text as it is when it is not a date.
 pub fn list_date<Tz: TimeZone>(rfc3339: &str, today: NaiveDate, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
@@ -54,15 +55,76 @@ where
         return rfc3339.to_string();
     };
     let local = date.with_timezone(tz);
-    let format = match date_group(local.date_naive(), today) {
-        DateGroup::Today => "%H:%M",
+    match date_group(local.date_naive(), today) {
+        DateGroup::Today => local.format("%H:%M").to_string(),
         DateGroup::Yesterday | DateGroup::Weekday(_) => {
             let day = azul_pim::dates::weekday_short_message_id(local.weekday());
-            return format!("{} {}", azul_appkit::l10n::t(day), local.format("%H:%M"));
+            format!("{} {}", azul_appkit::l10n::t(day), local.format("%H:%M"))
         }
-        _ => "%Y-%m-%d",
+        _ => azul_appkit::l10n::short_date(local.date_naive(), today),
+    }
+}
+
+/// What [`list_date`] says, said in full for a screen reader: the time for today, the weekday
+/// and time for this week ("Wednesday 21:12"), the long date before ("Thursday 4", "7 December",
+/// "7 December 2025"); the text as it is when it is not a date.
+pub fn list_date_spoken<Tz: TimeZone>(rfc3339: &str, today: NaiveDate, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Ok(date) = chrono::DateTime::parse_from_rfc3339(rfc3339.trim()) else {
+        return rfc3339.to_string();
     };
-    local.format(format).to_string()
+    let local = date.with_timezone(tz);
+    match date_group(local.date_naive(), today) {
+        DateGroup::Today => local.format("%H:%M").to_string(),
+        DateGroup::Yesterday | DateGroup::Weekday(_) => {
+            let day = azul_pim::dates::weekday_message_id(local.weekday());
+            format!("{} {}", azul_appkit::l10n::t(day), local.format("%H:%M"))
+        }
+        _ => azul_appkit::l10n::spoken_date(local.date_naive(), today),
+    }
+}
+
+/// The whole stamp of a message's date in `tz`, for the tooltip of the date column ("Thursday, 3
+/// December 2026, 14:00"); `None` when the text is not a date.
+pub fn list_date_stamp<Tz: TimeZone>(rfc3339: &str, tz: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use azul_appkit::l10n::{date_text, t_args, Arg, DateStyle};
+    let local = chrono::DateTime::parse_from_rfc3339(rfc3339.trim())
+        .ok()?
+        .with_timezone(tz);
+    let day = date_text(
+        DateStyle::DayLong,
+        local.year(),
+        local.month(),
+        local.day(),
+        local.weekday().num_days_from_monday(),
+    );
+    Some(t_args(
+        "azmail-row-stamp",
+        &[("date", Arg::from(day)), ("time", Arg::from(local.format("%H:%M").to_string()))],
+    ))
+}
+
+/// The name of a list row for a screen reader, which keeps what the row shows and what its dot and flag
+/// say: "unread, Iris Takahashi, Planning meeting moved to 14:00, Thursday 4". `date` is
+/// [`list_date_spoken`]'s.
+pub fn row_name(unread: bool, flagged: bool, who: &str, subject: &str, date: &str) -> String {
+    use azul_appkit::l10n::{t_args, Arg};
+    let args = [
+        ("who", Arg::from(who)),
+        ("subject", Arg::from(subject)),
+        ("date", Arg::from(date)),
+    ];
+    let name = t_args(if unread { "azmail-row-name-unread" } else { "azmail-row-name-read" }, &args);
+    if flagged {
+        t_args("azmail-row-name-flagged", &[("name", Arg::from(name))])
+    } else {
+        name
+    }
 }
 
 /// What AzMail keeps of a folder's messages besides the server's flags: the read marks and
@@ -512,13 +574,96 @@ mod tests {
         assert_eq!(list_date("2026-10-01T08:42:00Z", t, &berlin), "10:42");
         assert_eq!(list_date("2026-09-30T19:12:00Z", t, &berlin), "Wed 21:12");
         assert_eq!(list_date("2026-09-28T06:00:00Z", t, &berlin), "Mon 08:00");
-        assert_eq!(list_date("2026-09-27T06:00:00Z", t, &berlin), "2026-09-27");
+        // The old rows said "2026-09-27" here; the short dates have their own test below.
+        assert_eq!(list_date("2026-09-27T06:00:00Z", t, &berlin), "Sun 27");
         // 23:30 UTC on the 30th is already the 1st in Berlin: today.
         assert_eq!(list_date("2026-09-30T23:30:00Z", t, &berlin), "01:30");
         assert_eq!(list_date("", t, &berlin), "");
         assert_eq!(list_date("soon", t, &berlin), "soon");
         assert_eq!(local_day("2026-09-30T23:30:00Z", &berlin), Some(day(2026, 10, 1)));
         assert_eq!(local_day("nope", &berlin), None);
+    }
+
+    /// Today is Thursday 1 October 2026: this week began on Monday 28 September.
+    #[test]
+    fn the_date_column_is_a_short_date_before_this_week_in_english() {
+        crate::l10n::in_english();
+        let utc = chrono::Utc;
+        let t = today();
+        // Last Week: the weekday and the day.
+        assert_eq!(list_date("2026-09-27T06:00:00Z", t, &utc), "Sun 27");
+        assert_eq!(list_date("2026-09-21T06:00:00Z", t, &utc), "Mon 21", "the first day of last week");
+        // Before that: the day and the month, with no year in this year.
+        assert_eq!(list_date("2026-09-20T06:00:00Z", t, &utc), "20 Sep");
+        assert_eq!(list_date("2026-01-07T06:00:00Z", t, &utc), "7 Jan");
+        // Another year: with the year.
+        assert_eq!(list_date("2025-12-07T06:00:00Z", t, &utc), "7 Dec 2025");
+        // The ISO date is gone from every row.
+        for date in ["2026-09-27T06:00:00Z", "2026-09-20T06:00:00Z", "2025-12-07T06:00:00Z"] {
+            assert!(!list_date(date, t, &utc).contains('-'), "{date}");
+        }
+    }
+
+    #[test]
+    fn the_date_column_is_a_short_date_before_this_week_in_german() {
+        let utc = chrono::Utc;
+        crate::l10n::in_english();
+        azul_appkit::l10n::set_locale("de-DE");
+        let t = today();
+        assert_eq!(list_date("2026-10-01T08:42:00Z", t, &utc), "08:42");
+        assert_eq!(list_date("2026-09-30T19:12:00Z", t, &utc), "Mi 19:12");
+        assert_eq!(list_date("2026-09-27T06:00:00Z", t, &utc), "So. 27.");
+        assert_eq!(list_date("2026-09-20T06:00:00Z", t, &utc), "20. Sept.");
+        assert_eq!(list_date("2025-12-07T06:00:00Z", t, &utc), "7. Dez. 2025");
+        azul_appkit::l10n::set_locale("en-US");
+    }
+
+    #[test]
+    fn the_spoken_date_has_the_names_in_full_and_the_stamp_has_the_whole_date() {
+        crate::l10n::in_english();
+        let berlin = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let t = today();
+        assert_eq!(list_date_spoken("2026-10-01T08:42:00Z", t, &berlin), "10:42");
+        assert_eq!(list_date_spoken("2026-09-30T19:12:00Z", t, &berlin), "Wednesday 21:12");
+        assert_eq!(list_date_spoken("2026-09-27T06:00:00Z", t, &berlin), "Sunday 27");
+        assert_eq!(list_date_spoken("2026-09-20T06:00:00Z", t, &berlin), "20 September");
+        assert_eq!(list_date_spoken("2025-12-07T06:00:00Z", t, &berlin), "7 December 2025");
+        assert_eq!(list_date_spoken("soon", t, &berlin), "soon");
+        assert_eq!(
+            list_date_stamp("2026-09-27T06:00:00Z", &berlin).as_deref(),
+            Some("Sunday, 27 September 2026, 08:00")
+        );
+        assert_eq!(list_date_stamp("soon", &berlin), None);
+        azul_appkit::l10n::set_locale("de-DE");
+        assert_eq!(list_date_spoken("2026-09-27T06:00:00Z", t, &berlin), "Sonntag, 27.");
+        assert_eq!(
+            list_date_stamp("2026-09-27T06:00:00Z", &berlin).as_deref(),
+            Some("Sonntag, 27. September 2026, 08:00 Uhr")
+        );
+        azul_appkit::l10n::set_locale("en-US");
+    }
+
+    #[test]
+    fn a_rows_name_keeps_who_what_when_and_whether_it_is_unread_or_flagged() {
+        crate::l10n::in_english();
+        assert_eq!(
+            row_name(true, false, "Iris Takahashi", "Planning meeting moved to 14:00", "Thursday 4"),
+            "unread, Iris Takahashi, Planning meeting moved to 14:00, Thursday 4"
+        );
+        assert_eq!(
+            row_name(false, false, "Iris Takahashi", "Planning meeting moved to 14:00", "Thursday 4"),
+            "Iris Takahashi, Planning meeting moved to 14:00, Thursday 4"
+        );
+        assert_eq!(
+            row_name(true, true, "Iris", "Hello", "10:42"),
+            "unread, Iris, Hello, 10:42, flagged"
+        );
+        azul_appkit::l10n::set_locale("de-DE");
+        assert_eq!(
+            row_name(true, true, "Iris", "Hallo", "10:42"),
+            "ungelesen, Iris, Hallo, 10:42, markiert"
+        );
+        azul_appkit::l10n::set_locale("en-US");
     }
 
     #[test]

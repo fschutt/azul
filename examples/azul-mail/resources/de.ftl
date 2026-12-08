@@ -182,6 +182,11 @@ azmail-add-account = Konto hinzufügen…
 azmail-list-to = An: { $name }
 azmail-no-sender = (kein Absender)
 azmail-no-subject = (kein Betreff)
+# Der Name einer Listenzeile für den Screenreader und der Tooltip ihres Datums.
+azmail-row-name-unread = ungelesen, { $who }, { $subject }, { $date }
+azmail-row-name-read = { $who }, { $subject }, { $date }
+azmail-row-name-flagged = { $name }, markiert
+azmail-row-stamp = { $date }, { $time } Uhr
 azmail-bar-scope = Diesen Ordner durchsuchen
 azmail-module-calendar-detail = Termine stehen in AzCalendar.
 azmail-module-contacts-detail = Das Adressbuch gehört noch nicht zu AzMail.

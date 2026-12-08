@@ -2166,16 +2166,10 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                     None => who,
                 };
                 let read = s.flags.is_read(entry);
-                let icon = match role {
-                    _ if outbox => "outbox",
-                    _ if s.phone && s.flags.is_flagged(entry) => "flag",
-                    Role::Drafts => "drafts",
-                    Role::Sent => "send",
-                    _ if read => "drafts",
-                    _ => "mail",
-                };
+                let flagged = s.flags.is_flagged(entry);
                 // The Outbox says why a mail waits and when it goes, not when it was written.
-                let date = match s.outbox_waiting.get(&entry.path).filter(|_| outbox) {
+                let waiting = s.outbox_waiting.get(&entry.path).filter(|_| outbox);
+                let date = match waiting {
                     Some(waiting) => listing::outbox_line(
                         waiting,
                         chrono::Utc::now().timestamp(),
@@ -2184,12 +2178,27 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                     ),
                     None => listing::list_date(&entry.date, today, &chrono::Local),
                 };
+                // The row is named for a screen reader with everything it shows and the long
+                // date; the date's tooltip has the whole stamp. A waiting mail's date is its
+                // status line: the tooltip says nothing more of it.
+                let said_date = if waiting.is_some() {
+                    date.clone()
+                } else {
+                    listing::list_date_spoken(&entry.date, today, &chrono::Local)
+                };
+                let name = listing::row_name(!read, flagged, &who, &subject, &said_date);
+                let stamp = if waiting.is_some() {
+                    String::new()
+                } else {
+                    listing::list_date_stamp(&entry.date, &chrono::Local).unwrap_or_default()
+                };
                 Some(
                     SummaryRow::create(u64::from(*uid), who, subject)
                         .with_date(date)
-                        .with_icon(icon)
                         .with_unread(!read)
-                        .with_flagged(s.flags.is_flagged(entry))
+                        .with_flagged(flagged)
+                        .with_accessible_name(name)
+                        .with_tooltip(stamp)
                         .with_selected(s.selection.contains((first + offset) as u64)),
                 )
             }
@@ -2199,8 +2208,10 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
         .with_window(first, total)
         .with_row_height(if s.phone { ROW_HEIGHT_PHONE } else { ROW_HEIGHT })
         .with_group_height(if s.phone { GROUP_HEIGHT_PHONE } else { GROUP_HEIGHT })
-        // a phone's row has no boxed flag button: a flagged message wears the flag as its icon
+        // A phone's row has no boxed flag button: a flagged message wears a flag glyph. An unread
+        // mail has a dot instead of the envelope column, a read one has no mark.
         .with_mark(if s.phone { SummaryListMark::None } else { SummaryListMark::Flag })
+        .with_unread_dot(true)
         .with_group_slots(crate::nav::group_slots(&s.rows))
         .with_fixed_heights(true)
         // the list has no header: the Home band's bar searches, and the order is a command of the View tab

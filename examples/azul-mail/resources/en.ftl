@@ -182,6 +182,11 @@ azmail-add-account = Add Account…
 azmail-list-to = To: { $name }
 azmail-no-sender = (no sender)
 azmail-no-subject = (no subject)
+# A list row's name for a screen reader, and the tooltip of its date.
+azmail-row-name-unread = unread, { $who }, { $subject }, { $date }
+azmail-row-name-read = { $who }, { $subject }, { $date }
+azmail-row-name-flagged = { $name }, flagged
+azmail-row-stamp = { $date }, { $time }
 azmail-bar-scope = Search this folder
 azmail-module-calendar-detail = Appointments live in AzCalendar.
 azmail-module-contacts-detail = The address book is not part of AzMail yet.
